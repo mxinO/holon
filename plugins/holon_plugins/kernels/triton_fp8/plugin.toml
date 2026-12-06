@@ -7,8 +7,8 @@ license = "Apache-2.0"
 core_abi = ">=1.9,<2.0"   # holon.api.HostError (docs/dev/v1-pip.md D-H)
 
 [resources]
-provides = ["kernel.qlinear@2", "kernel.linear_rows@1"]
-requires = ["op.qlinear@2", "op.linear_rows@1"]
+provides = ["kernel.qlinear@2", "kernel.linear_rows@1", "kernel.sigmoid_gate@1"]
+requires = ["op.qlinear@2", "op.linear_rows@1", "op.sigmoid_gate@1"]
 
 [properties]
 numerics = "bounded"

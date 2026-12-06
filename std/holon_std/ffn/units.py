@@ -51,13 +51,27 @@ class SwiGLU(nn.Module):
 
 
 class GatedSwiGLU(SwiGLU):
-    """A shared expert gated per token (docs/dev/v1-flash-next.md D7): `swiglu(x) · σ(gate · x)`, `gate` [1, hidden]."""
+    """A shared expert gated per token (docs/dev/v1-flash-next.md D7): `swiglu(x) · σ(gate · x)`, `gate` [1, hidden].
+    Under the plugin option `ffn.shared_gate=fused` a dense gate is one `sigmoid_gate@1` kernel on the expert's output
+    (where one serves it) in place of the gate's linear — at a row, a cuBLAS split-K GEMM and its reduce — and the two
+    elementwise ops (docs/dev/v1-qwen4-35b.md §9, L13): the same roundings, the dot's order the kernel's."""
 
     def __init__(self, ctx, *, hidden: int, inter: int, layer: int = 0) -> None:
         super().__init__(ctx, hidden=hidden, inter=inter, layer=layer)
         self.gate = ctx.unit(Ref(LINEAR, in_features=hidden, out_features=1))
+        self.hidden, self._gated = hidden, None
+
+    def bind_kernels(self, ctx) -> None:
+        fused = str(ctx.options.get("plugins", {}).get("ffn.shared_gate", "linear")) == "fused"
+        facts = {"hidden": self.hidden, "dtype": str(ctx.dtype).removeprefix("torch.")}
+        if fused and self.gate.parts is None and self.gate.weight.dtype == ctx.dtype and \
+                ctx.candidates(kernels.SIGMOID_GATE, facts):            # a dense gate, and a kernel for it
+            spec = ctx.select_kernel(kernels.SIGMOID_GATE, site=f"std.ffn.gated_swiglu[hidden={self.hidden}]", **facts)
+            self._gated = spec.impl(ctx, **facts)
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
+        if self._gated is not None:
+            return self._gated(super().forward(x), x, self.gate.weight[0])
         return super().forward(x) * torch.sigmoid(self.gate(x))
 
 

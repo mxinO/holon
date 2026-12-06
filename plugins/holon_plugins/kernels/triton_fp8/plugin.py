@@ -3,7 +3,8 @@ contract: std.ops; docs/dev/m06-lowp.md D12, §4.6, §4.7), on sm ≥ 89 (e4m3 `
 run,
 the prefill one would not: FP8 there is v1). Dense only: expert stacks stay on the reference provider.
 
-A dense weight's few-row matmul as `linear_rows@1` (`rows.py`; std.ops: a verify pass's rows), on sm ≥ 80.
+A dense weight's few-row matmul as `linear_rows@1` (`rows.py`; std.ops: a verify pass's rows), and a gated shared
+expert's gate as `sigmoid_gate@1` (`gate.py`; std.ffn: a one-row dot, its sigmoid and the row's product), on sm ≥ 80.
 
 Paths by row count, each in its own activation mode (`config["act"]`, D3): `decode` up to 16 rows, W8A16 split-K
 (the activations as given, `bf16`); `prefill` above, W8A8 (`fp8`: e4m3 per row and 128 columns). Calls are counted
@@ -18,7 +19,7 @@ from holon.api import Constraint, KernelSpec, QTensor
 
 from holon_plugins import host
 
-from . import kernel, rows
+from . import gate, kernel, rows
 
 OP = "qlinear"
 ACT = {"decode": "bf16", "prefill": "fp8"}
@@ -67,6 +68,16 @@ class LinearRows:
         return rows.linear_rows(x, weight)
 
 
+class SigmoidGate:
+    """`sigmoid_gate@1` (std.ffn): a gated shared expert's gate in one kernel (`gate.py`)."""
+
+    def __init__(self, ctx, **facts) -> None:
+        pass
+
+    def __call__(self, y: torch.Tensor, x: torch.Tensor, w: torch.Tensor) -> torch.Tensor:
+        return gate.sigmoid_gate(y, x, w)
+
+
 class Plugin:
     def register(self, regs) -> None:
         host.require_c_toolchain()            # Triton's launchers need a C compiler (docs/dev/v1-pip.md D-H)
@@ -78,3 +89,6 @@ class Plugin:
             supports=lambda f: f["in"] % rows.BK == 0 and rows.OUT_MIN <= f["out"] <= rows.OUT_MAX
             and f["dtype"] in ("bfloat16", "float16"),
             props=frozenset({"graph_safe", "deterministic"})))
+        regs.kernels.add("sigmoid_gate", KernelSpec(
+            op="sigmoid_gate", provider="kernels.triton_fp8", impl=SigmoidGate, requires=Constraint(sm_min=80),
+            supports=lambda f: f["dtype"] in ("bfloat16", "float16"), props=frozenset({"graph_safe", "deterministic"})))
