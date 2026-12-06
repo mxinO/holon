@@ -796,3 +796,15 @@ registers, the same selection, ties included. RTX 5080 A/B against `064417af`, 6
 4K prefill +16.2%, 1K decode flat; greedy ids identical in every request; the lock advances byte-identical and runs
 identical ×3 with the option on. Against S-rec: 32K prefill 1.05 / 1.04 pass, MTP 32K decode passes, 32K decode off
 CI [0.980, 0.996] still fails. FN's 5080 lock advances byte-identical.
+
+**Lever verify (kept, `cd999a59`, `49d038f3`):** the 5090's MTP gap is per-pass time, not acceptance (tokens per
+pass 2.431 / 2.536 / 2.455 against S-rec's 2.286 / 2.560 / 2.427). `causal_conv1d` runs decode and verify steps in
+64-channel blocks, and a verify step's GDN replay is one launch for every layer, its saves one per layer; bitwise.
+RTX 5090 A/B against `df5afc56`, 3 rounds (`qwen4_lever-verify_rtx-5090/evidence.json`): MTP decode +6.3% / +6.0% /
++6.0% at 1K / 4K / 32K (per pass 7.61 / 7.86 / 7.97 → 7.17 / 7.41 / 7.52 ms), off decode +0.4%, prefill noise;
+greedy ids identical in all 99 comparisons. Holon / S-rec MTP decode 0.855 / 0.808 / 0.889 → 0.909 / 0.857 / 0.942.
+The 5090 lock advances with its snapshot trace byte-identical (`kernels.fla`, `kernels.gdn_triton`,
+`std.mixers.gdn` by `src` only), as do FN IQ3_S (5090) and IQ2_XS (5080); FN's 32K decode guard +2.5% (MTP). The
+remaining 4K verify pass, eager (7.58 ms) against Strata's stage map: GDN glue +0.29 ms (its gemvs at parity), HC
++0.19 (L1), the shared expert's gate and glue +0.15 (L13), the drafter's glue +0.13; Holon is ahead on QSA, the
+routed experts and lm_head.
