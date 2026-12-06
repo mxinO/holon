@@ -945,3 +945,10 @@ quantize +0.20 (per linear against Strata's once per input), the shared gate and
 QSA −0.18, the dense GEMVs −0.16, GDN −0.08. Next: an opt-in HC 4-row kernel with a tensor-core up pass (est. 3–5% of
 a pass), the router's launch shape for 4 rows (bitwise), the router's q8_1 of x shared with the shared expert (if
 the same provider's handle allows it).
+
+**C1's A/B line** (`qwen4_probe-gc_rtx-5080/evidence.json`, RTX 5080, `ae6536aa` against `0de658f4`, 3 rounds, without
+the collector probe, whose imports move where a collection lands): Qwen4's D11 cells freeze / no freeze 0.9999–1.0004
+off, MTP 1K prefill 1.0021 and decode 1.0002, so the freeze closes none of the 1K prefill gap (Holon / S-rec 0.860 /
+0.864 off, 0.939 / 0.937 MTP, on step 4's streaming setting); Qwen3-30B-A3B's 1K prefill under the MoE lever 0.709×
+→ 1.011× of the freeze tip (moe with the freeze / without 1.420), its 1K decode 0.7% slower under the freeze. Locks
+advance byte-identical (Qwen4's scratch chain, Qwen3-30B's 15 → 16).
