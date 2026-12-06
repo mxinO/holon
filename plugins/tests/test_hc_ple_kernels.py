@@ -165,7 +165,7 @@ def test_hc_q8_0(prefill):
                    (values[rank:], scales[rank:]) if inject else None]
         dense = [norm, *(q8_0_dense(w) for w in (down_inject, up))]
         dense = [dense[0], dense[1][:rank], dense[2], dense[1][rank:] if inject else None]
-        for t in (1, 4, 16, 77, 300):
+        for t in (1, 3, 16, 77, 300):                     # 3: verify rows unrolled, not a power of two
             r = torch.randn(t, width, generator=g) * torch.linspace(0.5, 4.0, streams).repeat_interleave(hidden)
             y, w_prev = torch.randn(t, hidden, generator=g).bfloat16(), 2 * torch.rand(t, streams, generator=g)
             for extra in ((None, None), (y, w_prev)):

@@ -25,8 +25,10 @@ PREFILL_ROWS_X3 = 1024           # 1,024 (`_mm3`'s products are per row tile and
 # at 8 on an RTX A5000; per-row reductions keep it above 1.5x the one-token time). FN step 5 measured the tiled
 # `_down` at 442 µs per decode call on the RTX PRO 6000 (six programs for a 10,240-long reduction): 78% of the step.
 GEMV_ROWS, KCHUNK, BNV, BJ = 16, 512, 16, 16
-# 2-16 tokens: `_down_gemv`'s outputs per program, chunk and warps, `_mix_rows`' columns and warps (RTX A5000 sweep)
-DOWN_ROWS, MIX_ROWS = (8, 512, 1), (8, 4)
+# 2-16 tokens: `_down_gemv`'s outputs per program, chunk and warps, `_mix_rows`' columns and warps (RTX A5000 sweep);
+# a Q8_0 up's `_mix_rows` its rows unrolled, at MIX_ROWS_Q8 (RTX 5090 and 5080 sweeps at 2-16 rows: 7.85 -> 6.44 µs
+# per 4-row call on the RTX 5090, 10.59 -> 8.61 on the RTX 5080; the same bits, each row's sum in the same layout)
+DOWN_ROWS, MIX_ROWS, MIX_ROWS_Q8 = (8, 512, 1), (8, 4), (4, 1)
 WARPS = 4                        # every launch's; L0's stress case runs others
 
 
@@ -77,11 +79,28 @@ def _down_gemv(r_ptr, y_ptr, wp_ptr, norm_ptr, down_ptr, inj_ptr, down_d, inj_d,
 
 
 @triton.jit
+def _mix_row(t, w, out, tt, kk, km, jm, col, scale, s, a_ptr, rstd_ptr, r_ptr, rn_ptr, H, RANK, S: tl.constexpr,
+             PENDING: tl.constexpr):
+    """`_mix_rows`' row t: its contribution added into row t of `out`."""
+    a = tl.load(a_ptr + t * RANK + kk, mask=km, other=0.0)
+    up = tl.sum(w * a[None, :], 1)
+    if PENDING:
+        r_s = tl.load(rn_ptr + t * S * H + col, mask=jm, other=0.0)
+        tl.store(r_ptr + t * S * H + col, r_s, mask=jm)
+    else:
+        r_s = tl.load(r_ptr + t * S * H + col, mask=jm, other=0.0)
+    c = tl.sigmoid(up) * (r_s * (tl.load(rstd_ptr + t * S + s) * scale))
+    return tl.where((tt == t)[:, None], out + c[None, :], out)
+
+
+@triton.jit
 def _mix_rows(a_ptr, rstd_ptr, up_ptr, up_d, r_ptr, rn_ptr, norm_ptr, x_ptr, T, H, RANK, S: tl.constexpr,
-              PENDING: tl.constexpr, BJ: tl.constexpr, RK: tl.constexpr, TP: tl.constexpr, Q8U: tl.constexpr):
+              PENDING: tl.constexpr, BJ: tl.constexpr, RK: tl.constexpr, TP: tl.constexpr, Q8U: tl.constexpr,
+              UNROLL: tl.constexpr):
     """`_mix_gemv` for 2 to TP tokens (`_down_sum`'s `a` and `rstd`): per stream the up tile [BJ, RK] is read once
-    and held while the rows loop over it, each row's contribution added into its row of a [TP, BJ] accumulator; a
-    pending combine's R from `rn`, written to R for exactly this program's columns."""
+    and held while the rows loop over it (UNROLL = T: unrolled, so their loads overlap), each row's contribution
+    added into its row of a [TP, BJ] accumulator; a pending combine's R from `rn`, written to R for exactly this
+    program's columns."""
     j = tl.program_id(0) * BJ + tl.arange(0, BJ)
     kk = tl.arange(0, RK)
     tt = tl.arange(0, TP)
@@ -91,16 +110,14 @@ def _mix_rows(a_ptr, rstd_ptr, up_ptr, up_d, r_ptr, rn_ptr, norm_ptr, x_ptr, T, 
         w = _weights(up_ptr, up_d, s * H + j, 0, RANK, jm[:, None] & km[None, :], BJ, RK, Q8U)
         col = s * H + j
         scale = 1.0 + tl.load(norm_ptr + col, mask=jm, other=0.0).to(tl.float32)
-        for t in range(T):
-            a = tl.load(a_ptr + t * RANK + kk, mask=km, other=0.0)
-            up = tl.sum(w * a[None, :], 1)
-            if PENDING:
-                r_s = tl.load(rn_ptr + t * S * H + col, mask=jm, other=0.0)
-                tl.store(r_ptr + t * S * H + col, r_s, mask=jm)
-            else:
-                r_s = tl.load(r_ptr + t * S * H + col, mask=jm, other=0.0)
-            c = tl.sigmoid(up) * (r_s * (tl.load(rstd_ptr + t * S + s) * scale))
-            out = tl.where((tt == t)[:, None], out + c[None, :], out)
+        if UNROLL:
+            for t in tl.static_range(UNROLL):
+                out = _mix_row(t, w, out, tt, kk, km, jm, col, scale, s, a_ptr, rstd_ptr, r_ptr, rn_ptr, H, RANK,
+                               S, PENDING)
+        else:
+            for t in range(T):
+                out = _mix_row(t, w, out, tt, kk, km, jm, col, scale, s, a_ptr, rstd_ptr, r_ptr, rn_ptr, H, RANK,
+                               S, PENDING)
     tl.store(x_ptr + tt[:, None] * H + j[None, :], (out / S).to(x_ptr.dtype.element_ty),
              mask=(tt < T)[:, None] & jm[None, :])
 
@@ -499,10 +516,10 @@ def hc_gr_mix(r, norm, down, up, inject, y_prev, w_prev, streams: int, eps: floa
             return x, w
         _down_sum[(triton.cdiv(t, BM), triton.cdiv(nout, BN))](
             part, sq, a, sink, rstd, t, hidden, rank, nout, eps, streams, ks, BM, BN, num_warps=WARPS)
-        bj, warps = MIX_ROWS
+        bj, warps = MIX_ROWS_Q8 if q8u else MIX_ROWS
         _mix_rows[(triton.cdiv(hidden, bj),)](
-            a, rstd, up_v, up_d, r, rn, norm, x, t, hidden, rank, streams, pending, bj,
-            triton.next_power_of_2(rank), GEMV_ROWS, q8u, num_warps=warps)
+            a, rstd, up_v, up_d, r, rn, norm, x, t, hidden, rank, streams, pending, bj, triton.next_power_of_2(rank),
+            triton.next_power_of_2(t) if q8u else GEMV_ROWS, q8u, t if q8u else 0, num_warps=warps)
         return x, w
     if torch.backends.cuda.matmul.allow_tf32:                  # D10: float32 products, IEEE sums
         raise RuntimeError("hc_gr_mix: TF32 matmuls are enabled (torch.backends.cuda.matmul.allow_tf32)")
