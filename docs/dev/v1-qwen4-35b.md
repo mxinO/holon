@@ -901,3 +901,13 @@ everywhere, 1K +17.4% off / +10.1% MTP, the rest ≈ +1.2%; against S-rec every 
 RTX 5090, where every expert is resident and a pass's time does not follow the text. Guards: Qwen3-30B-A3B's 5080
 lock re-traces byte-identical, its decode +2.0% / +1.1% with ids identical, and its 1K prefill 0.69× was the GC
 pause (C1); FN's 32K guard wins +0.18% off / +0.07% MTP with ids identical.
+
+**L1 on the RTX 5090** (`qwen4_lever-l1_rtx-5090/evidence.json`, the tip `31f26f96` against it without L1, 3 rounds;
+no id matches, so per pass is the comparison): off per pass −4.0% at every context (Holon / S-rec off decode 1.019 /
+1.014 / 1.016, from 0.974–0.979: all pass); MTP per pass −0.6% / noise / −0.3% (the 4-row HC barely moves; its 4K
+decode 0.920 is the text, tokens per pass 2.536 → 2.260 at a flat pass time); 1K prefill −6.6% off / −6.9% MTP (the
+fused bf16x3 Q8_0 kernels at 1,024 rows: `_down_x3`'s 128 CTAs under one wave of 170 SMs), 4K / 32K prefill +0.7% /
++1.4%. The lock: `approve`, the 41 HC mix sites re-bound, the trace moved (Qwen4's own, not yet committed); FN IQ3_S
+(5090) advances byte-identical. A follow-up on L1 (a row-count-aware prefill tile, `_mix_rows` for 4 rows on sm_120)
+is in its A/B. The 4K verify pass against Strata's stages now: HC +0.15 ms, GDN + rewind +0.26, the shared expert
++0.15 (L13), the drafter +0.08; QSA −0.21 and the routed experts −0.13 ahead.
