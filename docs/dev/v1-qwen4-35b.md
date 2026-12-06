@@ -143,7 +143,7 @@ files and nothing else, with auto defaults on each card class; at least as fast 
      Bars, consistent with llama.cpp's own KL / top-1 relation (`tools/perplexity/README.md:115, 125`: KL 0.031 ↔
      top-1 91.9%, 0.109 ↔ 85.6%): **KL mean ≤ 0.08, top-1 agreement ≥ 88%, |ΔPPL| ≤ max(2%, 0.25% + 2.5 SE)**, the SE
      the paired one, `compare.py`'s form (`:47-48, 61-67`): Holon's per-cluster mean NLL minus llama.cpp's, its SE
-     across clusters, each whole chunk assigned to the document holding most of its scored positions (the tool's own
+     across clusters, each whole chunk assigned to the cluster holding most of its scored positions (the tool's own
      offsets): one chunk of `v1-qwen3_5` (several texts each), one `v1-long` document (its 8 chunks score 5
      documents, 1–3 chunks each: 13 clusters in all; another count is an error before scoring); never llama-perplexity's printed ±, which is the unpaired spread of the NLL itself. Reported beside them, not gated: Holon at bf16 KV against the same base and against
      Holon at q8_0 KV (the path floor). The plants `gdn_z_heads_untiled` (gross) and `shexp_gate_off` (moderate, an
@@ -658,8 +658,8 @@ in one commit:
 | 77 | lead (implementer) | the fused `in_proj_ba` on the CPU is not row-invariant: the prefix-hit test fails | D2's fallback: the halves apart off CUDA (D2); A and the panel checked that CPU and GPU share `_split` and the plants |
 | 78 | A minor | `vendor.sh --check` does not hold `std.hyper`'s new `[provenance]` | added to `STAMPED`; "four units" |
 | 79 | A, B, C minor | `GDN._ba`'s CPU branch passes a `prepare_input` handle to `F.linear` | unwraps to its `x` |
-| 80 | C minor | the tiny logits bar 1e-4 lets the merged plants' 7e-4 through by only 7× | 1e-5 (clean passes on both files) |
-| 81 | C nit | a cluster-count mismatch in `llama_kld` is a failed check after scoring | a `ValueError` before scoring; clusters are whole chunks (majority document), §1 2(e) |
+| 80 | C minor | the tiny logits bar 1e-4 sits ≈ 100× over the clean floor (9.5e-7): a 1% error in every GDN output passes (9.25e-5) | 1e-5 (clean 9.54e-7 on both files, the merged plants 5.6–7.4e-4); the MTP head-x bars stay 1e-4 (clean 2.4–3.6e-7) |
+| 81 | C nit | a cluster-count mismatch in `llama_kld` is a failed check after scoring | a `ValueError` before scoring; clusters are whole chunks (majority cluster), §1 2(e) |
 | 82 | C nit | the MTP head's fused `_input` keeps the [T·n, 2H] copy alive through `.float()` | freed first |
 | 83 | A nit | `hc_inject_unscaled` is inert on a merged file | `_HC.parts()` used by `mix` and the plant |
 | 84 | B nit | a model name in `std.hyper`'s docstring; the dead `PAD` fallback; the GLM converter comment | removed; removed (D4); reworded |
