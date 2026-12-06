@@ -889,18 +889,18 @@ cells and on Qwen3-30B's guard is measured as its own A/B line below.
 - The gated norm fused with ggml_cuda's q8_1 quantize (a cross-provider `qlinear@2` contract, ≤ 0.3%).
 - `mtp.front=off` under offload with a partly resident head (the store's error 4).
 
-**MoE lever (L14, L15 kept as `ebd57a0b`, `5f604ac8`; `moe.pipeline=2` kept for the RTX 5080 lock; L13 held):**
-`expert_io`'s `k_resolve` lists its fetches a warp per role with its tables prefetched into L2, `lend` scans along
-rows, and the pipelined resolve's sentinels are a `fill_` (no stream sync); bitwise. L13 (`ffn.shared_gate=fused`, a
-gated shared expert's gate as one `sigmoid_gate@1` kernel) changes the gate's summation order. RTX 5080 A/B against
-`df5afc56` with all three and `pipeline=2` (`qwen4_lever-moe_rtx-5080/evidence.json`, 6 rounds): prefill wins
-everywhere, 1K +17.4% off / +10.1% MTP, the rest ≈ +1.2%; against S-rec every prefill cell passes (kept failed off
-1K). A bisect (off, 4K / 32K, 3 rounds): the code alone and `pipeline=2` alone keep every id (18 / 18) and win decode
-+0.64% / +0.57%; the fused gate alone moves every id (0 / 18), so its decode compares different continuations
-(+1.01% / −0.12%, fixed length) and its win is not shown on the 5080. It is held for an A/B by per-pass time on the
-RTX 5090, where every expert is resident and a pass's time does not follow the text. Guards: Qwen3-30B-A3B's 5080
-lock re-traces byte-identical, its decode +2.0% / +1.1% with ids identical, and its 1K prefill 0.69× was the GC
-pause (C1); FN's 32K guard wins +0.18% off / +0.07% MTP with ids identical.
+**MoE lever (L14, L15 kept as `ebd57a0b`, `5f604ac8`; `moe.pipeline=2` later superseded by 512-token streaming; L13
+held, then kept):** `expert_io`'s `k_resolve` lists its fetches a warp per role with its tables prefetched into L2,
+`lend` scans along rows, and the pipelined resolve's sentinels are a `fill_` (no stream sync); bitwise. L13
+(`ffn.shared_gate=fused`, a gated shared expert's gate as one `sigmoid_gate@1` kernel) changes the gate's summation
+order. RTX 5080 A/B against `df5afc56` with all three and `pipeline=2` (`qwen4_lever-moe_rtx-5080/evidence.json`, 6
+rounds): prefill wins everywhere, 1K +17.4% off / +10.1% MTP, the rest ≈ +1.2%; against S-rec every prefill cell
+passes (kept failed off 1K). A bisect (off, 4K / 32K, 3 rounds): the code alone and `pipeline=2` alone keep every id
+(18 / 18) and win decode +0.64% / +0.57%; the fused gate alone moves every id (0 / 18), so its decode compares
+different continuations (+1.01% / −0.12%, fixed length) and its win is not shown on the 5080. It is held for an A/B by
+per-pass time on the RTX 5090, where every expert is resident and a pass's time does not follow the text. Guards:
+Qwen3-30B-A3B's 5080 lock re-traces byte-identical, its decode +2.0% / +1.1% with ids identical, and its 1K prefill
+0.69× was the GC pause (C1); FN's 32K guard wins +0.18% off / +0.07% MTP with ids identical.
 
 **L1 on the RTX 5090** (`qwen4_lever-l1_rtx-5090/evidence.json`, the tip `31f26f96` against it without L1, 3 rounds;
 no id matches, so per pass is the comparison): off per pass −4.0% at every context (Holon / S-rec off decode 1.019 /
