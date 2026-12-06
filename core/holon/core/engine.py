@@ -280,6 +280,7 @@ class Engine:
         self._blocked: dict[str, None] = {}                # constrained requests until their processor is ready
         # What a request's `SamplingParams.ext` may name: the resources of the plugins this engine runs.
         self._served = {str(r) for name in p.loaded for r in p.installed[name].manifest.provides}
+        gc.freeze()   # startup's objects leave the collector: a full pass over them (≈ 75 ms) would land in a request
 
     def _clamp(self) -> None:
         """Serve at most what the paged pools hold for one request (`clamp_context`; release design D2): after they
@@ -453,6 +454,7 @@ class Engine:
                 failed = failed or e
         self.executor = self._inflight = self.processor = self.tier = None
         self.shared, self.ctx.shared_objects = [], {}    # what they hold, host memory included, goes too
+        gc.unfreeze()                                    # (__init__ froze them; cycles among them free only now)
         gc.collect()
         if failed is None:
             platform.release_cache(self.device)
