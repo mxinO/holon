@@ -952,3 +952,17 @@ off, MTP 1K prefill 1.0021 and decode 1.0002, so the freeze closes none of the 1
 0.864 off, 0.939 / 0.937 MTP, on step 4's streaming setting); Qwen3-30B-A3B's 1K prefill under the MoE lever 0.709×
 → 1.011× of the freeze tip (moe with the freeze / without 1.420), its 1K decode 0.7% slower under the freeze. Locks
 advance byte-identical (Qwen4's scratch chain, Qwen3-30B's 15 → 16).
+
+**The RTX 5080 at the tip** (`qwen4_lever-pipeline_rtx-5080_*.json`; code `95fc31dd`'s, the lock with
+`qsa.topk_tail=on`, `moe.stream_tokens=512`, `aux.*=0.75`; `approve`, Qwen4's trace moved by L1, run-identical ×3):
+`moe.pipeline` 2 against 8 is noise in every cell now that 1K prompts stream (ids identical), so the lock keeps 8 and
+the MoE lever's `pipeline=2` is not taken. Holon / S-rec, 3 rounds, pooled [CI]:
+
+| Row | Decode 1K / 4K / 32K | Prefill 1K / 4K / 32K |
+|---|---|---|
+| off | 1.098 [1.061, 1.137] / 1.049 [1.024, 1.079] / 1.037 [1.011, 1.047] | 1.008 [0.931, 1.107] / 1.288 / 1.145 |
+| MTP | 1.039 [0.979, 1.111] / 1.016 [0.977, 1.052] / 1.096 [1.076, 1.136] | 1.017 [0.991, 1.039] / 1.273 / 1.136 |
+
+Step 4's failing cells (off 1K prefill 0.86, MTP 1K decode 0.955–0.974, MTP 4K decode) are at or above parity; their
+CIs are wide (S-rec's off 1K decode 141.6 / 151.3 / 152.4 tok/s by round, its MTP tokens per pass 2.207 / 2.292 /
+2.427), so the closing D11 runs them to 6 rounds.
