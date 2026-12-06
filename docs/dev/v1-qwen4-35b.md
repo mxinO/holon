@@ -323,7 +323,9 @@ revision-pinned download writes none, `std/holon_std/weights/gguf/hub.py:85-90`)
 
 None. Every change is in std (`std.weights.gguf`, `std.mixers.gdn`, `std.hyper`, `std.spec.mtp_head`), in
 `models.qwen4_exp`, `drafters.mtp`'s message, `kernels.ggml_cuda`'s Q5_K pass proof (acceptance 4), the judge and the benches. No change to `std.ops`, `std.blocks`,
-`std.sampling`, `std.tiered`, `abi.txt` or the contracts (new defaulted keyword parameters do not alter the contracts
+`std.sampling`, `abi.txt` or the contracts; `std.tiered` gains only the shipped routing profile (data in its unit
+directory, step 3: its `src` moves, so its five pinning histories, all GGUF ones already in R6's round, re-pin with
+identical traces) (new defaulted keyword parameters do not alter the contracts
 listing). The seams D1–D6 use exist: the source's `config()`, `adopt_weights` (design §5.5), `finalize_weights`,
 `ctx.unit`, the bundle.
 
@@ -699,3 +701,29 @@ the design's close.
 - **Follow-up (not this milestone):** `holon_tools propagate` / `tune` on an offload lock need `--host-memory`
   (in-process engines never read the live RAM, `v1-auto-config.md` P2, a reviewed choice); deriving it there as
   `holon serve` does reverses P2, so it is left for its own change.
+
+**Step 3 (2026-12-06): deployments** (`a783534f`, the profile and sm_89's Q5_K committed as `064417af`; the evidence
+files `qwen4_step3-*.json`):
+- **Profile:** `holon_tools profile` over `v1-qwen3_5`'s 24 prompts × 128 tokens with the MTP head counted, shipped as
+  `std/holon_std/tiered/profiles/cf5253c7…-Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.profile.json` (sha256 `93c228e2…`);
+  its `checkpoint` entry names the shard's file (matched by size, as FN's and GLM's shipped profiles), not the build
+  host's cache blob.
+- **Candidate locks** (scratch plans, `tune` with L2 reported "not run": no L2 input exists for this model yet; step
+  5 makes a bf16 GPU reference, D15a, as GLM's): q8_0 KV; `rows.place=ple:host,token_embd:host`; the in-file MTP head
+  (`drafters.mtp`, `fixed_k` k = 3, `greedy`); `grammar.xgrammar`; 33,792 tokens; FN's `hc.prefill=bf16x3`,
+  `moe.router_dtype=bfloat16`, `ggml_cuda.pass_rows=4096`; offload classes FN's store options at 4K steps (5080
+  `moe.lend_peak=on`, `moe.cache=aux.*=0.3`; 24 GB `aux.*=0.5`); the 5090 all-resident at 8K steps.
+- **Fit:** RTX 5080 52.2% of the trunk's experts (lent), 15,300 / 16,303 MiB peak, 31.43 GiB pinned; RTX 3090 90.9%,
+  23,768 / 24,576 MiB; RTX 5090 all-resident, 31,316 / 32,607 MiB, 11.0 GiB pinned. MTP tokens per pass 2.42 / 2.363 /
+  2.317. The 4090's ledger did not run (its card lost its GPU).
+- **Acceptance 6:** `holon serve unsloth/Qwen4-35B-A3B-GGUF`, no flags, with each candidate as the class's lock:
+  READY and a 33,792-token request on the 5080, 3090 and 5090; no swap, no CPU expert sites.
+- **Acceptance 3:** every candidate's snapshot ×3 identical (5080, 3090, 4090, 5090); on the RTX PRO 6000 the
+  offload store capped at `moe.cache=*=0.15` with MTP experts in the store, and the PLE table from the SSD, each
+  byte-identical to all-resident; the plants `aux_row_padding` and `rows_off_by_one` differ.
+- **N3 (D8):** UD-Q3_K_XL / UD-Q4_K_XL decode at 4K on the 5080, drafting off: 1.051, 1.048, 1.049 by round, under
+  1.15: **the 5080 keeps UD-Q4_K_XL** ((ii), (iii) not run).
+- **D13's smoke:** `drafters.mtp` + `grammar.xgrammar` on the 5080, 3090 and 5090: the forced tool call and a strict
+  `json_schema` parse, 26–43 drafts accepted.
+- **acceptance 4, sm_89:** completed on an L40 (sm_89; every RTX 4090 was in maintenance): MoE and the row tests 189
+  passed, memcheck clean; Q5_K proven on sm_89 (`064417af`).
