@@ -911,3 +911,17 @@ fused bf16x3 Q8_0 kernels at 1,024 rows: `_down_x3`'s 128 CTAs under one wave of
 (5090) advances byte-identical. A follow-up on L1 (a row-count-aware prefill tile, `_mix_rows` for 4 rows on sm_120)
 is in its A/B. The 4K verify pass against Strata's stages now: HC +0.15 ms, GDN + rewind +0.26, the shared expert
 +0.15 (L13), the drafter +0.08; QSA −0.21 and the routed experts −0.13 ahead.
+
+**Deployment options on the RTX 5080, and 512-token streaming** (scratch locks from step 4's 5080 lock on
+`df5afc56`, each trace byte-identical ×3; `qwen4_lever-{l5-prefill-stream,l0-aux-share}_rtx-5080_*.json`,
+`qwen4_lever-l5-stream512_rtx-3090_*.json`):
+- **L5, kept `moe.stream_tokens=512`** (from 2048) on the RTX 5080: 1K prefill +11.5% off / +12.2% MTP, 768-token
+  prompts +45.5% / +40.8%; 4K / 32K noise; 1K decode −0.4% to −0.6%. On the RTX 3090 against its 1024: 512- and
+  768-token prompts ×2.03 / ×2.52 off, ×1.63 MTP at 768 (MTP's 512-token prompts stay staged); decode −0.1% to −0.65%.
+- **L0, kept `aux.*=0.75`** (from 0.3) on the RTX 5080: MTP decode +2.3% / +2.7% / +1.9%; 1K prefill −2.0%; 1.0
+  loses to 0.75 (0.996–0.997). The head's hit rate .718 / .658 / .667 → .977 / .977 / .969, the target's −0.3
+  points (each 0.25 of head share ≈ 0.2 points of the target's on 16 GB).
+- The 5080 scratch lock with both served by `holon serve <model>` alone: READY in 68 s, the 33,792-token request
+  5.12 s, MTP 2.42 tokens per pass, the tool call and `json_schema` parse, peak 15,300 of 16,303 MiB, no swap.
+- `moe.pipeline=2` (the MoE lever's 1K win on the staged path) and 512-token streaming both act on 1K prompts: the
+  final locks are A/B'd as a whole in the closing D11.
