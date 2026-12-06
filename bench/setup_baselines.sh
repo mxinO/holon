@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Pinned baseline engines under bench/.envs/ (gitignored): one venv or build per baseline. Holon's own .venv is never
 # touched: each baseline brings its own torch stack, and run.py starts it with that venv's python.
-# Usage: bash bench/setup_baselines.sh [minisgl] [nanovllm] [llamacpp] [sglang] [freetoken] [offload] [fn]   (default:
-# all but offload and fn)
+# Usage: bash bench/setup_baselines.sh [minisgl] [nanovllm] [llamacpp] [sglang] [freetoken] [offload] [fn] [qwen4]
+# (default: all but offload, fn and qwen4)
 # llamacpp, freetoken and offload compile CUDA code: run them where nvcc (CUDA 13) is on PATH. LLAMA_ARCHS overrides
 # the CUDA architectures (e.g. LLAMA_ARCHS=120a for one class).
 set -euo pipefail
@@ -27,6 +27,12 @@ LLAMA_FN=27c7a769da1671c97b2e3f6cb88704a6e1e0d0cd   # 2026-10-17
 STRATA_COMMIT=296b59d2f73c8f04a805df29c2fa97655adace78   # 2026-10-14
 STRATA_GGML=3cf03257f219afbe7334045ff7c6a06ac68c627d
 STRATA_ARCHS=${STRATA_ARCHS:-120}
+# Qwen4's references (docs/dev/v1-qwen4-35b.md N0): llama.cpp at the last qwen4exp commit, and Strata's q4_lite engine
+# as its release script builds it (ggml vendored, no fetch). Strata builds for the build host's CPU (STRATA_PORTABLE=OFF)
+# and llama.cpp's ggml-cpu too (GGML_NATIVE): run `qwen4` on the bench cards' host class.
+LLAMA_QWEN4=db7654fe6d7538b54dd2fb055e362281edd88da4     # 2026-12-05
+STRATA_QWEN4=209be8e612f987e3f1ccb76f74e2dd16368106eb    # 2026-12-05
+STRATA_QWEN4_ARCHS=${STRATA_QWEN4_ARCHS:-"120-real;120-virtual"}
 SGLANG_VERSION=0.5.21                                      # 2026-10-01 release (torch 2.13.0, CUDA 13)
 RESOLVED_BEFORE=2026-10-07   # uv --exclude-newer: dependency resolution is reproducible from this date
 RELEASE_RESOLVED_BEFORE=2026-10-14   # the same for the release design's baselines (sglang, freetoken)
@@ -45,12 +51,12 @@ venv() {  # name requirements...
   uv pip install -q --python ".envs/$name/bin/python" --exclude-newer "${EXCLUDE_NEWER:-$RESOLVED_BEFORE}" "$@"
 }
 
-llamacpp() {  # name commit: llama-bench and llama-server in .envs/llama.cpp-<name>/bin
+llamacpp() {  # name commit [targets...]: llama-bench, llama-server and the targets in .envs/llama.cpp-<name>/bin
   checkout "llama.cpp-$1" https://github.com/ggml-org/llama.cpp.git "$2"
   local envs; envs=$(realpath .envs)   # the server's UI step resolves relative paths: none through a symlinked .envs
   cmake -S "$envs/src/llama.cpp-$1" -B "$envs/llama.cpp-$1" -G Ninja -DCMAKE_BUILD_TYPE=Release -DGGML_CUDA=ON \
     -DCMAKE_CUDA_ARCHITECTURES="$LLAMA_ARCHS" -DLLAMA_CURL=OFF -DLLAMA_BUILD_TESTS=OFF > /dev/null
-  cmake --build "$envs/llama.cpp-$1" -j "${JOBS:-16}" --target llama-bench llama-server > "$envs/llama.cpp-$1.log" 2>&1 ||
+  cmake --build "$envs/llama.cpp-$1" -j "${JOBS:-16}" --target llama-bench llama-server "${@:3}" > "$envs/llama.cpp-$1.log" 2>&1 ||
     { grep -A20 FAILED "$envs/llama.cpp-$1.log" >&2; exit 1; }
   echo "llama.cpp-$1: $(".envs/llama.cpp-$1/bin/llama-server" --version 2>&1 | grep version)"
 }
@@ -92,6 +98,20 @@ for b in "${targets[@]}"; do
       cmake --build "$envs/strata" -j "${JOBS:-16}" --target strata > "$envs/strata.log" 2>&1 ||
         { grep -A20 FAILED "$envs/strata.log" >&2; exit 1; }
       echo "strata: $(git -C .envs/src/Strata rev-parse --short HEAD), $(ls -l .envs/strata/strata | awk '{print $5}') bytes"
+      continue ;;
+    qwen4)     # llama.cpp-qwen4 (+ llama-perplexity), and Strata's q4_lite engine in .envs/strata-qwen4/strata (its tools
+               # run from .envs/src/Strata-qwen4/terminal/tools)
+      llamacpp qwen4 "$LLAMA_QWEN4" llama-perplexity
+      checkout Strata-qwen4 https://github.com/Niko1221/Strata.git "$STRATA_QWEN4"
+      envs=$(realpath .envs)
+      cmake -S "$envs/src/Strata-qwen4/engine" -B "$envs/strata-qwen4" -G Ninja -DCMAKE_BUILD_TYPE=Release \
+        -DSTRATA_ENABLE_CUDA=ON -DSTRATA_BUILD_TESTS=OFF -DSTRATA_NATIVE_EXPERTS=ON -DSTRATA_Q6K_EXPERTS=ON \
+        -DSTRATA_GEOMETRY=q4_lite -DSTRATA_PORTABLE=OFF -DCMAKE_CUDA_ARCHITECTURES="$STRATA_QWEN4_ARCHS" > /dev/null
+      cmake --build "$envs/strata-qwen4" -j "${JOBS:-16}" --target strata > "$envs/strata-qwen4.log" 2>&1 ||
+        { grep -A20 FAILED "$envs/strata-qwen4.log" >&2; exit 1; }
+      [ "$(.envs/strata-qwen4/strata --geometry 2>/dev/null | head -n 1)" = q4_lite ] || { echo "strata-qwen4: not a q4_lite build" >&2; exit 1; }
+      echo "strata-qwen4: $(git -C .envs/src/Strata-qwen4 rev-parse --short HEAD), q4_lite," \
+        "$(ls -l .envs/strata-qwen4/strata | awk '{print $5}') bytes"
       continue ;;
     *) echo "unknown baseline: $b" >&2; exit 2 ;;
   esac
