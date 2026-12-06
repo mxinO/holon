@@ -8,7 +8,7 @@ from holon.api import Constraint, KernelSpec
 from holon_plugins import host
 
 from . import mhc
-from .kernel import BK, hc_gr_combine, hc_gr_mix
+from .kernel import BK, X3_TILES, X3_TILES_DEFAULT, hc_gr_combine, hc_gr_mix
 
 MIX, COMBINE, MHC_MIX, MHC_WRITEBACK = "hc_gr_mix", "hc_gr_combine", "hc_mhc_mix", "hc_mhc_writeback"
 
@@ -22,9 +22,11 @@ class Mix:
         self.prefill = str(ctx.options.get("plugins", {}).get("hc.prefill", "sgemm"))
         if self.prefill not in ("sgemm", "bf16x3"):
             raise ValueError(f"kernels.hc_triton: hc.prefill {self.prefill!r}: sgemm or bf16x3")
+        self.x3_tiles = X3_TILES.get(ctx.fingerprint.sm, X3_TILES_DEFAULT)    # Q8_0's fused prefill tiles
 
     def __call__(self, r, norm, down, up, inject, y_prev=None, w_prev=None):
-        return hc_gr_mix(r, norm, down, up, inject, y_prev, w_prev, self.streams, self.eps, self.dtype, self.prefill)
+        return hc_gr_mix(r, norm, down, up, inject, y_prev, w_prev, self.streams, self.eps, self.dtype, self.prefill,
+                         self.x3_tiles)
 
 
 class Combine:

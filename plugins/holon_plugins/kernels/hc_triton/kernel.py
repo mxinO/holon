@@ -418,8 +418,12 @@ def _up_mix_x3(a_ptr, w_ptr, d_ptr, r_ptr, y_ptr, wp_ptr, rstd_ptr, norm_ptr, x_
     tl.store(x_ptr + row * H + j[None, :], (out / S).to(x_ptr.dtype.element_ty), mask=here)
 
 
-# `_down_x3`'s and `_up_mix_x3`'s (rows, columns, warps, stages): an RTX A5000 sweep at 4,096 tokens of Qwen4's shapes
-X3_TILES = (64, 128, 4, 3), (16, 64, 2, 3)
+# `_down_x3`'s and `_up_mix_x3`'s (rows, columns, warps, stages) per arch (sm), the default an RTX A5000 sweep at
+# 4,096 tokens of Qwen4's shapes. Every entry the default's bits (each product in the same order, each row's sums of
+# squares in the same layout; checked bitwise in the sweeps): sm_120's `_down_x3` tile fills the RTX 5090 at 1,024
+# tokens (128 programs of the default's on 170 SMs) and is the faster at 1,024-4,096 on the RTX 5080 and 5090 too.
+X3_TILES_DEFAULT = (64, 128, 4, 3), (16, 64, 2, 3)
+X3_TILES = {120: ((64, 64, 4, 3), (16, 64, 2, 3))}
 
 
 def _pair(w) -> tuple[torch.Tensor, torch.Tensor]:
@@ -450,7 +454,7 @@ def _stacked(a, b):
 
 
 def hc_gr_mix(r, norm, down, up, inject, y_prev, w_prev, streams: int, eps: float, dtype: torch.dtype,
-              prefill: str = "sgemm"):
+              prefill: str = "sgemm", x3_tiles=X3_TILES_DEFAULT):
     """At most GEMV_ROWS tokens (decode, verify): `_down_gemv`, then `_mix_gemv` for one token, `_down_sum` and
     `_mix_rows` for more (a pending combine through `rn`). Prefill, in passes of PREFILL_ROWS rows: `_prep`
     (Xn and the sums of squares, a pending combine applied as R is read), the down projection as one cuBLAS batched
@@ -509,7 +513,7 @@ def hc_gr_mix(r, norm, down, up, inject, y_prev, w_prev, streams: int, eps: floa
         (wd, dd), (wu, du) = _pair(w_down), (up_v, up_d)
         p = torch.empty(streams, t, nout, dtype=torch.float32, device=r.device)
         sq = torch.empty(t, streams, dtype=torch.float32, device=r.device)
-        (bm, bn, warps, stages), (bm_up, bn_up, warps_up, stages_up) = X3_TILES
+        (bm, bn, warps, stages), (bm_up, bn_up, warps_up, stages_up) = x3_tiles
         _down_x3[(triton.cdiv(t, bm), triton.cdiv(rank, bn), streams)](
             r, y, w_prev, norm, wd, dd, p, sq, t, hidden, rank, nout, streams, pending, inject is not None, bm, bn,
             max(16, triton.next_power_of_2(streams)), q8d, num_warps=warps, num_stages=stages)
