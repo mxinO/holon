@@ -106,7 +106,9 @@ class MTPHCHead(nn.Module):
         if self.fused_fc:                                               # [T·n, 2H]: e beside each stream's
             g = self.hnorm(r.to(self.dtype)).view(t, self.n, h)
             pairs = torch.cat([e[:, None].expand(t, self.n, h), g], dim=-1).view(t * self.n, 2 * h)
-            return self.fc(pairs).view(t, self.n * h).float()
+            y = self.fc(pairs)
+            del pairs, g                                                # (the [T·n, 2H] copy freed before .float())
+            return y.view(t, self.n * h).float()
         e = self.fc_embedding(e)
         g = self.fc_hidden(self.hnorm(r.to(self.dtype)).view(t * self.n, h)).view(t, self.n, h).float()
         return g.add_(e.float()[:, None]).view(t, self.n * h)          # (in place: one [T, n·H] float32, not two)

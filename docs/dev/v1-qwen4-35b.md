@@ -143,9 +143,9 @@ files and nothing else, with auto defaults on each card class; at least as fast 
      Bars, consistent with llama.cpp's own KL / top-1 relation (`tools/perplexity/README.md:115, 125`: KL 0.031 ↔
      top-1 91.9%, 0.109 ↔ 85.6%): **KL mean ≤ 0.08, top-1 agreement ≥ 88%, |ΔPPL| ≤ max(2%, 0.25% + 2.5 SE)**, the SE
      the paired one, `compare.py`'s form (`:47-48, 61-67`): Holon's per-cluster mean NLL minus llama.cpp's, its SE
-     across clusters, clusters assigned per scored position from the tool's own document offsets: one chunk of
-     `v1-qwen3_5` (several texts each), one `v1-long` document (its 8 chunks score 5 documents, 1–3 chunks each:
-     13 clusters in all); never llama-perplexity's printed ±, which is the unpaired spread of the NLL itself. Reported beside them, not gated: Holon at bf16 KV against the same base and against
+     across clusters, each whole chunk assigned to the document holding most of its scored positions (the tool's own
+     offsets): one chunk of `v1-qwen3_5` (several texts each), one `v1-long` document (its 8 chunks score 5
+     documents, 1–3 chunks each: 13 clusters in all; another count is an error before scoring); never llama-perplexity's printed ±, which is the unpaired spread of the NLL itself. Reported beside them, not gated: Holon at bf16 KV against the same base and against
      Holon at q8_0 KV (the path floor). The plants `gdn_z_heads_untiled` (gross) and `shexp_gate_off` (moderate, an
      existing plant; FN measured it at KL mean 0.173 / 0.190 against clean Holon, `v1-flash-next.md:3514`) fail it.
      So 2(e) sees bugs about `shexp_gate_off`'s size; smaller bugs that act on every path alike (FN §22.5's four at
@@ -213,7 +213,10 @@ histories); the units already run these projections merged (`gdn/units.py:228-25
   row-invariance at widths 6–512 on the 64-token grid the prefix hit uses (1, 8, 48 threads; 50 seeds): bitwise;
   only 1-row against n-row calls differ, equally for split and fused. `in_proj_ba` has `in_proj_ab`'s shape, so
   `gdn/units.py:174-176`'s CPU caution is about one-row calls, not fusion. Acceptance 2(a)'s prefix-hit test judges;
-  if it ever fails, GDN slices its dense weight (no `std.ops` change).
+  if it ever fails, GDN slices its dense weight (no `std.ops` change). **Step 1: it failed for `in_proj_ba`** on the
+  tiny model (the 2·HV-row call's bits depend on the call's rows), so off CUDA `GDN._ba` runs its dense weight's two
+  halves apart and concatenates; CUDA runs the fused linear. Both feed the same `_split`, so the row order (b, then a)
+  and the plants are shared; only the CPU's bits differ from a fused call, and the CPU reference is HF's fixture.
 - `std.hyper` `_HC(fused_down_inject=True)`, set only for `gr_block`'s two `_HC`s: one `down_inject` parameter
   [rank + n, n·H], sliced into `down` and `inject` inside `mix()` (views made in `__init__` would point at the meta
   tensor that `adopt_weights` replaces). The decode kernel takes separate `down_ptr` / `inj_ptr` (`hc_triton/
@@ -237,9 +240,9 @@ against Q8_0's 1.7e-2. Strata makes the same rounding by default (`iq_pack.py --
 `iq_pack.py:35-38, 66-90`, `native_dense.cpp:48-99`). VRAM: 0.68 GB bf16 against 0.36 GB Q8_0. Reading Q8_0 in the HC
 kernels is lever L1 (§9).
 
-**D4 — PLE rows from the tensor's shape** (F5): `table_rows = shape(per_layer_token_embd.weight)[0]` (D1); `PAD`
-becomes 512 for a source without the shape (512 gives Qwen4's 160,003,584 and FN's 320,001,536 alike; the tiny
-tables' 4,062 rows pad to 4,096 at both). No `std.tiered.rows` change (its "cannot read layout" message no longer
+**D4 — PLE rows from the tensor's shape** (F5): `table_rows = shape(per_layer_token_embd.weight)[0]` (D1); every
+`qwen4exp` GGUF has the tensor, so there is no `PAD` fallback (step 1's code review: dead code, removed; both tiny
+files' tables have 4,096 rows). No `std.tiered.rows` change (its "cannot read layout" message no longer
 arises for GGUF).
 
 **D5 — The MTP head is the file's own `blk.40` by default** (F6). The head's rules are derived from the trunk's
@@ -554,7 +557,7 @@ accepted; the resolution in rev 2:
 | 7 | A minor | `_HC` slices must be made in `mix()`; `merged` only for `gr_block` | D2 |
 | 8 | A minor, B nit | D5's root / skip need derived rules; messages are FN's | D5: rules derived with a prefix; neutral `HOW` and spill text (rev 3, round 2 #38) |
 | 9 | A, B major, C major | `Linear.split` unneeded (row-invariant on the grid) and it would blind the plant / pull `std.ops` (8 more histories) | dropped; fused on the CPU; split order in one helper the plants patch |
-| 10 | A | PAD 512 holds | D4 reads the shape; PAD 512 the fallback |
+| 10 | A | PAD 512 holds | D4 reads the shape; PAD 512 the fallback (removed at step 1, row 84) |
 | 11 | A nit, C | harness edits uncommitted; "same shard 1" wrong | §6, §8 |
 | 12 | A nit | D7's effort wording | D7 |
 | 13 | A nit | spill message; sidecar's Q8_0 `output` vs the trunk's | D5; §8 records it at N1 |
@@ -634,7 +637,7 @@ in rev 5:
 | 68 | C minor | Holon cannot return full-vocabulary prompt logits (top-k lists only; 248,320 × 2,047 per chunk ≈ 30 GB of host objects) | row 60 reverted: the gated KL is bucketed at k = 256, a lower bound within ≈ 5%; `missing` and the base's tail mass reported |
 | 69 | A nit | llama.cpp's KL / top-1 definition | top-1 from the base's stored argmax (ties first); the KL as row 68 |
 | 70 | A nit | the per-chunk NLL bound | `--ppl-output-type 1`, the running mean NLL to 6 decimals (≈ 1.6e-5) |
-| 71 | C nit | `v1-long`'s clusters | per position from the tool's offsets; 13 clusters |
+| 71 | C nit | `v1-long`'s clusters | per position from the tool's offsets; 13 clusters (step 1: whole chunks, row 81) |
 | 72 | A minor | the wrapper would blame a valid file for an out-of-memory error | worded for every cause, type kept; `test_mtp.py:133` in step 1 |
 | 73 | B minor | the `qwen4` builds are 120-only and host-CPU-native in one directory; §6 vs §12 disagree | `setup_baselines.sh qwen4` per card class (`QWEN4_CLASS`); §6 and §12 reworded |
 | 74 | B nit | L11's head built outside the meta device | under `torch.device("meta")` |
@@ -646,6 +649,20 @@ nit, resolved in rev 6:
 |---|---|---|---|
 | 75 | A nit | the k = 256 golden's construction: padding with clamped ids inflates `missing`; a 1 − Σ tail cannot be exact | top 256 over unclamped entries, −inf padding; the tail summed directly; the clamped mass a bound; "lower bound where nothing is imputed" |
 | 76 | A nit (rev 6, `c685cc40`) | `compare.kl_topk` treats −inf padding as missing ids and imputes to them (CPU check: bucketed 7.65e-7 against full 2.82e-7, `missing` 5) | step 1: −inf golden slots count as found; `missing` over real ids |
+
+**Round 6 — step 1's code (`a9f1e3a8`, `595905b1`, the judge `5b7d99be`).** Nothing blocking; all accepted, fixed
+in one commit:
+
+| # | Reviewer, severity | Finding | Resolution |
+|---|---|---|---|
+| 77 | lead (implementer) | the fused `in_proj_ba` on the CPU is not row-invariant: the prefix-hit test fails | D2's fallback: the halves apart off CUDA (D2); A and the panel checked that CPU and GPU share `_split` and the plants |
+| 78 | A minor | `vendor.sh --check` does not hold `std.hyper`'s new `[provenance]` | added to `STAMPED`; "four units" |
+| 79 | A, B, C minor | `GDN._ba`'s CPU branch passes a `prepare_input` handle to `F.linear` | unwraps to its `x` |
+| 80 | C minor | the tiny logits bar 1e-4 lets the merged plants' 7e-4 through by only 7× | 1e-5 (clean passes on both files) |
+| 81 | C nit | a cluster-count mismatch in `llama_kld` is a failed check after scoring | a `ValueError` before scoring; clusters are whole chunks (majority document), §1 2(e) |
+| 82 | C nit | the MTP head's fused `_input` keeps the [T·n, 2H] copy alive through `.float()` | freed first |
+| 83 | A nit | `hc_inject_unscaled` is inert on a merged file | `_HC.parts()` used by `mix` and the plant |
+| 84 | B nit | a model name in `std.hyper`'s docstring; the dead `PAD` fallback; the GLM converter comment | removed; removed (D4); reworded |
 
 ## 12. Build and speed record
 

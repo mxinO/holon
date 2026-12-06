@@ -260,9 +260,10 @@ class GDN(nn.Module):
         on CUDA: a CPU BLAS's bits for the 2·HV-row shape depend on the call's rows, which a prefix hit's must not —
         measured on the tiny model, v1-qwen4-35b D2's fallback)."""
         w = self.in_proj_ba.weight
-        if w.is_cuda or not w.is_floating_point():           # (h may be a quantized kernel's handle)
+        if w.is_cuda or not w.is_floating_point():
             return self.in_proj_ba(h)
-        return torch.cat([torch.nn.functional.linear(h, half) for half in w.split(self.hv)], dim=-1)
+        x = h if isinstance(h, torch.Tensor) else h.x                   # (a `prepare_input` handle: its x)
+        return torch.cat([torch.nn.functional.linear(x, half) for half in w.split(self.hv)], dim=-1)
 
     def forward(self, x: torch.Tensor, ctx) -> torch.Tensor:
         t = x.shape[0]

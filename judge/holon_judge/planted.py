@@ -172,10 +172,11 @@ def hc_inject_unscaled() -> Iterator[None]:
     mix, fired = units._HC.mix, collections.Counter()
 
     def planted(self, r, y_prev=None, w_prev=None):
-        if self.inject is None:
+        down, inject = self.parts()
+        if inject is None:
             return mix(self, r, y_prev, w_prev)
         fired[_when()] += 1
-        return self._mix(r, self.norm, self.down, self.up, self.inject * self.inject.shape[0], y_prev, w_prev)
+        return self._mix(r, self.norm, down, self.up, inject * inject.shape[0], y_prev, w_prev)
     with mock.patch.object(units._HC, "mix", planted):
         yield
     print(f"plant hc-inject-unscaled fired: {dict(fired)}", file=sys.stderr)

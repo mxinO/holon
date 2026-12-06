@@ -211,6 +211,8 @@ def run(a) -> dict:
         try:
             pieces = token_bytes(engine.source.tokenizer(), np.unique(base.tokens).tolist())
             cluster, names, split = clusters(layout, text, base, pieces)
+            if CLUSTERS.get((n_ctx, base.n_chunk), len(names)) != len(names):
+                raise ValueError(f"{len(names)} clusters, the layout gives {CLUSTERS[(n_ctx, base.n_chunk)]}")
             holon = score(engine, chunks, K)
         finally:
             engine.close()
@@ -239,9 +241,7 @@ def run(a) -> dict:
     dppl_bar = max(BARS["dppl"], DPPL_DELTA + DPPL_Z * m.dppl_se)
     checks = [(m.kl_mean <= BARS["kl_mean"], f"KL mean {m.kl_mean:.4f} > {BARS['kl_mean']}"),
               (m.top1 >= BARS["top1"], f"top-1 {m.top1:.3%} < {BARS['top1']:.0%}"),
-              (abs(m.dppl) <= dppl_bar, f"|ΔPPL| {abs(m.dppl):.3%} > {dppl_bar:.3%}"),
-              (CLUSTERS.get((n_ctx, base.n_chunk), len(names)) == len(names),
-               f"{len(names)} clusters, the layout gives {CLUSTERS.get((n_ctx, base.n_chunk))}")]
+              (abs(m.dppl) <= dppl_bar, f"|ΔPPL| {abs(m.dppl):.3%} > {dppl_bar:.3%}")]
     chunk_of = torch.arange(base.n_chunk).repeat_interleave(base.rows)
     per = []
     for j, name in enumerate(names):

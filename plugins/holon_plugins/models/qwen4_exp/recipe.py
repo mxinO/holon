@@ -87,7 +87,6 @@ def facts(c: Mapping[str, Any]) -> dict[str, Any]:
             [(i + 1) % g["full_attention_interval"] == 0 for i in range(n)])
     hv = g["ssm.time_step_rank"]
     ple_heads = (g["ple.ngram_size"] - 1) * g["ple.heads_per_ngram"]
-    table = tensors.get("per_layer_token_embd.weight")
     return {"layers": n, "full": full, "streams": g["hyper_connection.count"], "rank": g["hyper_connection.low_rank"],
             "heads_k": g["ssm.group_count"], "heads_v": hv, "head_k_dim": g["ssm.state_size"],
             "head_v_dim": g["ssm.inner_size"] // hv, "conv_kernel": g["ssm.conv_kernel"],
@@ -102,7 +101,7 @@ def facts(c: Mapping[str, Any]) -> dict[str, Any]:
             "sizes": tuple(g["ple.head_vocab_sizes"]), "offsets": tuple(g["ple.head_offsets"]),
             "skip": tuple(f"blk.{i}." for i in range(n, c["num_hidden_layers"])),
             "fused": _fused(tensors, c["num_hidden_layers"]),
-            "table_rows": table[0] if table else -(-sum(g["ple.head_vocab_sizes"]) // PAD) * PAD}
+            "table_rows": tensors["per_layer_token_embd.weight"][0]}
 
 
 def _fused(tensors: Mapping[str, Any], blocks: int) -> tuple[str, ...]:
@@ -127,8 +126,6 @@ def _knobs(f: dict[str, Any], *names: str) -> dict[str, bool]:
     return {k: True for k in names if k in f["fused"]}
 
 
-PAD = 512      # the PLE table's rows where its shape is not read (D4): the converters keep it padded, HF's
-               # Qwen3.8-Flash-Next to 128, Qwen4-35B-A3B to 512 (both tables a multiple of 512 rows)
 _PACK_HC = (("hc_norm", "norm"), ("input_mix_weight_down", "down"), ("input_mix_weight_up", "up"),
             ("block_inject_weight", "inject"))
 MTP_RULES = (           # Strata's pack (St tools/mtp_pack.py): HF names, under the WeightMap's root `mtp.`

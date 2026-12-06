@@ -44,13 +44,18 @@ class _HC(nn.Module):
             facts = {"streams": n, "hidden": hidden, "dtype": dtype}
             self._combine = ctx.select_kernel(kernels.COMBINE, site=site, **facts).impl(ctx, **facts)
 
+    def parts(self) -> tuple[torch.Tensor, torch.Tensor | None]:
+        """(down, inject): as stored, or views of the loaded `down_inject` (made here: the load replaces it)."""
+        if self.down is not None:
+            return self.down, self.inject
+        return self.down_inject[:self.rank], self.down_inject[self.rank:]
+
     def mix(self, r: torch.Tensor, y_prev: torch.Tensor | None = None, w_prev: torch.Tensor | None = None):
-        down, inject = (self.down, self.inject) if self.down is not None else (
-            self.down_inject[:self.rank], self.down_inject[self.rank:])     # (views of the loaded tensor: made here)
+        down, inject = self.parts()
         return self._mix(r, self.norm, down, self.up, inject, y_prev, w_prev)
 
     def adopt_weights(self, ctx: Any, name: str, q: Any, index: int | None = None) -> bool:
-        """A ggml-quantized weight (e.g. the Q8_0 / Q6_K / Q5_K / Q4_K of llama.cpp's Qwen4 files, F4) dequantized at
+        """A ggml-quantized weight (e.g. Q8_0, Q6_K, Q5_K or Q4_K) dequantized at
         load into the model dtype by the vendored gguf-py (the GGUF oracle; a recorded rounding, D3), as
         `std.mixers.dsa_mla@1` does; its logical shape must be the parameter's."""
         param = getattr(self, name, None) if name in ("down", "up", "inject", "down_inject") else None

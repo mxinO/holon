@@ -4,7 +4,7 @@ the engine in float32 with the testing CPU providers; the fixtures are HF's one-
 (`holon_testing.qwen4exp_files`). Each prompt (100 tokens with an EOS) runs as its 124 fixture ids with prompt logprobs,
 prefilled one-shot and in chunks of 7, 10 and 13 tokens, and as its 100-token prompt decoded greedily for 24 steps.
 
-- Logits: each position's prompt logprob within 1e-4 of the fixture's (its output mixer's x through the GGUF's
+- Logits: each position's prompt logprob within 1e-5 of the fixture's (its output mixer's x through the GGUF's
   `lm_head`), the top-1 token identical; the greedy tokens are HF's.
 - QSA: each (layer, position)'s selected tokens are HF's set (dense steps select every earlier token); the fixtures'
   boundary ties occur.
@@ -138,7 +138,7 @@ def _check(tiny, chunk: int) -> None:
         want = torch.log_softmax(x @ head.T, dim=-1)                                       # the fixture's logits
         got = torch.tensor(lp.token)
         ref = want[torch.arange(len(ids) - 1), torch.tensor(ids[1:])]
-        assert (got - ref).abs().max() <= 1e-4, (chunk, p, (got - ref).abs().max())
+        assert (got - ref).abs().max() <= 1e-5, (chunk, p, (got - ref).abs().max())
         assert [t[0] for t in lp.top_ids] == want[:-1].argmax(-1).tolist()
         assert int(meta[f"p{p}.boundary_ties"]) > 0
         for layer in (3, 7):                                                               # QSA's token sets
