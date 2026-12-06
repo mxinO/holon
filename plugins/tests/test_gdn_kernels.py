@@ -19,7 +19,8 @@ build context, on Qwen3.8-27B's shapes (Hk 16, Hv 48: head ratio 3, conv channel
   norm) replayed from a CUDA graph with new inputs bitwise equal to eager; runs repeat bitwise; plan and call
   never sync with the host.
 - `gdn_rewind` (docs/dev/m07-perf.md D5) bitwise equal to its oracle on three layers at once, every row accepting a
-  different number of drafts, at the widths of MTP and DFlash2.
+  different number of drafts, at the widths of MTP and DFlash2; the rule's `layers` (the replay of three layers in one
+  launch) bitwise equal to a per-token call per layer.
 - Plants that must fail: conv1d without its state carry; has_init ignored (states read when False); a row on slot 0
   skipped (fla's original `<= 0` sentinel, rebuilt from the vendored source).
 
@@ -749,3 +750,52 @@ def test_rewind_glue_is_its_oracle(shape, width):
     ref.gdn_rewind(*want, dev(slots, torch.long), accepted, width)
     assert all(torch.equal(g, w) for g, w in zip(got, want, strict=True))
     assert not torch.equal(got[0], bufs[0]) and not torch.equal(got[3], bufs[3])
+
+
+@pytest.mark.parametrize("order", ["grouped", "tiled"])
+@pytest.mark.parametrize("shape", ["qwen3.8-27b", "qwen3.5"])
+def test_layers_replay_is_each_layers_call_bitwise(shape, order):
+    # The rule's `layers` (a verify step's replay of every layer in one launch) against one per-token call per layer:
+    # q, k, v column views of the saved conv outputs (wider than the step), gates past the accepted tokens masked,
+    # each layer its own A_log and dt_bias; rows on slot 0, the last unit and one without has_init. Every unit of every
+    # layer bitwise (the rows' states; the others untouched).
+    hk, hv, d = SHAPES[shape]
+    rule, layers, q, slots, init, accepted = gdn(shape, order), 3, 4, [3, 0, UNITS - 1], [True, False, True], [0, 3, 2]
+    t, c = q * len(slots), channels(hk, hv, d)
+    mixed = torch.randn(layers, t + 4, c, device="cuda").bfloat16()
+    keep = (torch.arange(q, device="cuda")[None, :] < 1 + dev(accepted)[:, None]).reshape(1, t, 1)
+    a, b = (torch.randn(layers, t + 4, hv, device="cuda").bfloat16() for _ in range(2))
+    a[:, :t].masked_fill_(~keep, MASKED)
+    b[:, :t].masked_fill_(~keep, MASKED)
+    a_log = torch.stack([gates(hv)["a_log"] + 0.1 * i for i in range(layers)])
+    dt_bias = torch.randn(layers, hv, device="cuda")
+    s0 = torch.randn(layers, UNITS, hv, d, d, device="cuda") * 0.1
+    qv, kv, vv = mixed[:, :t].split([hk * d, hk * d, hv * d], dim=-1)
+    h, units, has_init = rule.plan([q] * len(slots), per_token=True), dev(slots), dev(init, torch.bool)
+    want = s0.clone()
+    for i in range(layers):
+        rule(h, qv[i].reshape(t, hk, d), kv[i].reshape(t, hk, d), vv[i].reshape(t, hv, d), a[i, :t], b[i, :t],
+             a_log[i], dt_bias[i], want[i], units, has_init, out_slots=units)
+    got = s0.clone()
+    rule.layers(h, qv.reshape(layers, t, hk, d), kv.reshape(layers, t, hk, d), vv.reshape(layers, t, hv, d),
+                a[:, :t], b[:, :t], a_log, dt_bias, got, units, has_init, units)
+    assert torch.equal(got, want)
+    assert not torch.equal(got, s0)
+
+
+def test_rewind_save_is_the_copies():
+    # A verify step's saves in one launch: x, a and b from column views of wider rows (the projections' outputs),
+    # the rows' conv windows by slot (slot 0 and the last unit), into the heads of wider buffers; the rest untouched.
+    hk, hv, d = SHAPES["qwen3.5"]
+    c, t, slots = channels(hk, hv, d), 8, [UNITS - 1, 0]
+    glue = select("gdn_rewind@1", channels=c, kernel_size=KERNEL, heads_v=hv, dtype="bfloat16")
+    qkvz, ba = torch.randn(t, c + hv * d, device="cuda").bfloat16(), torch.randn(t, 2 * hv, device="cuda").bfloat16()
+    x, b, a = qkvz[:, :c], ba[:, :hv], ba[:, hv:]
+    state = torch.randn(UNITS, c, KERNEL - 1, device="cuda").bfloat16()
+    bufs = [torch.randn(t + 4, c, device="cuda").bfloat16(), torch.randn(t + 4, hv, device="cuda").bfloat16(),
+            torch.randn(t + 4, hv, device="cuda").bfloat16(), torch.randn(4, c, KERNEL - 1, device="cuda").bfloat16()]
+    want = [buf.clone() for buf in bufs]
+    for buf, src in zip(want, (x, a, b, state[slots]), strict=True):
+        buf[:len(src)] = src
+    glue.save(x, a, b, state, dev(slots, torch.long), *bufs)
+    assert all(torch.equal(g, w) for g, w in zip(bufs, want, strict=True))

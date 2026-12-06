@@ -26,7 +26,11 @@ from zero state and never reads its unit, so a unit reused by a new sequence nee
   per row from `S = state[slots[r]]` (zeros without `has_init`), for each token `S ← e^g S; S += k (β(v − Sk))ᵀ;
   o = S q` (S is [Dv, Dk] per v-head), and the final S written back. V-head j reads q/k head `j // (Hv/Hk)`
   (`v_head_order = "grouped"`, HF's) or `j % Hk` (`"tiled"`, GGUF's). Facts: heads_k, heads_v, head_k_dim,
-  head_v_dim, v_head_order, dtype.
+  head_v_dim, v_head_order, dtype. An instance may define `layers(handle, q, k, v, a, b, a_log, dt_bias, state, slots,
+  has_init, out_slots) -> None` for a `per_token` handle: the call for L layers at once, each argument but the handle,
+  slots, has_init and out_slots with a leading layer axis (q, k [L, T, Hk, Dk], v [L, T, Hv, Dv], a, b [L, T, Hv],
+  a_log, dt_bias [L, Hv] f32, state [L, units, Hv, Dv, Dk] f32): each layer's final states bitwise what its own call
+  stores, its outputs not returned (a verify step's replay, `GDN.rewind`).
 - `kda@1` (GLM-5.3-Flash's Kimi delta attention, docs/dev/v1-glm.md D4): `gated_delta_rule@1`'s `plan` and call terms
   (rows, slots, `has_init`, in-step snapshots, `per_token`, `out_slots`) with a per-channel gate: instance `(handle,
   q [T, H, Dk], k [T, H, Dk], v [T, H, Dv], f [T, H·Dk], b [T, H], a_log [H] f32, dt_bias [H·Dk] f32, state [units, H,
@@ -51,7 +55,10 @@ from zero state and never reads its unit, so a unit reused by a new sequence nee
   per-row width (KDA's per-channel gate f, H·Dk: the fact `gate_width`, given only when it is not `heads_v`);
   −inf is the delta rules' identity step for both (GDN: softplus(−inf) = 0, σ(−inf) = 0 — the bits −1e4 gave; KDA:
   −5 · σ(−inf) = −0, β = 0; docs/dev/v1-glm.md D4). A unit shared by several rows (graph padding) is left unspecified
-  (deterministic otherwise). Facts: channels, kernel_size, heads_v, dtype[, gate_width].
+  (deterministic otherwise). Facts: channels, kernel_size, heads_v, dtype[, gate_width]. An instance may define
+  `save(x [T, C], a [T, W], b [T, Hv], state [units, C, K-1], slots [R], saved_x, saved_a, saved_b, window) -> None`,
+  a verify step's copies: saved_x[:T] ← x, saved_a[:T] ← a, saved_b[:T] ← b and window[:R] ← state[slots] (the
+  destinations contiguous, layer slices of the buffers above; x, a and b may be column views).
 """
 from __future__ import annotations
 

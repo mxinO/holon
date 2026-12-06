@@ -22,7 +22,9 @@ per name, each layer's slice at its index in the group), and the group's first l
 model's layers in order; no counter, so graph warm-up and capture behave alike — calls `gdn_rewind`, one launch that
 masks every layer's saved gates and writes every layer's conv window at the accepted end into the pool, from window ‖
 saved x. Each layer's convolution then takes the saved window buffer as its state (rows `arange(R)`), so it never
-touches the pool.
+touches the pool. Where the rule defines `layers` (one launch for every layer's replay), the verify step also saves its
+convolution's output (the bits the rerun would compute: the same inputs and state) and the first layer replays every
+layer's delta rule from it in that one call, so no layer reruns its convolution or its own rule.
 """
 from __future__ import annotations
 
@@ -53,6 +55,7 @@ class GDNMeta:
     graph_key: Any
     verify: bool = False                             # every row a verify row (planned per token; `rewind` follows)
     rewind: Any = None                               # the group's `gdn_rewind` instance (speculative deployments)
+    sink: torch.Tensor | None = None                 # a verify step's out_slots: every row's the padding slot's unit
     n_decode: int = 0                                # a mixed step: its leading decode rows, planned as such …
     chunks: Any = None                               # … and the delta rule's plan of the prefill rows after them
     has_init: torch.Tensor | None = None
@@ -71,8 +74,8 @@ class Planner:
 
     mixes_row_kinds = True
 
-    def __init__(self, rule: Any, conv_kernel: int, rewind: Any = None) -> None:
-        self.rule, self.window, self.rewind = rule, conv_kernel - 1, rewind
+    def __init__(self, rule: Any, conv_kernel: int, rewind: Any = None, sink: int = 0) -> None:
+        self.rule, self.window, self.rewind, self.sink = rule, conv_kernel - 1, rewind, sink
 
     def plan_bounds(self, batch, pages) -> GDNMeta:
         plan, n = batch.plan, batch.plan.n_decode
@@ -98,6 +101,8 @@ class Planner:
     def prepare_device(self, meta: GDNMeta, ctx) -> None:
         dev = ctx.batch.dev
         meta.has_init = dev.positions[dev.query_start[:-1]] > 0            # a row that starts a request: no state
+        if meta.verify:                                 # the rows' verify states go to the sink (one fill a step)
+            meta.sink = torch.full_like(meta.slots, self.sink)
 
 
 def _on(values: list[int], device: torch.device) -> torch.Tensor:
@@ -167,7 +172,7 @@ class GDN(nn.Module):
                     "heads_v": params["heads_v"], "dtype": dtype}
             rewind = ctx.select_kernel(kernels.GDN_REWIND, site=GROUP, **glue).impl(ctx, **glue)
         rule = ctx.select_kernel(kernels.GATED_DELTA_RULE, site=GROUP, **facts).impl(ctx, **facts)
-        return Planner(rule, params.get("conv_kernel", 4), rewind)
+        return Planner(rule, params.get("conv_kernel", 4), rewind, ctx.options.get("max_seqs", 0))
 
     def __init__(self, ctx, *, layer: int, hidden: int, heads_k: int, heads_v: int, head_k_dim: int,
                  head_v_dim: int, conv_kernel: int = 4, v_head_order: str = "grouped", norm_eps: float = 1e-6,
@@ -216,8 +221,12 @@ class GDN(nn.Module):
             self._shared = (ctx.static("gdn.replay.x", (n, tokens, self.channels), ctx.dtype),     # every layer's
                             ctx.static("gdn.replay.a", (n, tokens, heads_v), ctx.dtype),
                             ctx.static("gdn.replay.b", (n, tokens, heads_v), ctx.dtype),
-                            ctx.static("gdn.replay.window", (n, rows, self.channels, conv_kernel - 1), ctx.dtype))
+                            ctx.static("gdn.replay.window", (n, rows, self.channels, conv_kernel - 1), ctx.dtype),
+                            ctx.static("gdn.replay.mixed", (n, tokens, self.channels), ctx.dtype))  # (`layers`)
             self._replay = tuple(buf[self._state[2]] for buf in self._shared)                  # this layer's
+            # every layer's A_log and dt_bias for the rule's `layers` (finalize_weights)
+            self._gates = (ctx.static("gdn.replay.a_log", (n, heads_v), torch.float32),
+                           ctx.static("gdn.replay.dt_bias", (n, heads_v), torch.float32))
             self._rows = ctx.static("gdn.replay.rows", (rows,), torch.long)  # the replay conv's state: the window's
             if self._state[2] == 0:
                 self._rows.copy_(torch.arange(rows, device=self._rows.device))
@@ -237,10 +246,19 @@ class GDN(nn.Module):
         n = len(self._state[0][0].layers)
         return pool.view(self.conv_weight.dtype, (n, pool.capacity, self.channels, self.kernel - 1))
 
+    def _ssm_states(self, pool) -> torch.Tensor:
+        """Every layer's delta-rule states in `pool`: [layers, units, Hv, Dv, Dk] f32."""
+        n = len(self._state[0][0].layers)
+        return pool.view(torch.float32, (n, pool.capacity, self.hv, self.dv, self.dk))
+
     def finalize_weights(self, ctx) -> None:
         """`merge_ab`: a's and b's projections as one unit (a's rows then b's) where the linears allow — at a verify
         pass's few rows cuBLAS runs each tiny GEMM in a kernel of its own of ≈ 15 µs (FN step 7 item 8: 1.1 ms of a
-        5080 verify pass), the merged one split-K in ≈ 5."""
+        5080 verify pass), the merged one split-K in ≈ 5. Speculative deployments: this layer's A_log and dt_bias
+        into the group's stacks (the rule's `layers`)."""
+        if self._replay is not None:
+            for stack, param in zip(self._gates, (self.A_log, self.dt_bias), strict=True):
+                stack[self._state[2]].copy_(param)
         if not self._merge_ab or hasattr(self, "in_proj_ab"):
             return
         if (merge := getattr(type(self.in_proj_a), "merge", None)) is not None:
@@ -287,14 +305,20 @@ class GDN(nn.Module):
             a, b = self.in_proj_a(h), self.in_proj_b(h)
         qkv, z = qkv_z or (self.in_proj_qkv(h), None)
         out_slots = None
-        if self._state is not None and meta.verify:      # keep S0: save what `rewind` reruns, write the state aside
-            saved_x, saved_a, saved_b, window = self._replay
-            saved_x[:t].copy_(qkv)
-            saved_a[:t].copy_(a)
-            saved_b[:t].copy_(b)
-            window[: len(slots)].copy_(conv_state.index_select(0, slots.long()))
-            out_slots = torch.full_like(slots, self._sink)
+        verify = self._state is not None and meta.verify
+        if verify:                                      # keep S0: save what `rewind` reruns, write the state aside
+            saved_x, saved_a, saved_b, window, _ = self._replay
+            if (save := getattr(meta.rewind, "save", None)) is not None:     # one launch
+                save(qkv, a, b, conv_state, slots, saved_x, saved_a, saved_b, window)
+            else:
+                saved_x[:t].copy_(qkv)
+                saved_a[:t].copy_(a)
+                saved_b[:t].copy_(b)
+                torch.index_select(conv_state, 0, slots, out=window[: len(slots)])
+            out_slots = meta.sink
         mixed = self._conv(qkv, self.conv_weight, conv_state, slots, qs, has_init)
+        if verify and getattr(rule, "layers", None) is not None:
+            self._replay[4][:t].copy_(mixed)            # what the replay reads (`rewind`)
         snapshot = None
         if self._state is not None:
             if meta.conv is not None:                       # in-step conv checkpoints: the inputs before each position
@@ -325,12 +349,21 @@ class GDN(nn.Module):
         group's first layer runs every layer's glue (D5), so a model's GDN layers rewind in order (`rewind_modules`)."""
         if self._state is None or not (meta := ctx.meta(GROUP)).verify:
             return
-        saved_x, saved_a, saved_b, window = self._replay
+        saved_x, saved_a, saved_b, window, _ = self._replay
         rows, t = len(meta.slots), int(ctx.batch.plan.n_query.sum())
+        layers = getattr(meta.rule, "layers", None)
         if self._state[2] == 0:
-            x, a, b, windows = self._shared
+            x, a, b, windows, mixed = self._shared
             meta.rewind(self._conv_states(self._state[0][1]), windows, x, a, b, meta.slots, ctx.seq_table.n_accept,
                         t // rows)
+            if layers is not None:                      # every layer's replay, from the saved conv outputs
+                n, hk = len(mixed), self.hk * self.dk
+                q, k, v = mixed[:, :t].split([hk, hk, self.hv * self.dv], dim=-1)
+                layers(meta.handle, q.reshape(n, t, self.hk, self.dk), k.reshape(n, t, self.hk, self.dk),
+                       v.reshape(n, t, self.hv, self.dv), a[:, :t], b[:, :t], *self._gates,
+                       self._ssm_states(self._state[1][1]), meta.slots, meta.has_init, meta.slots)
+        if layers is not None:
+            return
         mixed = self._conv(saved_x[:t], self.conv_weight, window, self._rows[:rows], meta.query_start, meta.has_init)
         self._rule_call(meta.rule, meta.handle, mixed, saved_a[:t], saved_b[:t], self._states()[1], meta.slots,
                         meta.has_init, out_slots=meta.slots)
