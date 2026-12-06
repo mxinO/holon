@@ -808,3 +808,22 @@ The 5090 lock advances with its snapshot trace byte-identical (`kernels.fla`, `k
 remaining 4K verify pass, eager (7.58 ms) against Strata's stage map: GDN glue +0.29 ms (its gemvs at parity), HC
 +0.19 (L1), the shared expert's gate and glue +0.15 (L13), the drafter's glue +0.13; Holon is ahead on QSA, the
 routed experts and lm_head.
+
+**24 GB levers on the RTX 3090 stand-in** (scratch locks from the 3090 lock, each propagated with its snapshot trace
+byte-identical ×3; evidence `qwen4_lever-{qsa-kept,l0-aux-share,l5-prefill-stream,l12-verify-misses}_rtx-3090_*.json`):
+- **QSA on sm_86** (kept code / `064417af`): 32K decode +6.6% off / +4.7% MTP, 32K prefill +43.5% / +42.7%, 1K
+  decode noise.
+- **L0, kept:** `moe.cache` `aux.*=1.0` (the whole head resident, from 0.5): MTP decode +4.1% / +5.0% / +3.7% at 1K /
+  4K / 32K; the head's hit rate 0.88 → 1.0, the target's 0.998 / 0.994 / 0.995 → 0.997 / 0.995 / 0.993; MTP 1K
+  prefill −1.9% (recovered below).
+- **L5, kept:** `moe.stream_tokens=1024`: a 1K prompt streams every absent expert ahead of each layer instead of
+  fetching its routed misses, 1K prefill ×1.85 off (≈ 2,650 → 4,850 tok/s) and ×1.31 MTP; 4K and 32K noise; MTP 1K
+  decode −0.5%. `moe.pipeline=4` +16.7%, `pipeline=16` −20%, `max_step_tokens=8192` and `moe.lend_peak=on` lose:
+  reverted. Step 4's "3.08 GB per chunk against Strata's 1.0 GB" was wrong: 1.0 GB is Strata's decode-time absent
+  set; its prompt walk also streams the 1,223 slots it borrows (2.38 GiB), ≈ 3.4 GB per chunk by Holon's count.
+- **L12, measured:** `moe.split=on` already fetches on the high-priority stream. In graphed passes (1K, from the
+  fourth step) the fetches run beside the expert pass (trunk 1.46 ms, head 1.05 ms of a 15.5 ms pass); the head's
+  Q8_0 experts were 55–65% of the fetched bytes, which L0 removes (pass −3.2%). Step 4's 5.2 ms per pass was eager
+  and from the first 11 steps after the prompt, whose lent slots come back empty (3–4× the later miss rate).
+- The 3090 scratch lock with all three served by `holon serve <model>` alone: READY in 168 s, peak 23,768 of
+  24,576 MiB, no swap; the forced tool call and `json_schema` parse.
