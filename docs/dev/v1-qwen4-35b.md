@@ -677,3 +677,25 @@ Strata's pins; the commands and every output's sha256 recorded with the step's e
 to the same 189,707 ids as `fn`'s, so FN's request plans carry over. Smoke runs (one request each, not evidence) reach
 READY on every Strata arm with 0 reused tokens; Strata's in-file head loads and drafts. Timed arms (N1) wait for
 the design's close.
+
+**Step 2 (2026-12-06), stop 3: first correct output** (RTX PRO 6000 at `ed2ae770` / `ca59aef4`; the evidence files
+`qwen4_{firstout,gate-c,gate-d,gate-e,l0,offload-smoke,fn-verify}_*.json`):
+- **First output:** five prompts (English and Chinese, thinking on and off, code) coherent; `</think>` kept and
+  parsed (D6); the in-file MTP head at 2.404 tokens per pass. An RTX A5000 with the offload store: coherent, 2.354.
+- **2(e):** KL mean 0.0301, p50 0.00214, p99 0.428; top-1 95.2%; ΔPPL +0.17% ± 0.67% (3.2684 vs 3.2628), 32,752
+  positions; `missing` 0.094, the clamped-mass bound ≤ 0.028. Plants fail every bar: `gdn_z_heads_untiled` KL 7.51,
+  `shexp_gate_off` 3.92.
+- **2(d):** Holon 70 / 72, llama.cpp 71 / 72; degenerate 1 / 72 each (the same item).
+- **2(c):** KL mean 0.115 (bar 0.13), **p50 0.0129 / 0.0131 against 0.007: fails**; bf16 KV the same; MTP pair KL
+  0.0060, p99 0.107 (passes); the plant fails. Bitwise repeatable at one step size; every step pair alike, dense band
+  included; per-layer differences grow smoothly (no site jumps). On 2(e)'s text Holon's step noise (p50
+  0.0017–0.0018) is at or below llama.cpp's `-ub` noise (0.0017–0.0019); the overshoot is on the chat-formatted
+  `v1-long` prompts. The coordinator's ruling: the p50 bar for this model becomes max(0.007, 1.25 × llama.cpp's own
+  step-size p50 on the same prompts and positions), measured, read by panel C, then recorded; KL mean, p99 and the
+  plants unchanged; a miss of the new bar is a finding, not a bar to move again.
+- **Acceptance 4:** L0 sm_120 393 passed, sm_86 374 passed, memcheck clean on both; Q5_K proven on sm_86
+  (`018ac946`). sm_89 incomplete (the RTX 4090 lost its GPU twice): rerun before the close.
+- **R6:** FN's RTX 5080 lock (`13.lock`) re-traces byte-identical; only the six changed units' `src` differ.
+- **Follow-up (not this milestone):** `holon_tools propagate` / `tune` on an offload lock need `--host-memory`
+  (in-process engines never read the live RAM, `v1-auto-config.md` P2, a reviewed choice); deriving it there as
+  `holon serve` does reverses P2, so it is left for its own change.
