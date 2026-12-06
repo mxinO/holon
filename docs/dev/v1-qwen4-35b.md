@@ -693,8 +693,17 @@ the design's close.
   included; per-layer differences grow smoothly (no site jumps). On 2(e)'s text Holon's step noise (p50
   0.0017–0.0018) is at or below llama.cpp's `-ub` noise (0.0017–0.0019); the overshoot is on the chat-formatted
   `v1-long` prompts. The coordinator's ruling: the p50 bar for this model becomes max(0.007, 1.25 × llama.cpp's own
-  step-size p50 on the same prompts and positions), measured, read by panel C, then recorded; KL mean, p99 and the
-  plants unchanged; a miss of the new bar is a finding, not a bar to move again.
+  step-size p50 on the same prompts and positions), measured, read by panel C, then recorded; the KL mean bar and
+  the plants unchanged, p99 reported (2(c) has no p99 bar); a miss of the new bar is a finding, not a bar to move
+  again. **Measured and passing** (`qwen4_gate-c-calibration_rtx-pro-6000_2026-12-06.json`; panel C: sound): a
+  libllama program scores consistency.py's four `v1-long` prompts as their exact ids (49,596 positions, one sequence
+  each, q8_0 K / V and indexer cache, flash attention), n_ubatch 1 / 250 / 512 against one-shot, through
+  `consistency.compare` (k = 20). llama.cpp's KL mean / p50 / p99: ub 1 0.1207 / 0.01307 / 2.244, ub 250 0.1141 /
+  0.01245 / 2.065; the bars 0.01634 (decode) and 0.01556 (chunked). Holon (re-scored at `a783534f`, the tree's only
+  change `064417af`'s sm_89 table, inert on sm_120; steps 1 and 250 reproduce the gate's numbers): 0.1154 / 0.01294 /
+  2.019 and 0.1153 / 0.01314 / 2.066, each prompt within 0.94–1.08× of llama.cpp's p50; the plant
+  `qsa_decode_select_shift` still fails (KL mean 0.207, p50 0.0278). The KL mean margin is thin (llama.cpp's own
+  0.1207 against 0.13): every rerun reports llama.cpp's KL mean beside Holon's.
 - **Acceptance 4:** L0 sm_120 393 passed, sm_86 374 passed, memcheck clean on both; Q5_K proven on sm_86
   (`018ac946`). sm_89 incomplete (the RTX 4090 lost its GPU twice): rerun before the close.
 - **R6:** FN's RTX 5080 lock (`13.lock`) re-traces byte-identical; only the six changed units' `src` differ.
