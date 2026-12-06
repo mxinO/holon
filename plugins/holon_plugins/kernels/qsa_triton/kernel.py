@@ -310,8 +310,8 @@ def _attend(q_ptr, k_ptr, v_ptr, ks_ptr, vs_ptr, blocks_ptr, table_ptr, seq_ptr,
             v = tl.load(v_ptr + row[:, None] + d[None, :], mask=ok[:, None], other=0.0)
             if Q8:
                 # a token's D / 32 scales loaded once and broadcast over their 32 values (gathering one per value
-                # cost 3.7x the whole kernel at 4,096 rows); int8 × fp16 is exact before its one rounding to fp16,
-                # so an fp16 product gives the f32 product's rounded bits
+                # made a 4,096-token step 2.4x slower on the RTX 5080, 3.6x on the A5000); int8 × fp16 is exact
+                # before its one rounding to fp16, so an fp16 product gives the f32 product's rounded bits
                 srow = unit * scale_unit_stride + kvh * scale_kv_head_stride + (tok % PAGE) * (D // 32)
                 grp = tl.arange(0, D // 32)
                 ks = tl.load(ks_ptr + srow[None, :] + grp[:, None], mask=ok[None, :], other=0.0)
@@ -399,8 +399,8 @@ def scores(q, pooled, table, seq, positions, ratio: int, ws: torch.Tensor, w: to
 def qsa_select(q, pooled, table, seq, positions, ratio: int, budget: int, sub_batch: int,
                w: torch.Tensor | None = None, tail: bool = False) -> torch.Tensor:
     """`tail` (`qsa.topk_tail`): a row past TOPK_CHUNK blocks keeps the rest, up to TOPK_CHUNK more, in registers
-    as a second tile sized to the table's capacity, instead of re-reading the row from memory every round (≈ 3x the
-    select at 32K + 1 tokens). The same selection either way."""
+    as a second tile sized to the table's capacity, instead of re-reading the row from memory every round (the select
+    2.9x faster at 32,832 tokens on the RTX 5080). The same selection either way."""
     _dense_rows(pooled)
     t, heads, d = q.shape
     top = budget // ratio

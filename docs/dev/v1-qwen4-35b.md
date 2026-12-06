@@ -737,3 +737,32 @@ files `qwen4_step3-*.json`):
   `json_schema` parse, 26–43 drafts accepted.
 - **acceptance 4, sm_89:** completed on an L40 (sm_89; every RTX 4090 was in maintenance): MoE and the row tests 189
   passed, memcheck clean; Q5_K proven on sm_89 (`064417af`).
+
+**§9 lever: QSA attend and select (2026-12-06, `b22b7842`).** The 5080 profile's two QSA gaps, each to one cause:
+- **Prefill attend** (≈ 1,429 ms a 32K prompt against Strata's 383): `qsa_attend` from the q8_0 cache gathered one
+  fp16 scale per value, a [256, 64] and a [64, 256] scale tile per 64 tokens, while the int8 values themselves were
+  cheap (the same kernel with the scale skipped: 5.8 ms a 4,096-token step at 32K on the 5080, 13.0 on the A5000).
+  Now each token's 8 scales load once and broadcast over their 32 values, multiplied in fp16 (int8 × fp16 is exact
+  before its one rounding, so the output keeps the old kernel's bits: 80 cases bitwise, subnormal scales, Qwen4's and
+  FN's heads, every split). A 4,096-token step at Qwen4's shapes, old → new: RTX 5080 13.75 / 18.74 / 18.99 →
+  5.70 / 7.76 / 8.02 ms at 4K / 16K / 32K; A5000 39.1 / 57.0 / 59.6 → 11.4 / 15.3 / 16.5. Decode and verify rows
+  gain too (A5000 at 32K: one row 18.1 → 13.5 µs, four 49.3 → 33.8). Strata follows the same structure (a program per
+  query and kv head, G padded to 16 rows) but keeps K / V as int8 in shared memory and applies the scales outside its
+  MMAs (`qsa_prompt_attn.cu`, `prompt_attn_i8_kernel`): the rest of the gap (its 383 ms a 32K prompt is ≈ 4.8 ms a
+  step and layer on average; Holon's now 5.7–8.0).
+- **Decode select at 32K** (`_topk` 0.469 ms a step): `_topk` held a row in registers up to 8,192 blocks; every decode
+  step after a 32K prompt has 8,193 or more, and each of its 31 rounds re-read the row from memory. The option
+  `qsa.topk_tail=on` (default off, so FN's and GLM's locks keep their path) holds the row's next blocks, up to the
+  table's capacity (8,448 at 33,792 tokens: a 256-block tile), in registers as a second tile. The same blocks, ties
+  included (96 cases, unsigned and signed scores). Score + top-k, one row / four rows: RTX 5080 41.6 / 46.1 → 14.5 /
+  19.0 µs at 32,832 tokens (12.6 / 17.7 → 13.0 / 18.0 at 32,768, under the limit); A5000 65.1 / 69.1 → 23.8 / 27.5.
+  Strata's is an 8-bit radix select (four 256-bin histogram passes) over a cluster of 8 CTAs per query on sm_90+
+  (`qsa_select.cu`, `block_topk_cluster_kernel`); in one Triton program, `tl.histogram`'s four passes were ≈ 1.4×
+  slower than the bit search (A5000, rows within the register limit), so the bit search stays. Qwen4's locks take the option at their next tune; it moves no trace.
+- **Scope:** `holon_tools impact kernels.qsa_triton`: FN IQ2_XS (5080), FN IQ3_S (5090), GLM (5080, 5090), by `src`
+  only. Their bindings and traces do not move: FN reads `kv.hnd`, which the attend change does not touch, and no lock
+  sets the option. FN IQ2_XS's RTX 5080 `13.lock` propagated to `b22b7842` on an RTX 5080 (a copy of `plans/`):
+  `advance`, the snapshot trace byte-identical over 3 runs; only code pins differ.
+- **Tests:** `test_qsa_kernels` on sm_86 9 passed (fp8 skipped), the q8_0 case at 16 heads within the attention
+  budget (worst 0.610, max error 0.0312, the old kernel's numbers to the digit); memcheck 0 errors (sm_86);
+  `test_qwen4_exp_cpu` with both tiny files 27 passed.
