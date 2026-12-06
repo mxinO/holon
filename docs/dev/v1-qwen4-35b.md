@@ -1,6 +1,6 @@
 # v1 — Qwen4-35B-A3B on Holon, compared with Strata
 
-Status: **rev 5 (2026-12-06), the panel's rounds 1–4 applied (§11), for re-review.**
+Status: **rev 6 (2026-12-06), the panel's rounds 1–5 applied (§11).**
 
 **Scope.** Serve `unsloth/Qwen4-35B-A3B-GGUF` (revision `85a51187d937d87d799be9a10fa30732ee31432c`) text-only,
 with its MTP head, on single consumer cards (RTX 5080 16 GB, RTX 4090 / 3090 24 GB, RTX 5090 32 GB); compare decode
@@ -127,9 +127,13 @@ files and nothing else, with auto defaults on each card class; at least as fast 
      2,051). The gated KL is `holon_judge.compare.metrics`' bucketed KL at **k = 256** (rev 5): the golden's top 256
      from the base's full row, Holon's `prompt_logprobs=256` (≈ 1M values per chunk; Holon returns prompt logprobs
      only as top-k lists, `core/holon/core/executor.py:645-668`, so a full 248,320-wide row per position is not on
-     offer). A lower bound of the full KL that already holds 95–100% of bf16-scale KL at k = 20 (`compare.py:13-19`),
-     so the gate is lenient by ≤ ≈ 5% at its bar; the imputed (`missing`) ids and the base's mass outside its top 256
-     (exact, from the base) are reported beside it. Top-1 is the base's stored argmax, ties to the first index, as
+     offer). The golden's top 256 is taken over the base's **unclamped** entries only, padded with log-prob −inf
+     (`compare.py:146-147` skips p = 0); its tail is Σ exp(stored) over the unclamped entries outside the top 256,
+     summed directly (never 1 − Σ, which cancels to noise at confident positions); the clamped entries' mass is
+     reported as a bound, ≤ n_clamped · e^{min_log_prob}. The KL is a lower bound of the full KL where no golden id is
+     missing from Holon's list and an estimate where one is imputed (`compare.py:12-18`); at k = 20 it already holds
+     95–100% of bf16-scale KL (`compare.py:13-19`), so the gate is lenient by ≤ ≈ 5% at its bar. The imputed
+     (`missing`) ids and the clamped-mass bound are reported beside it. Top-1 is the base's stored argmax, ties to the first index, as
      llama.cpp's (`perplexity.cpp:191-250`). The base stores log-probs clamped at max − 16 nats as 0
      (`perplexity.cpp:79-107`): the tool counts and reports clamped targets. llama.cpp's NLL comes from its own
      printout, not the base: run with `--ppl-output-type 1`, which prints the running mean NLL to 6 decimals
@@ -633,6 +637,13 @@ in rev 5:
 | 72 | A minor | the wrapper would blame a valid file for an out-of-memory error | worded for every cause, type kept; `test_mtp.py:133` in step 1 |
 | 73 | B minor | the `qwen4` builds are 120-only and host-CPU-native in one directory; §6 vs §12 disagree | `setup_baselines.sh qwen4` per card class (`QWEN4_CLASS`); §6 and §12 reworded |
 | 74 | B nit | L11's head built outside the meta device | under `torch.device("meta")` |
+
+**Round 5 (rev 5, `c7b83f52`; the harness `15e1dd53`).** B and C: nothing remaining. A: rows 69, 70, 72 fixed, one
+nit, resolved in rev 6:
+
+| # | Reviewer, severity | Finding | Resolution |
+|---|---|---|---|
+| 75 | A nit | the k = 256 golden's construction: padding with clamped ids inflates `missing`; a 1 − Σ tail cannot be exact | top 256 over unclamped entries, −inf padding; the tail summed directly; the clamped mass a bound; "lower bound where nothing is imputed" |
 
 ## 12. Build and speed record
 
