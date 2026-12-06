@@ -29,10 +29,11 @@ STRATA_GGML=3cf03257f219afbe7334045ff7c6a06ac68c627d
 STRATA_ARCHS=${STRATA_ARCHS:-120}
 # Qwen4's references (docs/dev/v1-qwen4-35b.md N0): llama.cpp at the last qwen4exp commit, and Strata's q4_lite engine
 # as its release script builds it (ggml vendored, no fetch). Strata builds for the build host's CPU (STRATA_PORTABLE=OFF)
-# and llama.cpp's ggml-cpu too (GGML_NATIVE): run `qwen4` on the bench cards' host class.
+# and one GPU class, llama.cpp's ggml-cpu for the build host's CPU too (GGML_NATIVE): so `qwen4` runs once per card class
+# on that class's host, QWEN4_CLASS=<rtx-5080|rtx-5090|rtx-4090|rtx-3090>, into .envs/{llama.cpp,strata}-qwen4-<class>.
 LLAMA_QWEN4=db7654fe6d7538b54dd2fb055e362281edd88da4     # 2026-12-05
 STRATA_QWEN4=209be8e612f987e3f1ccb76f74e2dd16368106eb    # 2026-12-05
-STRATA_QWEN4_ARCHS=${STRATA_QWEN4_ARCHS:-"120-real;120-virtual"}
+declare -A STRATA_QWEN4_SM=([rtx-5080]=120 [rtx-5090]=120 [rtx-4090]=89 [rtx-3090]=86)
 SGLANG_VERSION=0.5.21                                      # 2026-10-01 release (torch 2.13.0, CUDA 13)
 RESOLVED_BEFORE=2026-10-07   # uv --exclude-newer: dependency resolution is reproducible from this date
 RELEASE_RESOLVED_BEFORE=2026-10-14   # the same for the release design's baselines (sglang, freetoken)
@@ -99,19 +100,21 @@ for b in "${targets[@]}"; do
         { grep -A20 FAILED "$envs/strata.log" >&2; exit 1; }
       echo "strata: $(git -C .envs/src/Strata rev-parse --short HEAD), $(ls -l .envs/strata/strata | awk '{print $5}') bytes"
       continue ;;
-    qwen4)     # llama.cpp-qwen4 (+ llama-perplexity), and Strata's q4_lite engine in .envs/strata-qwen4/strata (its tools
-               # run from .envs/src/Strata-qwen4/terminal/tools)
-      llamacpp qwen4 "$LLAMA_QWEN4" llama-perplexity
+    qwen4)     # llama.cpp-qwen4-<class> (+ llama-perplexity), and Strata's q4_lite engine in .envs/strata-qwen4-<class>/strata
+               # (its tools run from .envs/src/Strata-qwen4/terminal/tools)
+      cls=${QWEN4_CLASS:?set QWEN4_CLASS to the card class of the build host (rtx-5080, rtx-5090, rtx-4090, rtx-3090)}
+      sm=${STRATA_QWEN4_SM[$cls]:?unknown card class $cls}
+      llamacpp "qwen4-$cls" "$LLAMA_QWEN4" llama-perplexity
       checkout Strata-qwen4 https://github.com/Niko1221/Strata.git "$STRATA_QWEN4"
-      envs=$(realpath .envs)
-      cmake -S "$envs/src/Strata-qwen4/engine" -B "$envs/strata-qwen4" -G Ninja -DCMAKE_BUILD_TYPE=Release \
+      envs=$(realpath .envs); out="strata-qwen4-$cls"
+      cmake -S "$envs/src/Strata-qwen4/engine" -B "$envs/$out" -G Ninja -DCMAKE_BUILD_TYPE=Release \
         -DSTRATA_ENABLE_CUDA=ON -DSTRATA_BUILD_TESTS=OFF -DSTRATA_NATIVE_EXPERTS=ON -DSTRATA_Q6K_EXPERTS=ON \
-        -DSTRATA_GEOMETRY=q4_lite -DSTRATA_PORTABLE=OFF -DCMAKE_CUDA_ARCHITECTURES="$STRATA_QWEN4_ARCHS" > /dev/null
-      cmake --build "$envs/strata-qwen4" -j "${JOBS:-16}" --target strata > "$envs/strata-qwen4.log" 2>&1 ||
-        { grep -A20 FAILED "$envs/strata-qwen4.log" >&2; exit 1; }
-      [ "$(.envs/strata-qwen4/strata --geometry 2>/dev/null | head -n 1)" = q4_lite ] || { echo "strata-qwen4: not a q4_lite build" >&2; exit 1; }
-      echo "strata-qwen4: $(git -C .envs/src/Strata-qwen4 rev-parse --short HEAD), q4_lite," \
-        "$(ls -l .envs/strata-qwen4/strata | awk '{print $5}') bytes"
+        -DSTRATA_GEOMETRY=q4_lite -DSTRATA_PORTABLE=OFF -DCMAKE_CUDA_ARCHITECTURES="$sm-real;$sm-virtual" > /dev/null
+      cmake --build "$envs/$out" -j "${JOBS:-16}" --target strata > "$envs/$out.log" 2>&1 ||
+        { grep -A20 FAILED "$envs/$out.log" >&2; exit 1; }
+      [ "$(".envs/$out/strata" --geometry 2>/dev/null | head -n 1)" = q4_lite ] || { echo "$out: not a q4_lite build" >&2; exit 1; }
+      echo "$out: $(git -C .envs/src/Strata-qwen4 rev-parse --short HEAD), q4_lite, sm_$sm," \
+        "$(sha256sum ".envs/$out/strata" | cut -c1-16)"
       continue ;;
     *) echo "unknown baseline: $b" >&2; exit 2 ;;
   esac
