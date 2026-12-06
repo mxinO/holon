@@ -17,7 +17,8 @@ noise between correct paths (§17.2, the fixed mix, IQ2_XS and IQ3_S on all of `
 the clean pairs' (KL mean 0.0020 / 0.0044, p99 0.023 / 0.063 on the RTX 5080 / 5090, 5346d3a) — KL mean ≤ 0.02 and p99
 ≤ 0.3 over at least 100 agreeing positions, on 8 chat prompts (the four's and `MTP_MORE`); `--plant
 linear_rows_swap` (verify passes only) and `shexp_gate_off` must fail. The pair runs at the reference's step
-(`--prefill-step`, the deployment's); it needs `--pack` (the MTP head) and runs only on a model that has one (GLM's
+(`--prefill-step`, the deployment's); it drafts from `--pack` (a head file), else from the model's own head (Qwen4's
+in-file MTP block, docs/dev/v1-qwen4-35b.md D5), and runs only on a model that has one (GLM's
 gate: `--parts decode,chunked`, D7 defers MTP; its plants `dsa_decode_select_shift` and `kda_state_not_carried`).
 
 The engines run 8 sequences with the prefix cache on unless `--holon-flags` say otherwise (GLM's gate: `--max-seqs 1
@@ -48,7 +49,8 @@ MTP_MORE = ("chat-explain", "code-lru", "agent-csv", "chat-zh")   # v1-qwen3_5's
 def engine(a, **kw):
     from holon_judge.engine import from_flags
     if kw.pop("mtp", False):
-        kw |= {"max_draft_tokens": DRAFTS, "plugin_options": {"spec.k": str(DRAFTS), "mtp.path": a.pack},
+        head = {"mtp.path": a.pack} if a.pack else {}                  # else the model's own head
+        kw |= {"max_draft_tokens": DRAFTS, "plugin_options": {"spec.k": str(DRAFTS)} | head,
                "slots": {"drafter": "drafters.mtp", "draft_policy": "std.spec.fixed_k", "verifier": "std.spec.greedy"}}
     return from_flags(a.model, a.holon_flags, {"max_model_len": a.max_len, "max_seqs": 8}, kw)
 
@@ -132,7 +134,7 @@ def chats(a) -> list[list[int]]:
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("--model", required=True)
-    ap.add_argument("--pack", help="the MTP head (the mtp pair's)")
+    ap.add_argument("--pack", help="the mtp pair's head file (default: the model's own head)")
     ap.add_argument("--tokens", type=int, default=256)
     ap.add_argument("--max-len", type=int, default=20480)
     ap.add_argument("--plant", help="a judge plant, e.g. qsa_decode_select_shift (must fail)")
@@ -144,8 +146,6 @@ def main() -> None:
     ap.add_argument("--parts", default="decode,chunked,mtp", help="the pairs to run (a plant: its pair)")
     a = ap.parse_args()
     parts = a.parts.split(",")
-    if "mtp" in parts and not a.pack:
-        ap.error("the mtp pair needs --pack")
     from holon_judge import planted
     from holon_judge.recording import PromptSet
     full = PromptSet.load(a.prompts)
