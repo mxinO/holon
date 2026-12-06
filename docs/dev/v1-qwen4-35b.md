@@ -966,3 +966,13 @@ the MoE lever's `pipeline=2` is not taken. Holon / S-rec, 3 rounds, pooled [CI]:
 Step 4's failing cells (off 1K prefill 0.86, MTP 1K decode 0.955–0.974, MTP 4K decode) are at or above parity; their
 CIs are wide (S-rec's off 1K decode 141.6 / 151.3 / 152.4 tok/s by round, its MTP tokens per pass 2.207 / 2.292 /
 2.427), so the closing D11 runs them to 6 rounds.
+
+**L1b (kept, `90098580`, `71c7914a` as cherry-picked; both bitwise against the tip on sm_120 and sm_86, 168 bf16 and
+84 Q8_0 cases):** the Q8_0 prefill's tiles per arch (sm_120's `_down_x3` at 64 × 64: 1,024 rows 149.1 → 121.8 µs on
+the RTX 5090, 238.3 → 219.4 on the 5080; sm_86 keeps its tile), and a Q8_0 up's verify rows unrolled in `_mix_rows`
+(exactly T rows at 4 columns and one warp; 4 rows 7.85 → 6.44 µs on the 5090, 10.59 → 8.61 on the 5080, 13.06 → 8.99
+on the A5000; the bf16 path keeps its loop). RTX 5090 A/B against `95fc31dd`, 3 rounds
+(`qwen4_lever-l1b_rtx-5090/evidence.json`): MTP per pass −2.3% / −2.4% at 1K / 4K (ids identical 24 / 24), MTP
+prefill +3.1% / +1.1%, off 4K prefill +1.1%, off 1K prefill noise (0.993, rounds +8.2% to −2.1%), off decode noise;
+the 5080's prefill +0.6% (noise) / +0.3%. FN IQ3_S (5090) advances byte-identical; FN IQ2_XS (5080) re-traces
+byte-identical.
