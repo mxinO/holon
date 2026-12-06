@@ -925,3 +925,12 @@ is in its A/B. The 4K verify pass against Strata's stages now: HC +0.15 ms, GDN 
   5.12 s, MTP 2.42 tokens per pass, the tool call and `json_schema` parse, peak 15,300 of 16,303 MiB, no swap.
 - `moe.pipeline=2` (the MoE lever's 1K win on the staged path) and 512-token streaming both act on 1K prompts: the
   final locks are A/B'd as a whole in the closing D11.
+
+**L13 (kept, `5a44feb9` as cherry-picked; `ffn.shared_gate=fused` for Qwen4's locks):** RTX 5090 A/B on the tip
+`95fc31dd`, 3 rounds, per pass (`qwen4_lever-l13_rtx-5090/evidence.json`): off −1.9% at every context (on matching ids
+decode +1.9% / +2.0%), MTP −0.3% / −0.3% / noise (+0.3% on matching ids); prefill noise. Eager, the shared expert
+0.483 → 0.361 ms per 4K verify pass and the head's 0.057 → 0.028; graphed, the MTP pass gains 0.02–0.04 ms (the
+shared expert is mostly off the 4-row pass's critical path). The lock with the option: `approve`, the trace
+byte-identical, the two new `sigmoid_gate@1` sites; FN IQ3_S (5090) advances byte-identical. Off by default: the 20
+committed locks `std.ffn` / `triton_fp8` reach re-pin in the close's round. Holon / S-rec off decode on the 5090 now
+1.019 / 1.035 / 1.035; MTP 0.937 / 0.872 / 0.963. C1 changes nothing on the 5090 (ids 99 / 99, per pass within 0.1%).
