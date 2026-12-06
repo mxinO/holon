@@ -322,7 +322,10 @@ revision-pinned download writes none, `std/holon_std/weights/gguf/hub.py:85-90`)
 
 ## 3. Core seams
 
-None. Every change is in std (`std.weights.gguf`, `std.mixers.gdn`, `std.hyper`, `std.spec.mtp_head`), in
+One, approved by the owner during step 4 (C1, `0de658f4`): `Engine.__init__` ends with `gc.freeze()` and `close`
+unfreezes before its collect, so a full collection over startup's objects never lands in a request (§12, the GC
+pause); it moves the `holon` pin in every lock, folded into the close's propagation round. A fused step prologue
+(C2) is deferred (§12's follow-ups). Otherwise every change is in std (`std.weights.gguf`, `std.mixers.gdn`, `std.hyper`, `std.spec.mtp_head`), in
 `models.qwen4_exp`, `drafters.mtp`'s message, `kernels.ggml_cuda`'s Q5_K pass proof (acceptance 4), the judge and the benches. No change to `std.ops`, `std.blocks`,
 `std.sampling`, `abi.txt` or the contracts; `std.tiered` gains only the shipped routing profile (data in its unit
 directory, step 3: its `src` moves, so its five pinning histories, all GGUF ones already in R6's round, re-pin with
@@ -872,3 +875,16 @@ objects the engine holds after startup landing inside the request. Where it land
 count (one extra import moved it out: 5,432 vs 5,406 tok/s); `gc.freeze()` after the engine is built removes it for
 both arms (two rounds ≈ 1.00×). Freezing at startup is a core change, for the owner
 (`qwen4_lever-moe-fix_rtx-5080/record.json`).
+
+**C1 (approved, `0de658f4`):** the owner approved freezing the collector once the engine is built (core, every
+lock's `holon` pin moves; the close's round re-pins them with identical traces). Its effect on Qwen4's RTX 5080 D11
+cells and on Qwen3-30B's guard is measured as its own A/B line below.
+
+**Step 4 follow-ups (not this milestone):**
+- **C2, a fused step prologue** (deferred by the owner): core's `executor._derive` (positions, verify drafts, per
+  page group the table gather and write index: ≈ 100 small kernels per step, 0.14 ms eager) and `_prepare_substep`
+  (≈ 24 per draft step, ≈ 75 µs per pass) are 2–3% of a 4K verify pass on the RTX 5090 (eager; graphs hide part).
+  Back only if the 5090's MTP decode is the last failing cell after every other lever.
+- `std.mixers.qsa`'s `IndexMeta.prepare_device` in one launch (bitwise, ≈ 20–25 µs per pass, every QSA model's path).
+- The gated norm fused with ggml_cuda's q8_1 quantize (a cross-provider `qlinear@2` contract, ≤ 0.3%).
+- `mtp.front=off` under offload with a partly resident head (the store's error 4).
