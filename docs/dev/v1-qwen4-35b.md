@@ -827,3 +827,13 @@ byte-identical ×3; evidence `qwen4_lever-{qsa-kept,l0-aux-share,l5-prefill-stre
   and from the first 11 steps after the prompt, whose lent slots come back empty (3–4× the later miss rate).
 - The 3090 scratch lock with all three served by `holon serve <model>` alone: READY in 168 s, peak 23,768 of
   24,576 MiB, no swap; the forced tool call and `json_schema` parse.
+
+**Lever GDN glue 2 (kept, `d2cac49e` as cherry-picked):** a verify step's conv writes the rewind's saves and the
+replay's mixed buffer itself (`causal_conv1d@1`'s optional `verify`; a conv without it keeps the old path), dropping
+a save launch and a copy per layer; bitwise (a new test, and the graphed rewind test). RTX 5090 A/B against the
+verify lever, 3 rounds (`qwen4_lever-gdn2_rtx-5090/evidence.json`): MTP decode +1.06% / +1.07% / +1.04% (per pass
+7.157 / 7.405 / 7.514 → 7.081 / 7.327 / 7.442 ms), off decode and prefill noise, greedy ids identical in all 99
+comparisons; Holon / S-rec MTP decode 0.920 / 0.867 / 0.953, off 0.979 / 0.975 / 0.977. Qwen4's 5090 lock and FN
+IQ3_S (5090) and IQ2_XS (5080) advance byte-identical; FN's 32K guard: off noise, MTP +0.45%. Not built: the
+gated norm fused with ggml_cuda's q8_1 quantize (a cross-provider `qlinear@2` contract for ≤ 0.3%), and core's step
+prologue (`executor._derive`, ≈ 100 small index kernels, 0.14 ms eager per pass): a core change, for the owner.
