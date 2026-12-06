@@ -19,12 +19,15 @@ from torch import nn
 
 from . import kernels
 
+Q8_0 = {"weight_dtype": "q8_0"}         # the mix fact of a mixer holding a Q8_0 weight (`kernels.py`)
+
 
 class _HC(nn.Module):
     """One gated-residual mixer's weights and kernel instances: `norm` (float32, zero-centred), `down`, `up`, and with
     `inject` the per-stream combine weights; with `fused_down_inject` (docs/dev/v1-qwen4-35b.md D2) `down` and `inject`
     as the checkpoint stores them, one `down_inject` [rank + n, n·H] (down's rows, then inject's), sliced in `mix`.
-    A quantized `down`, `up`, `inject` or `down_inject` is dequantized at load (`adopt_weights`)."""
+    A quantized `down`, `up`, `inject` or `down_inject` is held as ggml Q8_0 where a mix kernel reads it so (the fact
+    `weight_dtype = "q8_0"`, bound after load), else dequantized at load (`adopt_weights`)."""
 
     def __init__(self, ctx: Any, *, n: int, hidden: int, rank: int, eps: float, inject: bool, site: str,
                  fused_down_inject: bool = False) -> None:
@@ -40,24 +43,36 @@ class _HC(nn.Module):
             self.down_inject = weight(rank + n, width)
         facts = {"streams": n, "hidden": hidden, "rank": rank, "eps": eps, "dtype": dtype, "inject": inject}
         self._mix = ctx.select_kernel(kernels.MIX, site=site, **facts).impl(ctx, **facts)
+        self._site, self._facts, self._q8 = site, facts, {}         # name -> a Q8_0 weight's scales
         if inject:
             facts = {"streams": n, "hidden": hidden, "dtype": dtype}
             self._combine = ctx.select_kernel(kernels.COMBINE, site=site, **facts).impl(ctx, **facts)
 
-    def parts(self) -> tuple[torch.Tensor, torch.Tensor | None]:
+    def _weight(self, name: str) -> Any:
+        """A weight as the mix kernel takes it: the tensor, or a Q8_0 one's pair (int8 values, float16 scales)."""
+        w = getattr(self, name)
+        return (w, self._q8[name]) if name in self._q8 else w
+
+    def parts(self) -> tuple[Any, Any]:
         """(down, inject): as stored, or views of the loaded `down_inject` (made here: the load replaces it)."""
         if self.down is not None:
-            return self.down, self.inject
-        return self.down_inject[:self.rank], self.down_inject[self.rank:]
+            return self._weight("down"), None if self.inject is None else self._weight("inject")
+        w, r = self._weight("down_inject"), self.rank
+        if isinstance(w, tuple):
+            values, scales = w
+            return (values[:r], scales[:r]), (values[r:], scales[r:])
+        return w[:r], w[r:]
 
     def mix(self, r: torch.Tensor, y_prev: torch.Tensor | None = None, w_prev: torch.Tensor | None = None):
         down, inject = self.parts()
-        return self._mix(r, self.norm, down, self.up, inject, y_prev, w_prev)
+        return self._mix(r, self.norm, down, self._weight("up"), inject, y_prev, w_prev)
 
     def adopt_weights(self, ctx: Any, name: str, q: Any, index: int | None = None) -> bool:
-        """A ggml-quantized weight (e.g. Q8_0, Q6_K, Q5_K or Q4_K) dequantized at
-        load into the model dtype by the vendored gguf-py (the GGUF oracle; a recorded rounding, D3), as
-        `std.mixers.dsa_mla@1` does; its logical shape must be the parameter's."""
+        """A ggml-quantized weight; its logical shape must be the parameter's. Q8_0 is held as stored where a mix
+        kernel reads it (docs/dev/v1-qwen4-35b.md L1): its blocks' int8 values [rows, K] and float16 scales
+        [rows, K / 32], the file's bytes unpacked; any other type (e.g. Q6_K, Q5_K or Q4_K), or Q8_0 without such a
+        kernel, is dequantized at load into the model dtype by the vendored gguf-py (the GGUF oracle; a recorded
+        rounding, D3), as `std.mixers.dsa_mla@1` does."""
         param = getattr(self, name, None) if name in ("down", "up", "inject", "down_inject") else None
         if param is None or index is not None or not q.layout.scheme.elem.startswith("ggml."):
             return False
@@ -66,11 +81,24 @@ class _HC(nn.Module):
         if tuple(q.logical_shape) != tuple(param.shape):
             raise ValueError(f"std.hyper: a quantized {name} of shape {tuple(q.logical_shape)}, not the "
                              f"{tuple(param.shape)} it fills")
-        qtype = constants.GGMLQuantizationType[q.layout.scheme.elem.removeprefix("ggml.").upper()]
+        elem, (rows, k) = q.layout.scheme.elem.removeprefix("ggml."), param.shape
+        if elem == "q8_0" and ctx.candidates(kernels.MIX, self._facts | Q8_0):
+            blocks = q.parts["blocks"].view(torch.uint8).reshape(rows, k // 32, 34)        # (d f16, 32 × q int8)
+            self._q8[name] = blocks[..., :2].contiguous().view(torch.float16).reshape(rows, k // 32).to(ctx.device)
+            values = blocks[..., 2:].contiguous().view(torch.int8).reshape(rows, k).to(ctx.device)
+            setattr(self, name, nn.Parameter(values, requires_grad=False))
+            return True
+        qtype = constants.GGMLQuantizationType[elem.upper()]
         x = quants.dequantize(q.parts["blocks"].cpu().numpy(), qtype).reshape(param.shape)
         dense = torch.from_numpy(x.copy()).to(device=ctx.device, dtype=param.dtype)
         setattr(self, name, nn.Parameter(dense, requires_grad=False))
         return True
+
+    def bind_kernels(self, ctx: Any) -> None:
+        """With a Q8_0 weight held, the mix kernel that reads it (its site's binding becomes this one)."""
+        if self._q8:
+            facts = self._facts | Q8_0
+            self._mix = ctx.select_kernel(kernels.MIX, site=self._site, **facts).impl(ctx, **facts)
 
     def combine(self, r: torch.Tensor, y: torch.Tensor, w: torch.Tensor) -> None:
         self._combine(r, y, w)

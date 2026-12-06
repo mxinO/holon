@@ -2,9 +2,9 @@
 half's combine applied by the FFN half's mix, its own combine before it returns (the trunk contract: what taps, the
 drafter and the next block see) — equal to the ops' oracles composed by hand around the same mixer and FFN; `expand@1`
 repeats the inner embedding into n float32 streams; `gr_mix@1` (the model's norm) is the output mixer. With
-`fused_down_inject` (docs/dev/v1-qwen4-35b.md D2, D3) a block's mixers adopt llama.cpp's merged, quantized
-`down_inject` dequantized into the model dtype, refuse a quantized tensor of another shape, and mix with it split at
-`rank`."""
+`fused_down_inject` (docs/dev/v1-qwen4-35b.md D2, D3, L1) a block's mixers adopt llama.cpp's merged, quantized
+`down_inject` — Q8_0 held as stored (its values and scales, the mix bound with `weight_dtype = "q8_0"`), other types
+dequantized into the model dtype — refuse a quantized tensor of another shape, and mix with it split at `rank`."""
 import numpy as np
 import pytest
 import torch
@@ -12,6 +12,7 @@ from holon.api import Layout, QTensor, Ref, Scheme
 from holon.core.build import BuildContext, StepContext
 from holon.core.plugins import PluginSet, discover
 from holon_std.hyper import reference as hc
+from holon_testing.ref_kernels.kernels import q8_0_dense
 
 N, H, RANK, T, EPS = 4, 64, 16, 11, 1e-6
 
@@ -78,15 +79,20 @@ def test_merged_down_inject_adopted_from_ggml_blocks(qtype):
     q = lambda shape, b: QTensor(Layout(Scheme(f"ggml.{qtype.lower()}"), "gguf.native"), shape,     # noqa: E731
                                  {"blocks": torch.from_numpy(b)})
     assert mix.adopt_weights(ctx, "down_inject", q((RANK + N, N * H), blocks))
-    want = quants.dequantize(blocks, constants.GGMLQuantizationType[qtype]).reshape(RANK + N, N * H)
-    assert mix.down_inject.dtype == torch.bfloat16 and torch.equal(mix.down_inject,
-                                                                  torch.from_numpy(want).to(torch.bfloat16))
+    want = torch.from_numpy(quants.dequantize(blocks, constants.GGMLQuantizationType[qtype]).reshape(RANK + N, N * H))
+    if qtype == "Q8_0":                  # as stored: the mix reads int8 values and float16 scales (exactly `want`)
+        mix.bind_kernels(ctx)
+        assert ctx.kernels["std.hyper.gr_block[layer=0]/hc_gr_mix@1"]["facts"]["weight_dtype"] == "q8_0"
+        assert mix.down_inject.dtype == torch.int8 and torch.equal(q8_0_dense(mix._weight("down_inject")), want)
+    else:
+        want = want.to(torch.bfloat16)
+        assert mix.down_inject.dtype == torch.bfloat16 and torch.equal(mix.down_inject, want)
     with pytest.raises(ValueError, match=r"a quantized up of shape \(16, 256\), not the \(256, 16\)"):
         mix.adopt_weights(ctx, "up", q((RANK, N * H), blocks[:RANK]))      # a transposed up: its numel alone agrees
     r = torch.randn(T, N * H, generator=torch.Generator().manual_seed(11))
     x, w = mix.mix(r)
-    x_ref, w_ref = hc.hc_gr_mix(r, mix.norm, mix.down_inject[:RANK].clone(), mix.up, mix.down_inject[RANK:].clone(),
-                                None, None, N, EPS, torch.bfloat16)
+    x_ref, w_ref = hc.hc_gr_mix(r, mix.norm, want[:RANK].clone(), mix.up, want[RANK:].clone(), None, None, N, EPS,
+                                torch.bfloat16)
     assert torch.equal(x, x_ref) and torch.equal(w, w_ref)
 
 

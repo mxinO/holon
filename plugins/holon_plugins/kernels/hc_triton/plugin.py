@@ -14,7 +14,8 @@ MIX, COMBINE, MHC_MIX, MHC_WRITEBACK = "hc_gr_mix", "hc_gr_combine", "hc_mhc_mix
 
 
 class Mix:
-    def __init__(self, ctx, *, streams: int, hidden: int, rank: int, eps: float, dtype: str, inject: bool) -> None:
+    def __init__(self, ctx, *, streams: int, hidden: int, rank: int, eps: float, dtype: str, inject: bool,
+                 weight_dtype: str | None = None) -> None:          # (q8_0: Q8_0 pairs read as stored)
         self.streams, self.eps, self.dtype = streams, eps, getattr(torch, dtype)
         # prefill's projections: float32 SGEMMs, or bf16x3 (`hc.prefill`; bf16 weights: three tensor-core products
         # of the activation's exact split, the lead's D10 call for FN step 7)
@@ -51,6 +52,12 @@ class MhcWriteback:
         mhc.hc_mhc_writeback(r, y, post, comb)
 
 
+def _mix(f: dict) -> bool:
+    """Whole `_down_sum` tiles of the hidden size; Q8_0 weights (`up`'s rows are whole 32-runs of the rank)."""
+    q8 = f.get("weight_dtype")
+    return f["hidden"] % BK == 0 and (q8 is None or q8 == "q8_0" and f["rank"] % 32 == 0)
+
+
 def _mhc(f: dict) -> bool:
     """n = 4 streams; whole `_collapse` blocks, a power-of-two number of `_dots` chunks; at least one iteration."""
     chunks = f["hidden"] // mhc.BK
@@ -61,7 +68,7 @@ def _mhc(f: dict) -> bool:
 class Plugin:
     def register(self, regs) -> None:
         host.require_c_toolchain()            # Triton's launchers need a C compiler (docs/dev/v1-pip.md D-H)
-        for op, impl, supports in ((MIX, Mix, lambda f: f["hidden"] % BK == 0),
+        for op, impl, supports in ((MIX, Mix, _mix),
                                    (COMBINE, Combine, lambda f: f["hidden"] % BK == 0),
                                    (MHC_MIX, MhcMix, _mhc), (MHC_WRITEBACK, MhcWriteback, _mhc)):
             regs.kernels.add(op, KernelSpec(op=op, provider="kernels.hc_triton", impl=impl,

@@ -4,7 +4,11 @@ projections). Decode and verify (GEMV-shaped, Triton): the norm (its sums of squ
 projection, the mix into the up projection, a pending combine (the same block's previous half) riding along. Prefill:
 the two projections as cuBLAS SGEMMs (FN step 7: the Triton tiles' float32 dots reached 9% of the card's float32 peak,
 cuBLAS's 50%) between Triton prologue and epilogues. Every product in float32 with IEEE sums (D10), each weight read in
-float32. Correct and graph-safe."""
+float32. A ggml Q8_0 weight (the fact weight_dtype = "q8_0"; docs/dev/v1-qwen4-35b.md L1) is a pair (int8 values,
+float16 scales per 32-run), read as stored: q · d in float32 (exact) in the GEMV kernels; in prefill under bf16x3,
+bf16x3's products of q (exact in bf16) per 32-run, times d, in two kernels that fuse the prologue and the mix
+(`_down_x3`, `_up_mix_x3`: no float32 scratch of the residual's size), or dequantized to float32 per call for the
+SGEMMs. Correct and graph-safe."""
 from __future__ import annotations
 
 import torch
@@ -27,8 +31,24 @@ WARPS = 4                        # every launch's; L0's stress case runs others
 
 
 @triton.jit
-def _down_gemv(r_ptr, y_ptr, wp_ptr, norm_ptr, down_ptr, inj_ptr, part_ptr, sq_ptr, rn_ptr, T, H, RANK, NOUT,
-               S: tl.constexpr, PENDING: tl.constexpr, INJECT: tl.constexpr, BNV: tl.constexpr, CH: tl.constexpr):
+def _weights(w_ptr, d_ptr, row, c0, ld, mask, R: tl.constexpr, C: tl.constexpr, Q8: tl.constexpr):
+    """Rows `row` [R] by columns c0 … c0 + C of a row-major [·, ld] weight in float32 (`mask` [R, C]); with Q8 a Q8_0
+    one's: the int8 values at `w_ptr` times their 32-run's float16 scale at `d_ptr` ([·, ld / 32]; c0 a multiple of
+    32), each run's scale read once and broadcast over it."""
+    row = row.to(tl.int64)[:, None]
+    w = tl.load(w_ptr + row * ld + c0 + tl.arange(0, C)[None, :], mask=mask, other=0).to(tl.float32)
+    if Q8:
+        run = c0 // 32 + tl.arange(0, C // 32)[None, :]
+        d = tl.load(d_ptr + row * (ld // 32) + run, mask=(tl.max(mask.to(tl.int32), 1) > 0)[:, None] & (run < ld // 32),
+                    other=0.0).to(tl.float32)
+        w = w * tl.reshape(tl.broadcast_to(d[:, :, None], (R, C // 32, 32)), (R, C))
+    return w
+
+
+@triton.jit
+def _down_gemv(r_ptr, y_ptr, wp_ptr, norm_ptr, down_ptr, inj_ptr, down_d, inj_d, part_ptr, sq_ptr, rn_ptr, T, H, RANK,
+               NOUT, S: tl.constexpr, PENDING: tl.constexpr, INJECT: tl.constexpr, BNV: tl.constexpr, CH: tl.constexpr,
+               Q8D: tl.constexpr, Q8I: tl.constexpr):
     """`_down`'s products over one (stream, K chunk of CH) for BNV outputs, every token: `part` [S·KS, T, NOUT];
     the first output tile also writes the chunk's sums of squares `sq` [S·KS, T] and, with a pending combine, the
     combined R + w · y into the scratch `rn` (R itself is written by `_mix_gemv`, from `rn`: no kernel stores into a
@@ -41,11 +61,9 @@ def _down_gemv(r_ptr, y_ptr, wp_ptr, norm_ptr, down_ptr, inj_ptr, part_ptr, sq_p
     col = s * H + k
     is_down = n < RANK
     is_inj = (n >= RANK) & (n < NOUT) & INJECT
-    w = tl.where(is_down[:, None],
-                 tl.load(down_ptr + n[:, None].to(tl.int64) * S * H + col[None, :], mask=is_down[:, None],
-                         other=0.0).to(tl.float32),
-                 tl.load(inj_ptr + (n - RANK)[:, None].to(tl.int64) * S * H + col[None, :], mask=is_inj[:, None],
-                         other=0.0).to(tl.float32))
+    c0 = s * H + (z % ks) * CH
+    w = tl.where(is_down[:, None], _weights(down_ptr, down_d, n, c0, S * H, is_down[:, None], BNV, CH, Q8D),
+                 _weights(inj_ptr, inj_d, n - RANK, c0, S * H, is_inj[:, None], BNV, CH, Q8I))
     scale = 1.0 + tl.load(norm_ptr + col).to(tl.float32)
     for t in range(T):
         x = tl.load(r_ptr + t * S * H + col)
@@ -59,8 +77,8 @@ def _down_gemv(r_ptr, y_ptr, wp_ptr, norm_ptr, down_ptr, inj_ptr, part_ptr, sq_p
 
 
 @triton.jit
-def _mix_rows(a_ptr, rstd_ptr, up_ptr, r_ptr, rn_ptr, norm_ptr, x_ptr, T, H, RANK, S: tl.constexpr,
-              PENDING: tl.constexpr, BJ: tl.constexpr, RK: tl.constexpr, TP: tl.constexpr):
+def _mix_rows(a_ptr, rstd_ptr, up_ptr, up_d, r_ptr, rn_ptr, norm_ptr, x_ptr, T, H, RANK, S: tl.constexpr,
+              PENDING: tl.constexpr, BJ: tl.constexpr, RK: tl.constexpr, TP: tl.constexpr, Q8U: tl.constexpr):
     """`_mix_gemv` for 2 to TP tokens (`_down_sum`'s `a` and `rstd`): per stream the up tile [BJ, RK] is read once
     and held while the rows loop over it, each row's contribution added into its row of a [TP, BJ] accumulator; a
     pending combine's R from `rn`, written to R for exactly this program's columns."""
@@ -70,8 +88,7 @@ def _mix_rows(a_ptr, rstd_ptr, up_ptr, r_ptr, rn_ptr, norm_ptr, x_ptr, T, H, RAN
     jm, km = j < H, kk < RANK
     out = tl.zeros((TP, BJ), tl.float32)
     for s in tl.static_range(S):
-        w = tl.load(up_ptr + (s * H + j)[:, None].to(tl.int64) * RANK + kk[None, :],
-                    mask=jm[:, None] & km[None, :], other=0.0).to(tl.float32)
+        w = _weights(up_ptr, up_d, s * H + j, 0, RANK, jm[:, None] & km[None, :], BJ, RK, Q8U)
         col = s * H + j
         scale = 1.0 + tl.load(norm_ptr + col, mask=jm, other=0.0).to(tl.float32)
         for t in range(T):
@@ -117,9 +134,9 @@ def _down_sum(part_ptr, sq_ptr, a_ptr, inj_out_ptr, rstd_ptr, T, H, RANK, NOUT, 
 
 
 @triton.jit
-def _mix_gemv(part_ptr, sq_ptr, a_ptr, rstd_ptr, up_ptr, r_ptr, rn_ptr, norm_ptr, x_ptr, inj_out_ptr, T, H, RANK,
-              NOUT, eps, S: tl.constexpr, KS: tl.constexpr, SUMMED: tl.constexpr, PENDING: tl.constexpr,
-              BJ: tl.constexpr, RK: tl.constexpr, SP: tl.constexpr):
+def _mix_gemv(part_ptr, sq_ptr, a_ptr, rstd_ptr, up_ptr, up_d, r_ptr, rn_ptr, norm_ptr, x_ptr, inj_out_ptr, T, H,
+              RANK, NOUT, eps, S: tl.constexpr, KS: tl.constexpr, SUMMED: tl.constexpr, PENDING: tl.constexpr,
+              BJ: tl.constexpr, RK: tl.constexpr, SP: tl.constexpr, Q8U: tl.constexpr):
     """`_up_mix` for BJ columns of every stream, every token, each up tile held once (RK ≥ RANK, masked), and unless
     `_down_sum` ran (SUMMED: its activations `a` and `rstd`) `_down`'s epilogue too: every program then sums the
     partials itself, chunks in order (per stream its rstd and partial, then the mean over streams and the activations:
@@ -144,8 +161,7 @@ def _mix_gemv(part_ptr, sq_ptr, a_ptr, rstd_ptr, up_ptr, r_ptr, rn_ptr, norm_ptr
                 for c in tl.static_range(KS):
                     sq += tl.load(sq_ptr + (s * KS + c) * T + t)
                 rstd = tl.rsqrt(sq / H + eps)
-            w = tl.load(up_ptr + (s * H + j)[:, None].to(tl.int64) * RANK + kk[None, :],
-                        mask=jm[:, None] & km[None, :], other=0.0).to(tl.float32)
+            w = _weights(up_ptr, up_d, s * H + j, 0, RANK, jm[:, None] & km[None, :], BJ, RK, Q8U)
             up = tl.sum(w * a[None, :], 1)
             col = s * H + j
             if PENDING:
@@ -305,15 +321,140 @@ def bf16x3_bmm(x: torch.Tensor, w: torch.Tensor) -> torch.Tensor:
     return c
 
 
+@triton.jit
+def _split(a):
+    """a (float32) as three bf16 terms, hi + mid + lo exactly (`_mm3`'s)."""
+    hi = a.to(tl.bfloat16)
+    rest = a - hi.to(tl.float32)
+    mid = rest.to(tl.bfloat16)
+    return hi, mid, (rest - mid.to(tl.float32)).to(tl.bfloat16)
+
+
+@triton.jit
+def _x3(hi, mid, lo, w, d_ptr, mask, acc, Q8: tl.constexpr):
+    """acc + a · w by `_mm3`'s three bf16 products of a's split (`_split`); with Q8, w a depth tile of 32 of a Q8_0
+    weight's int8 values (exact in bf16) and `d_ptr` [BN] their scales: the tile's products summed, then times
+    them."""
+    if Q8:
+        w = w.to(tl.bfloat16)
+        d = tl.load(d_ptr, mask=mask, other=0.0).to(tl.float32)
+        return acc + tl.dot(lo, w, tl.dot(mid, w, tl.dot(hi, w))) * d[None, :]
+    return tl.dot(lo, w, tl.dot(mid, w, tl.dot(hi, w, acc)))
+
+
+@triton.jit
+def _down_x3(r_ptr, y_ptr, wp_ptr, norm_ptr, w_ptr, d_ptr, p_ptr, sq_ptr, T, H, RANK, NOUT, S: tl.constexpr,
+             PENDING: tl.constexpr, INJECT: tl.constexpr, BM: tl.constexpr, BN: tl.constexpr, BI: tl.constexpr,
+             Q8: tl.constexpr):
+    """Prefill with Q8_0 weights, `_prep` and the down projection in one: one stream's Xn = (R + w · y) · (1 + norm)
+    read from R as it goes (R unchanged) times [down; inject] ([NOUT, S·H], Q8_0 or bf16) by `_x3` over depth tiles
+    of 32: P [S, T, NOUT], this program's BN columns of down; the first column tile also the inject's (NOUT − RANK
+    ≤ BI of them) and the sums of squares of R + w · y, sq [T, S]."""
+    m = tl.program_id(0) * BM + tl.arange(0, BM)
+    n = tl.program_id(1) * BN + tl.arange(0, BN)
+    ni = RANK + tl.arange(0, BI)
+    s = tl.program_id(2)
+    first = tl.program_id(1) == 0
+    rows, cols, icols = m < T, n < RANK, ni < NOUT
+    row = m[:, None].to(tl.int64)
+    if PENDING:
+        wv = tl.load(wp_ptr + m.to(tl.int64) * S + s, mask=rows, other=0.0)
+    acc = tl.zeros((BM, BN), tl.float32)
+    acc_i = tl.zeros((BM, BI), tl.float32)
+    sq = tl.zeros((BM,), tl.float32)
+    for k0 in range(0, H, 32):
+        k = k0 + tl.arange(0, 32)
+        col = s * H + k
+        x = tl.load(r_ptr + row * S * H + col[None, :], mask=rows[:, None], other=0.0)
+        if PENDING:
+            x = x + wv[:, None] * tl.load(y_ptr + row * H + k[None, :], mask=rows[:, None], other=0.0).to(tl.float32)
+        sq += tl.sum(x * x, 1)
+        hi, mid, lo = _split(x * (1.0 + tl.load(norm_ptr + col).to(tl.float32))[None, :])
+        w = tl.load(w_ptr + n[None, :].to(tl.int64) * S * H + col[:, None], mask=cols[None, :], other=0)
+        acc = _x3(hi, mid, lo, w, d_ptr + n.to(tl.int64) * (S * H // 32) + (s * H + k0) // 32, cols, acc, Q8)
+        if INJECT:
+            if first:
+                wi = tl.load(w_ptr + ni[None, :].to(tl.int64) * S * H + col[:, None], mask=icols[None, :], other=0)
+                acc_i = _x3(hi, mid, lo, wi, d_ptr + ni.to(tl.int64) * (S * H // 32) + (s * H + k0) // 32, icols,
+                            acc_i, Q8)
+    tl.store(p_ptr + (s * T + row) * NOUT + n[None, :], acc, mask=rows[:, None] & cols[None, :])
+    if first:
+        tl.store(sq_ptr + m.to(tl.int64) * S + s, sq, mask=rows)
+        if INJECT:
+            tl.store(p_ptr + (s * T + row) * NOUT + ni[None, :], acc_i, mask=rows[:, None] & icols[None, :])
+
+
+@triton.jit
+def _up_mix_x3(a_ptr, w_ptr, d_ptr, r_ptr, y_ptr, wp_ptr, rstd_ptr, norm_ptr, x_ptr, T, H, RANK, S: tl.constexpr,
+               PENDING: tl.constexpr, BM: tl.constexpr, BN: tl.constexpr, Q8: tl.constexpr):
+    """Prefill with Q8_0 weights, the up projection and `_mix_out` in one: per stream U = a · upᵀ for this program's
+    columns j by `_x3` over depth tiles of 32 (up Q8_0 or bf16), then `_mix_out`'s expressions on it (U never
+    stored): x[:, j] = mean_s(σ(U_s) · Rn_s), and with a pending combine R + w · y stored for exactly these
+    elements after their use."""
+    m = tl.program_id(0) * BM + tl.arange(0, BM)
+    j = tl.program_id(1) * BN + tl.arange(0, BN)
+    rows, jm = m < T, j < H
+    row = m[:, None].to(tl.int64)
+    here = rows[:, None] & jm[None, :]
+    out = tl.zeros((BM, BN), tl.float32)
+    for s in tl.static_range(S):
+        col = s * H + j
+        u = tl.zeros((BM, BN), tl.float32)
+        for k0 in range(0, RANK, 32):
+            k = k0 + tl.arange(0, 32)
+            hi, mid, lo = _split(tl.load(a_ptr + row * RANK + k[None, :], mask=rows[:, None], other=0.0))
+            w = tl.load(w_ptr + col[None, :].to(tl.int64) * RANK + k[:, None], mask=jm[None, :], other=0)
+            u = _x3(hi, mid, lo, w, d_ptr + col.to(tl.int64) * (RANK // 32) + k0 // 32, jm, u, Q8)
+        p = r_ptr + row * S * H + col[None, :]
+        rn = tl.load(p, mask=here, other=0.0)
+        if PENDING:
+            wv = tl.load(wp_ptr + m.to(tl.int64) * S + s, mask=rows, other=0.0)
+            rn = rn + wv[:, None] * tl.load(y_ptr + row * H + j[None, :], mask=here, other=0.0).to(tl.float32)
+        rstd = tl.load(rstd_ptr + m.to(tl.int64) * S + s, mask=rows, other=0.0)
+        scale = (1.0 + tl.load(norm_ptr + col, mask=jm, other=0.0).to(tl.float32))[None, :]
+        out += tl.sigmoid(u) * (rn * rstd[:, None] * scale)
+        if PENDING:
+            tl.store(p, rn, mask=here)           # after its use, in the layout it was read in
+    tl.store(x_ptr + row * H + j[None, :], (out / S).to(x_ptr.dtype.element_ty), mask=here)
+
+
+# `_down_x3`'s and `_up_mix_x3`'s (rows, columns, warps, stages): an RTX A5000 sweep at 4,096 tokens of Qwen4's shapes
+X3_TILES = (64, 128, 4, 3), (16, 64, 2, 3)
+
+
+def _dense(w) -> torch.Tensor:
+    """A weight in float32: a Q8_0 pair's values times their scales (exact), else the tensor's values."""
+    if not isinstance(w, tuple):
+        return w.float()
+    values, scales = w
+    return (values.view(len(values), -1, 32).float() * scales.float()[:, :, None]).view(values.shape)
+
+
+def _stacked(a, b):
+    """b's rows after a's: a view where b's follow a's in memory (a fused `down_inject`'s halves), else a copy; a pair
+    of Q8_0 pairs pairwise; a Q8_0 one beside a float one in float32."""
+    if isinstance(a, tuple) and isinstance(b, tuple):
+        return tuple(_stacked(x, y) for x, y in zip(a, b, strict=True))
+    if isinstance(a, tuple) or isinstance(b, tuple):
+        return torch.cat([_dense(a), _dense(b)])
+    if (a.dtype == b.dtype and a.is_contiguous() and b.is_contiguous() and a.shape[1:] == b.shape[1:]
+            and b.data_ptr() == a.data_ptr() + a.numel() * a.element_size()):
+        return a.as_strided((len(a) + len(b), *a.shape[1:]), a.stride())
+    return torch.cat([a, b])
+
+
 def hc_gr_mix(r, norm, down, up, inject, y_prev, w_prev, streams: int, eps: float, dtype: torch.dtype,
               prefill: str = "sgemm"):
     """At most GEMV_ROWS tokens (decode, verify): `_down_gemv`, then `_mix_gemv` for one token, `_down_sum` and
     `_mix_rows` for more (a pending combine through `rn`). Prefill, in passes of PREFILL_ROWS rows: `_prep`
     (Xn and the sums of squares, a pending combine applied as R is read), the down projection as one cuBLAS batched
     SGEMM per stream (TF32 off: float32 products, IEEE sums, D10), `_act`, the up projection as one SGEMM, and
-    `_mix_out` (which applies a pending combine to R). The returned w is a new tensor, never w_prev."""
+    `_mix_out` (which applies a pending combine to R); under bf16x3 `_mm3`'s products instead of the SGEMMs, and with
+    a Q8_0 weight (any of down, up and inject may be a pair (values, scales)) `_down_x3`, `_act` and `_up_mix_x3`
+    over all rows in one pass. A fused `down_inject`'s halves are read in place (`_stacked`). The returned w is a new
+    tensor, never w_prev."""
     t, width = r.shape
-    hidden, rank = width // streams, down.shape[0]
+    hidden, rank = width // streams, len(down[0] if isinstance(down, tuple) else down)
     if hidden % BK or r.stride(1) != 1 or r.stride(0) != width:
         raise ValueError(f"hc_gr_mix: hidden {hidden} must be a multiple of {BK}, r contiguous")
     x = torch.empty(t, hidden, dtype=dtype, device=r.device)
@@ -325,9 +466,12 @@ def hc_gr_mix(r, norm, down, up, inject, y_prev, w_prev, streams: int, eps: floa
     a = torch.empty(t, rank, dtype=torch.float32, device=r.device)
     sink = w if w is not None else rstd                           # never written without inject
     y, w_prev = (y_prev.contiguous(), w_prev.contiguous()) if pending else (rstd, rstd)
-    down = down.contiguous()
-    inj = inject.contiguous() if inject is not None else down
+    contiguous = lambda w: tuple(v.contiguous() for v in w) if isinstance(w, tuple) else w.contiguous()  # noqa: E731
+    down, up = contiguous(down), contiguous(up)
+    inj = contiguous(inject) if inject is not None else down
     nout = rank + (streams if inject is not None else 0)
+    (down_v, down_d), (up_v, up_d), (inj_v, inj_d) = (w if isinstance(w, tuple) else (w, w) for w in (down, up, inj))
+    q8d, q8u, q8i = (isinstance(w, tuple) for w in (down, up, inj))
     if t <= GEMV_ROWS and hidden % KCHUNK == 0:                 # decode and verify steps
         bnv, kchunk, warps = (BNV, KCHUNK, WARPS) if t == 1 else DOWN_ROWS
         ks = hidden // kchunk
@@ -335,28 +479,43 @@ def hc_gr_mix(r, norm, down, up, inject, y_prev, w_prev, streams: int, eps: floa
         sq = torch.empty(streams * ks, t, dtype=torch.float32, device=r.device)
         rn = torch.empty_like(r) if pending else r              # R + w · y, written by `_down_gemv`
         _down_gemv[(triton.cdiv(nout, bnv), streams * ks)](
-            r, y, w_prev, norm, down, inj, part, sq, rn, t, hidden, rank, nout, streams, pending, inject is not None,
-            bnv, kchunk, num_warps=warps)
+            r, y, w_prev, norm, down_v, inj_v, down_d, inj_d, part, sq, rn, t, hidden, rank, nout, streams, pending,
+            inject is not None, bnv, kchunk, q8d, q8i, num_warps=warps)
         if t == 1:                       # two launches: every `_mix_gemv` program sums the partials itself
             _mix_gemv[(triton.cdiv(hidden, BJ),)](
-                part, sq, a, rstd, up.contiguous(), r, rn, norm, x, sink, t, hidden, rank, nout, eps, streams, ks,
-                False, pending, BJ, triton.next_power_of_2(rank), triton.next_power_of_2(max(nout - rank, 1)),
+                part, sq, a, rstd, up_v, up_d, r, rn, norm, x, sink, t, hidden, rank, nout, eps, streams, ks,
+                False, pending, BJ, triton.next_power_of_2(rank), triton.next_power_of_2(max(nout - rank, 1)), q8u,
                 num_warps=WARPS)
             return x, w
         _down_sum[(triton.cdiv(t, BM), triton.cdiv(nout, BN))](
             part, sq, a, sink, rstd, t, hidden, rank, nout, eps, streams, ks, BM, BN, num_warps=WARPS)
         bj, warps = MIX_ROWS
         _mix_rows[(triton.cdiv(hidden, bj),)](
-            a, rstd, up.contiguous(), r, rn, norm, x, t, hidden, rank, streams, pending, bj,
-            triton.next_power_of_2(rank), GEMV_ROWS, num_warps=warps)
+            a, rstd, up_v, up_d, r, rn, norm, x, t, hidden, rank, streams, pending, bj,
+            triton.next_power_of_2(rank), GEMV_ROWS, q8u, num_warps=warps)
         return x, w
     if torch.backends.cuda.matmul.allow_tf32:                  # D10: float32 products, IEEE sums
         raise RuntimeError("hc_gr_mix: TF32 matmuls are enabled (torch.backends.cuda.matmul.allow_tf32)")
-    x3 = prefill == "bf16x3" and down.dtype == up.dtype == inj.dtype == torch.bfloat16
-    cast = (lambda t: t) if x3 else (lambda t: t.float())       # bf16x3 reads the bf16 weights as they are
-    w_down = torch.cat([cast(down), cast(inj)]) if inject is not None else cast(down)   # [NOUT, S·H]
-    w_down = w_down.view(nout, streams, hidden).permute(1, 2, 0)                   # [S, H, NOUT]
-    w_up = cast(up).t()                                                            # [rank, S·H]
+    q8 = q8d or q8u or q8i
+    x3 = prefill == "bf16x3" and all(q or w.dtype == torch.bfloat16 for q, w in ((q8d, down), (q8u, up), (q8i, inj)))
+    w_down = _stacked(down, inj) if inject is not None else down                    # [NOUT, S·H]
+    if x3 and q8 and q8d == q8i:          # Q8_0: `_prep` and `_mix_out` fused into the products, one pass
+        (wd, dd), (wu, du) = (w if isinstance(w, tuple) else (w, w) for w in (w_down, up))
+        p = torch.empty(streams, t, nout, dtype=torch.float32, device=r.device)
+        sq = torch.empty(t, streams, dtype=torch.float32, device=r.device)
+        (bm, bn, warps, stages), (bm_up, bn_up, warps_up, stages_up) = X3_TILES
+        _down_x3[(triton.cdiv(t, bm), triton.cdiv(rank, bn), streams)](
+            r, y, w_prev, norm, wd, dd, p, sq, t, hidden, rank, nout, streams, pending, inject is not None, bm, bn,
+            max(16, triton.next_power_of_2(streams)), q8d, num_warps=warps, num_stages=stages)
+        _act[(triton.cdiv(t, BM), triton.cdiv(nout, BN))](
+            p, sq, a, sink, rstd, t, hidden, rank, nout, eps, streams, BM, BN, num_warps=WARPS)
+        _up_mix_x3[(triton.cdiv(t, bm_up), triton.cdiv(hidden, bn_up))](
+            a, wu, du, r, y, w_prev, rstd, norm, x, t, hidden, rank, streams, pending, bm_up, bn_up, q8u,
+            num_warps=warps_up, num_stages=stages_up)
+        return x, w
+    x3 = x3 and not q8                    # else bf16x3 reads bf16 weights as they are, the SGEMMs float32 ones
+    w_down = (w_down if x3 else _dense(w_down)).view(nout, streams, hidden).permute(1, 2, 0)     # [S, H, NOUT]
+    w_up = (up if x3 else _dense(up)).t()                                                       # [rank, S·H]
     rows = PREFILL_ROWS_X3 if x3 else PREFILL_ROWS
     for c0 in range(0, t, rows):                               # the scratch bounded at `rows` rows
         c1 = min(t, c0 + rows)

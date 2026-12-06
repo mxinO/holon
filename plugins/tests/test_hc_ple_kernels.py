@@ -8,6 +8,10 @@ PLE kernels (`kernels.ple_triton`: `qwen4_exp.ple_rows@1`, `qwen4_exp.ple_block@
   half), for 0, 1, 7 and 77 tokens; the residual a pending combine leaves bitwise what `hc_gr_combine@1` leaves, and
   that within float32's elementwise budget. A block as the unit runs it (mix, combine riding in the next mix, its
   last combine applied) leaves R as the oracle's block does.
+- `weight_dtype = "q8_0"` (docs/dev/v1-qwen4-35b.md L1) at Qwen4-35B-A3B's HC shapes (4 streams of 2,048, rank 256):
+  Q8_0 pairs (a block's `down_inject` sliced at rank as `std.hyper` does, or the output mixer's `down`; `up`) within
+  `l0.check` of the oracle on their float32 values, from decode and verify to prefill (SGEMMs or bf16x3, whose passes
+  keep their bits), with and without a pending combine; every call repeated, the same bits.
 - The in-place update of R under stress (the GEMV mix's race, FN step 5, §17.1): with a pending combine, at 1 to 300
   tokens (the GEMV and tiled paths, few to many programs), 4 and 8 warps, repeated under side-stream load of varying
   size (so programs run in other orders): R bitwise what `hc_gr_combine@1` leaves, x bitwise the same every repeat.
@@ -32,6 +36,7 @@ from holon_plugins.models.qwen4_exp import kernels as ple_kernels
 from holon_plugins.models.qwen4_exp import reference as ple
 from holon_std.hyper import kernels as hc_kernels
 from holon_std.hyper import reference as hc
+from holon_testing.ref_kernels.kernels import q8_0_dense
 
 pytestmark = [pytest.mark.l0, pytest.mark.skipif(not torch.cuda.is_available(), reason="needs a GPU")]
 
@@ -134,6 +139,58 @@ def test_hc_prefill_bf16x3():
             ours = r.clone()
             outs.append((*mix(ours, *weights, None, None), ours))
     assert all(torch.equal(a, b) for a, b in zip(*outs, strict=True))
+
+
+def _q8_0(rows: int, cols: int, g: torch.Generator) -> tuple[torch.Tensor, torch.Tensor]:
+    """A Q8_0 weight as `hc_gr_mix@1` takes it (int8 values, float16 scales per 32-run), of about randn / √cols."""
+    values = torch.randint(-127, 128, (rows, cols), generator=g, dtype=torch.int8)
+    return values, ((torch.rand(rows, cols // 32, generator=g) + 0.5) / (73 * cols ** 0.5)).half()
+
+
+@pytest.mark.parametrize("prefill", ["sgemm", "bf16x3"])
+def test_hc_q8_0(prefill):
+    from holon_plugins.kernels.hc_triton import kernel as hc_kernel
+    streams, hidden, rank = 4, 2048, 256                      # Qwen4-35B-A3B's
+    g = torch.Generator().manual_seed(3)
+    width = streams * hidden
+    norm = (torch.randn(width, generator=g) * 0.1).bfloat16()
+    down_inject, up = _q8_0(rank + streams, width, g), _q8_0(width, rank, g)
+    ctx = BuildContext(PluginSet(discover()), torch.device("cuda"),
+                       options={"kernels": {"hc_gr_mix": "kernels.hc_triton"}, "plugins": {"hc.prefill": prefill}})
+    for inject in (True, False):
+        facts = {"streams": streams, "hidden": hidden, "rank": rank, "eps": EPS, "dtype": "bfloat16",
+                 "inject": inject, "weight_dtype": "q8_0"}
+        mix = ctx.select_kernel(hc_kernels.MIX, site="test", **facts).impl(ctx, **facts)
+        values, scales = (t.cuda() for t in down_inject)
+        weights = [norm.cuda(), (values[:rank], scales[:rank]), tuple(t.cuda() for t in up),
+                   (values[rank:], scales[rank:]) if inject else None]
+        dense = [norm, *(q8_0_dense(w) for w in (down_inject, up))]
+        dense = [dense[0], dense[1][:rank], dense[2], dense[1][rank:] if inject else None]
+        for t in (1, 4, 16, 77, 300):
+            r = torch.randn(t, width, generator=g) * torch.linspace(0.5, 4.0, streams).repeat_interleave(hidden)
+            y, w_prev = torch.randn(t, hidden, generator=g).bfloat16(), 2 * torch.rand(t, streams, generator=g)
+            for extra in ((None, None), (y, w_prev)):
+                runs = []
+                for _ in range(2):                            # the same bits every call
+                    ours = r.cuda()
+                    runs.append((*mix(ours, *weights, *[e.cuda() if e is not None else None for e in extra]), ours))
+                assert all(a is b is None or torch.equal(a, b) for a, b in zip(*runs, strict=True))
+                x, w, ours = runs[0]
+                r_ref = r.clone()
+                x_ref, w_ref = hc.hc_gr_mix(r_ref, *dense, *extra, streams, EPS, torch.bfloat16)
+                what = f"q8_0 {prefill}, {t} tokens, inject {inject}, pending {extra[0] is not None}"
+                _check(x, x_ref, torch.bfloat16, width, f"mix x, {what}")
+                _check(ours, r_ref, torch.float32, 1, f"mix r, {what}")
+                if inject:
+                    _check(w, w_ref, torch.float32, width, f"mix w, {what}")
+        if prefill == "bf16x3":                               # its passes of whole `_mm3` row tiles: one pass's bits
+            r = (torch.randn(300, width, generator=g) * 2).cuda()
+            outs = []
+            for rows in (128, 4096):
+                with mock.patch.object(hc_kernel, "PREFILL_ROWS_X3", rows):
+                    ours = r.clone()
+                    outs.append((*mix(ours, *weights, None, None), ours))
+            assert all(a is b is None or torch.equal(a, b) for a, b in zip(*outs, strict=True))
 
 
 @pytest.mark.parametrize("warps", [4, 8])
