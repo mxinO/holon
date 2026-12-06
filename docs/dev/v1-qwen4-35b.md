@@ -837,3 +837,21 @@ comparisons; Holon / S-rec MTP decode 0.920 / 0.867 / 0.953, off 0.979 / 0.975 /
 IQ3_S (5090) and IQ2_XS (5080) advance byte-identical; FN's 32K guard: off noise, MTP +0.45%. Not built: the
 gated norm fused with ggml_cuda's q8_1 quantize (a cross-provider `qlinear@2` contract for ≤ 0.3%), and core's step
 prologue (`executor._derive`, ≈ 100 small index kernels, 0.14 ms eager per pass): a core change, for the owner.
+
+**Lever L1 (kept, `6a836837`, `194ede46` as cherry-picked):** `std.hyper` holds a Q8_0 HC weight as stored where a
+pinned mix serves the fact `weight_dtype = "q8_0"` (others dequantize at load as before, D3); `hc_triton`'s GEMVs
+read q × d per 32-run (exact in float32), prefill under bf16x3 runs two fused kernels, and a fused `down_inject` is
+read in place. The bf16 path's kernels are bitwise unchanged; Qwen4's numerics move (its HC was bf16-rounded), so
+gates (c) and (e) rerun at the close. RTX 5080 A/B against `df5afc56`, 3 rounds (`qwen4_lever-l1_rtx-5080_*.json`):
+11 of 12 cells win, off decode +4.4% / +4.1% / +4%, prefill +1% to +8.5%; MTP 4K decode 0.979, with tokens per
+pass 2.525 → 2.388 on a different continuation (the arms' text diverges from an early token). A same-text check
+settles it (`qwen4_l1-accept_rtx-5080`; the first 8,192 tokens of corpus request 32768/0, teacher-forced, the head
+resident on both arms): the head's draft-1 acceptance 0.9018 kept / 0.9029 L1, CI of the difference [−0.0031,
+0.0054], every position bucket's CI including 0; on the 8,056 positions where the targets agree 0.9106 / 0.9109. The
+loss is the text's, not the head's. FN's 32K guard: no slowdown, ids identical. Against S-rec with L1 the off 4K
+and 32K decode cells pass.
+
+**Found on the way:** `mtp.front=off` (the head's forward over prompt rows) fails in the first prompt step under
+offload with a partly resident head (the store's error 4, a step's lent slots short of a pass's staging; the same
+under `--max-step-tokens 1024`, `moe.pipeline=1`, `moe.lend_peak=off`); it runs with the head resident. No lock
+sets it; a follow-up.
