@@ -36,10 +36,12 @@ def _taps(x_ptr, w_ptr, state_ptr, t, c, start, unit, init, ok, c_ok, stride_x, 
 
 @triton.jit
 def _conv(x_ptr, w_ptr, state_ptr, slots_ptr, qs_ptr, init_ptr, y_ptr, T, C, R, stride_x, stride_y,
-          stride_su, stride_sc, K: tl.constexpr, BLOCK_T: tl.constexpr, BLOCK_C: tl.constexpr,
-          BLOCK_R: tl.constexpr):
+          stride_su, stride_sc, sx_ptr, a_ptr, sa_ptr, b_ptr, sb_ptr, stride_a, stride_b, W,
+          K: tl.constexpr, BLOCK_T: tl.constexpr, BLOCK_C: tl.constexpr, BLOCK_R: tl.constexpr,
+          SAVE: tl.constexpr, BLOCK_W: tl.constexpr):
     """y for a block of tokens × channels. Each token finds its row in query_start (rows whose end ≤ t precede it;
-    zero-token rows included)."""
+    zero-token rows included). SAVE: the block's x copied to sx (rows of C), and by the first channel block its
+    tokens' a and b to sa and sb (rows of W)."""
     t = tl.program_id(0) * BLOCK_T + tl.arange(0, BLOCK_T)
     c = tl.program_id(1) * BLOCK_C + tl.arange(0, BLOCK_C)
     t_ok, c_ok = t < T, c < C
@@ -61,27 +63,39 @@ def _conv(x_ptr, w_ptr, state_ptr, slots_ptr, qs_ptr, init_ptr, y_ptr, T, C, R, 
                     BLOCK_T, BLOCK_C, False)
     y = acc / (1.0 + tl.exp(-acc))                            # SiLU in f32
     tl.store(y_ptr + t[:, None].to(tl.int64) * stride_y + c[None, :], y.to(y_ptr.dtype.element_ty), mask=ok)
+    if SAVE:
+        tok = t[:, None].to(tl.int64)
+        tl.store(sx_ptr + tok * C + c[None, :], tl.load(x_ptr + tok * stride_x + c[None, :], mask=ok), mask=ok)
+        if tl.program_id(1) == 0:
+            g = tl.arange(0, BLOCK_W)[None, :]
+            g_ok = t_ok[:, None] & (g < W)
+            tl.store(sa_ptr + tok * W + g, tl.load(a_ptr + tok * stride_a + g, mask=g_ok), mask=g_ok)
+            tl.store(sb_ptr + tok * W + g, tl.load(b_ptr + tok * stride_b + g, mask=g_ok), mask=g_ok)
 
 
 @triton.jit
-def _conv_state(x_ptr, state_ptr, slots_ptr, qs_ptr, init_ptr, C, stride_x, stride_su, stride_sc,
-                K: tl.constexpr, KP: tl.constexpr, BLOCK_C: tl.constexpr):
+def _conv_state(x_ptr, state_ptr, slots_ptr, qs_ptr, init_ptr, C, stride_x, stride_su, stride_sc, win_ptr,
+                K: tl.constexpr, KP: tl.constexpr, BLOCK_C: tl.constexpr, SAVE: tl.constexpr):
     """state[slot] ← the last K-1 inputs of (previous state, or zeros without has_init ‖ the row's tokens); a row
-    without tokens leaves its unit untouched. Runs after `_conv`, which reads the previous state."""
+    without tokens leaves its unit untouched. Runs after `_conv`, which reads the previous state. SAVE: every row's
+    unit as it was copied to win[r] (rows of C·(K-1)) first."""
     r = tl.program_id(0)
     c = tl.program_id(1) * BLOCK_C + tl.arange(0, BLOCK_C)
+    unit = tl.load(slots_ptr + r).to(tl.int64)
+    i = tl.arange(0, KP)
+    ok = c[:, None] < C
+    col_ok = (i < K - 1)[None, :]
+    p_state = state_ptr + unit * stride_su + c[:, None].to(tl.int64) * stride_sc
+    if SAVE:
+        tl.store(win_ptr + r.to(tl.int64) * C * (K - 1) + c[:, None].to(tl.int64) * (K - 1) + i[None, :],
+                 tl.load(p_state + i[None, :], mask=ok & col_ok), mask=ok & col_ok)
     start, end = tl.load(qs_ptr + r), tl.load(qs_ptr + r + 1)
     n = end - start
     if n == 0:
         return
-    unit = tl.load(slots_ptr + r).to(tl.int64)
     init = tl.load(init_ptr + r) != 0
-    i = tl.arange(0, KP)
     src = n + i                                               # position in (previous K-1 ‖ row)
-    ok = c[:, None] < C
-    col_ok = (i < K - 1)[None, :]
     from_x = (src >= K - 1)[None, :]
-    p_state = state_ptr + unit * stride_su + c[:, None].to(tl.int64) * stride_sc
     xv = tl.load(x_ptr + (start + src - (K - 1))[None, :].to(tl.int64) * stride_x + c[:, None],
                  mask=ok & col_ok & from_x, other=0.0)
     sv = tl.load(p_state + src[None, :], mask=ok & col_ok & ~from_x & init, other=0.0)
@@ -91,25 +105,36 @@ def _conv_state(x_ptr, state_ptr, slots_ptr, qs_ptr, init_ptr, C, stride_x, stri
 
 
 def causal_conv1d(x: torch.Tensor, weight: torch.Tensor, state: torch.Tensor, slots: torch.Tensor,
-                  query_start: torch.Tensor, has_init: torch.Tensor) -> torch.Tensor:
+                  query_start: torch.Tensor, has_init: torch.Tensor, out: torch.Tensor | None = None,
+                  save: tuple | None = None) -> torch.Tensor:
     """`y [T, C]` (x's dtype) for `x [T, C]` (rows contiguous) and `weight [C, K]`; updates `state [units, C, K-1]`
-    (channel rows contiguous) at the rows' slots."""
+    (channel rows contiguous) at the rows' slots. `out`: y written there (contiguous). `save` (saved_x, window, a,
+    saved_a, b, saved_b), a verify step's copies in the same launches (`causal_conv1d@1`'s `verify`): saved_x[:T] ← x,
+    window[:R] ← state[slots] as before the call, saved_a[:T] ← a, saved_b[:T] ← b (destinations contiguous; a and b
+    [T, W] with contiguous rows)."""
     t, c = x.shape
     k = weight.shape[1]
     r = slots.shape[0]
     if x.stride(1) != 1 or state.stride(2) != 1:
         raise ValueError(f"x and state need contiguous last dims (strides {x.stride()}, {state.stride()})")
     weight = weight.contiguous()
-    y = torch.empty(t, c, dtype=x.dtype, device=x.device)
+    y = torch.empty(t, c, dtype=x.dtype, device=x.device) if out is None else out
+    sx, win, a, sa, b, sb = save if save is not None else (y,) * 6
+    if (out is not None and not (out.shape == (t, c) and out.is_contiguous())) or (save is not None and not (
+            all(z.is_contiguous() for z in (sx, win, sa, sb)) and a.shape == b.shape and a.stride(1) == b.stride(1)
+            == 1 and win.shape[1:] == (c, k - 1))):
+        raise ValueError("causal_conv1d: out and the save destinations need contiguous rows of their call's shapes")
     if t == 0 or r == 0:
         return y
     bc = BC_SMALL if t <= BT else BC
+    w = a.shape[1] if save is not None else 1
     _conv[(triton.cdiv(t, BT), triton.cdiv(c, bc))](
         x, weight, state, slots, query_start, has_init, y, t, c, r, x.stride(0), y.stride(0), state.stride(0),
-        state.stride(1), k, BT, bc, BR, num_warps=4)
+        state.stride(1), sx, a, sa, b, sb, a.stride(0), b.stride(0), w, k, BT, bc, BR, save is not None,
+        triton.next_power_of_2(w), num_warps=4)
     _conv_state[(r, triton.cdiv(c, bc))](
-        x, state, slots, query_start, has_init, c, x.stride(0), state.stride(0), state.stride(1), k,
-        triton.next_power_of_2(k - 1), bc, num_warps=4)
+        x, state, slots, query_start, has_init, c, x.stride(0), state.stride(0), state.stride(1), win, k,
+        triton.next_power_of_2(k - 1), bc, save is not None, num_warps=4)
     return y
 
 

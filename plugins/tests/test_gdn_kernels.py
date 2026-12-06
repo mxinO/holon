@@ -20,7 +20,8 @@ build context, on Qwen3.8-27B's shapes (Hk 16, Hv 48: head ratio 3, conv channel
   never sync with the host.
 - `gdn_rewind` (docs/dev/m07-perf.md D5) bitwise equal to its oracle on three layers at once, every row accepting a
   different number of drafts, at the widths of MTP and DFlash2; the rule's `layers` (the replay of three layers in one
-  launch) bitwise equal to a per-token call per layer.
+  launch) bitwise equal to a per-token call per layer; a verify step's saves (the rewind's `save`, the conv's `verify`)
+  the plain copies, the conv's output and state bitwise its plain call's.
 - Plants that must fail: conv1d without its state carry; has_init ignored (states read when False); a row on slot 0
   skipped (fla's original `<= 0` sentinel, rebuilt from the vendored source).
 
@@ -783,12 +784,15 @@ def test_layers_replay_is_each_layers_call_bitwise(shape, order):
     assert not torch.equal(got, s0)
 
 
-def test_rewind_save_is_the_copies():
-    # A verify step's saves in one launch: x, a and b from column views of wider rows (the projections' outputs),
-    # the rows' conv windows by slot (slot 0 and the last unit), into the heads of wider buffers; the rest untouched.
+@pytest.mark.parametrize("by", ["rewind", "conv"])
+def test_verify_saves_are_the_copies(by):
+    # A verify step's saves (`gdn_rewind`'s `save`, or the conv's `verify` in its own launches): x, a and b from column
+    # views of wider rows (the projections' outputs), the rows' conv windows by slot (slot 0, the last unit, a row
+    # without tokens) as before the conv, into the heads of wider buffers; the rest untouched. The conv's y (into
+    # `out`) and state bitwise its plain call's.
     hk, hv, d = SHAPES["qwen3.5"]
-    c, t, slots = channels(hk, hv, d), 8, [UNITS - 1, 0]
-    glue = select("gdn_rewind@1", channels=c, kernel_size=KERNEL, heads_v=hv, dtype="bfloat16")
+    c, lens, slots, init = channels(hk, hv, d), [4, 0, 4], [UNITS - 1, 5, 0], [True, True, True]
+    t = sum(lens)
     qkvz, ba = torch.randn(t, c + hv * d, device="cuda").bfloat16(), torch.randn(t, 2 * hv, device="cuda").bfloat16()
     x, b, a = qkvz[:, :c], ba[:, :hv], ba[:, hv:]
     state = torch.randn(UNITS, c, KERNEL - 1, device="cuda").bfloat16()
@@ -797,5 +801,16 @@ def test_rewind_save_is_the_copies():
     want = [buf.clone() for buf in bufs]
     for buf, src in zip(want, (x, a, b, state[slots]), strict=True):
         buf[:len(src)] = src
-    glue.save(x, a, b, state, dev(slots, torch.long), *bufs)
+    if by == "rewind":
+        glue = select("gdn_rewind@1", channels=c, kernel_size=KERNEL, heads_v=hv, dtype="bfloat16")
+        glue.save(x, a, b, state, dev(slots, torch.long), *bufs)
+    else:
+        kernel, w = conv(c), (torch.randn(c, KERNEL, device="cuda") * 0.5).bfloat16()
+        args = (dev(slots), query_start(lens), dev(init, torch.bool))
+        s_want = state.clone()
+        y_want = kernel(x, w, s_want, *args)
+        out = torch.randn(t + 4, c, device="cuda").bfloat16()
+        sx, sa, sb, win = bufs
+        y = kernel.verify(x, w, state, *args, out[:t], sx, win, a, sa, b, sb)
+        assert y.data_ptr() == out.data_ptr() and torch.equal(y, y_want) and torch.equal(state, s_want)
     assert all(torch.equal(g, w) for g, w in zip(bufs, want, strict=True))

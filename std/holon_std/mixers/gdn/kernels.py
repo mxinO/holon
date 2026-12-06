@@ -12,7 +12,10 @@ from zero state and never reads its unit, so a unit reused by a new sequence nee
   `state[slots[r]]` (zeros without `has_init`), `y = silu(conv)` in f32, cast to x's dtype; then `state[slots[r]]`
   holds the last K-1 inputs of (previous ‖ row). The weights are used in their stored dtype (f32 for KDA's convs,
   docs/dev/v1-glm.md D4; the model dtype for GDN's). Facts: channels, kernel_size, dtype[, weight_dtype: only when the
-  weights' dtype is not `dtype`].
+  weights' dtype is not `dtype`]. An instance may define `verify(x, weight, state, slots, query_start, has_init, out,
+  saved_x, window, a, saved_a, b, saved_b) -> y`: the call with y written to `out` [T, C] (contiguous) and returned,
+  and `gdn_rewind@1`'s `save` copies in its launches: saved_x[:T] ← x, window[:R] ← state[slots] as before the call
+  (a unit shared by several rows: unspecified), saved_a[:T] ← a, saved_b[:T] ← b (a and b [T, Hv], rows contiguous).
 - `gated_delta_rule@1`: instance with `plan(lens: list[int], snapshots=(), per_token=False) -> handle` (host, once
   per step: per-row token counts; `snapshots` (row, offset, unit): every provider writes row's state after its first
   `offset` tokens, a multiple of 64 with 0 < offset < the row's length, to `snapshot[unit]` — an in-step checkpoint;

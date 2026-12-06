@@ -1,5 +1,5 @@
-"""Our Triton kernels as `causal_conv1d@1` and `gated_rmsnorm@1` (op contracts: std.mixers.gdn; M0.3 design D3).
-Correct and graph-safe; not tuned."""
+"""Our Triton kernels as `causal_conv1d@1` (with its `verify`: a verify step's saves in the conv's launches) and
+`gated_rmsnorm@1` (op contracts: std.mixers.gdn; M0.3 design D3). Correct and graph-safe; not tuned."""
 from __future__ import annotations
 
 from holon.api import Constraint, KernelSpec
@@ -17,6 +17,11 @@ class CausalConv1d:
 
     def __call__(self, x, weight, state, slots, query_start, has_init):
         return causal_conv1d(x, weight, state, slots, query_start, has_init)
+
+    def verify(self, x, weight, state, slots, query_start, has_init, out, saved_x, window, a, saved_a, b, saved_b):
+        """The call with y in `out` and a verify step's saves in its launches (`causal_conv1d@1`)."""
+        return causal_conv1d(x, weight, state, slots, query_start, has_init, out,
+                             (saved_x, window, a, saved_a, b, saved_b))
 
 
 class GatedRMSNorm:

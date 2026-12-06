@@ -306,19 +306,25 @@ class GDN(nn.Module):
         qkv, z = qkv_z or (self.in_proj_qkv(h), None)
         out_slots = None
         verify = self._state is not None and meta.verify
+        conv_verify = getattr(self._conv, "verify", None) if verify else None
         if verify:                                      # keep S0: save what `rewind` reruns, write the state aside
-            saved_x, saved_a, saved_b, window, _ = self._replay
-            if (save := getattr(meta.rewind, "save", None)) is not None:     # one launch
-                save(qkv, a, b, conv_state, slots, saved_x, saved_a, saved_b, window)
-            else:
-                saved_x[:t].copy_(qkv)
-                saved_a[:t].copy_(a)
-                saved_b[:t].copy_(b)
-                torch.index_select(conv_state, 0, slots, out=window[: len(slots)])
+            saved_x, saved_a, saved_b, window, saved_mixed = self._replay
             out_slots = meta.sink
-        mixed = self._conv(qkv, self.conv_weight, conv_state, slots, qs, has_init)
-        if verify and getattr(rule, "layers", None) is not None:
-            self._replay[4][:t].copy_(mixed)            # what the replay reads (`rewind`)
+        if conv_verify is not None:                     # the saves, and the output the replay reads, in the conv's
+            mixed = conv_verify(qkv, self.conv_weight, conv_state, slots, qs, has_init, saved_mixed[:t], saved_x,
+                                window, a, saved_a, b, saved_b)
+        else:
+            if verify:
+                if (save := getattr(meta.rewind, "save", None)) is not None:     # one launch
+                    save(qkv, a, b, conv_state, slots, saved_x, saved_a, saved_b, window)
+                else:
+                    saved_x[:t].copy_(qkv)
+                    saved_a[:t].copy_(a)
+                    saved_b[:t].copy_(b)
+                    torch.index_select(conv_state, 0, slots, out=window[: len(slots)])
+            mixed = self._conv(qkv, self.conv_weight, conv_state, slots, qs, has_init)
+            if verify and getattr(rule, "layers", None) is not None:
+                saved_mixed[:t].copy_(mixed)            # what the replay reads (`rewind`)
         snapshot = None
         if self._state is not None:
             if meta.conv is not None:                       # in-step conv checkpoints: the inputs before each position
