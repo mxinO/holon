@@ -1,6 +1,6 @@
 # v1 — Qwen4-35B-A3B on Holon, compared with Strata
 
-Status: **rev 1 (2026-12-06), for the panel's first round.**
+Status: **rev 2 (2026-12-06), the panel's round-1 findings applied (§11), for re-review.**
 
 **Scope.** Serve `unsloth/Qwen4-35B-A3B-GGUF` (revision `85a51187d937d87d799be9a10fa30732ee31432c`) text-only,
 with its MTP head, on single consumer cards (RTX 5080 16 GB, RTX 4090 / 3090 24 GB, RTX 5090 32 GB); compare decode
@@ -20,8 +20,8 @@ the pip release (`docs/dev/v1-pip.md`).
 | **St** | Strata | `209be8e61` (2026-12-05), MIT |
 
 Research notes behind this doc (untracked, `local/tmp/qwen4/`): the parsed headers of every file named here, the
-merged-tensor layouts checked numerically against the BF16 checkpoint `Qwen/Qwen4-35B-A3B` @ `849378c8`, and Strata's
-build, preparation and launch paths read from source.
+merged-tensor layouts checked numerically against the BF16 checkpoint `Qwen/Qwen4-35B-A3B` @ `849378c8`, Strata's
+build, preparation and launch paths read from source, and the panel's CPU simulations (`review-{A,B,C}/`).
 
 ## 0. The model, as a delta to Qwen3.8-Flash-Next
 
@@ -48,14 +48,19 @@ the max where the right order is used and ≈ 1.0 for any other order):
 | # | Delta | Layout |
 |---|---|---|
 | F1 | GDN `attn_qkv_gate` [2048 → 12288] replaces `attn_qkv` + `attn_gate` | rows q, k, v (tiled), z (tiled), a block concatenation (LCm `conversion/qwen.py:524-550`; graph `qwen4exp.cpp:691-705`) |
-| F2 | GDN `ssm_beta_alpha` [2048 → 64] replaces `ssm_beta` + `ssm_alpha` | rows **beta then alpha** (LCm `qwen4exp.cpp:1122-1134`) |
-| F3 | `hc_{attn,ffn}_down_inject` [8192 → 260] replaces `hc_*_down` + `hc_*_inject`, every layer and the MTP block | rows down 0–255, inject 256–259 (LCm `qwen4exp.cpp:381-389`) |
-| F4 | HC weights quantized: `hc_*_down_inject`, `output_hc_down` Q8_0; `hc_*_up`, `output_hc_up` Q8_0 (Q6_K in UD-IQ3_S / UD-IQ2_M) | FN's were BF16 |
+| F2 | GDN `ssm_beta_alpha` [2048 → 64] replaces `ssm_beta` + `ssm_alpha` | rows **beta then alpha** (LCm `qwen4exp.cpp:1122-1134`): the reverse of FN's runtime `merge_ab` (a then b) |
+| F3 | `hc_{attn,ffn}_down_inject` [8192 → 260] replaces `hc_*_down` + `hc_*_inject`, every layer and the MTP block | rows down 0–255, inject 256–259 (LCm `qwen4exp.cpp:381-389`); `output_hc_down` and `nextn.hc_head_down` stay unmerged [8192 → 256] |
+| F4 | HC weights quantized. Trunk: `hc_*_down_inject`, `hc_*_up`, `output_hc_*` Q8_0 (`hc_*_up`, `output_hc_up` Q6_K in UD-IQ3_S / UD-IQ2_M). MTP block: `blk.40.hc_*`, `nextn.hc_head_*` and `nextn.eh_proj` **Q5_K** in UD-Q4_K_XL, **Q4_K** in UD-Q3_K_XL / UD-IQ3_S / UD-IQ2_M | FN's were BF16 |
 | F5 | PLE table rows padded to 512 | FN's recipe pads to 128 (`recipe.py:86, 149`) |
-| F6 | MTP in-file: `blk.40.*` (QSA + MoE + shared expert + HC, the trunk's names) and `nextn.{eh_proj, enorm, hnorm, hc_head_norm, hc_head_down, hc_head_up}`; embedding and lm_head are the trunk's | `eh_proj` [4096 → 2048] merged on the **input** columns: [fc_embedding ‖ fc_hidden]; every norm stored as w + 1 (Strata's pack stored w) |
+| F6 | MTP in-file: `blk.40.*` (QSA + MoE + shared expert + HC, the trunk's names) and `blk.40.nextn.{eh_proj, enorm, hnorm, hc_head_norm, hc_head_down, hc_head_up}`; embedding and lm_head are the trunk's | `eh_proj` [4096 → 2048] merged on the **input** columns: [fc_embedding ‖ fc_hidden] (block-aligned: 2048 % 256 = 0); every norm stored as w + 1 (Strata's pack stored w) |
 | F7 | `tokenizer.ggml.pre` = `qwen4`: the `qwen35` split regex, **no** normalizer, BPE `ignore_merges` (LCm `llama-vocab.cpp`; HF `tokenizer-compat/tokenizer.json`) | tokens and merges identical to FN's |
 | F8 | `<think>`, `</think>`, `<tool_call>`, `</tool_call>`, `<tool_response>`, `</tool_response>` are CONTROL tokens | FN's: USER_DEFINED |
-| F9 | chat template: efforts {xhigh, high (default), low, off}; a system line "Reasoning effort is set to …"; generation prompt `<think>` with no newline | FN's: {xhigh, medium, low} |
+| F9 | chat template: efforts {xhigh, high (default), low, off}; a system line "Reasoning effort is set to …"; generation prompt `<think>` with no newline; thinking off ends the prompt `<think></think>`; tool results in a `<|im_start|>tool` turn | FN's: {xhigh, medium, low} |
+
+No GGUF key records F1–F3: LCm merges whether or not it exports MTP (`--no-mtp` writes merged tensors and no
+`nextn_predict_layers`), and skips the merge for FP8, pre-quantized, Hadamard-folded and LoRA sources, which still
+write `nextn_predict_layers` (LCm `conversion/qwen.py:379-384, 526-528`). LCo writes `nextn_predict_layers` 1 with
+split tensors (FN's tiny file). So the layout is read from the tensor names (D1).
 
 **MTP math** (LCm `qwen4exp.cpp:590-683`, after `0a069810e`): `R_s = eh_proj · [enorm(e) ; hnorm(R)_s]` per stream s
 with hnorm **pooled** over all 8192 features (the head's form today, `mtp_head/units.py:66`); one sparse QSA layer
@@ -70,11 +75,12 @@ output unchanged, draft acceptance improves"). Strata's default is pooled too (S
 |---|---|---|
 | shard 1 | 24.72 | routed experts 21.39 (Q4_K / Q5_K / Q6_K; 2.089 MB per expert per layer on average), MTP block 0.59 (Q5_K), the rest 2.72 (Q8_0, `output` Q6_K 0.42, `token_embd` IQ4_NL 0.29, F32 norms and routers, BF16 indexer and PLE projections) |
 | shard 2 | 11.52 | the PLE table, IQ4_NL, identical for every quant from UD-IQ1_S to UD-Q4_K_XL |
-| `MTP/mtp-…-Q8_0.gguf` | 2.01 | the same block in Q8_0, plus its own Q8_0 `token_embd` and `output` |
+| `MTP/mtp-…-Q8_0.gguf` | 2.01 | the same block in Q8_0 under the same names, plus its own Q8_0 `token_embd` and `output` |
 
 Smaller quants for the 16 GB card (shard 1 / per expert per layer): UD-Q3_K_XL 19.36 GB / 1.576 MB, UD-IQ3_S
 18.29 / 1.516, UD-IQ2_M 15.09 / 1.217. None fits 16 GB without offload. Every type in these files is in
-`kernels.ggml_cuda`'s `TYPES` (`plugin.py:112-114`).
+`kernels.ggml_cuda`'s `TYPES` (`plugin.py:112-114`). All 82 F32 router tensors are bf16-exact (panel C's check), so
+`moe.router_dtype=bfloat16` is exact here.
 
 ## 1. Goal and acceptance
 
@@ -82,36 +88,52 @@ Smaller quants for the 16 GB card (shard 1 / per expert per layer): UD-Q3_K_XL 1
 files and nothing else, with auto defaults on each card class; at least as fast as Strata wherever we can make it so.
 
 1. **Model** (`models.qwen4_exp`, generalized, not forked): the published files load as they are (no conversion
-   step); the in-file MTP head drafts by default; the unsloth Q8_0 sidecar loads through the same rules
+   step); the layout is chosen per tensor family from the file's tensor names (D1), so FN's split files keep loading
+   unchanged; the in-file MTP head drafts by default; the unsloth Q8_0 sidecar loads through the same rules
    (`mtp.path`), so the matched arm can use it.
 2. **Accuracy, by the owner's method** (no fp32, no full-model CPU run):
    - (a) The tiny model on the CPU, converted by LCm (merged tensors, the in-file MTP block), against FN's committed
-     HF fixtures: logits ≤ 1e-4 with top-1 identical, QSA token sets identical, PLE rows bitwise, a prefix hit bitwise
-     equal to recomputing, the GGUF MTP head ≤ 1e-4 against the SGLang pooled reference.
-   - (b) The tokenizer: Holon's GGUF tokenizer encodes `judge/prompts` (every set) to the same ids as HF's
-     `tokenizer-compat/tokenizer.json` @ `849378c8`.
-   - (c) GPU self-consistency (`judge/consistency.py`) on UD-Q4_K_XL: decode vs prefill and chunked vs one-shot,
-     KL mean ≤ 0.13 and p50 ≤ 0.007; MTP vs plain KL mean ≤ 0.02 and p99 ≤ 0.3 over ≥ 100 agreeing positions (FN's
-     bars, unchanged); the plant `qsa_decode_select_shift` fails it.
+     HF fixtures: logits ≤ 1e-4 with top-1 identical (one-shot and 13-token chunks), a prefix hit bitwise equal to
+     recomputing, and the GGUF MTP head ≤ 1e-4 against a **new fixture key `mtp_hf`**: SGLang's pooled reference
+     (`mtp_pooled`) over HF's own float `fc_embedding` / `fc_hidden` / norms, independent of the GGUF layout and of the
+     +1. Only these layout-sensitive tests run on the LCm file; the rest of FN's tiny suite stays on the LCo file.
+     The plants `gdn_ba_swapped` and `mtp_eh_halves_swapped` fail them.
+   - (b) The tokenizer: Holon's GGUF tokenizer encodes every `judge/prompts` text and a fixed edge corpus (strings
+     that `ignore_merges` and NFC change: `俱乐部`, `加拿大`, `新加坡`, decomposed accents, Hangul jamo) to the same ids
+     as HF's `tokenizer-compat/tokenizer.json` @ `849378c8` (`plugins/tests/test_gguf_source.py`, `ac399a27`; it fails
+     with NFC or without `ignore_merges`); and once against LCm's `llama-tokenize`, recorded as evidence.
+   - (c) GPU self-consistency (`judge/consistency.py`) on UD-Q4_K_XL **at the locks' q8_0 KV** (D12): decode vs
+     prefill and chunked vs one-shot, KL mean ≤ 0.13 and p50 ≤ 0.007; MTP vs plain KL mean ≤ 0.02 and p99 ≤ 0.3 over
+     ≥ 100 agreeing positions on 8 chat prompts (FN's bars, unchanged); the plant `qsa_decode_select_shift` fails it.
    - (d) The 72 hard items (`judge/tasks/fn_tasks.jsonl`), Holon and llama.cpp (LCm, CUDA, the same file) greedy,
-     thinking on (the template's default, `high`), 8,192 new tokens at most: Holon within 5 items of llama.cpp, and
-     no Holon answer degenerate where llama.cpp's is not (FN's bar); the answers and an 8-item sample dump saved.
-   - (e) Reported: perplexity of `v1-long` and `v1-qwen3_5` text against `llama-perplexity` on the same file and card
-     (predicted |ΔPPL| ≤ 2%: the engines differ in activation quantization and HC precision, D3).
+     thinking on (the template's default, `high`), 8,192 new tokens at most: Holon within 5 items of llama.cpp;
+     degenerate answers judged on pooled rates, Holon's no higher than llama.cpp's (the owner's ruling of 2026-10-24,
+     `v1-flash-next.md` §19); the answers and an 8-item sample dump saved. The `llama` engine requests
+     `"return_tokens": true` and decodes with the bundle (D10).
+   - (e) **Gated** (rev 2): Holon against llama.cpp's own logits on the same file and card. `llama-perplexity
+     --kl-divergence-base` (LCm, `-c 4096 --chunks 8`, the `v1-long` and `v1-qwen3_5` texts) writes the base; a new
+     `judge/llama_kld.py` reads its tokens and full-vocabulary log-probs (LCm `perplexity.cpp:144-172,
+     1686-1720`), scores the same chunks in Holon (one prefill per chunk, the lock's flags) and compares the second
+     half of each chunk (16,376 positions; QSA selects there: `dense_limit` is 2,051) with `holon_judge.compare.metrics`
+     (top-20 bucketed KL). Bars: **KL mean ≤ 0.10, top-1 agreement ≥ 94%, |ΔPPL| ≤ 2%**. The plant
+     `gdn_z_heads_untiled` fails it.
 3. **Exact.** Every lock run-identical ×3 (snapshot); on the RTX PRO 6000, the offload store at a capped fit with
    MTP experts in the store is byte-identical to all-resident (FN acceptance 4's check); the PLE table RAM vs SSD
    byte-identical.
 4. **Kernels.** L0 of every kernel at the new shapes (QSA 16 heads / G 8, GDN HV 32, HC 2048 × 256, PLE 128,
-   ggml MoE E 256 top-8 I 512 in Q4_K / Q5_K / Q6_K) on sm_86, sm_89 and sm_120, `compute-sanitizer` memcheck clean.
+   ggml MoE E 256 top-8 I 512 in Q4_K / Q5_K / Q6_K; Q5_K's mmq pass proof on sm_86 / sm_89, `PASS_PROVEN`) on
+   sm_86, sm_89 and sm_120, `compute-sanitizer` memcheck clean.
 5. **Speed vs Strata** (D11 here, §8): decode ≥ 1.0× and prefill ≥ 0.9× of Strata's recommended arm (S-rec) at 1K,
    4K and 32K, drafting off and MTP matched, on the RTX 5080, RTX 4090 and RTX 5090 (the RTX 3090 reported if a
    desktop is free). Below 0.8× is plan §9's kill line (rework before features). Every cell below 1.0× gets §9's
    closure loop; each lever kept or reverted is reported with its numbers.
 6. **Memory.** Every lock serves 33,792 tokens (D11's 32K row) at auto defaults: no hand-set memory flag, no swap,
-   no CPU expert compute; on a host short of RAM, the PLE table from the SSD (FN's spill, `deploy.py`).
+   no CPU expert compute; on a host short of RAM, the PLE table from the SSD (FN's spill, `deploy.py`, its message
+   sized from the file).
 7. **Locks** `rtx-5080`, `rtx-4090`, `rtx-5090` (and `rtx-3090` if a desktop is free), `tune --new-model`, each
-   approved on a passing verdict; every existing lock propagated once at the close with byte-identical traces, and
-   `scripts/ci/check_locks.py --release` passing.
+   approved on a passing verdict, **one lock per class for this repo** (D13); every existing lock propagated once at
+   the close with byte-identical traces and FN's recipe hashes unchanged (R6), and `scripts/ci/check_locks.py
+   --release` passing.
 8. **Core:** no change (§3). Std and plugins only.
 
 **Non-goals.** The vision tower (`mmproj-*.gguf`, a follow-up: its own encoder and the `ple_embd_token` image
@@ -121,251 +143,377 @@ naming the file, not a feature here); DFlash2 for Qwen4 (RadixArk's pack; Strata
 
 ## 2. Decisions
 
-**D1 — Generalize `models.qwen4_exp`; no new model plugin.** One recipe serves both files: the format deltas are
-chosen by which tensor names the file has. The recipe sees only GGUF keys, not tensor names, so the choice is made by
-a key that differs: `nextn_predict_layers` is present only in files written by a converter with the merges (LCm
-`2280f0fd1` onwards writes both). Rejected: a key-free probe (a recipe cannot see tensors) and a fork
-`models.qwen4` (duplicates 700 lines for four layouts). **Open for the panel:** whether a converter can write
-`nextn_predict_layers` 0 with merged tensors (FP8 or pre-quantized checkpoints skip the merge, LCm `qwen.py:526-528`);
-if it can, the rule becomes "both forms declared, the unit adopts whichever is loaded" (D2's alternative).
+**D1 — Generalize `models.qwen4_exp`; the layout comes from the tensor names** (rev 2; rev 1's
+`nextn_predict_layers` key was wrong both ways, §0). `std.weights.gguf`'s `config()` adds `cfg["gguf_tensors"] =
+{name: shape}` (model-agnostic; it already derives `tie_word_embeddings` from the names, `source.py:80-82`; config
+is never serialized, `engine.py:130, 150`). The recipe sets each knob from one tensor family, as LCm's
+`create_merged` does, and refuses a file that mixes forms within a family:
+- `fused_qkvz` ← `blk.{i}.attn_qkv_gate.weight`; `fused_ba` ← `blk.{i}.ssm_beta_alpha.weight` (GDN layers);
+- `fused_down_inject` ← `blk.{i}.hc_attn_down_inject.weight` / `hc_ffn_down_inject` (every block, MTP included);
+- the PLE table's rows ← the shape of `per_layer_token_embd.weight` (D4);
+- the head's form ← the head file's names (D5).
+
+Knobs are emitted only when true (`.with_(fused_qkvz=True)`, the `fused_index_qk` pattern, `recipe.py:119-120`), so
+FN's recipe term, and with it every FN lock's `recipe` hash (`sha256:db4888ba…`), stays byte-identical; a CPU test
+checks it against the newest FN lock (R6). Rejected: a GGUF key (none records the merges); "declare both forms,
+adopt whichever loads" (the loader requires every declared parameter filled and every tensor mapped,
+`build.py:385, 391, 414-417`: a core change); a fork `models.qwen4` (700 duplicated lines for four layouts).
 
 **D2 — The merged tensors are adopted whole by the units, which split their outputs** (F1–F3, F6). `WeightRule` maps
 one tensor to one target (`core/holon/core/build.py:327-337`) and transforms refuse quantized tensors (`:343-344`), so
-a split at load would be new core API; the units already run these projections merged (`gdn/units.py:228-252`,
-`gqa/units.py:229-232`, `ops/units.py:254-279`), so adopting the merged form is the smaller seam:
-- `std.mixers.gdn@1(fused_in=True)`: one `in_proj_qkvz` linear (`out` = channels + HV·DV), split [channels | HV·DV];
-  one `in_proj_ba` (b's rows then a's), split [HV | HV]. `merge_ab` stays for FN's split files. On the CPU the
-  fused linears run as they are (a model-only or tiny build; their row-count invariance is what acceptance 2(a)'s
-  prefix-hit check tests — **open for the panel:** `gdn/units.py:174-176` keeps `merge_ab` off on the CPU because a
-  CPU BLAS's bits for the merged shape depend on the call's rows; if that holds for `in_proj_qkvz`, the CPU path
-  splits the fused weight once at `finalize_weights` with a `Linear.split` (rows, the inverse of `merge`; ggml rows
-  are independent block runs) and runs as today).
-- `std.hyper` (`_HC`): a `down_inject` parameter [rank + n, n·H] when the recipe says so (`merged=True`), passed to
-  `hc_gr_mix@1` as two contiguous row views (the kernel reads them as one `nout = rank + n` output already,
-  `hc_triton/kernel.py:316-343`); and `adopt_weights` (D3).
-- `std.spec.mtp_hc_head@1(fused_fc=True)`: one `eh_proj` Linear(2H → H) over `cat(enorm(e) per stream, hnorm(R)_s)`
-  as [T·n, 2H] (LCm `a105b192`'s form). The split form (`fc_embedding`, `fc_hidden`) stays for Strata's packs.
-  Column-slicing a quantized `eh_proj` would need per-row byte surgery in a layout; one matmul over T·n rows costs a
-  draft step ≈ nothing (T ≤ 4).
+a split at load would be new core API (multi-target rules, a look inside a quantized layout, an ABI bump, all 27
+histories); the units already run these projections merged (`gdn/units.py:228-252`, `gqa/units.py:229-232`,
+`ops/units.py:254-279`), so adopting the merged form is the smaller seam. Knob names follow the code's convention:
+`fused_*` = the checkpoint stores it fused (`qsa/units.py:107`, `moe/units.py:291`), `merge_*` = merged at runtime.
+- `std.mixers.gdn@1(fused_qkvz=True, fused_ba=True)`: one `in_proj_qkvz` linear (`out` = channels + HV·DV), its
+  output split [channels | HV·DV] into column views (`gdn_triton`'s conv and `gated_rmsnorm` take strides,
+  `kernel.py:96, 144`; a and b keep today's `.contiguous()`); one `in_proj_ba`, split [b: HV | a: HV] — **b first**,
+  the reverse of `merge_ab`'s. The split order lives in one helper used on every device, which the plants
+  `gdn_ba_swapped` and `gdn_z_heads_untiled` patch. `merge_ab` with `fused_ba` raises (`finalize_weights` reads
+  `in_proj_a`, which the fused build lacks); the recipe never emits both. The verify path's `saved_x.copy_(qkv)`
+  takes the view; z is not saved (rewind does not need it).
+- **CPU: the fused linears run as loaded**, no `Linear.split` (rev 2). Panels A and B measured CPU f32 `F.linear`
+  row-invariance at widths 6–512 on the 64-token grid the prefix hit uses (1, 8, 48 threads; 50 seeds): bitwise;
+  only 1-row against n-row calls differ, equally for split and fused. `in_proj_ba` has `in_proj_ab`'s shape, so
+  `gdn/units.py:174-176`'s CPU caution is about one-row calls, not fusion. Acceptance 2(a)'s prefix-hit test judges;
+  if it ever fails, GDN slices its dense weight (no `std.ops` change).
+- `std.hyper` `_HC(fused_down_inject=True)`, set only for `gr_block`'s two `_HC`s: one `down_inject` parameter
+  [rank + n, n·H], sliced into `down` and `inject` inside `mix()` (views made in `__init__` would point at the meta
+  tensor that `adopt_weights` replaces). The decode kernel takes separate `down_ptr` / `inj_ptr` (`hc_triton/
+  kernel.py:47-52`), the prefill path concatenates them (`:345`, a copy per call: part of L1); no kernel change.
+- `std.spec.mtp_hc_head@1(fused_fc=True)`: one `fc` Linear(2H → H) (the sibling `MTPHead`'s attribute name,
+  `units.py:30`) over `cat(enorm(e) per stream, hnorm(R)_s)` as [T·n, 2H] (LCm `a105b192`'s form). The split form
+  (`fc_embedding`, `fc_hidden`) stays for Strata's packs. The head runs over every token of a step (`write_kv`,
+  `_input`): at a 4,096-token step the cat is 4096 × 4 × 4096 bf16 ≈ 134 MB transient (§5), and 8·T·H² MACs against
+  5·T·H² split — negligible against the trunk. A column split at load (block-aligned) would need byte slicing of a
+  QTensor in the unit; not worth it.
 
 **D3 — Quantized HC weights are dequantized at load into the model dtype (bf16), a recorded rounding** (F4).
-`_HC.adopt_weights` dequantizes with the vendored gguf-py (the GGUF oracle), as GLM's `DSAMLA.adopt_weights` does
-(`qsa/units.py:306-320`). A Q8_0 value (fp16 d × int8) is exact in f32 but rounds in bf16 (≤ 2⁻⁹ relative, below
-Q8_0's own step); Strata makes the same rounding by default (`iq_pack.py --compat-bf16`, `STRATA_HC_Q8` off: St
-`iq_pack.py:35-38, 66-90`, `native_dense.cpp:48-99`). VRAM: 0.68 GB bf16 against 0.36 GB Q8_0. Keeping f32 (exact)
-would cost 1.36 GB on a 16 GB card. Reading Q8_0 in the HC kernels (exact, half the bytes) is lever L1 (§9).
+`_HC.adopt_weights` dequantizes with the vendored gguf-py (the GGUF oracle; Q8_0, Q6_K, Q5_K, Q4_K), as GLM's
+`DSAMLA.adopt_weights` does (`qsa/units.py:306-320`), and requires `q.logical_shape` to equal the parameter's shape
+exactly (DSAMLA checks only `numel`; a transposed `up` would pass that). `std/holon_std/hyper/plugin.toml` gets the
+`[provenance]` stamp for the vendored gguf-py (`qsa/plugin.toml`'s precedent, AGENTS.md:54-56). About 12 lines
+duplicate DSAMLA's: a shared home would break unit independence or move every history. A dequantized value rounds in
+bf16 by ≤ 2⁻⁸ relative (rev 1 said 2⁻⁹). Panel C's simulation on the real `blk.0` HC tensors against the BF16
+checkpoint: Q8_0's own relative error 7.1e-3, total after the bf16 cast 7.28e-3 (+2%); the gate w moves ≤ 2.6e-3
+against Q8_0's 1.7e-2. Strata makes the same rounding by default (`iq_pack.py --compat-bf16`, `STRATA_HC_Q8` off: St
+`iq_pack.py:35-38, 66-90`, `native_dense.cpp:48-99`). VRAM: 0.68 GB bf16 against 0.36 GB Q8_0. Reading Q8_0 in the HC
+kernels is lever L1 (§9).
 
-**D4 — PLE rows pad to 512** (F5): `PAD = 512` gives Qwen4's 160,003,584 and FN's 320,001,536 alike (FN's Σ
-320,001,446 rounds to the same row count at 128 and 512). The pad is in no GGUF key and a recipe sees no tensor
-shapes; llama.cpp takes any row count ≥ max(offset + size) (LCm `qwen4exp.cpp:202-214`). **Open for the panel:**
-`std.tiered.rows@1` accepting `rows ≥ vocab` instead (a std change that also covers `token_embd`'s users).
+**D4 — PLE rows from the tensor's shape** (F5): `table_rows = shape(per_layer_token_embd.weight)[0]` (D1); `PAD`
+becomes 512 for a source without the shape (512 gives Qwen4's 160,003,584 and FN's 320,001,536 alike; the tiny
+tables' 4,062 rows pad to 4,096 at both). No `std.tiered.rows` change (its "cannot read layout" message no longer
+arises for GGUF).
 
-**D5 — The MTP head is the file's own `blk.40` by default** (F6): `draft_head` maps `blk.40.*` and `nextn.*` under
-`root="blk.40."` with `skip` for the trunk, the trunk's rule names reused (`fused_index_qk` and `fused_gate_up` off:
-GGUF splits both), `qwen4_exp.minus_one` on every norm. No pack, no download, no `[sources]` entry: every quant
-carries its head (ease of use). The unsloth sidecar is the same rules on another file (`mtp.path`). Strata's pack
-format stays supported for FN.
+**D5 — The MTP head is the file's own `blk.40` by default** (F6). The head's rules are derived from the trunk's
+tables with a prefix (`rules(prefix=f"blk.{n}.")`, n from `facts`, target `layers.0.`), not a second copy, plus
+`nextn.*` rules with `qwen4_exp.minus_one` on `enorm`, `hnorm` and `hc_head_norm`; `fused_index_qk` and
+`fused_gate_up` off (GGUF splits both). Root `blk.{n}.`; `skip` covers `blk.0.`–`blk.{n−1}.`, `token_embd`, `output`
+(and `output_hc_*`), `per_layer_token_embd`; the sidecar's own `token_embd` and `output` fall under the same skips,
+so the head drafts through the trunk's `output`. The head's form follows the head file's names: a file with
+`blk.{n}.nextn.eh_proj.weight` (the trunk, or `mtp.path` naming the unsloth sidecar) gets these rules; a file
+without (Strata's FN pack) gets today's pack rules. Default: `mtp.path` if set, else the trunk if it carries the
+head, else no drafter. No pack, no download, no `[sources]` entry: every quant carries its head (ease of use).
+`drafters.mtp`'s `HOW` text and `deploy.spill`'s message become model-aware (they quote FN's pack and ≈ 27 GiB; Qwen4's
+table is 10.7 GiB).
 
-**D6 — Tokenizer** (F7, F8): `_PRE["qwen4"] = (None, <qwen35 regex>, True)`; acceptance 2(b) checks it against
-HF's. The bundle decodes keeping the template's reasoning and tool tags: `qwen4_exp`'s bundle names the six tags of F8
-and decodes with them kept (the reasoning and tool parsers are text-based, `frontends/http/formats.py:17-18, 39-75`);
-other CONTROL tokens stay skipped. Policy in the model plugin, none in std or core.
+**D6 — Tokenizer** (F7, F8): `_PRE["qwen4"] = (None, <qwen35 regex>, True)` (`ac399a27`). The bundle decodes
+keeping the template's reasoning and tool tags: with the GGUF tokenizer, `decode(skip_special_tokens=True)` drops
+`<think>` and the reasoning would stream as `content` (panel A). `qwen4_exp`'s bundle drops the CONTROL ids outside
+the six tags of F8, then decodes with `skip_special_tokens=False`, in every decode path (detok, logprobs, prompt
+echo). For FN the six are USER_DEFINED, so nothing changes there. xgrammar matches special added tokens as text, so
+tool and JSON constraints keep working. Policy in the model plugin, none in std or core.
 
-**D7 — Chat template** (F9): the GGUF's own template through the bundle, as FN's. The effort probe reads {xhigh, high,
-low, off} off it (`frontends/http/pipeline.py:48-95`); `reasoning_effort` "off" and `enable_thinking` false both reach
-it. A client test renders each effort and a tool-call round trip (the tool format probe should give `qwen_xml@2`).
+**D7 — Chat template** (F9): the GGUF's own template through the bundle, as FN's. The effort probe reads (low, high,
+xhigh) off it (`frontends/http/pipeline.py:31, 48-95`); "off" is reached with `reasoning_effort: "none"`, which sets
+`enable_thinking=False` (a client that also sends a template `reasoning_effort` gets the template's 400). A client
+test renders each effort and a tool-call round trip; the tool format probe gives `qwen_xml@2` (panel A rendered it).
 
-**D8 — Files and quants.** UD-Q4_K_XL (unsloth's recommendation) for every lock. The RTX 5080's lock may take a
-smaller quant only by step 0's measurement, under a rule fixed now: a quant replaces UD-Q4_K_XL on the 5080 if
-Holon's decode at 4K is ≥ 15% faster **and** its 72-item score is within 3 items of UD-Q4_K_XL's; candidates
-UD-Q3_K_XL and UD-IQ3_S. The Strata comparison always includes UD-Q4_K_XL on every card, plus the 5080's chosen quant
-if it differs.
+**D8 — Files and quants.** UD-Q4_K_XL (unsloth's recommendation) for every lock. The RTX 5080's lock takes a smaller
+quant (candidates UD-Q3_K_XL, UD-IQ3_S) only under a rule fixed now, all three required:
+(i) Holon's decode at 4K, drafting off and with MTP, ≥ 1.15× UD-Q4_K_XL's (ABBA 3 rounds, the CI's lower bound);
+(ii) `llama-perplexity` KLD against UD-Q4_K_XL's base (2(e)'s protocol, LCm on the same card): KL mean ≤ 0.05 and
+top-1 ≥ 92%; (iii) the 72-item score within 3 of UD-Q4_K_XL's. The Strata comparison always includes UD-Q4_K_XL on
+every card (from an uncommitted tune output where the 5080's lock took the other file, D13), plus the chosen quant.
 
-**D9 — Offload as FN's** (`lfu`, the profile from `route_dump` on held-out prompts, F7 lending, the PLE table in
-pinned RAM with the SSD spill, MTP experts in the store, misses over PCIe, no CPU expert compute). The RTX 5090 lock
-is all-resident if tune measures it (21.4 + 0.6 GB of experts fit, §6); the 24 GB cards offload ≈ 15–20%; the 5080
-≈ 50%.
+**D9 — Offload as FN's** (`lfu`, the profile from `route_dump` on held-out prompts, the PLE table in pinned RAM with
+the SSD spill, MTP experts in the store, misses over PCIe, no CPU expert compute), with auto-config's derived slack
+(`engine.py:77`, `v1-auto-config.md:174-183`). The RTX 5090 lock is all-resident if tune measures it (§5); the 24 GB
+cards cache ≈ 90%; the 5080 ≈ 50% before L0.
 
 **D10 — Accuracy reference is llama.cpp (LCm), not Strata.** Strata's pack is not the file's math by default
 (`--compat-bf16` rounds the routers and SSM gates, St `iq_pack.py:66-90`) and its defaults compute misses on the CPU
 (§8); llama.cpp reads the file as written and is the published reference implementation. Gate (d) adds a `llama`
-engine to `judge/tasks/run.py` (`llama-server`'s `/completion` with prompt ids, `n_predict`, greedy, stop ids).
+engine to `judge/tasks/run.py` (`llama-server`'s `/completion` with prompt ids, `n_predict`, greedy, stop ids,
+`"return_tokens": true`, the ids decoded with Holon's bundle: `content` drops CONTROL tokens such as `</think>`
+without `--special`, LCm `server-context.cpp:4789-4791, 4874`). Gate (e) uses `llama-perplexity` (2(e)).
+
+(D11 is the comparison protocol, §8.)
+
+**D12 — q8_0 KV is the locks' starting point** (rev 2, was lever L2). Strata's recommended `--kv int8` is the 8-bit
+class; the owner's fairness rule names it. `qsa_triton` reads `kv.hnd.q8_0` today (`plugin.py:17`). Gates (c), (d) and
+(e) run on it; tune keeps bf16 KV only if it measures faster and the 5080's fit allows.
+
+**D13 — Release rules.** One lock per card class for this repo (bare-name serving picks the one model with a
+verified lock for the card, `cli.py:307-317`, `hub.py:63-65`); the README says what the bare name does on a card
+without a lock (it names the files). Every lock selects `grammar.xgrammar` (`docs/dev/release.md:130-131`), with MTP
+verify under the grammar. The offline hub lookup falls back to the only snapshot when `refs/main` is missing (a
+revision-pinned download writes none, `std/holon_std/weights/gguf/hub.py:85-90`).
 
 ## 3. Core seams
 
-None. Every change is in std (`std.mixers.gdn`, `std.hyper`, `std.spec.mtp_head`, `std.weights.gguf`'s tokenizer),
-in `models.qwen4_exp`, in the judge and the benches. The seams D2–D6 use exist: `adopt_weights` (design §5.5),
-`finalize_weights`, `Linear.merge`, `ctx.unit`, the bundle.
+None. Every change is in std (`std.weights.gguf`, `std.mixers.gdn`, `std.hyper`, `std.spec.mtp_head`), in
+`models.qwen4_exp`, `drafters.mtp`'s message, the judge and the benches. No change to `std.ops`, `std.blocks`,
+`std.sampling`, `std.tiered`, `abi.txt` or the contracts (new defaulted keyword parameters do not alter the contracts
+listing). The seams D1–D6 use exist: the source's `config()`, `adopt_weights` (design §5.5), `finalize_weights`,
+`ctx.unit`, the bundle.
 
 | Seam | Today → change | Generality |
 |---|---|---|
-| `std.mixers.gdn@1` | separate q/k/v, z, a, b linears; `merge_ab` merges a, b → adds `fused_in` (a parameter: the checkpoint's fused form) | no model name; a layout choice like `fused_index_qk` (`qsa/units.py:107`), `fused_gate_up` (`moe/units.py:291`) |
-| `std.hyper` `_HC` | dense bf16 `down`, `inject`, `up` → `merged` parameter; `adopt_weights` for ggml blocks | the GLM precedent |
-| `std.spec.mtp_hc_head@1` | `fc_embedding` + `fc_hidden` → `fused_fc` | — |
-| `std.weights.gguf` tokenizer | `_PRE` lacks `qwen4` → one entry | llama.cpp's own pre-tokenizer table |
-| `models.qwen4_exp` | FN's names, PAD 128, Strata's pack → both layouts by D1's key, PAD 512, the in-file head, the bundle's kept tags | model plugin |
+| `std.weights.gguf` | `config()` derives `tie_word_embeddings` from names → also `gguf_tensors` {name: shape}; `_PRE` gains `qwen4`; the offline hub fallback | format-generic |
+| `std.mixers.gdn@1` | separate q/k/v, z, a, b linears; `merge_ab` merges a, b → `fused_qkvz`, `fused_ba` (the checkpoint's fused form) | a layout choice like `fused_index_qk`, `fused_gate_up` |
+| `std.hyper` `_HC` | dense bf16 `down`, `inject`, `up` → `fused_down_inject`; `adopt_weights` for ggml blocks | the GLM precedent |
+| `std.spec.mtp_hc_head@1` | `fc_embedding` + `fc_hidden` → `fused_fc` (`fc`) | — |
+| `models.qwen4_exp` | FN's names, PAD 128, Strata's pack → knobs from tensor names, rows from the shape, the in-file head, the bundle's kept tags, model-aware messages | model plugin |
 
 ## 4. Numerics and judge (thresholds and predicted verdicts, fixed now)
 
 | Check | Threshold | Predicted |
 |---|---|---|
-| 2(a) tiny model, LCm-converted (merged, in-file MTP): logits chunked and one-shot vs FN's fixtures | max \|Δ\| ≤ 1e-4, top-1 identical | pass (same HF model, same math; only the file layout differs) |
-| 2(a) QSA token sets; PLE rows; prefix hit vs recompute | identical; bitwise; bitwise | pass |
-| 2(a) GGUF MTP head (`fused_fc`, in-file) vs SG pooled reference | ≤ 1e-4 | pass |
-| 2(a) the existing LCo tiny file and Strata pack | unchanged | pass (the split path stays) |
-| plant `gdn_ba_swapped` (the fused split takes a's rows first) | the LCm tiny test fails | fail |
-| 2(b) tokenizer ids vs HF tokenizer-compat, all `judge/prompts` | identical | pass; a failure is most likely `ignore_merges` or the missing NFC |
-| `_HC.adopt_weights` unit test: Q8_0 and Q6_K blocks vs gguf-py's dequantize | bitwise after the cast | pass |
-| 2(c) decode vs prefill; chunked vs one-shot (UD-Q4_K_XL, the RTX PRO 6000, bf16) | KL mean ≤ 0.13, p50 ≤ 0.007 | pass: FN measured 0.024 / 0.0018 |
-| 2(c) MTP vs plain | KL mean ≤ 0.02, p99 ≤ 0.3, ≥ 100 positions | pass |
-| 2(c) plant `qsa_decode_select_shift` | fails 2(c) | fail |
-| 2(d) 72 items vs llama.cpp | within 5; no Holon-only degenerate | pass |
-| 2(e) ΔPPL vs `llama-perplexity` | reported | \|ΔPPL\| ≤ 2% |
+| 2(a) LCm tiny file (merged, in-file MTP): logits one-shot and at 13-token chunks vs FN's fixtures | max \|Δ\| ≤ 1e-4, top-1 identical | pass (same HF model, same math; only the layout differs) |
+| 2(a) LCm tiny file: prefix hit vs recompute (CPU, fused linears) | bitwise | pass (the panel's row-invariance runs) |
+| 2(a) GGUF MTP head (`fused_fc`, in-file) vs `mtp_hf` | ≤ 1e-4 | pass |
+| 2(a) the LCo tiny file and Strata's pack: FN's tiny suite | unchanged | pass (the split path stays) |
+| plant `gdn_ba_swapped` (the split helper takes a's rows first) | the LCm tiny logits test fails | fail |
+| plant `mtp_eh_halves_swapped` (`fc`'s input as [h ‖ e]) | the `mtp_hf` test fails | fail |
+| CPU: FN's recipe hash vs its newest lock's `recipe` | equal | pass (knobs emitted only when true) |
+| 2(b) tokenizer ids vs HF tokenizer-compat, all `judge/prompts` + the edge corpus | identical | **passed** (`ac399a27`; fails with NFC or without `ignore_merges`) |
+| `_HC.adopt_weights` unit test: Q8_0, Q6_K, Q5_K, Q4_K blocks vs gguf-py's dequantize; shape mismatch refused; the mix output on the merged tensor split at `rank` vs `hyper/reference.py:16-25` | bitwise after the cast; refused; the reference's budget | pass |
+| D3's rounding (panel C, real `blk.0` HC) | recorded, not gated | 7.1e-3 → 7.28e-3 relative |
+| 2(c) decode vs prefill; chunked vs one-shot (UD-Q4_K_XL, the RTX PRO 6000, q8_0 KV) | KL mean ≤ 0.13, p50 ≤ 0.007 | pass: FN measured 0.025 / 0.0018 (bf16 KV) |
+| 2(c) MTP vs plain, 8 prompts | KL mean ≤ 0.02, p99 ≤ 0.3, ≥ 100 positions | pass (FN: 0.0017–0.0026) |
+| 2(c) plant `qsa_decode_select_shift` | fails 2(c) | fail (FN: KL mean 0.183) |
+| 2(d) 72 items vs llama.cpp | within 5; pooled degenerate rate ≤ llama.cpp's | pass |
+| 2(e) Holon vs `llama-perplexity` base, 16,376 positions | KL mean ≤ 0.10, top-1 ≥ 94%, \|ΔPPL\| ≤ 2% | pass: KL mean 0.02–0.05, top-1 96–98%, \|ΔPPL\| ≤ 1% (bf16 activations against LCm's f32 / q8_1; FN's bf16 path-to-path noise 0.025) |
+| 2(e) plant `gdn_z_heads_untiled` (z's heads in grouped, not tiled, order) | fails 2(e) | fail (every GDN output gated by the wrong head) |
+| D8 (ii) smaller quant vs UD-Q4_K_XL, LCm | KL mean ≤ 0.05, top-1 ≥ 92% | UD-Q3_K_XL near the bar; UD-IQ3_S likely fails |
 | 3 snapshot ×3 per lock; offload vs all-resident; PLE RAM vs SSD | identical | pass (FN's mechanisms, new shapes) |
-| 4 L0, 3 SMs, memcheck | the oracles' budgets | pass |
+| 4 L0, 3 SMs, memcheck; Q5_K mmq pass proof on sm_86 / sm_89 | the oracles' budgets | pass |
 | MTP acceptance, 3 drafts, chat and agent prompts (`bench/run.py --corpus`) | reported | ≥ 2.0 tokens per pass (Strata reports 40% draft acceptance at 4 drafts on V100 and 72% on a community 5090, St `docs/QWEN4_35B.md:192`) |
+
+A 2(e) failure is first rerun with bf16 KV to separate D12's share; a changed bar is escalated, never moved after
+the measurement.
 
 ## 5. Memory fit (est.; tune measures)
 
-FN's rule: budget = 0.9 × (visible − context − weights) − step peak − staging; the expert cache is the budget less KV
-and state.
-- **Weights resident** (not experts): the rest 2.72 GB, less `token_embd` 0.29 GB on the host (FN's `rows.place`),
-  plus the HC weights' bf16 growth 0.32 GB (D3) = **2.75 GB**; the MTP block's dense part 0.04 GB.
-- **KV** (10 QSA layers, 2 × 256 per token per layer): 20,480 B per token bf16, 0.69 GB at 33,792; q8_0 ≈ 0.36 GB.
-  Plus the MTP layer's (one more layer).
-- **GDN state:** 30 layers × (conv 8192 × 3 × 2 B + 32 × 128 × 128 × 4 B) ≈ 63 MB per slot; PLE 3 × 9 × 8192 × 4 B
-  per slot. Small.
-- **Step peak:** FN's ≈ 200 KB per token at H 2560 scales to ≈ 160 KB at 2048 (est.): 0.65 GB at 4K steps.
+Auto-config's rule (`v1-auto-config.md:174-183`): the expert arena is what remains of the card after the context
+outside the allocator, parameters, state pools, the activation reserve (the worst step's live peak, lent to the cache
+under `moe.lend_peak`), the arena's null and staging slots and the derived slack. Terms, from FN's 5090 ledger
+(`v1-flash-next.md` §23.1) scaled to this model:
+- **Parameters** (not experts): the rest 2.72 GB, less `token_embd` 0.29 GB on the host (FN's `rows.place`), plus the
+  HC weights' bf16 growth 0.32 GB (D3) = **2.75 GB**; the MTP block's dense part 0.06 GB.
+- **State at 33,792 tokens:** per token, 10 QSA layers × (KV 2 × 2 × 256 × 2 B = 2,048 B bf16, 1,088 B q8_0; index
+  384 B) plus the MTP layer's one: 26,752 B bf16 → **0.90 GB**, 16,192 B q8_0 → **0.55 GB**; GDN state 30 × (8192 ×
+  3 × 2 B + 32 × 128 × 128 × 4 B) ≈ 63 MB per slot; PLE small.
+- **Activation reserve:** FN's ≈ 200 KB per token at H 2560 scales to ≈ 160 KB at 2048: 0.65 GB at 4K steps, plus
+  `fused_fc`'s 134 MB = **0.78 GB** (1.6 GB at 8K).
+- **Outside the allocator** 0.92 GB, **null and staging slots** ≈ 0.37 GB, **slack** ≈ 0.44 GB (FN's ledger).
 
-| Card (visible, est.) | Budget for experts | Share of 21.95 GB (trunk + MTP) | Deployment |
+| Card (MiB total) | Arena for experts, q8_0 KV | Share of 21.95 GB (trunk + MTP experts) | Deployment |
 |---|---|---|---|
-| RTX 5080 (16.6 GB) | ≈ 0.9 × (16.6 − 0.9 − 2.8) − 0.7 KV − 0.65 − 0.2 ≈ 10.0 GB | ≈ 45% | offload, 4K steps |
-| RTX 4090 / 3090 (25.2 GB) | ≈ 17.8 GB | ≈ 80% | offload |
-| RTX 5090 (33.9 GB) | ≈ 25.4 GB | 100% | all-resident (≈ 3 GB spare: 8K steps) |
+| RTX 5080 (16,303 = 17.1 GB) | 17.1 − 0.92 − 2.81 − 0.62 − 0.78 − 0.37 − 0.44 ≈ 11.2 GB; + 0.78 with `moe.lend_peak` | ≈ 51%; ≈ 54% lent | offload, 4K steps |
+| RTX 4090 / 3090 (24,564 = 25.8 GB) | ≈ 19.9 GB | ≈ 90% | offload |
+| RTX 5090 (32,607 = 34.2 GB) | ≈ 27.3 GB at 8K steps | 100% | all-resident, ≈ 5 GB spare |
 
-Strata's own fit puts ≈ 5,800 of 10,240 experts on a 5080 and ≈ 8,056 on a 24 GB card with MTP (St
-`qwen4_fit.py:184-187`; a community 3090 run), the same proportions.
+**Against Strata's fit:** ≈ 5,800 of 10,240 expert slots (56.6%) on 16 GB at its default 131K context (St
+`qwen4_fit.py:184-187`; more at 33,792), ≈ 8,056 (78.7%) on 24 GB with MTP. Each share point is ≈ 0.22 GB. The 5080's
+gap is lever L0 (§9); the 24 GB row is not behind.
 
-**Host RAM (pinned):** the PLE table 11.5 GB + the experts' host copy 21.95 GB ≈ 33.5 GB; the 3090 desktops have
-64 GB, the others 128 GB. The SSD spill (FN's `deploy.spill`) covers a smaller host.
+**Host RAM (pinned):** the PLE table 11.5 GB + the experts' host copy 21.95 GB ≈ 33.5 GB. The SSD spill (FN's
+`deploy.spill`) covers a smaller host.
 
 ## 6. Step 0 — measure before freezing
 
 | # | Measure | Decides |
 |---|---|---|
-| N0 | Strata `209be8e61` built (`-DSTRATA_GEOMETRY=q4_lite`, sm_120 / 89 / 86, ggml vendored); its preparation (`qwen4_split_gguf.py`, `iq_pack.py --compat-bf16`, the uniform profile, the MTP runtimes: in-file `qwen4_mtp_rt.py --experts native` and setup's BF16 route), each file's sha256 and command recorded; `bench/offload_ctx.py`'s Strata worker given an explicit PLE path and `--native-dense-gguf`, a `qwen4` corpus (D11's text in the GGUF's tokenizer); llama.cpp `db7654fe6` built | §8 runnable |
-| N1 | Strata's arms (§8) on the RTX 5080 and RTX 5090, 1K / 4K / 32K, drafting off and matched; `STRATA_DECODE_TIMING=1` once per arm (CPU experts 0 in S-gpu, its share in S-rec); llama.cpp's reported row | the denominators; whether the in-file head runs in Strata (else the matched arm uses the unsloth sidecar for both engines) |
-| N2 | Holon's first numbers on the same cards once step 2 runs, with a per-component profile (§9) | the predicted rows; every cell predicted < 1.0 enters §9 at once |
-| N3 | D8's quant probe on the 5080 (Holon decode and prefill, the 72 items) | the 5080 lock's file |
+| N0 | Strata `209be8e61` built (`-DSTRATA_GEOMETRY=q4_lite`, sm_120 / 89 / 86, ggml vendored); its preparation (`qwen4_split_gguf.py`, `iq_pack.py --compat-bf16`, the uniform profile, the MTP runtimes: the sidecar's byte-exact slice `mtp_qwen4_rt.py` and setup's BF16 route), each file's sha256 and command recorded; `bench/offload_ctx.py`'s Strata worker given an explicit PLE path and `--native-dense-gguf`, a `qwen4` corpus (D11's text, tokenized with HF's tokenizer-compat: identical to the GGUF's on it, 2(b)); `bench/setup_baselines.sh qwen4`; llama.cpp `db7654fe6` built (CUDA, `llama-server`, `llama-perplexity`, `llama-tokenize`) | §8 runnable |
+| N1 | Strata's arms (§8) on the RTX 5080 and RTX 5090, 1K / 4K / 32K, drafting off and matched; `STRATA_DECODE_TIMING=1` once per arm (CPU experts 0 in S-gpu, its share in S-rec); each process's INFO `pcie_frac`; which `output` Strata's matched head drafts through; llama.cpp's reported row | the denominators |
+| N2 | Holon's first numbers on the same cards once step 2 runs, with a per-component profile and the 5080 ledger beside Strata's log (§9) | the predicted rows; §9's ranking |
+| N3 | D8's quant probe on the 5080 | the 5080 lock's file |
 
 ## 7. Steps
 
 | Step | Work | Checks | Days |
 |---|---|---|---|
-| 0 | N0, N1 (cluster desktops; one heavy job at a time) | evidence; denominators | 2 |
-| 1 | D2–D6 in std and the plugin; the LCm tiny file (`qwen4exp_files.py` with `--llama <LCm>`: merged, in-file MTP; its sha256 pinned beside LCo's); tokenizer check; unit tests | acceptance 2(a), 2(b) on the CPU; FN's CPU tests unchanged; affected tests only | 3 |
-| 2 | First output on the RTX PRO 6000 (all-resident, PLE in RAM) and an A5000 (offload); L0 at the new shapes, 3 SMs, memcheck; gate (c), (e), then (d) vs llama.cpp | acceptance 2(c)–(e), 4; **stop 3: first correct output** | 3 |
+| 0 | N0, N1 (cluster desktops; one heavy job at a time); the harness edits committed | evidence; denominators | 2 |
+| 1 | D1–D6, D13's hub fallback in std and the plugin; the LCm tiny file (`qwen4exp_files.py` with `--llama <LCm>`, its sha256 pinned beside LCo's; the `mtp_hf` key written by the tool); the plants; unit tests; the recipe-hash test | acceptance 2(a), 2(b) on the CPU; FN's CPU tests unchanged; affected tests only | 3 |
+| 2 | First output on the RTX PRO 6000 (all-resident, PLE in RAM) and an A5000 (offload); L0 at the new shapes, 3 SMs, memcheck; `judge/llama_kld.py`; gates (c), (e), then (d) vs llama.cpp | acceptance 2(c)–(e), 4; **stop 3: first correct output** | 3 |
 | 3 | Deployments: profile (`route_dump`), the 5080 / 4090 / 5090 fits, MTP experts in the store, exactness (acceptance 3), N3 | acceptance 3, 6 | 2 |
 | 4 | D11 on the 5080, 4090 and 5090 (3090 if free); §9's closure loop per losing cell | acceptance 5; **stop 4: the speed table** | 4+ |
-| 5 | Locks (`tune --new-model`) per class; propagation of every existing lock (byte-identical expected: D1–D6 leave FN's and every other model's math untouched); full suite (GPU-sharded, and once with no GPU visible); `run_all.sh`; `check_locks.py --release`; the panel's code review; plan §10, README | acceptance 7, 8; **stop 5: ready for the A/B/C review** | 3 |
+| 5 | Locks (`tune --new-model`, q8_0 KV, `grammar.xgrammar`) per class; propagation of every existing lock (R6); full suite (GPU-sharded, and once with no GPU visible); `run_all.sh`; `check_locks.py --release`; the panel's code review; plan §10, README | acceptance 7, 8; **stop 5: ready for the A/B/C review** | 3 |
 
 ## 8. D11 — the comparison protocol (FN's D11, updated for Strata 0.1.75)
 
 **Harness:** `bench/offload_ctx.py` (FN's Strata backend: the raw-id `--serve` protocol, client timing; Holon in
 process). Prefill tok/s = C / (first token − send); decode tok/s = (n − 1) / (last − first), n = 256, greedy,
-ignore-EOS (`--eos-ids 999999`); raw-id spans of D11's corpus tokenized with Qwen4's tokenizer, so thinking does not
-arise; 3 spans per context; every request reuses 0 tokens (`--prompt-cache 0`, Holon's prefix cache off). Both
-engines read the same shard 1 and shard 2.
+ignore-EOS (`--eos-ids 999999`); raw-id spans of D11's corpus, so thinking does not arise; every request reuses 0
+tokens (`--prompt-cache 0`, Holon's prefix cache off — the locks keep it on; symmetric, noted in the evidence).
+Holon reads shard 1 and shard 2; Strata reads its trunk view of shard 1 (its preparation, below) and shard 2.
 
 **Strata's arms** (St at `209be8e61`; Strata reads the merged tensors only through its trunk view, so its
 preparation is part of its setup, not ours):
 - **S-rec (gated):** setup's recommended command for the card (St `qwen4_family.py:923-942`): `--expert-cache auto
   --prefill 4096 --vram-reserve-mib 512 --kv int8`, its per-card engine defaults as they apply at start
   (`nv_defaults.cpp:234-246`: on the 24 GB and 32 GB cards `STRATA_VERIFY_DEVICE_HITS=1`, misses on its CPU pool; on
-  the 5080 the PCIe / CPU share probe and `STRATA_ADAPT_FETCH=2`), `--max-context 33792`.
+  the 5080 the PCIe / CPU share probe and `STRATA_ADAPT_FETCH=2`, not deterministic per process,
+  `nv_defaults.cpp:142-147`), `--max-context 33792`.
   - Drafting off: `--spec 2 --suffix-draft 0` (no `--mtp`).
-  - MTP matched: `--mtp <rt> --spec 4 --spec-min-p 0 --suffix-draft 0`, `STRATA_MTP_FULL_HEAD=1` (3 drafts, the
-    full vocabulary, pooled hnorm), against Holon's lock (3 drafts). Both engines draft from the same head: the
-    in-file `blk.40` (Strata's `qwen4_mtp_rt.py`), or, if N1 finds Strata cannot load it, the unsloth Q8_0 sidecar
-    for both (Holon `mtp.path`).
+  - **MTP matched:** both engines draft from the **unsloth Q8_0 sidecar**, byte-identical on both sides (Strata's
+    `mtp_qwen4_rt.py` slices a Q8_0 source exactly, St `terminal/tools/qwen4_mtp_rt.py:14, 71-75, 85-90`, and rounds
+    HC to bf16 as D3 does; the in-file Q5_K block it would re-quantize to Q8_0, `:68-94`, so it is not matched).
+    Strata `--mtp <rt> --spec 4 --spec-min-p 0 --suffix-draft 0`, `STRATA_MTP_FULL_HEAD=1` (3 drafts: `--spec N` is
+    an N-token window, St `generate.cpp:1386, 5323, 8256`; `DraftPolicy::choose` keeps the MTP window with the suffix
+    drafter off, `draft_policy.cpp:577-581`; full vocabulary). Holon `mtp.path=<sidecar>`, `drafters.mtp` with
+    `std.spec.fixed_k` at k = 3 forced whatever the lock says. N1 records which `output` Strata's head drafts
+    through; Holon's drafts through the trunk's Q6_K (D5).
 - **S-gpu (reported):** S-rec plus `--pcie-frac 1`, `STRATA_PREFILL_CPU_SHARE=0`, `STRATA_ADAPT_FETCH=0`: no CPU
   expert compute (Holon's rule), checked by `STRATA_DECODE_TIMING`'s "CPU experts 0".
-- **S-setup (reported):** setup's own full command where it differs: MTP K = 3 with `--spec-min-p 0.5` from its BF16
-  route, the suffix drafter, int8 KV; against Holon's lock with MTP.
+- **S-setup (reported):** setup's own full command where it differs: MTP `--spec 3` (**2 drafts**) with
+  `--spec-min-p 0.5` from its BF16 route, the draft-vocabulary subset (`draft_vocab.bin`, its default), the suffix
+  drafter, int8 KV; against Holon's lock with its in-file head (Holon's default).
 
 Strata's recommended setup is the denominator because it is what its users run; its CPU pool is its design, which
 Holon does not copy (the owner's rule), so S-gpu isolates that difference.
 
-**Holon:** its lock for the card (`holon serve`'s values, `--auto`), MTP rows with the lock's drafter, the rest with
-no drafter.
+**Holon:** its lock for the card (`holon serve`'s values, `--auto`), MTP rows as above, the rest with no drafter.
 
-**Statistics** (the owner's test economy, 2026-10-21): ABBA, 3 rounds (6 if a cell is within 3% of its bar), clocks
-screened before and after (`bench/clock_check.py`); each (round, span) pair one Holon / Strata ratio; the cell is the
-median with a 95% bootstrap CI; pass if the CI's lower bound ≥ bar − 0.02, fail if its upper bound < bar, otherwise
-escalate. Cells: 3 cards × 2 drafting modes × 3 contexts × 2 metrics = 36 gated against S-rec; S-gpu, S-setup and
-llama.cpp reported (3 rounds, one arm each). Each cell also reports the expert hit rate both ways (Strata's own rate
-leaves out PCIe misses, `offload_ctx.py:277-283`), its first-32-token hit rate, accepted tokens per pass, and peak VRAM.
+**Statistics** (the owner's test economy, 2026-10-21, tightened by panel C): ABBA, 3 rounds (6 if a cell is within
+3% of its bar), clocks screened before and after (`bench/clock_check.py`); 3 spans per context drafting off, **≥ 8
+spans** on the MTP rows (acceptance depends on the text: FN's tokens per pass moved 2.43 → 2.54 between allocations);
+each (round, span) pair one Holon / Strata ratio; the cell is the median with a 95% bootstrap CI **resampled by round**
+(a round's spans share one Strata process and its `pcie_frac`); pass if the CI's lower bound ≥ bar − 0.02, fail if its
+upper bound < bar, otherwise escalate. Cells: 3 cards × 2 drafting modes × 3 contexts × 2 metrics = 36 gated against
+S-rec; S-gpu, S-setup and llama.cpp reported (3 rounds, one arm each). Each cell also reports the expert hit rate
+both ways (Strata's own rate leaves out PCIe misses, `offload_ctx.py:277-283`), its first-32-token hit rate, each
+Strata process's `pcie_frac`, pooled acceptance and tokens per pass per arm, and peak VRAM.
 
-**Predicted** (est.; N1 and N2 replace them): bytes read per decode token ≈ 3.4 GB all-resident (experts 0.67, shared
-experts 0.13, GDN and QSA projections 1.36, HC 0.68 bf16, `output` 0.42, routers 0.08). RTX 5090: ≈ 230–280 tok/s
-plain; Strata's internal table has 248 plain and 344 with MTP (St `qwen4_fit.py:639-641`, quant unstated). RTX 5080:
-≈ 50% of the experts cached at ≈ 80% hits leaves ≈ 64 misses × 2.1 MB ≈ 134 MB per token over PCIe (≈ 2.7 ms) atop
-≈ 3.7 ms of compute: ≈ 150 tok/s plain against Strata's internal 134. Prefill, from FN's ratios (1.0–1.2): ≥ 0.9×.
-The 24 GB cards are the least predictable row: Strata serves every miss there from its CPU pool.
+**Predicted** (est.; N1 and N2 replace them). Bytes read per decode token ≈ 3.55 GB all-resident (experts 0.67,
+shared experts 0.13, GDN and QSA projections 1.36, HC 0.68 bf16, `output` 0.42, routers 0.08, PLE projections 0.04,
+GDN state read and write 0.13). From FN §20.4's per-component efficiencies (≈ 45–60% of peak bandwidth; misses a
+serial term, `v1-flash-next.md:2178-2200`):
+- **RTX 5090:** ≈ 230–280 tok/s plain; Strata's internal table has 248 plain and 344 with MTP (St
+  `qwen4_fit.py:639-641`, quant unstated). Decode ≈ 1.0×, prefill ≥ 0.9× (FN's ratios 1.0–1.2).
+- **RTX 5080:** compute 6.7–8.1 ms at the 5090's efficiency; at 80% hits ≈ 64 misses × 2.1 MB ≈ 134 MB per token over
+  PCIe (≈ 2.7 ms): **93–106 tok/s, 0.69–0.79×** of Strata's internal 134; at 90% hits 106–125 (0.79–0.93×). **The
+  5080's decode cells and every MTP-matched cell are predicted < 1.0 and enter §9 at step 0** (FN's MTP rows ended
+  at 0.94–0.98 after its closure, `v1-flash-next.md:3290-3310`); R9.
+- **24 GB cards:** the least predictable row: Strata serves every miss there from its CPU pool (R1).
 
 ## 9. Closing the gap where Holon is slower (the owner, 2026-12-06)
 
 For every gated cell below 1.0× (and every cell below S-gpu):
-1. **Profile the loss**: nsys per decode step and per prefill chunk with `overlap=False` (FN's method), split into
-   kernels by component (GDN, QSA, HC, MoE hits, misses' copies, PLE gather, lm_head), syncs, host gaps and PCIe
-   traffic; beside Strata's `STRATA_DECODE_TIMING=1` and phase timers for the same request (St `prefill.cpp`
-   timers, its per-window CPU / VRAM / PCIe split). The profile goes in this doc (§12) with the evidence record.
+1. **Profile the loss**: nsys per decode step, per verify pass and per prefill chunk with `overlap=False` (FN's
+   method), split into kernels by component (GDN, QSA, HC, MoE hits, misses' copies — the verify pass's separately,
+   45% of FN's 5080 verify time —, PLE gather, lm_head, the draft steps), syncs, host gaps and PCIe traffic; the 5080's
+   VRAM ledger (`bench/ledger.py`) beside Strata's startup log; Strata's `STRATA_DECODE_TIMING=1` and phase timers for
+   the same request (St `prefill.cpp` timers, its per-window CPU / VRAM / PCIe split). The profile goes in this doc
+   (§12) with the evidence record.
 2. **Rank the levers** by expected gain (the component's share × the reachable fraction) against complexity, each
-   with the Strata mechanism it follows where one exists. The initial list, to be re-ranked by the profile:
+   with the Strata mechanism it follows where one exists. The initial ranking, to be re-ranked by the profile:
 
-   | # | Lever | Strata's mechanism | Where it should show |
-   |---|---|---|---|
-   | L1 | HC weights read as Q8_0 in `hc_triton` (D3's bf16 copy → the file's bytes, exact) | `STRATA_HC_Q8` (`native_dense.cpp:48-99`) | decode, all cards: −0.32 GB per token (≈ 10% of the bytes) |
-   | L2 | q8_0 KV in the lock (int8-class, 8-bit) | `--kv int8`, its default; faster 32K prefill (3,604 vs 2,841 tok/s, St `QWEN4_35B.md:89`) | 32K prefill; the 5080's cache (+0.33 GB) |
-   | L3 | expert cache policy and profile: `lfu` vs a profile-pinned static share, the profile's source | `--expert-cache auto` over a uniform profile (St `qwen4_neutral_profile.py`) | 5080 and 24 GB decode hit rate |
-   | L4 | the PLE gather: pinned-RAM rows (one row of 72 B per head and token) vs a VRAM row cache | `--ple-io ram|direct` (St `ple_residency.hpp:25-38`) | prefill at 4K / 32K |
-   | L5 | prefill lending and step size per card (FN's `max_step_tokens`, `moe.ring_lend`) | its prefill borrow (`pf_borrow`) and `--prefill 4096` | 5080 prefill |
-   | L6 | the fused 256 × 8 router and one-row verify | `STRATA_Q4_OPT` (`native_router.cu:208-215`, `verify.cpp:47`) | decode launches |
-   | L7 | ggml mmq pass proofs for Q5_K / Q6_K on sm_86 / sm_89 (`PASS_PROVEN`, `ggml_cuda/plugin.py:101-105`) | — | 4090 / 3090 prefill |
-   | L8 | the MTP draft count (3 vs 2 vs 4) per card | K = 3 (`qwen4_fit.py:639-644`) | MTP decode |
-   | L9 | lookup (n-gram) drafting beside MTP | the suffix drafter (`--suffix-draft`) | S-setup row only; Holon has `drafters.ngram` |
-   | L10 | the GDN prefill tile for HV 32 | `prefill/kernels.cu:1367` | prefill |
+   | Rank | # | Lever | Strata's mechanism | Where it should show | Scope (other sites' traces stay identical) |
+   |---|---|---|---|---|---|
+   | 1 | L0 | the 5080 ledger vs Strata's: `moe.lend_peak` (FN's 5080 lock ships it), the step size, `moe.router_dtype=bfloat16` (exact here, −0.04 GB), the CUDA stack limit (83 MiB on the 5080, `v1-flash-next.md:3990-4000`), the MTP experts' `aux.*` share; target ≥ Strata's 56.6% | its prompt path borrows cache slots (`pf_borrow`), 0.25 GB slack | 5080 decode hit rate (each point ≈ 0.22 GB) | deployment options only (this lock) |
+   | 2 | L11 | the draft head's vocabulary subset: the draft steps' lm_head over the frequent tokens (lossless under greedy verify) | `draft_vocab.bin`, its default (`STRATA_MTP_FULL_HEAD=1` turns it off, St `core/mtp.cpp:692-695`) | MTP decode: the Q6_K `output` 0.42 GB is read per draft step, ≈ 1.26 GB per 3-draft pass | a `drafters.mtp` option, off unless set |
+   | 3 | L12 | the verify pass's misses: prefetch on the draft steps' routes | `STRATA_ADAPT_FETCH`'s tiering | 5080 MTP decode | the store's policy, by option |
+   | 4 | L1 | HC weights read as Q8_0 in `hc_triton` (the file's bytes, exact; −0.32 GB per token and +0.32 GB of arena); needs a prefill path that keeps `hc.prefill=bf16x3`'s speed (dequantize per call, or Q8_0 in the bf16x3 kernel), and drops the prefill's per-call `cat` | `STRATA_HC_Q8` (`native_dense.cpp:48-99`) | decode on every card; the 5080's fit | a kernel fact `weight_dtype=q8_0` |
+   | 5 | L3 | expert cache policy and profile: `lfu` vs a profile-pinned static share, the profile's source | `--expert-cache auto` over a uniform profile (St `qwen4_neutral_profile.py`) | 5080 and 24 GB decode hit rate | deployment options |
+   | 6 | L6 | the fused 256 × 8 router and one-row verify | `STRATA_Q4_OPT` (`native_router.cu:208-215`, `verify.cpp:47`) | decode launches | kernel facts E = 256, top_k = 8 (Qwen3-30B's HF history must not move) |
+   | 7 | L8 | the MTP draft count per card (2 / 3 / 4) for the locks; the matched arm stays at 3 | `--spec 3` = 2 drafts, min-p 0.5 | MTP decode, S-setup | lock option `spec.k` |
+   | 8 | L5 | prefill lending and step size per card (`max_step_tokens`, `moe.ring_lend`) | `pf_borrow`, `--prefill 4096` | 5080 prefill | deployment options |
+   | 9 | L10 | the GDN prefill tile for HV 32 | `prefill/kernels.cu:1367` | prefill | kernel fact HV = 32 |
+   | 10 | L7 | ggml mmq for Q5_K on sm_86 / sm_89 (Q6_K is proven, `ggml_cuda/plugin.py:101-105`); acceptance 4's L0 proves it | — | 4090 / 3090 prefill | a `PASS_PROVEN` entry (moves only sites with Q5_K) |
+   | 11 | L9 | lookup (n-gram) drafting beside MTP | the suffix drafter (`--suffix-draft`) | S-setup row only; Holon has `drafters.ngram` | lock option |
+   | 12 | L4 | the PLE gather: a VRAM row cache (16 × 72 B per token; FN measured 0.2% of a step) | `--ple-io ram\|direct` (`ple_residency.hpp:25-38`) | prefill at 32K, if at all | deployment option |
 
+   L2 (q8_0 KV) became D12, the starting point.
 3. **One lever at a time**: a frozen worktree per arm, ABBA 3 rounds on the losing cells and a guard cell on
    another card, logged numbers; kept if it wins beyond noise (the CI excludes 0) and keeps the locks exact, otherwise
-   reverted (as GLM's D8 series). Kept levers propagate with the close's single round. Rules unchanged: no CPU expert
-   compute, no model-specific policy in core, exact locks, simple code; a lever that changes a shared kernel runs
-   FN's 32K decode check (skill §4a).
+   reverted (as GLM's D8 series). Each lever is scoped as the table says, so other models' bindings and traces stay
+   identical; one that cannot be scoped counts its approvals in R6 before it is tried. Kept levers propagate with the
+   close's single round. Rules unchanged: no CPU expert compute, no model-specific policy in core, exact locks, simple
+   code; a lever that changes a shared kernel runs FN's 32K decode check (skill §4a).
 
 ## 10. Risks
 
-- **R1 — the 24 GB cards.** Strata serves every miss from its CPU pool there; Holon fetches over PCIe. At ≈ 80%
+- **R1 — the 24 GB cards.** Strata serves every miss from its CPU pool there; Holon fetches over PCIe. At ≈ 90%
   cached both see few misses, but if S-rec wins on decode, S-gpu tells whether the CPU pool is the reason (a
   structural difference, reported) or something §9 can close.
-- **R2 — D1's key** may not separate every converter's output (§2 D1, open).
-- **R3 — CPU bits of fused linears** in the tiny prefix-hit test (D2, open).
-- **R4 — tokenizer.** `ignore_merges` and the missing NFC change ids on rare text; 2(b) runs on every prompt set.
-- **R5 — Strata's in-file MTP path is unverified** (`qwen4_mtp_rt.py --experts native` with Q5_K experts); the
-  sidecar is the fallback for both engines.
-- **R6 — propagation.** D6's tokenizer entry is in `std.weights.gguf`, so every GGUF lock's `src` moves: a full
-  round on four classes. Its traces should be byte-identical (no lock's tokenizer or math changes); a moved trace is
-  stop 2.
-- **R7 — disk.** ≈ 646 GB free on the shared volume (not 960). This milestone needs ≈ 36 GB (UD-Q4_K_XL), ≈ 2 GB
-  (sidecar), ≈ 27 GB of Strata's prepared files, ≈ 20–31 GB per probed quant (N3): ≈ 115 GB.
+- **R2 — layout detection** (resolved in rev 2: tensor names, D1). A file mixing forms within a family is refused.
+- **R3 — CPU bits of fused linears** (resolved in rev 2: measured row-invariant on the 64-token grid; the prefix-hit
+  test judges).
+- **R4 — tokenizer** (resolved: the edge corpus discriminates `ignore_merges` and NFC; 2(b) passes).
+- **R5 — Strata's in-file MTP path re-quantizes** the Q5_K block to Q8_0, so the matched arm uses the sidecar for
+  both engines; the in-file head is compared only against S-setup.
+- **R6 — propagation.** Scope (panel B): `std.weights.gguf` moves all 19 GGUF histories on 4 classes;
+  `std.mixers.gdn` touches FN, GLM and Qwen3.8-27B; `std.hyper` (code and the provenance stamp) FN and GLM;
+  `std.spec.mtp_head`, `drafters.mtp` and `models.qwen4_exp` FN; no HF history, no `std.ops`. `propagate` advances
+  a lock automatically only when code pins alone changed (`tools/holon_tools/propagate.py:4-10`), so FN's recipe term
+  must stay byte-identical (D1's emit-when-true; the recipe-hash test) and no new kernel fact may appear at FN's or
+  GLM's sites. Traces are expected byte-identical; a moved trace is stop 2.
+- **R7 — disk.** ≈ 646 GB free on the shared volume. This milestone needs ≈ 36 GB (UD-Q4_K_XL), ≈ 2 GB (sidecar),
+  ≈ 27 GB of Strata's prepared files, ≈ 20–31 GB per probed quant (N3), 8.1 GB per `llama-perplexity` base (deleted
+  after): ≈ 125 GB.
 - **R8 — Strata moves fast.** Pinned at `209be8e61`, re-checked at the close.
+- **R9 — the kill line on the 5080.** Predicted 0.69–0.93× decode before §9. If a cell stays below 0.8× after the
+  ranked levers, it is plan §9's kill line: escalated with the profile, not papered over.
 
 **Deferred:** vision (its own milestone: the `qwen3vl_merger` tower, image placeholders in PLE); K4-style KV
-streaming (not needed at 32K: the KV is 0.7 GB); a Holon port of Strata's suffix drafter; DFlash2 for Qwen4.
+streaming (not needed at 32K: the KV is 0.55 GB at q8_0); a Holon port of Strata's suffix drafter; DFlash2 for Qwen4.
 
 ## 11. Review log
 
-(rev 1: none yet.)
+**Round 1 (rev 1, `71d7e910`; A correctness, B architecture, C numerics / performance / memory).** Every finding
+accepted; the resolution in rev 2:
+
+| # | Reviewer, severity | Finding | Resolution |
+|---|---|---|---|
+| 1 | A blocker, B major, C minor | D1's `nextn_predict_layers` key misclassifies both ways: FN's LCo tiny file (key, split), LCm `--no-mtp` (merged, no key), FP8 / pre-quantized sources (key, split), `slice_blocks` (key 0, merged); no KV records the merges | D1 rewritten: `cfg["gguf_tensors"]` from `std.weights.gguf`, knobs per tensor family; table rows from the shape; head form from the head file's names. "Declare both forms" rejected (core change, A and B) |
+| 2 | A major | gate (d)'s llama engine loses `</think>` (CONTROL) in `content` | `return_tokens`, decoded with the bundle (D10, 2(d)) |
+| 3 | A minor | D6 needs CONTROL ids dropped and `skip_special_tokens=False` in every decode path | D6 |
+| 4 | A minor | the MTP block's HC and `eh_proj` are Q5_K / Q4_K | F4; the adopt test covers Q8_0, Q6_K, Q5_K, Q4_K |
+| 5 | A minor | `std.hyper` imports the vendored gguf-py: provenance stamp | D3; R6 |
+| 6 | A minor, B nit | `merge_ab` with the fused form raises AttributeError; ba order reversed | knobs `fused_qkvz` / `fused_ba`, guard, one split helper (D2) |
+| 7 | A minor | `_HC` slices must be made in `mix()`; `merged` only for `gr_block` | D2 |
+| 8 | A minor, B nit | D5's root / skip need derived rules; messages are FN's | D5: rules derived with a prefix, model-aware `HOW` and spill text |
+| 9 | A, B major, C major | `Linear.split` unneeded (row-invariant on the grid) and it would blind the plant / pull `std.ops` (8 more histories) | dropped; fused on the CPU; split order in one helper the plants patch |
+| 10 | A | PAD 512 holds | D4 reads the shape; PAD 512 the fallback |
+| 11 | A nit, C | harness edits uncommitted; "same shard 1" wrong | §6, §8 |
+| 12 | A nit | D7's effort wording | D7 |
+| 13 | A nit | spill message; sidecar's Q8_0 `output` vs the trunk's | D5; §8 records it at N1 |
+| 14 | B major | FN's recipe hash must stay byte-identical or its locks need approval | emit-when-true; recipe-hash test; R6 |
+| 15 | B minor | D8 vs bare-name serving | D13: one lock per class |
+| 16 | B minor | release rule: `grammar.xgrammar` | D13 |
+| 17 | B minor | offline hub without `refs/main` | D13 |
+| 18 | B minor | `fused_fc` cost runs over every token; attribute name | D2; §5 counts 134 MB |
+| 19 | B minor, C major | 2(e) had no tool and no gate | 2(e) gated, `judge/llama_kld.py`, bars fixed, plant `gdn_z_heads_untiled` |
+| 20 | B minor | levers can move other models' traces | §9's scope column |
+| 21 | B minor | D3's shape check | `logical_shape` equality |
+| 22 | C major | 2(b) blind on `judge/prompts` | the edge corpus (`ac399a27`) and `llama-tokenize` once |
+| 23 | C major | the 5080 prediction inconsistent | §8 from FN §20.4; < 1.0 predicted; R9 |
+| 24 | C major | §5's 45% vs Strata's 56.6%; no ledger lever | §5 restated; L0 ranked first |
+| 25 | C major | the tiny MTP check had no usable reference and could not see a swap | `mtp_hf`; plant `mtp_eh_halves_swapped` |
+| 26 | C major | no gate sees moderate bugs in the quantized paths | 2(e) gated; the adopt test checks the mix output |
+| 27 | C major | the matched arm was not byte-matched; k not forced | the Q8_0 sidecar for both; k = 3 forced |
+| 28 | C major | statistics too thin | bootstrap by round; ≥ 8 spans on MTP rows; `pcie_frac`, pooled acceptance |
+| 29 | C minor | levers missing (draft vocab, verify misses) and mis-stated (L8, L4, L1, L2, L7) | §9 re-ranked; L2 → D12 |
+| 30 | C minor | KV and slack figures | §5 |
+| 31 | C minor | D3's bound 2⁻⁸ | D3, with the simulation |
+| 32 | C minor | D8 underpowered | D8 (i)–(iii) |
+| 33 | C minor | 2(d)'s degenerate clause outdated | pooled rates |
+| 34 | C minor | the second tiny file doubles the suite | layout-sensitive tests only |
+| 35 | C nit | bytes per token 3.55; `eh_proj` block-aligned; prefix cache off in the bench | §0, §8 |
 
 ## 12. Build and speed record
 
-(empty until step 0.)
+(Step 0 in progress: Strata and llama.cpp builds and Strata's preparation on an RTX 5080 desktop.)
