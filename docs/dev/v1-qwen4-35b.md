@@ -989,3 +989,19 @@ pass 0.982 (noise) / 0.986 / 0.979. With the option Qwen4's trace moves (`approv
 and GLM (5080, 5090) advance byte-identical. Dropped: the router's launch shape for 4 rows (the original 4.78 µs on
 the 5090 is the fastest of six bitwise variants). Not built: the router's q8_1 of x shared with the shared expert
 (`std.ffn.Sum` runs on a side stream beside the router: a new cross-unit contract).
+
+**The RTX 3090 stand-in at the tip** (`qwen4_d11-tip_rtx-3090_*.json`; code `95fc31dd`'s, the lock with
+`qsa.topk_tail=on`, `moe.stream_tokens=512`, `aux.*=1.0`: `approve`, the trace moved by L1, run-identical ×3; every
+3090 that day ran in thermal slowdown at 1,560–1,635 MHz, the table from the least throttled, a first card's verdicts
+the same in every cell). §8 settles in 3 rounds; Holon / S-rec worst rounds and Holon / S-gpu pooled:
+
+| Row | Decode 1K / 4K / 32K vs S-rec | vs S-gpu | Prefill 1K / 4K / 32K vs S-rec |
+|---|---|---|---|
+| off | 0.893 / 0.856 / 0.870, fail | 1.005 / 0.946 / 0.957 | 1.423 / 1.348 / 1.126, pass |
+| MTP | 0.914 / 0.885 / 0.929, fail | 1.020 / 1.017 / 1.084 | 1.330 / 1.310 / 1.109, pass |
+
+Off 1K and every MTP decode cell pass S-gpu: the structural no-CPU-experts difference (the coordinator's ruling;
+S-rec serves its misses from its CPU pool). Off 4K and 32K decode fail S-gpu too, a real gap, profiled next. Holon's
+tokens per pass 2.297 / 2.565 / 2.496 against S-rec's 2.306 / 2.510 / 2.415; hit rates 0.996–0.998; peak 23,836 of
+24,576 MiB; swap counters 0. `holon serve <model>` alone: READY in 157 s, the 33,792-token request 8.08 s, MTP 2.436
+tokens per pass, the tool call and `json_schema` parse.
