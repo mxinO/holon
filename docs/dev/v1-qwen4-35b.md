@@ -236,8 +236,9 @@ exactly (DSAMLA checks only `numel`; a transposed `up` would pass that). `std/ho
 duplicate DSAMLA's: a shared home would break unit independence or move every history. A dequantized value rounds in
 bf16 by ≤ 2⁻⁸ relative (rev 1 said 2⁻⁹). Panel C's simulation on the real `blk.0` HC tensors against the BF16
 checkpoint: Q8_0's own relative error 7.1e-3, total after the bf16 cast 7.28e-3 (+2%); the gate w moves ≤ 2.6e-3
-against Q8_0's 1.7e-2. Strata makes the same rounding by default (`iq_pack.py --compat-bf16`, `STRATA_HC_Q8` off: St
-`iq_pack.py:35-38, 66-90`, `native_dense.cpp:48-99`). VRAM: 0.68 GB bf16 against 0.36 GB Q8_0. Reading Q8_0 in the HC
+against Q8_0's 1.7e-2. **Corrected at step 4:** Strata reads this file's Q8_0 HC weights by default (its RTX 5080
+log: "STRATA_HC_Q8=1: 0.34 GiB", St `native_dense.cpp:48-99`); rev 7 read `iq_pack.py --compat-bf16`'s rounding
+(`:35-38, 66-90`) as its default for HC, which it is not here. VRAM: 0.68 GB bf16 against 0.36 GB Q8_0. Reading Q8_0 in the HC
 kernels is lever L1 (§9).
 
 **D4 — PLE rows from the tensor's shape** (F5): `table_rows = shape(per_layer_token_embd.weight)[0]` (D1); every
