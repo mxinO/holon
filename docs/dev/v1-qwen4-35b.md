@@ -1,6 +1,6 @@
 # v1 — Qwen4-35B-A3B on Holon, compared with Strata
 
-Status: **rev 4 (2026-12-06), the panel's rounds 1–3 applied (§11), for re-review.**
+Status: **rev 5 (2026-12-06), the panel's rounds 1–4 applied (§11), for re-review.**
 
 **Scope.** Serve `unsloth/Qwen4-35B-A3B-GGUF` (revision `85a51187d937d87d799be9a10fa30732ee31432c`) text-only,
 with its MTP head, on single consumer cards (RTX 5080 16 GB, RTX 4090 / 3090 24 GB, RTX 5090 32 GB); compare decode
@@ -124,17 +124,23 @@ files and nothing else, with auto defaults on each card class; at least as fast 
      1686-1720`) and scores those same ids in Holon. llama.cpp tokenizes the text with special-token parsing off, so
      chat markup is plain text; Holon must not retokenize. One prefill per chunk; the deployment all-resident, q8_0
      KV, 4K steps. Compared: the second half of each chunk (32,752 positions; QSA selects there, `dense_limit` is
-     2,051). The gated KL is the **full-vocabulary** KL(base ‖ Holon), computed in the tool per chunk from Holon's
-     logits (the bars' own definition; `holon_judge.compare.metrics`' top-20 bucketed KL, a lower bound, is reported
-     beside it). The base stores log-probs clamped at max − 16 nats as 0 (`perplexity.cpp:79-107`): the tool counts
-     and reports clamped targets. llama.cpp's NLL comes from its own printout, not the base: the reference PPL is the
-     final printed value, and its per-chunk mean NLL is the difference of the running printout, NLL_k = k·ln P_k −
-     (k − 1)·ln P_{k−1} (`perplexity.cpp:624-625`; 2,047 positions each; the 4-decimal rounding costs ≤ 1.3e-4 nats).
+     2,051). The gated KL is `holon_judge.compare.metrics`' bucketed KL at **k = 256** (rev 5): the golden's top 256
+     from the base's full row, Holon's `prompt_logprobs=256` (≈ 1M values per chunk; Holon returns prompt logprobs
+     only as top-k lists, `core/holon/core/executor.py:645-668`, so a full 248,320-wide row per position is not on
+     offer). A lower bound of the full KL that already holds 95–100% of bf16-scale KL at k = 20 (`compare.py:13-19`),
+     so the gate is lenient by ≤ ≈ 5% at its bar; the imputed (`missing`) ids and the base's mass outside its top 256
+     (exact, from the base) are reported beside it. Top-1 is the base's stored argmax, ties to the first index, as
+     llama.cpp's (`perplexity.cpp:191-250`). The base stores log-probs clamped at max − 16 nats as 0
+     (`perplexity.cpp:79-107`): the tool counts and reports clamped targets. llama.cpp's NLL comes from its own
+     printout, not the base: run with `--ppl-output-type 1`, which prints the running mean NLL to 6 decimals
+     (`perplexity.cpp:628-633`); the per-chunk mean is NLL_k = k·av_k − (k − 1)·av_{k−1} (2,047 positions each, good
+     to ≈ 1.6e-5 nats), and the reference PPL is exp of the final mean.
      Bars, consistent with llama.cpp's own KL / top-1 relation (`tools/perplexity/README.md:115, 125`: KL 0.031 ↔
      top-1 91.9%, 0.109 ↔ 85.6%): **KL mean ≤ 0.08, top-1 agreement ≥ 88%, |ΔPPL| ≤ max(2%, 0.25% + 2.5 SE)**, the SE
      the paired one, `compare.py`'s form (`:47-48, 61-67`): Holon's per-cluster mean NLL minus llama.cpp's, its SE
-     across clusters, a cluster being one chunk of `v1-qwen3_5` (several texts each) or one `v1-long` document's
-     chunks (≈ 2 each); never llama-perplexity's printed ±, which is the unpaired spread of the NLL itself. Reported beside them, not gated: Holon at bf16 KV against the same base and against
+     across clusters, clusters assigned per scored position from the tool's own document offsets: one chunk of
+     `v1-qwen3_5` (several texts each), one `v1-long` document (its 8 chunks score 5 documents, 1–3 chunks each:
+     13 clusters in all); never llama-perplexity's printed ±, which is the unpaired spread of the NLL itself. Reported beside them, not gated: Holon at bf16 KV against the same base and against
      Holon at q8_0 KV (the path floor). The plants `gdn_z_heads_untiled` (gross) and `shexp_gate_off` (moderate, an
      existing plant; FN measured it at KL mean 0.173 / 0.190 against clean Holon, `v1-flash-next.md:3514`) fail it.
      So 2(e) sees bugs about `shexp_gate_off`'s size; smaller bugs that act on every path alike (FN §22.5's four at
@@ -247,8 +253,11 @@ Strata-pack test keeps its `mtp.path`). Not keyed on `nextn` presence, which FN'
 an FP8 / pre-quantized conversion (split trunk, in-file head) drafting from its in-file head, or any trunk paired
 with a head file of a different form (three exist: GGUF names merged, the sidecar's; GGUF names split, an LCm
 `--mtp-only` file from an FP8 source; Strata's pack). Each fails at load with the drafter's message: `drafters.mtp`
-wraps the loader's error when `mtp.path` is set too (today only the unset case is wrapped, `plugin.py:43-46`),
-model-neutral: "{path} is not a head this model's files can use (…); {HOW}". The weights come from `mtp.path` if set, else the target's own
+wraps the error when `mtp.path` is set too (today only the unset case is wrapped, `plugin.py:43-46`), worded for
+every cause (`ctx.aux_model` also binds the head's state and builds the unit, `assembly.py:108-117`, so an
+out-of-memory error must not blame the file): "drafters.mtp: the MTP head did not load from {path} ({e}); a head
+file must match the model's own form; {HOW}", the exception's type kept. `plugins/tests/test_mtp.py:133` (which
+matches the old HOW text) changes with it in step 1. The weights come from `mtp.path` if set, else the target's own
 tensors (`drafters/mtp/plugin.py:42`, unchanged). No pack, no download, no `[sources]` entry: every quant carries its
 head (ease of use). The messages stay model-neutral (rev 3): `drafters.mtp`'s `HOW` becomes "pass --plugin-options
 mtp.path=<file> (`holon serve` names the file a lock needs), or --max-draft-tokens 0", and `deploy.spill`'s drops
@@ -381,7 +390,7 @@ gap is lever L0 (§9); the 24 GB row is not behind.
 
 | # | Measure | Decides |
 |---|---|---|
-| N0 | Strata `209be8e61` built (`-DSTRATA_GEOMETRY=q4_lite`, sm_120 / 89 / 86, ggml vendored); its preparation (`qwen4_split_gguf.py`, `iq_pack.py --compat-bf16`, the uniform profile, the MTP runtimes: the sidecar's byte-exact slice `mtp_qwen4_rt.py` and setup's BF16 route), each file's sha256 and command recorded; `bench/offload_ctx.py`'s Strata worker given an explicit PLE path and `--native-dense-gguf`, a `qwen4` corpus (D11's text, tokenized with HF's tokenizer-compat: identical to the GGUF's on it, 2(b)); `bench/setup_baselines.sh qwen4`; llama.cpp `db7654fe6` built (CUDA, `llama-server`, `llama-perplexity`, `llama-tokenize`) | §8 runnable |
+| N0 | Strata `209be8e61` built per card class (`-DSTRATA_GEOMETRY=q4_lite`, the class's SM, ggml vendored, `QWEN4_CLASS`); its preparation (`qwen4_split_gguf.py`, `iq_pack.py --compat-bf16`, the uniform profile, the MTP runtimes: the sidecar's byte-exact slice `mtp_qwen4_rt.py` and setup's BF16 route), each file's sha256 and command recorded; `bench/offload_ctx.py`'s Strata worker given an explicit PLE path and `--native-dense-gguf`, a `qwen4` corpus (D11's text, tokenized with HF's tokenizer-compat: identical to the GGUF's on it, 2(b)); `bench/setup_baselines.sh qwen4`; llama.cpp `db7654fe6` built (CUDA, `llama-server`, `llama-perplexity`, `llama-tokenize`) | §8 runnable |
 | N1 | Strata's arms (§8) on the RTX 5080 and RTX 5090, 1K / 4K / 32K, drafting off and matched; `STRATA_DECODE_TIMING=1` once per arm (CPU experts 0 in S-gpu, its share in S-rec); each process's INFO `pcie_frac`; llama.cpp's reported row | the denominators |
 | N2 | Holon's first numbers on the same cards once step 2 runs, with a per-component profile and the 5080 ledger beside Strata's log (§9) | the predicted rows; §9's ranking |
 | N3 | D8's quant probe on the 5080 | the 5080 lock's file |
@@ -483,7 +492,7 @@ For every gated cell below 1.0× (and every cell below S-gpu):
    | 6 | L8 | the MTP draft count per card (2 / 3 / 4) for the locks; the matched arm stays at 3 | `--spec 3` = 2 drafts, min-p 0.5 | MTP decode, S-setup | lock option `spec.k` |
    | 7 | L5 | prefill lending and step size per card (`max_step_tokens`, `moe.ring_lend`) | `pf_borrow`, `--prefill 4096` | 5080 prefill | deployment options |
    | 8 | L10 | the GDN prefill tile for HV 32 | `prefill/kernels.cu:1367` | prefill | kernel fact HV = 32 |
-   | 9 | L11 | the draft head's vocabulary subset: the draft steps' lm_head over the frequent tokens (lossless under greedy verify) | `draft_vocab.bin`, its default (`STRATA_MTP_FULL_HEAD=1` turns it off, St `core/mtp.cpp:692-695`) | the lock's MTP decode and the S-setup row only: the matched arm runs the full vocabulary on both sides, so L11 stays off there and moves no gated cell (the Q6_K `output` 0.42 GB is read per draft step, ≈ 1.26 GB per 3-draft pass) | inside `drafters.mtp`: the drafter builds the subset head itself, `ctx.unit(Ref("std.ops.linear@1", in_features=H, out_features=k))` then `adopt_weights` / `bind_kernels` (the loader's protocol; `ctx.aux_model` cannot build a bare linear, it passes `layers`, `assembly.py:116`), over `output.weight`'s block rows gathered from `target.tensors()` (extents dropped); off unless set. Not through `std.ops.lm_head@1` (that moves all 27 histories) |
+   | 9 | L11 | the draft head's vocabulary subset: the draft steps' lm_head over the frequent tokens (lossless under greedy verify) | `draft_vocab.bin`, its default (`STRATA_MTP_FULL_HEAD=1` turns it off, St `core/mtp.cpp:692-695`) | the lock's MTP decode and the S-setup row only: the matched arm runs the full vocabulary on both sides, so L11 stays off there and moves no gated cell (the Q6_K `output` 0.42 GB is read per draft step, ≈ 1.26 GB per 3-draft pass) | inside `drafters.mtp`: the drafter builds the subset head itself, `ctx.unit(Ref("std.ops.linear@1", in_features=H, out_features=k))` under `torch.device("meta")` (as `build.py:311-312`; no dense transient) then `adopt_weights` / `bind_kernels` (the loader's protocol; `ctx.aux_model` cannot build a bare linear, it passes `layers`, `assembly.py:116`), over `output.weight`'s block rows gathered from `target.tensors()` (extents dropped); off unless set. Not through `std.ops.lm_head@1` (that moves all 27 histories) |
    | 10 | L9 | lookup (n-gram) drafting beside MTP | the suffix drafter (`--suffix-draft`) | S-setup row only; Holon has `drafters.ngram` | lock option |
    | 11 | L4 | the PLE gather: a VRAM row cache (16 × 72 B per token; FN measured 0.2% of a step) | `--ple-io ram\|direct` (`ple_residency.hpp:25-38`) | prefill at 32K, if at all | deployment option |
 
@@ -612,11 +621,27 @@ bars, the plant being the sensitivity check). New, all accepted, resolved in rev
 | 66 | C nit | the plant's prediction had no number; what 2(e) can see | FN's 0.173 / 0.190 cited; escalate if a plant passes |
 | 67 | C nit | two triggers for 6 rounds disagree | the 3% trigger dropped |
 
+**Round 4 (rev 4, `d4b7aee4`; the harness `d2840760`).** All round-3 rows confirmed fixed. New, all accepted, resolved
+in rev 5:
+
+| # | Reviewer, severity | Finding | Resolution |
+|---|---|---|---|
+| 68 | C minor | Holon cannot return full-vocabulary prompt logits (top-k lists only; 248,320 × 2,047 per chunk ≈ 30 GB of host objects) | row 60 reverted: the gated KL is bucketed at k = 256, a lower bound within ≈ 5%; `missing` and the base's tail mass reported |
+| 69 | A nit | llama.cpp's KL / top-1 definition | top-1 from the base's stored argmax (ties first); the KL as row 68 |
+| 70 | A nit | the per-chunk NLL bound | `--ppl-output-type 1`, the running mean NLL to 6 decimals (≈ 1.6e-5) |
+| 71 | C nit | `v1-long`'s clusters | per position from the tool's offsets; 13 clusters |
+| 72 | A minor | the wrapper would blame a valid file for an out-of-memory error | worded for every cause, type kept; `test_mtp.py:133` in step 1 |
+| 73 | B minor | the `qwen4` builds are 120-only and host-CPU-native in one directory; §6 vs §12 disagree | `setup_baselines.sh qwen4` per card class (`QWEN4_CLASS`); §6 and §12 reworded |
+| 74 | B nit | L11's head built outside the meta device | under `torch.device("meta")` |
+
 ## 12. Build and speed record
 
-**Step 0, N0 (2026-12-06), done.** Built in the CUDA 13.0 container: llama.cpp `db7654fe6` (sm 86 / 89 / 120a;
-`llama-server`, `llama-bench`, `llama-perplexity`) and Strata `209be8e61` (`q4_lite`, `120-real;120-virtual`, checked
-by `--geometry`), via `bench/setup_baselines.sh qwen4`. Strata's preparation (trunk view `trunk40.gguf`, its pack,
+**Step 0, N0 (2026-12-06), done for the sm_120 cards.** Built in the CUDA 13.0 container on an RTX 5080 desktop:
+llama.cpp `db7654fe6` (sm 86 / 89 / 120a; `llama-server`, `llama-bench`, `llama-perplexity`) and Strata `209be8e61`
+(`q4_lite`, `120-real;120-virtual`, checked by `--geometry`). Both build for the build host's CPU, so
+`bench/setup_baselines.sh qwen4` now builds per card class (`QWEN4_CLASS`, into `.envs/{llama.cpp,strata}-qwen4-<class>`,
+Strata at that class's SM; each binary's hash in the evidence): the 4090 and 3090 builds come at step 4 on their own
+hosts, and the 5080 / 5090 build is redone under its class directory before N1's timed arms. Strata's preparation (trunk view `trunk40.gguf`, its pack,
 the uniform 40 × 256 profile, three MTP runtimes: in-file, sidecar, BF16 route) with every input hash matching
 Strata's pins; the commands and every output's sha256 recorded with the step's evidence. The `qwen4` corpus tokenizes
 to the same 189,707 ids as `fn`'s, so FN's request plans carry over. Smoke runs (one request each, not evidence) reach
