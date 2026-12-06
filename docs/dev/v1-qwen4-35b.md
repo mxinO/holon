@@ -855,3 +855,20 @@ and 32K decode cells pass.
 offload with a partly resident head (the store's error 4, a step's lent slots short of a pass's staging; the same
 under `--max-step-tokens 1024`, `moe.pipeline=1`, `moe.lend_peak=off`); it runs with the head resident. No lock
 sets it; a follow-up.
+
+**Lever drafter glue (kept, `31f26f96` as cherry-picked):** `drafters.mtp`'s per-step pairing, carry and each
+draft's argmax-and-store run as four Triton launches on CUDA (`drafters/mtp/kernel.py`, called directly as
+`grammar/xgrammar` does; the CPU keeps the torch ops), bitwise (a new test over ties, NaN / inf, zero-token rows).
+RTX 5090 A/B against the GDN glue lever, 3 rounds (`qwen4_lever-draft_rtx-5090/evidence.json`): MTP decode +0.73% /
++0.69% / +0.64% (per pass 7.081 / 7.323 / 7.436 → 7.029 / 7.278 / 7.388 ms), off noise, greedy ids identical in all
+99; Holon / S-rec MTP decode 0.927 / 0.873 / 0.961, off 0.978 / 0.974 / 0.976. Qwen4's 5090 lock and FN's two
+advance byte-identical; FN's 32K guard MTP +0.33%. What is left of the drafter's glue is core's `_prepare_substep`
+(≈ 25 µs per draft step) and `std.mixers.qsa`'s `IndexMeta.prepare_device` (≈ 6 µs per call, the shared QSA path;
+deferred, ≈ 0.3%).
+
+**GC pause (found by the MoE lever's Qwen3-30B guard):** Qwen3-30B-A3B's 1K prefill on the RTX 5080 measured 0.69×
+under the MoE lever's tree; the GPU work was the same (nsys), the loss a 75 ms gen-2 collection over the ≈ 460k
+objects the engine holds after startup landing inside the request. Where it lands follows the process's allocation
+count (one extra import moved it out: 5,432 vs 5,406 tok/s); `gc.freeze()` after the engine is built removes it for
+both arms (two rounds ≈ 1.00×). Freezing at startup is a core change, for the owner
+(`qwen4_lever-moe-fix_rtx-5080/record.json`).
