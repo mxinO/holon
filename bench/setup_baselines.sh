@@ -30,10 +30,10 @@ STRATA_ARCHS=${STRATA_ARCHS:-120}
 # Qwen4's references (docs/dev/v1-qwen4-35b.md N0): llama.cpp at the last qwen4exp commit, and Strata's q4_lite engine
 # as its release script builds it (ggml vendored, no fetch). Strata builds for the build host's CPU (STRATA_PORTABLE=OFF)
 # and one GPU class, llama.cpp's ggml-cpu for the build host's CPU too (GGML_NATIVE): so `qwen4` runs once per card class
-# on that class's host, QWEN4_CLASS=<rtx-5080|rtx-5090|rtx-4090|rtx-3090>, into .envs/{llama.cpp,strata}-qwen4-<class>.
+# on that class's host, QWEN4_CLASS=<rtx-5080|rtx-5090|rtx-4090|rtx-3090|rtx-pro-6000> (the last for the accuracy runs), into .envs/{llama.cpp,strata}-qwen4-<class>.
 LLAMA_QWEN4=db7654fe6d7538b54dd2fb055e362281edd88da4     # 2026-12-05
 STRATA_QWEN4=209be8e612f987e3f1ccb76f74e2dd16368106eb    # 2026-12-05
-declare -A STRATA_QWEN4_SM=([rtx-5080]=120 [rtx-5090]=120 [rtx-4090]=89 [rtx-3090]=86)
+declare -A STRATA_QWEN4_SM=([rtx-5080]=120 [rtx-5090]=120 [rtx-4090]=89 [rtx-3090]=86 [rtx-pro-6000]=120)
 SGLANG_VERSION=0.5.21                                      # 2026-10-01 release (torch 2.13.0, CUDA 13)
 RESOLVED_BEFORE=2026-10-07   # uv --exclude-newer: dependency resolution is reproducible from this date
 RELEASE_RESOLVED_BEFORE=2026-10-14   # the same for the release design's baselines (sglang, freetoken)
