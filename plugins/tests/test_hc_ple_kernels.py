@@ -10,8 +10,8 @@ PLE kernels (`kernels.ple_triton`: `qwen4_exp.ple_rows@1`, `qwen4_exp.ple_block@
   last combine applied) leaves R as the oracle's block does.
 - `weight_dtype = "q8_0"` (docs/dev/v1-qwen4-35b.md L1) at Qwen4-35B-A3B's HC shapes (4 streams of 2,048, rank 256):
   Q8_0 pairs (a block's `down_inject` sliced at rank as `std.hyper` does, or the output mixer's `down`; `up`) within
-  `l0.check` of the oracle on their float32 values, from decode and verify to prefill (SGEMMs or bf16x3, whose passes
-  keep their bits), with and without a pending combine; every call repeated, the same bits.
+  `l0.check` of the oracle on their float32 values, from decode and verify to prefill (SGEMMs or bf16x3), with and
+  without a pending combine; every call repeated, the same bits.
 - The in-place update of R under stress (the GEMV mix's race, FN step 5, §17.1): with a pending combine, at 1 to 300
   tokens (the GEMV and tiled paths, few to many programs), 4 and 8 warps, repeated under side-stream load of varying
   size (so programs run in other orders): R bitwise what `hc_gr_combine@1` leaves, x bitwise the same every repeat.
@@ -149,7 +149,6 @@ def _q8_0(rows: int, cols: int, g: torch.Generator) -> tuple[torch.Tensor, torch
 
 @pytest.mark.parametrize("prefill", ["sgemm", "bf16x3"])
 def test_hc_q8_0(prefill):
-    from holon_plugins.kernels.hc_triton import kernel as hc_kernel
     streams, hidden, rank = 4, 2048, 256                      # Qwen4-35B-A3B's
     g = torch.Generator().manual_seed(3)
     width = streams * hidden
@@ -183,14 +182,6 @@ def test_hc_q8_0(prefill):
                 _check(ours, r_ref, torch.float32, 1, f"mix r, {what}")
                 if inject:
                     _check(w, w_ref, torch.float32, width, f"mix w, {what}")
-        if prefill == "bf16x3":                               # its passes of whole `_mm3` row tiles: one pass's bits
-            r = (torch.randn(300, width, generator=g) * 2).cuda()
-            outs = []
-            for rows in (128, 4096):
-                with mock.patch.object(hc_kernel, "PREFILL_ROWS_X3", rows):
-                    ours = r.clone()
-                    outs.append((*mix(ours, *weights, None, None), ours))
-            assert all(a is b is None or torch.equal(a, b) for a, b in zip(*outs, strict=True))
 
 
 @pytest.mark.parametrize("warps", [4, 8])

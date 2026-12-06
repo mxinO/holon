@@ -82,7 +82,10 @@ class _HC(nn.Module):
             raise ValueError(f"std.hyper: a quantized {name} of shape {tuple(q.logical_shape)}, not the "
                              f"{tuple(param.shape)} it fills")
         elem, (rows, k) = q.layout.scheme.elem.removeprefix("ggml."), param.shape
-        if elem == "q8_0" and ctx.candidates(kernels.MIX, self._facts | Q8_0):
+        pinned = ctx.options.get("kernels", {}).get(kernels.MIX.split("@")[0])        # a pin must serve it too
+        served = elem == "q8_0" and any(pinned in (None, spec.provider)
+                                        for spec in ctx.candidates(kernels.MIX, self._facts | Q8_0))
+        if served:
             blocks = q.parts["blocks"].view(torch.uint8).reshape(rows, k // 32, 34)        # (d f16, 32 × q int8)
             self._q8[name] = blocks[..., :2].contiguous().view(torch.float16).reshape(rows, k // 32).to(ctx.device)
             values = blocks[..., 2:].contiguous().view(torch.int8).reshape(rows, k).to(ctx.device)
@@ -95,7 +98,8 @@ class _HC(nn.Module):
         return True
 
     def bind_kernels(self, ctx: Any) -> None:
-        """With a Q8_0 weight held, the mix kernel that reads it (its site's binding becomes this one)."""
+        """With a Q8_0 weight held, the mix kernel that reads it (its site's binding becomes this one: a block's two
+        mixers share a site, both Q8_0 in the files that have any)."""
         if self._q8:
             facts = self._facts | Q8_0
             self._mix = ctx.select_kernel(kernels.MIX, site=self._site, **facts).impl(ctx, **facts)

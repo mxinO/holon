@@ -422,6 +422,11 @@ def _up_mix_x3(a_ptr, w_ptr, d_ptr, r_ptr, y_ptr, wp_ptr, rstd_ptr, norm_ptr, x_
 X3_TILES = (64, 128, 4, 3), (16, 64, 2, 3)
 
 
+def _pair(w) -> tuple[torch.Tensor, torch.Tensor]:
+    """A Q8_0 weight's (values, scales), or a float weight with itself as the (unread) scales."""
+    return w if isinstance(w, tuple) else (w, w)
+
+
 def _dense(w) -> torch.Tensor:
     """A weight in float32: a Q8_0 pair's values times their scales (exact), else the tensor's values."""
     if not isinstance(w, tuple):
@@ -438,6 +443,7 @@ def _stacked(a, b):
     if isinstance(a, tuple) or isinstance(b, tuple):
         return torch.cat([_dense(a), _dense(b)])
     if (a.dtype == b.dtype and a.is_contiguous() and b.is_contiguous() and a.shape[1:] == b.shape[1:]
+            and a.untyped_storage().data_ptr() == b.untyped_storage().data_ptr()
             and b.data_ptr() == a.data_ptr() + a.numel() * a.element_size()):
         return a.as_strided((len(a) + len(b), *a.shape[1:]), a.stride())
     return torch.cat([a, b])
@@ -470,7 +476,7 @@ def hc_gr_mix(r, norm, down, up, inject, y_prev, w_prev, streams: int, eps: floa
     down, up = contiguous(down), contiguous(up)
     inj = contiguous(inject) if inject is not None else down
     nout = rank + (streams if inject is not None else 0)
-    (down_v, down_d), (up_v, up_d), (inj_v, inj_d) = (w if isinstance(w, tuple) else (w, w) for w in (down, up, inj))
+    (down_v, down_d), (up_v, up_d), (inj_v, inj_d) = map(_pair, (down, up, inj))
     q8d, q8u, q8i = (isinstance(w, tuple) for w in (down, up, inj))
     if t <= GEMV_ROWS and hidden % KCHUNK == 0:                 # decode and verify steps
         bnv, kchunk, warps = (BNV, KCHUNK, WARPS) if t == 1 else DOWN_ROWS
@@ -500,7 +506,7 @@ def hc_gr_mix(r, norm, down, up, inject, y_prev, w_prev, streams: int, eps: floa
     x3 = prefill == "bf16x3" and all(q or w.dtype == torch.bfloat16 for q, w in ((q8d, down), (q8u, up), (q8i, inj)))
     w_down = _stacked(down, inj) if inject is not None else down                    # [NOUT, S·H]
     if x3 and q8 and q8d == q8i:          # Q8_0: `_prep` and `_mix_out` fused into the products, one pass
-        (wd, dd), (wu, du) = (w if isinstance(w, tuple) else (w, w) for w in (w_down, up))
+        (wd, dd), (wu, du) = _pair(w_down), (up_v, up_d)
         p = torch.empty(streams, t, nout, dtype=torch.float32, device=r.device)
         sq = torch.empty(t, streams, dtype=torch.float32, device=r.device)
         (bm, bn, warps, stages), (bm_up, bn_up, warps_up, stages_up) = X3_TILES
