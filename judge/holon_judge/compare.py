@@ -16,7 +16,9 @@ all of the golden's ids this is a lower bound on the full-vocabulary KL; at k = 
 KL (S5). A golden id missing from the candidate's top-k is imputed as min(candidate k-th prob, candidate tail /
 (m+1)), m the number of missing ids: a feasible value that leaves the candidate's tail bucket non-empty, but it can
 under- or over-state the true probability, so at those positions the KL is an estimate. `missing` reports how often
-that happens (~1.5% of golden ids for bf16); the floor goes through the same estimator.
+that happens (~1.5% of golden ids for bf16); the floor goes through the same estimator. A golden slot holding log-prob
+-inf is padding (a golden with fewer than k real ids: a masked distribution's refused tokens, a clamped base's top-k
+over its unclamped entries) and carries no mass: it is never missing, and `missing` counts over the real ids only.
 """
 from __future__ import annotations
 
@@ -47,7 +49,7 @@ class Metrics:
     dppl: float               # relative perplexity change, exp(mean ΔNLL) − 1
     dppl_se: float            # standard error with sequences as clusters (positions within one are correlated);
                               # nan with a single sequence
-    missing: float            # share of golden top-k ids absent from the candidate's top-k (imputed)
+    missing: float            # share of the golden's real top-k ids absent from the candidate's top-k (imputed)
 
 
 @dataclasses.dataclass(frozen=True)
@@ -148,7 +150,7 @@ def kl_topk(golden: Recording, cand: Recording) -> tuple[torch.Tensor, torch.Ten
     g_lp, g_tail = golden.topk_lp.double(), golden.tail_lp.double()
     c_p, c_rest = cand.topk_lp.double().exp(), cand.tail_lp.double().exp()
     match = golden.topk_ids[:, :, None] == cand.topk_ids[:, None, :]           # [N, k, k_cand]
-    found = match.any(-1)
+    found = match.any(-1) | torch.isinf(g_lp)                                  # -inf slots: padding, no mass to impute
     n_missing = (~found).sum(-1)
     q_found = c_p.gather(1, match.int().argmax(-1))
     q_missing = torch.minimum(c_p[:, -1:], c_rest[:, None] / (n_missing[:, None] + 1))
@@ -164,7 +166,7 @@ def kl_topk(golden: Recording, cand: Recording) -> tuple[torch.Tensor, torch.Ten
     return kl.clamp_min(0), n_missing
 
 
-def _summarize(rows: dict[str, torch.Tensor], k: int) -> Metrics:
+def _summarize(rows: dict[str, torch.Tensor]) -> Metrics:
     n = len(rows["kl"])
     agree, kl, dnll = rows["agree"], rows["kl"], rows["dnll"]
     # ΔNLL as a ratio estimator over sequences: Σ_s ΔNLL_s / Σ_s n_s, with the cluster-robust standard error.
@@ -180,17 +182,19 @@ def _summarize(rows: dict[str, torch.Tensor], k: int) -> Metrics:
     return Metrics(n=n, top1=agree.double().mean().item(),
                    top1_confident=confident.double().mean().item() if len(confident) else math.nan,
                    kl_mean=kl.mean().item(), kl_p50=p50, kl_p99=p99, kl_max=kl.max().item(),
-                   dppl=dppl, dppl_se=se * (1 + dppl), missing=rows["missing"].sum().item() / (n * k))
+                   dppl=dppl, dppl_se=se * (1 + dppl),
+                   missing=rows["missing"].sum().item() / max(rows["real"].sum().item(), 1))
 
 
 def position_rows(golden: Recording, cand: Recording) -> dict[str, torch.Tensor]:
-    """Per scored position: top-1 agreement, the golden's top-2 gap, KL, imputed ids, ΔNLL and the sequence."""
+    """Per scored position: top-1 agreement, the golden's top-2 gap, KL, imputed ids, the golden's real (not -inf) ids,
+    ΔNLL and the sequence."""
     if golden.meta["prompts_sha256"] != cand.meta["prompts_sha256"] or not torch.equal(golden.offsets, cand.offsets):
         raise ValueError("recordings are of different prompt sets")
     kl, missing = kl_topk(golden, cand)
     return {"agree": golden.topk_ids[:, 0] == cand.topk_ids[:, 0],
             "gap": golden.topk_lp[:, 0] - golden.topk_lp[:, 1],
-            "kl": kl, "missing": missing,
+            "kl": kl, "missing": missing, "real": torch.isfinite(golden.topk_lp).sum(-1),
             "dnll": golden.target_lp.double() - cand.target_lp.double(),
             "seq": golden.seq_index()}
 
@@ -201,9 +205,9 @@ def metrics(golden: Recording, cand: Recording) -> tuple[Metrics, dict[str, Metr
     seq_cats = golden.meta["categories"]
     names = list(dict.fromkeys(seq_cats))
     row_cat = torch.tensor([names.index(c) for c in seq_cats])[rows["seq"]]
-    by_cat = {name: _summarize({key: v[row_cat == j] for key, v in rows.items()}, golden.k)
+    by_cat = {name: _summarize({key: v[row_cat == j] for key, v in rows.items()})
               for j, name in enumerate(names)}
-    return _summarize(rows, golden.k), by_cat
+    return _summarize(rows), by_cat
 
 
 _PROVENANCE = ("source", "model", "revision", "dtype", "device", "hardware", "threads", "prompts", "prompts_sha256",
