@@ -119,8 +119,11 @@ def test_mtp_from_gguf_drafts_as_from_hf(tmp_path):
 
 def test_a_missing_mtp_pack_is_named(tiny, tmp_path):
     """A target whose files hold no MTP head (Qwen3.8-Flash-Next's GGUF: its lock names a pack of its own) and no
-    `mtp.path`: the start fails with the resolver's error (no retry would serve), saying where the pack comes from
-    and how to serve without it; `mtp.path` naming no file says so."""
+    `mtp.path`: the start fails with the resolver's error (no retry would serve), saying how to name a head file and
+    how to serve without one; `mtp.path` naming no file says so, and naming a file the head does not load from (here
+    one of another form) fails with the same error type, naming the file (docs/dev/v1-qwen4-35b.md D5)."""
+    import gguf
+    import numpy as np
     from holon.core.plugins import PluginError
 
     _, path, _, _ = tiny
@@ -130,5 +133,14 @@ def test_a_missing_mtp_pack_is_named(tiny, tmp_path):
               metadata={"format": "pt"})
     with pytest.raises(PluginError, match=r"no pack of its own is named \(mtp.path\).*--max-draft-tokens 0"):
         _engine(tmp_path)
-    with pytest.raises(FileNotFoundError, match=r"no MTP pack .*absent.gguf \(mtp.path\).*Strata's pack"):
+    with pytest.raises(FileNotFoundError, match=r"no MTP pack .*absent.gguf \(mtp.path\).*--max-draft-tokens 0"):
         _engine(path, plugin_options={"spec.k": "3", "mtp.path": str(tmp_path / "absent.gguf")})
+    other = gguf.GGUFWriter(tmp_path / "other.gguf", "qwen35")
+    other.add_tensor("blk.0.other.weight", np.zeros(4, np.float32))
+    other.write_header_to_file()
+    other.write_kv_data_to_file()
+    other.write_tensors_to_file()
+    other.close()
+    with pytest.raises(PluginError, match=r"did not load from .*other.gguf \(.*\); a head file must match the "
+                                          r"model's own form; pass --plugin-options mtp.path=<file>"):
+        _engine(path, plugin_options={"spec.k": "3", "mtp.path": str(tmp_path / "other.gguf")})

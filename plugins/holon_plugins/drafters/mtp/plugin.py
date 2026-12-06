@@ -24,8 +24,7 @@ import os
 import torch
 
 NAMESPACE = "mtp"
-HOW = ("make Strata's pack (README, \"Qwen3.8-Flash-Next\": `mtp_fetch.py`, `mtp_pack.py`) and pass "
-       "--plugin-options mtp.path=<file>, or serve without drafting: --max-draft-tokens 0")
+HOW = ("pass --plugin-options mtp.path=<file> (`holon serve` names the file a lock needs), or --max-draft-tokens 0")
 
 
 class Plugin:
@@ -43,8 +42,9 @@ class Plugin:
         try:
             head = ctx.aux_model(NAMESPACE, spec, tensors)
         except Exception as e:              # the same type: its failure kind (a resolver's: no start would serve)
-            if path:
-                raise
+            if path:                        # (any cause: binding the head's state and building it fail here too)
+                raise type(e)(f"drafters.mtp: the MTP head did not load from {path} ({e}); a head file must match "
+                              f"the model's own form; {HOW}") from e
             raise type(e)(f"drafters.mtp: the MTP head did not load from the model's files ({e}), and no pack of its "
                           f"own is named (mtp.path): a lock drafting from one records it under its [sources] as "
                           f"`mtp.path` (the lock `holon serve` named at start); {HOW}") from e

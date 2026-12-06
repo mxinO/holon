@@ -12,8 +12,15 @@ PLE, indexer and q / k norms; not GDN's gated norm) and `ssm_a = −exp(A_log)`,
 in the tiny one (converter versions differ): a row either way (`qwen4_exp.row`). The MTP block (`blk.<n>` after the
 trunk's n) is skipped here.
 
-`draft_head("mtp")` (D9) is `std.spec.mtp_hc_head@1` over one QSA + MoE + shared-expert layer, its weights mapped
-from Strata's MTP pack (`mtp-q2_0.gguf`, the drafter's `mtp.path`): HF names under `mtp.`, norms stored as w, the
+Qwen4-35B-A3B (docs/dev/v1-qwen4-35b.md) is the same architecture in a later converter's layout: GDN's q / k / v / z
+and β / α projections and each block's HC `down` / `inject` stored merged (F1–F3), the PLE table padded to 512 (F5).
+The layout is read per tensor family off the file's tensor names (`cfg["gguf_tensors"]`, D1; a file mixing the forms
+of a family is refused), each merged form a unit knob emitted only when true, so a split file's recipe is as it was.
+
+`draft_head("mtp")` (D9) is `std.spec.mtp_hc_head@1` over one QSA + MoE + shared-expert layer. With a merged trunk
+(D5) its weights are the file's own MTP block `blk.<n>` (or a head file of that form, the drafter's `mtp.path`) under
+the trunk's names, its `nextn.*` tensors the head's input projection, norms (w + 1) and output mixer. With a split
+trunk they come from Strata's MTP pack (`mtp-q2_0.gguf`, `mtp.path`): HF names under `mtp.`, norms stored as w, the
 indexer's q / k projection and each expert's gate / up rows fused as transformers stores them.
 """
 from __future__ import annotations
@@ -28,46 +35,59 @@ _HC = (("norm", "norm", MINUS), ("down", "down", None), ("up", "up", None), ("in
 _GDN = (("attn_qkv", "in_proj_qkv"), ("attn_gate", "in_proj_z"), ("ssm_beta", "in_proj_b"),
         ("ssm_alpha", "in_proj_a"), ("ssm_out", "out_proj"))
 _ATTN = (("q", "q_proj"), ("k", "k_proj"), ("v", "v_proj"), ("output", "o_proj"))
-RULES = (
-    WeightRule("token_embd.weight", "embed.inner.weight"),
-    WeightRule("output.weight", "lm_head.weight"),
-    *(WeightRule(f"output_hc_{g}.weight", f"norm.hc.{h}", t) for g, h, t in _HC[:3]),
-    *(WeightRule(f"blk.{{i}}.hc_{half}_{g}.weight", f"layers.{{i}}.{half}_hc.{h}", t)
-      for half in ("attn", "ffn") for g, h, t in _HC),
-    *(WeightRule(f"blk.{{i}}.{g}.weight", f"layers.{{i}}.mixer.{h}.weight") for g, h in _GDN),
-    WeightRule("blk.{i}.ssm_conv1d.weight", "layers.{i}.mixer.conv_weight"),
-    WeightRule("blk.{i}.ssm_norm.weight", "layers.{i}.mixer.norm_weight"),
-    WeightRule("blk.{i}.ssm_a", "layers.{i}.mixer.A_log", "qwen4_exp.a_log"),
-    WeightRule("blk.{i}.ssm_dt.bias", "layers.{i}.mixer.dt_bias"),
-    *(WeightRule(f"blk.{{i}}.attn_{g}.weight", f"layers.{{i}}.mixer.attn.{h}.weight") for g, h in _ATTN),
-    *(WeightRule(f"blk.{{i}}.attn_{g}_norm.weight", f"layers.{{i}}.mixer.attn.{g}_norm.weight", MINUS)
-      for g in ("q", "k")),
-    *(WeightRule(f"blk.{{i}}.indexer.{g}_proj.weight", f"layers.{{i}}.mixer.index_{g}_proj.weight") for g in "qk"),
-    WeightRule("blk.{i}.indexer.q_norm.weight", "layers.{i}.mixer.index_q_norm.weight", MINUS),
-    WeightRule("blk.{i}.indexer.k_norm.weight", "layers.{i}.mixer.index_k_norm", MINUS),
-    WeightRule("blk.{i}.ffn_gate_inp.weight", "layers.{i}.ffn.parts.0.router"),
-    *(WeightRule(f"blk.{{i}}.ffn_{g}_exps.weight", f"layers.{{i}}.ffn.parts.0.{g}.weight")
-      for g in ("gate", "up", "down")),
-    *(WeightRule(f"blk.{{i}}.ffn_{g}_shexp.weight", f"layers.{{i}}.ffn.parts.1.{g}_proj.weight")
-      for g in ("gate", "up", "down")),
-    WeightRule("blk.{i}.ffn_gate_inp_shexp.weight", "layers.{i}.ffn.parts.1.gate.weight", "qwen4_exp.row"),
-    WeightRule("blk.{i}.ple_key.weight", "layers.{i}.pre.key_proj.weight"),
-    WeightRule("blk.{i}.ple_value.weight", "layers.{i}.pre.value_proj.weight"),
-    *(WeightRule(f"blk.{{i}}.ple_norm_{g}.weight", f"layers.{{i}}.pre.norm_{g}", MINUS)
-      for g in ("key", "query", "conv")),
-    WeightRule("blk.{i}.ple_conv1d.weight", "layers.{i}.pre.conv"),
-)
+_MERGED = {        # each merged form's knob (D1): its tensors → our parameters, and the split tensors it replaces
+    "fused_qkvz": ({"attn_qkv_gate": "mixer.in_proj_qkvz.weight"}, ("attn_qkv", "attn_gate")),
+    "fused_ba": ({"ssm_beta_alpha": "mixer.in_proj_ba.weight"}, ("ssm_beta", "ssm_alpha")),
+    "fused_down_inject": ({f"hc_{h}_down_inject": f"{h}_hc.down_inject" for h in ("attn", "ffn")},
+                          tuple(f"hc_{h}_{g}" for h in ("attn", "ffn") for g in ("down", "inject")))}
+
+
+def rules(src: str, dst: str, fused: tuple[str, ...] = ()) -> tuple[WeightRule, ...]:
+    """A block's weight rules, its tensors named `src` + llama.cpp's name and its parameters `dst` + ours (the trunk's
+    `blk.{i}.` → `layers.{i}.`; the MTP block's), then the merged forms' rules of the knobs in `fused`."""
+    return (
+        *(WeightRule(f"{src}hc_{half}_{g}.weight", f"{dst}{half}_hc.{h}", t)
+          for half in ("attn", "ffn") for g, h, t in _HC),
+        *(WeightRule(f"{src}{g}.weight", f"{dst}mixer.{h}.weight") for g, h in _GDN),
+        WeightRule(f"{src}ssm_conv1d.weight", f"{dst}mixer.conv_weight"),
+        WeightRule(f"{src}ssm_norm.weight", f"{dst}mixer.norm_weight"),
+        WeightRule(f"{src}ssm_a", f"{dst}mixer.A_log", "qwen4_exp.a_log"),
+        WeightRule(f"{src}ssm_dt.bias", f"{dst}mixer.dt_bias"),
+        *(WeightRule(f"{src}attn_{g}.weight", f"{dst}mixer.attn.{h}.weight") for g, h in _ATTN),
+        *(WeightRule(f"{src}attn_{g}_norm.weight", f"{dst}mixer.attn.{g}_norm.weight", MINUS) for g in ("q", "k")),
+        *(WeightRule(f"{src}indexer.{g}_proj.weight", f"{dst}mixer.index_{g}_proj.weight") for g in "qk"),
+        WeightRule(f"{src}indexer.q_norm.weight", f"{dst}mixer.index_q_norm.weight", MINUS),
+        WeightRule(f"{src}indexer.k_norm.weight", f"{dst}mixer.index_k_norm", MINUS),
+        WeightRule(f"{src}ffn_gate_inp.weight", f"{dst}ffn.parts.0.router"),
+        *(WeightRule(f"{src}ffn_{g}_exps.weight", f"{dst}ffn.parts.0.{g}.weight") for g in ("gate", "up", "down")),
+        *(WeightRule(f"{src}ffn_{g}_shexp.weight", f"{dst}ffn.parts.1.{g}_proj.weight")
+          for g in ("gate", "up", "down")),
+        WeightRule(f"{src}ffn_gate_inp_shexp.weight", f"{dst}ffn.parts.1.gate.weight", "qwen4_exp.row"),
+        WeightRule(f"{src}ple_key.weight", f"{dst}pre.key_proj.weight"),
+        WeightRule(f"{src}ple_value.weight", f"{dst}pre.value_proj.weight"),
+        *(WeightRule(f"{src}ple_norm_{g}.weight", f"{dst}pre.norm_{g}", MINUS) for g in ("key", "query", "conv")),
+        WeightRule(f"{src}ple_conv1d.weight", f"{dst}pre.conv"),
+        *(WeightRule(f"{src}{g}.weight", f"{dst}{h}") for knob in fused for g, h in _MERGED[knob][0].items()))
+
+
+TOP = (WeightRule("token_embd.weight", "embed.inner.weight"), WeightRule("output.weight", "lm_head.weight"),
+       *(WeightRule(f"output_hc_{g}.weight", f"norm.hc.{h}", t) for g, h, t in _HC[:3]))
+NEXTN = (WeightRule("nextn.eh_proj.weight", "fc.weight"),       # the MTP block's own (D5), under its root `blk.<n>.`
+         *(WeightRule(f"nextn.{g}.weight", f"{g}.weight", MINUS) for g in ("enorm", "hnorm")),
+         *(WeightRule(f"nextn.hc_head_{g}.weight", f"out.hc.{h}", t) for g, h, t in _HC[:3]))
 
 
 def facts(c: Mapping[str, Any]) -> dict[str, Any]:
-    """What the recipe reads from a `qwen4exp` GGUF's keys (`c["gguf"]`) and their mapped names."""
-    g = c["gguf"]
+    """What the recipe reads from a `qwen4exp` GGUF's keys (`c["gguf"]`) and their mapped names, and from its tensors
+    (`c["gguf_tensors"]`): the merged forms it stores (`fused`, D1) and the PLE table's rows (D4)."""
+    g, tensors = c["gguf"], c["gguf_tensors"]
     n = c["num_hidden_layers"] - g.get("nextn_predict_layers", 0)          # block_count includes MTP blocks
     recurrent = g.get("attention.recurrent_layers")
     full = ([not r for r in recurrent[:n]] if recurrent is not None else
             [(i + 1) % g["full_attention_interval"] == 0 for i in range(n)])
     hv = g["ssm.time_step_rank"]
     ple_heads = (g["ple.ngram_size"] - 1) * g["ple.heads_per_ngram"]
+    table = tensors.get("per_layer_token_embd.weight")
     return {"layers": n, "full": full, "streams": g["hyper_connection.count"], "rank": g["hyper_connection.low_rank"],
             "heads_k": g["ssm.group_count"], "heads_v": hv, "head_k_dim": g["ssm.state_size"],
             "head_v_dim": g["ssm.inner_size"] // hv, "conv_kernel": g["ssm.conv_kernel"],
@@ -80,10 +100,35 @@ def facts(c: Mapping[str, Any]) -> dict[str, Any]:
             "ple_dim": g["embedding_length_per_layer_input"], "ple_kernel": g["ple.conv_kernel"],
             "eos": g["ple.eos_token_id"], "multipliers": tuple(g["ple.layer_multipliers"]),
             "sizes": tuple(g["ple.head_vocab_sizes"]), "offsets": tuple(g["ple.head_offsets"]),
-            "skip": tuple(f"blk.{i}." for i in range(n, c["num_hidden_layers"]))}
+            "skip": tuple(f"blk.{i}." for i in range(n, c["num_hidden_layers"])),
+            "fused": _fused(tensors, c["num_hidden_layers"]),
+            "table_rows": table[0] if table else -(-sum(g["ple.head_vocab_sizes"]) // PAD) * PAD}
 
 
-PAD = 128      # HF's `make_ngram_vocab_size_divisible_by` (Qwen3.8-Flash-Next's): the converter keeps the padded table
+def _fused(tensors: Mapping[str, Any], blocks: int) -> tuple[str, ...]:
+    """The knobs of the merged forms the file stores (D1), each read off its tensor family over every block, the MTP
+    block's too (llama.cpp's converter merges file-wide or not at all); a file holding a family in both forms is
+    refused."""
+    out = []
+    for knob, (merged, split) in _MERGED.items():
+        forms = {form for i in range(blocks) for form, names in (("merged", merged), ("split", split))
+                 for name in names if f"blk.{i}.{name}.weight" in tensors}
+        if len(forms) > 1:
+            raise ValueError(f"qwen4_exp: the file holds {', '.join(merged)} merged in some blocks and split "
+                             f"({', '.join(split)}) in others: one form per tensor family (D1)")
+        if forms == {"merged"}:
+            out.append(knob)
+    return tuple(out)
+
+
+def _knobs(f: dict[str, Any], *names: str) -> dict[str, bool]:
+    """The merged forms' knobs among `names` the file stores, emitted only when true (D1: a split file's recipe, and
+    with it its locks' `recipe` hash, as it was)."""
+    return {k: True for k in names if k in f["fused"]}
+
+
+PAD = 512      # the PLE table's rows where its shape is not read (D4): the converters keep it padded, HF's
+               # Qwen3.8-Flash-Next to 128, Qwen4-35B-A3B to 512 (both tables a multiple of 512 rows)
 _PACK_HC = (("hc_norm", "norm"), ("input_mix_weight_down", "down"), ("input_mix_weight_up", "up"),
             ("block_inject_weight", "inject"))
 MTP_RULES = (           # Strata's pack (St tools/mtp_pack.py): HF names, under the WeightMap's root `mtp.`
@@ -123,15 +168,20 @@ def _refs(c: Mapping[str, Any], f: dict[str, Any], packed: bool = False) -> dict
 
 
 def draft_head(c: Mapping[str, Any], source: str, name: str) -> AuxSpec | None:
-    """The MTP head (D9), its weights Strata's pack's (None for any other name)."""
+    """The MTP head (D9; None for any other name), in the trunk's form (D5): with the trunk's HC merged (llama.cpp's
+    later converters), the file's own block `blk.<n>` under the trunk's names; else Strata's pack."""
     if name != "mtp" or source != "gguf":
         return None
     f, eps = facts(c), c["rms_norm_eps"]
-    r, gr = _refs(c, f, packed=True), {"n": f["streams"], "rank": f["rank"], "eps": eps}
+    merged, n = "fused_down_inject" in f["fused"], f["layers"]
+    r, gr = _refs(c, f, packed=not merged), {"n": f["streams"], "rank": f["rank"], "eps": eps}
     head = Ref("std.spec.mtp_hc_head@1", hidden=c["hidden_size"], n=f["streams"], norm=r["norm"],
-               block=Ref("std.hyper.gr_block@1", **gr), out=Ref("std.hyper.gr_mix@1", **gr))
-    return AuxSpec(head, (LayerDecl(r["qsa"], r["ffn"], "indexed_attention"),),
-                   WeightMap("gguf", rules=MTP_RULES, root="mtp."))
+               block=Ref("std.hyper.gr_block@1", **gr, **_knobs(f, "fused_down_inject")),
+               out=Ref("std.hyper.gr_mix@1", **gr), **({"fused_fc": True} if merged else {}))
+    weights = (WeightMap("gguf", rules=rules("", "layers.0.", f["fused"]) + NEXTN, root=f"blk.{n}.",
+                         skip=("token_embd", "output", "per_layer_token_embd", *(f"blk.{i}." for i in range(n))))
+               if merged else WeightMap("gguf", rules=MTP_RULES, root="mtp."))
+    return AuxSpec(head, (LayerDecl(r["qsa"], r["ffn"], "indexed_attention"),), weights)
 
 
 def recipe(c: Mapping[str, Any], source: str) -> ModelSpec:
@@ -143,19 +193,22 @@ def recipe(c: Mapping[str, Any], source: str) -> ModelSpec:
     qsa, ffn = r["qsa"], r["ffn"]
     gdn = Ref("std.mixers.gdn@1", heads_k=f["heads_k"], heads_v=f["heads_v"], head_k_dim=f["head_k_dim"],
               head_v_dim=f["head_v_dim"], conv_kernel=f["conv_kernel"], v_head_order="tiled", norm_eps=eps,
-              out_gate="sigmoid", merge_ab=True)
+              out_gate="sigmoid", **_knobs(f, "fused_qkvz", "fused_ba"))
+    if "fused_ba" not in f["fused"]:
+        gdn = gdn.with_(merge_ab=True)              # (a stored b / a needs no merge)
     ple = Ref("qwen4_exp.ple@1", n=n, width=n * hidden, embed_dim=f["ple_heads"] * f["ple_dim"], ngram=f["ngram"],
               heads_per_ngram=f["heads_per_ngram"], eos=f["eos"], multipliers=f["multipliers"], sizes=f["sizes"],
-              offsets=f["offsets"], table_rows=-(-sum(f["sizes"]) // PAD) * PAD, dilation=f["ngram"],
+              offsets=f["offsets"], table_rows=f["table_rows"], dilation=f["ngram"],
               kernel=f["ple_kernel"], eps=eps, alignment=64, in_step=64)        # GDN's chunk (D4)
-    rules = RULES + tuple(WeightRule("per_layer_token_embd.weight", f"layers.{i}.pre.table.weight")
-                          for i in f["ple_layers"][:1])
+    weights = TOP + rules("blk.{i}.", "layers.{i}.", f["fused"]) + tuple(
+        WeightRule("per_layer_token_embd.weight", f"layers.{i}.pre.table.weight") for i in f["ple_layers"][:1])
     return ModelSpec(
         hidden=hidden, vocab=c["vocab_size"],
         layers=tuple(LayerDecl(qsa if full else gdn, ffn, "indexed_attention" if full else "linear_attention")
                      for full in f["full"]),
-        block=Ref("std.hyper.gr_block@1", n=n, rank=rank, eps=eps, pre=ple, pre_at=f["ple_layers"]),
+        block=Ref("std.hyper.gr_block@1", n=n, rank=rank, eps=eps, pre=ple, pre_at=f["ple_layers"],
+                  **_knobs(f, "fused_down_inject")),
         embed=Ref("std.hyper.expand@1", inner=Ref("std.tiered.rows@1", name="token_embd"), n=n),
         norm=Ref("std.hyper.gr_mix@1", n=n, rank=rank, eps=eps),
         lm_head=Ref("std.ops.lm_head@1", tied=False), residual=Residual(n * hidden, "float32"),
-        weights=WeightMap("gguf", rules=rules, skip=f["skip"]))
+        weights=WeightMap("gguf", rules=weights, skip=f["skip"]))

@@ -49,7 +49,7 @@ def test_the_reader_sees_what_gguf_py_sees(source):
 
 def test_config_equals_the_hf_checkpoints(source):
     hf = json.loads((HF / "config.json").read_text())
-    ours = {k: v for k, v in source.config().items() if k != "gguf"}
+    ours = {k: v for k, v in source.config().items() if k not in ("gguf", "gguf_tensors")}
     assert ours == {k: hf[k] for k in ours}, {k: (v, hf.get(k)) for k, v in ours.items() if v != hf.get(k)}
 
 
@@ -83,6 +83,22 @@ def test_qwen4_tokenizer_encodes_as_hf():
         if line and json.loads(line).get("text")]
     for text in texts:
         assert tok.encode(text, add_special_tokens=False) == hf.encode(text, add_special_tokens=False).ids, text[:80]
+
+
+@pytest.mark.model
+@pytest.mark.skipif(not QWEN4, reason="needs the cached Qwen4-35B-A3B GGUF")
+def test_qwen4_bundle_keeps_the_template_tags():
+    """F8 / D6: the six reasoning and tool tags are CONTROL tokens in this file; `models.qwen4_exp`'s bundle decodes
+    them as text (the frontend parses reasoning and tool calls out of it), and drops the other control tokens."""
+    from holon_plugins.models.qwen4_exp.bundle import TAGS, Bundle
+
+    source = GGUFSource(QWEN4[0])
+    tok = Bundle(source).tokenizer
+    text = ("<think>\nhm\n</think>\n\n<tool_call>\n<function=f>\n</function>\n</tool_call>"
+            "<tool_response>x</tool_response>")
+    ids = tok.encode(text + "<|im_end|>")
+    assert all(tok._tok.added_tokens_decoder[tok._tok.convert_tokens_to_ids(t)].special for t in TAGS)
+    assert tok.decode(ids) == text
 
 
 def test_stop_set_equals_hf_generation_config(source):
@@ -181,13 +197,15 @@ UNREACHABLE = "the hub is unreachable (ConnectError; offline, HF_HUB_OFFLINE=1 s
     ("cached:o/gguf", {G: ("o/gguf/Qwen3-8B-Q4_K_M.gguf", 5),               # the only cached file
                        H: "o/gguf: its cached snapshot holds no safetensors checkpoint"}),
     ("cached:o/hf", {G: f"{UNREACHABLE} o/hf is not in the HF cache", H: f"{UNREACHABLE} o/hf is not in the HF cache"}),
-])
+    ("unref:o/gguf:Q4_K_M", {G: ("o/gguf/Qwen3-8B-Q4_K_M.gguf", 5)}),        # no refs/main (a pinned download): the
+])                                                                           # only snapshot
 def test_hub_references_are_claimed_by_one_source(tmp_path, monkeypatch, ref, want):
     """Each source's `resolve` on a faked hub: a reference is claimed by the source whose files the repository holds
     (HF: config.json and safetensors; GGUF: .gguf files), the file a tag names chosen without the listing's order
     mattering; claiming downloads nothing (the fetch runs here on faked download functions); unreachable, the cached
-    snapshot is listed, and what it lacks is said. `want`: per source, its claim (what, bytes), its error's start, or
-    None (not its reference; a source left out is None)."""
+    snapshot is listed (GGUF: the only one where no `refs/main` names it) and fetched at its revision, and what it
+    lacks is said. `want`: per source, its claim (what, bytes), its error's start, or None (not its reference; a source
+    left out is None)."""
     import huggingface_hub
     from holon_std.weights.gguf import hub as gguf_hub
     from holon_std.weights.hf import hub as hf_hub
@@ -201,22 +219,24 @@ def test_hub_references_are_claimed_by_one_source(tmp_path, monkeypatch, ref, wa
             raise ConnectError(repo)
         return [type("RepoFile", (), {"path": p, "size": n})() for p, n in REPOS[repo].items()]
 
-    cached, ref = ref.startswith("cached:"), ref.removeprefix("cached:")
+    mode = next((m for m in ("cached", "unref") if ref.startswith(f"{m}:")), None)       # unref: no refs/main
+    cached, ref = mode is not None, ref.removeprefix(f"{mode}:")
     snapshot = tmp_path / "models--o--gguf" / "snapshots" / "abc"            # the cache: one GGUF file of o/gguf
     snapshot.mkdir(parents=True)
     (snapshot / "Qwen3-8B-Q4_K_M.gguf").write_bytes(b"12345")
     (tmp_path / "models--o--gguf" / "refs").mkdir()
-    (tmp_path / "models--o--gguf" / "refs" / "main").write_text("abc")
+    if mode != "unref":
+        (tmp_path / "models--o--gguf" / "refs" / "main").write_text("abc")
     monkeypatch.setattr(constants, "HF_HUB_CACHE", str(tmp_path))
     monkeypatch.setattr(constants, "HF_HUB_OFFLINE", False)
     monkeypatch.setattr(huggingface_hub.HfApi, "list_repo_tree", tree)
     index = tmp_path / "index.json"                                           # the HF index: the shards only
     index.write_text(json.dumps({"weight_map": {"a": "model-00001-of-00002.safetensors",
                                                 "b": "model-00002-of-00002.safetensors"}}))
-    def download(repo, path):
+    def download(repo, path, revision=None):
         if repo == "o/hf-unindexed":
             raise OSError(repo)
-        return str(index) if path.endswith(".index.json") else f"fetched {repo} {path}"
+        return str(index) if path.endswith(".index.json") else f"fetched {repo} {path} @{revision}"
     monkeypatch.setattr(huggingface_hub, "hf_hub_download", download)
     monkeypatch.setattr(huggingface_hub, "snapshot_download", lambda repo, allow_patterns: f"fetched {allow_patterns}")
     for name, hub in ((G, gguf_hub), (H, hf_hub)):
@@ -232,7 +252,8 @@ def test_hub_references_are_claimed_by_one_source(tmp_path, monkeypatch, ref, wa
         assert (claim.what, claim.nbytes) == expect, name
         if name == G:
             org, repo, path = expect[0].split(" (")[0].split("/", 2)
-            assert claim.fetch() == f"fetched {org}/{repo} {path}"            # (a split file: its first)
+            revision = "abc" if cached else None                              # (the hub's listing: its main)
+            assert claim.fetch() == f"fetched {org}/{repo} {path} @{revision}"     # (a split file: its first)
         else:
             files = ["config.json", "model-00001-of-00002.safetensors", "model-00002-of-00002.safetensors",
                      "model.safetensors.index.json", "tokenizer.json"]

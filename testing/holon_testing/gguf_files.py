@@ -38,12 +38,13 @@ def copy_tokenizer(source: pathlib.Path, path: pathlib.Path, names: tuple[str, .
         (path / name).write_bytes((source / name).read_bytes())
 
 
-def convert(path: pathlib.Path, llama: pathlib.Path, name: str) -> pathlib.Path:
+def convert(path: pathlib.Path, llama: pathlib.Path, name: str, *, mtp: bool) -> pathlib.Path:
     """The checkpoint directory `path` converted by llama.cpp's `convert_hf_to_gguf.py` to f32 (`general.name`
-    `name`, which it would default to the directory's), as `<path>/<name>-f32.gguf`."""
+    `name`, which it would default to the directory's), as `<path>/<name>-f32.gguf`; `mtp`: the checkpoint's MTP block,
+    if it has one, written into the file (the converter's default), or left out (`--no-mtp`)."""
     out = path / f"{name}-f32.gguf"
     subprocess.run([sys.executable, str(llama / "convert_hf_to_gguf.py"), str(path), "--outtype", "f32",
-                    "--model-name", name, "--outfile", str(out)],
+                    "--model-name", name, "--outfile", str(out), *([] if mtp else ["--no-mtp"])],
                    env=os.environ | {"PYTHONPATH": str(llama / "gguf-py")}, check=True)
     return out
 

@@ -577,6 +577,67 @@ def mtp_stream0() -> Iterator[None]:
 
 
 @contextlib.contextmanager
+def gdn_ba_swapped() -> Iterator[None]:
+    """GDN's fused β / α projection (docs/dev/v1-qwen4-35b.md F2, D2): split with a's rows taken first (`merge_ab`'s
+    order, not the file's b-then-a). Reports how often it fired."""
+    from holon_std.mixers.gdn import units
+
+    split, fired = units.GDN._split, collections.Counter()
+
+    def planted(self, qkvz, ba):
+        qkv_z, ab = split(self, qkvz, ba)
+        if ab is None:
+            return qkv_z, ab
+        fired[_when()] += 1
+        return qkv_z, ab[::-1]
+    with mock.patch.object(units.GDN, "_split", planted):
+        yield
+    print(f"plant gdn-ba-swapped fired: {dict(fired)}", file=sys.stderr)
+
+
+@contextlib.contextmanager
+def gdn_z_heads_untiled() -> Iterator[None]:
+    """GDN's fused q / k / v / z projection (F1, D2): z's heads read in grouped order, not the file's tiled one (each
+    v-head's output gated by another head's z). Reports how often it fired."""
+    from holon_std.mixers.gdn import units
+
+    split, fired = units.GDN._split, collections.Counter()
+
+    def planted(self, qkvz, ba):
+        qkv_z, ab = split(self, qkvz, ba)
+        if qkv_z is None:
+            return qkv_z, ab
+        fired[_when()] += 1
+        qkv, z = qkv_z
+        heads = z.reshape(len(z), self.hv // self.hk, self.hk, self.dv)          # tiled: v-head j = r·Hk + g
+        return (qkv, heads.transpose(1, 2).reshape(len(z), -1)), ab
+    with mock.patch.object(units.GDN, "_split", planted):
+        yield
+    print(f"plant gdn-z-heads-untiled fired: {dict(fired)}", file=sys.stderr)
+
+
+@contextlib.contextmanager
+def mtp_eh_halves_swapped() -> Iterator[None]:
+    """The MTP head's fused input projection (`fused_fc`, F6, D2): its input taken as [h ‖ e], not the file's
+    [e ‖ h] (`eh_proj`'s columns). Reports how often it fired."""
+    from holon_std.spec.mtp_head import units
+
+    input_, fired = units.MTPHCHead._input, collections.Counter()
+
+    def planted(self, embedded, r):
+        if not self.fused_fc:
+            return input_(self, embedded, r)
+        fired[_when()] += 1
+        t, h, n = len(r), self.hidden, self.n
+        e = self.enorm(embedded.to(self.dtype))[:, None].expand(t, n, h)
+        g = self.hnorm(r.to(self.dtype)).view(t, n, h)
+        return self.fc(torch.cat([g, e], dim=-1).view(t * n, 2 * h)).view(t, n * h).float()
+    with mock.patch.object(units.MTPHCHead, "_input", planted):
+        yield
+    print(f"plant mtp-eh-halves-swapped fired: {dict(fired)}", file=sys.stderr)
+
+
+@contextlib.contextmanager
 def linear_rows_swap() -> Iterator[None]:
     """`linear_rows@1` (FN §23.8, a dense weight's 2-16-row matmul): its first two output rows swapped, eagerly and in
     graph captures — verify passes and short prompt steps only (one-row decode steps never bind it). Gate (c)'s
@@ -3417,6 +3478,9 @@ PLANTS: dict[str, Callable[[], contextlib.AbstractContextManager[None]]] = {
     "ple_gate_no_sqrt": ple_gate_no_sqrt, "rows_off_by_one": rows_off_by_one, "aux_row_padding": aux_row_padding,
     "ple_state_not_carried": ple_state_not_carried, "ple_state_bf16": ple_state_bf16, "shexp_gate_off": shexp_gate_off,
     "mtp_stream0": mtp_stream0, "linear_rows_swap": linear_rows_swap,
+    # Qwen4-35B-A3B's merged layouts (docs/dev/v1-qwen4-35b.md §4): the LCm tiny model's CPU tests
+    "gdn_ba_swapped": gdn_ba_swapped, "gdn_z_heads_untiled": gdn_z_heads_untiled,
+    "mtp_eh_halves_swapped": mtp_eh_halves_swapped,
     # GLM-5.3-Flash (docs/dev/v1-glm.md §6.3): the tiny CPU model's
     **GLM_PLANTS, **GLM_GPU_PLANTS, **REFERENCE_PLANTS,
     # Speculative decoding on a recurrent mixer (bounded --spec-vs-plain; docs/dev/m04-spec.md §5)

@@ -21,8 +21,15 @@ prefilled one-shot and in chunks of 7, 10 and 13 tokens, and as its 100-token pr
   `ple_eos_cut_off`, and §6.3's (the judge's, for L2 on the full model): `qsa_select_shift`, `qsa_pool_rope_last`,
   `hc_inject_unscaled`, `ple_gate_no_sqrt`.
 
-Needs the tiny GGUF: `FN_TINY_GGUF=<…/tiny-qwen4exp-f32.gguf>`, the MTP pack beside it (both built by
-`python -m holon_testing.qwen4exp_files` in the golden venv; their sha256 are pinned), else skipped.
+The same checkpoint converted by a later llama.cpp (`merged`: GDN's and the HC's projections merged, the MTP block in
+the file; docs/dev/v1-qwen4-35b.md acceptance 2(a)) runs the layout-sensitive tests only: the logits one-shot and in
+chunks of 13, the prefix hit (the fused linears on the CPU), and its in-file MTP head against the pooled reference
+over HF's own MTP tensors (`mtp_hf`); the plants `gdn_ba_swapped`, `gdn_z_heads_untiled` and `mtp_eh_halves_swapped`
+fail them.
+
+Needs the tiny GGUFs: `FN_TINY_GGUF=<…/tiny-qwen4exp-f32.gguf>` (llama.cpp 27c7a76's), the MTP pack beside it, and
+`QWEN4_TINY_GGUF=<…/tiny-qwen4exp-f32.gguf>` (db7654fe6's), all built by `python -m holon_testing.qwen4exp_files` in
+the golden venv (their sha256 are pinned), else skipped.
 """
 import dataclasses
 import hashlib
@@ -36,22 +43,28 @@ from holon.api import SamplingParams
 from holon.core.engine import Engine, EngineConfig
 from holon_testing import qwen4exp_files as q
 
-GGUF = os.environ.get("FN_TINY_GGUF")
-SKIP = ("FN's tiny-model proof (acceptance 1(a)) did not run: set FN_TINY_GGUF to the tiny GGUF that `python -m "
-        "holon_testing.qwen4exp_files --out <dir> --llama <llama.cpp 27c7a76> --strata <Strata 296b59d>` builds in "
-        "the golden venv (docs/dev/release.md §22)")
-if GGUF is None:
-    warnings.warn(SKIP, stacklevel=1)       # loud: a skipped proof is not a passed one
-pytestmark = pytest.mark.skipif(GGUF is None, reason=SKIP)
+FILES = {     # fixture: (its env var, the llama.cpp that converts it, its pin)
+    "tiny": ("FN_TINY_GGUF", "27c7a76 --strata <Strata 296b59d>", q.GGUF_SHA256),
+    "merged": ("QWEN4_TINY_GGUF", "db7654fe6", q.MERGED_GGUF_SHA256)}
+SKIP = ("{what} tiny-model proof ({which}) did not run: set {env} to the tiny GGUF that `python -m "
+        "holon_testing.qwen4exp_files --out <dir> --llama <llama.cpp {llama}>` builds in the golden venv "
+        "(docs/dev/release.md §22)")
+for (env, llama, _), what, which in zip(FILES.values(), ("FN's", "Qwen4's"), ("acceptance 1(a)", "acceptance 2(a)"),
+                                        strict=True):
+    if env not in os.environ:
+        warnings.warn(SKIP.format(what=what, which=which, env=env, llama=llama), stacklevel=1)  # loud: a skipped
 CHUNKS = (128, 7, 10, 13)                   # one-shot, then chunked prefill (10: a step ending at 20 tokens)
 DECODE = SamplingParams(temperature=0.0, max_tokens=q.DECODE, ignore_eos=True)
 PROMPT_LP = SamplingParams(temperature=0.0, max_tokens=1, ignore_eos=True, prompt_logprobs=1)
+KV = ("state.mtp.kv", "state.mtp.idx")      # the head's state
 
 
-@pytest.fixture(scope="module")
-def tiny():
-    path = pathlib.Path(GGUF)
-    assert hashlib.sha256(path.read_bytes()).hexdigest() == q.GGUF_SHA256
+def _file(name: str):
+    env, _, pin = FILES[name]
+    if env not in os.environ:
+        pytest.skip(f"{env} is not set")                                 # (warned above: not a passed proof)
+    path = pathlib.Path(os.environ[env])
+    assert hashlib.sha256(path.read_bytes()).hexdigest() == pin
     fixtures, meta = q.load_fixtures()
     from holon_std.weights.gguf.source import GGUFSource
 
@@ -59,10 +72,22 @@ def tiny():
     return path, fixtures, meta, head
 
 
-def _engine(path, chunk: int, prefix: bool = False, mtp: pathlib.Path | None = None, drafter: str = "mtp",
+@pytest.fixture(scope="module")
+def tiny():
+    return _file("tiny")
+
+
+@pytest.fixture(scope="module")
+def merged():
+    return _file("merged")
+
+
+def _engine(path, chunk: int, prefix: bool = False, mtp: pathlib.Path | bool = False, drafter: str = "mtp",
             options: dict | None = None) -> Engine:
-    spec = {} if mtp is None else {
-        "max_draft_tokens": 3, "plugin_options": {"spec.k": "3", f"{drafter}.path": str(mtp)} | (options or {}),
+    """`mtp`: drafting with the head in that file, or (True) the model's own."""
+    path_option = {} if mtp is True else {f"{drafter}.path": str(mtp)}
+    spec = {} if mtp is False else {
+        "max_draft_tokens": 3, "plugin_options": {"spec.k": "3"} | path_option | (options or {}),
         "slots": {"drafter": f"drafters.{drafter}", "draft_policy": "std.spec.fixed_k",
                   "verifier": "std.spec.greedy"}}
     return Engine(EngineConfig(str(path), device="cpu", dtype=torch.float32, page_size=16, max_seqs=1,
@@ -130,18 +155,19 @@ def _check(tiny, chunk: int) -> None:
         engine.close()
 
 
-@pytest.mark.parametrize("chunk", CHUNKS)
-def test_the_engine_matches_hf(tiny, chunk):
-    _check(tiny, chunk)
+@pytest.mark.parametrize("file, chunk", [*(("tiny", c) for c in CHUNKS), ("merged", 128), ("merged", 13)])
+def test_the_engine_matches_hf(request, file, chunk):
+    _check(request.getfixturevalue(file), chunk)
 
 
-def test_a_prefix_hit_is_bitwise_a_recompute(tiny):
+@pytest.mark.parametrize("file", ["tiny", "merged"])
+def test_a_prefix_hit_is_bitwise_a_recompute(request, file):
     """A request continuing a cached one resumes at its checkpoint (64, PLE's alignment: GDN's chunk): its greedy tokens
     and their logprobs are bitwise those of a run without the prefix cache. (Prompt-logprob requests never hit: they
     need every position.)"""
     from holon_std.mixers.gdn.units import CHUNK
 
-    path, fixtures, _, _ = tiny
+    path, fixtures, _, _ = request.getfixturevalue(file)
     ids = fixtures["p0.ids"].tolist()
     params = SamplingParams(temperature=0.0, max_tokens=8, ignore_eos=True, logprobs=1)
     plain = _decode(_engine(path, 128), ids[:110], params)
@@ -161,27 +187,32 @@ def _decode(engine: Engine, ids: list[int], params: SamplingParams) -> list:
     return out
 
 
+def _head_x(path, chunk: int, mtp: pathlib.Path | bool, ids: list[int]):
+    """The MTP head's output-mixer x over a prompt's rows (its whole forward on the step's rows, `mtp.front` off),
+    with the head from `mtp` (a pack) or (True) the file's own; and the engine, its head's KV zeroed before the run."""
+    engine = _engine(path, chunk, mtp=mtp, options={"mtp.front": "off"})
+    for name in KV:                                 # (pages no step writes compare equal too)
+        engine.ledger.pools[name].buffer.zero_()
+    head, rows = engine.executor.drafter.head, []
+    forward = head.forward
+    head.forward = lambda e, r, ctx: rows.append(out := forward(e, r, ctx)) or out
+    _ask(engine, ids, SamplingParams(temperature=0.0, max_tokens=1, ignore_eos=True))
+    return head.out(torch.cat([r for r in rows if len(r) > 1])), engine     # the step's rows, not its draft sub-steps
+
+
 @pytest.mark.parametrize("chunk", [128, 13])
 def test_the_mtp_head_matches_the_pooled_reference(tiny, chunk):
     path, fixtures, _, _ = tiny
     pack = path.with_name(f"{q.NAME}-mtp-q2_0.gguf")
     assert hashlib.sha256(pack.read_bytes()).hexdigest() == q.MTP_PACK_SHA256
-    engine = _engine(path, chunk, mtp=pack, options={"mtp.front": "off"})     # the head's output on the step's rows
-    kv = ("state.mtp.kv", "state.mtp.idx")
-    for name in kv:                                 # (pages no step writes compare equal too)
-        engine.ledger.pools[name].buffer.zero_()
-    head, rows = engine.executor.drafter.head, []
-    forward = head.forward
-    head.forward = lambda e, r, ctx: rows.append(out := forward(e, r, ctx)) or out
     ids = fixtures["p0.ids"].tolist()
-    _ask(engine, ids, SamplingParams(temperature=0.0, max_tokens=1, ignore_eos=True))
-    got = head.out(torch.cat([r for r in rows if len(r) > 1]))          # the step's rows, not its draft sub-steps
+    got, engine = _head_x(path, chunk, pack, ids)
     assert got.shape[0] == len(ids) and (got - fixtures["p0.mtp_x"]).abs().max() <= 1e-4
     front = _engine(path, chunk, mtp=pack)          # its state writes only (write_kv): the same KV and index keys
-    for name in kv:
+    for name in KV:
         front.ledger.pools[name].buffer.zero_()
     _ask(front, ids, SamplingParams(temperature=0.0, max_tokens=1, ignore_eos=True))
-    for name in kv:
+    for name in KV:
         assert torch.equal(front.ledger.pools[name].buffer, engine.ledger.pools[name].buffer), name
     engine.close()
     engine = front                                  # the drafts below: the default, front-only
@@ -208,21 +239,27 @@ def test_the_mtp_head_matches_the_pooled_reference(tiny, chunk):
     engine.close()
 
 
-def test_the_mtp_head_plant_fails(tiny):
-    """§6.3's `mtp_stream0` (the head reading stream 0 for every stream): its output leaves the pooled reference."""
+def test_the_in_file_mtp_head_matches_hf(merged):
+    """The merged file's own MTP block (`blk.8.*`, D5: eh_proj fused, norms w + 1) as the head: its output within 1e-4
+    of the pooled reference over HF's own MTP tensors (`mtp_hf`), no file's layout in it."""
+    path, fixtures, _, _ = merged
+    ids = fixtures["p0.ids"].tolist()
+    got, engine = _head_x(path, 128, True, ids)
+    engine.close()
+    assert got.shape[0] == len(ids) and (got - fixtures["p0.mtp_hf"]).abs().max() <= 1e-4
+
+
+@pytest.mark.parametrize("plant, file", [("mtp_stream0", "tiny"), ("mtp_eh_halves_swapped", "merged")])
+def test_the_mtp_head_plant_fails(request, plant, file):
+    """§6.3's `mtp_stream0` (the head reading stream 0 for every stream) on the pack's head, and
+    `mtp_eh_halves_swapped` (`eh_proj`'s input as [h ‖ e]) on the in-file one: the output leaves its reference."""
     from holon_judge.planted import PLANTS
-    path, fixtures, _, _ = tiny
-    pack = path.with_name(f"{q.NAME}-mtp-q2_0.gguf")
-    with PLANTS["mtp_stream0"]():
-        engine = _engine(path, 128, mtp=pack, options={"mtp.front": "off"})
-        head, rows = engine.executor.drafter.head, []
-        forward = head.forward
-        head.forward = lambda e, r, ctx: rows.append(out := forward(e, r, ctx)) or out
-        ids = fixtures["p0.ids"].tolist()
-        _ask(engine, ids, SamplingParams(temperature=0.0, max_tokens=1, ignore_eos=True))
-        got = head.out(torch.cat([r for r in rows if len(r) > 1]))
+    path, fixtures, _, _ = request.getfixturevalue(file)
+    ids = fixtures["p0.ids"].tolist()
+    with PLANTS[plant]():
+        got, engine = _head_x(path, 128, path.with_name(f"{q.NAME}-mtp-q2_0.gguf") if file == "tiny" else True, ids)
         engine.close()
-    assert (got - fixtures["p0.mtp_x"]).abs().max() > 1e-4
+    assert (got - fixtures["p0.mtp_x" if file == "tiny" else "p0.mtp_hf"]).abs().max() > 1e-4
 
 
 def _flat(deltas: list) -> tuple[list, list]:
@@ -239,20 +276,23 @@ def test_dflash_refuses_a_wide_residual(tiny, tmp_path):
 
 JUDGE_PLANTS = ("qsa_select_shift", "qsa_pool_rope_last", "hc_inject_unscaled", "ple_gate_no_sqrt",   # §6.3's
                 "ple_state_not_carried", "ple_state_bf16", "shexp_gate_off")
+MERGED_PLANTS = ("gdn_ba_swapped", "gdn_z_heads_untiled")         # the merged file's layouts (v1-qwen4-35b §4)
 
 
 @pytest.mark.parametrize("plant", ["qsa_dense_limit_off_by_one", "ple_conv_dilation_1", "ple_eos_cut_off",
-                                   *JUDGE_PLANTS])
-def test_plants_fail(tiny, plant, monkeypatch):
+                                   *JUDGE_PLANTS, *MERGED_PLANTS])
+def test_plants_fail(request, plant, monkeypatch):
     from holon_judge.planted import PLANTS
     from holon_plugins.models.qwen4_exp import plugin
     from holon_std.mixers.qsa import kernels as qsa_kernels
     from holon_std.mixers.qsa import units as qsa_units
 
-    if plant in JUDGE_PLANTS:
+    if plant in JUDGE_PLANTS + MERGED_PLANTS:
+        file, chunk = ("merged", 13) if plant in MERGED_PLANTS else ("tiny", 10)
         with PLANTS[plant](), pytest.raises(AssertionError):
-            _check(tiny, 10)
+            _check(request.getfixturevalue(file), chunk)
         return
+    tiny = request.getfixturevalue("tiny")
     if plant == "qsa_dense_limit_off_by_one":
         limit = qsa_kernels.dense_limit
         monkeypatch.setattr(qsa_units.kernels, "dense_limit", lambda budget, ratio: limit(budget, ratio) + 1)
