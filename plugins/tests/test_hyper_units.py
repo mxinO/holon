@@ -1,9 +1,14 @@
 """std.hyper's units on the CPU (docs/dev/v1-flash-next.md D3, §5): `gr_block@1` returns R complete — the attention
 half's combine applied by the FFN half's mix, its own combine before it returns (the trunk contract: what taps, the
 drafter and the next block see) — equal to the ops' oracles composed by hand around the same mixer and FFN; `expand@1`
-repeats the inner embedding into n float32 streams; `gr_mix@1` (the model's norm) is the output mixer."""
+repeats the inner embedding into n float32 streams; `gr_mix@1` (the model's norm) is the output mixer. With
+`fused_down_inject` (docs/dev/v1-qwen4-35b.md D2, D3) a block's mixers adopt llama.cpp's merged, quantized
+`down_inject` dequantized into the model dtype, refuse a quantized tensor of another shape, and mix with it split at
+`rank`."""
+import numpy as np
+import pytest
 import torch
-from holon.api import Ref
+from holon.api import Layout, QTensor, Ref, Scheme
 from holon.core.build import BuildContext, StepContext
 from holon.core.plugins import PluginSet, discover
 from holon_std.hyper import reference as hc
@@ -39,6 +44,56 @@ def test_gr_block_returns_r_complete():
     x, w_ffn = hc.hc_gr_mix(want, f.norm, f.down, f.up, f.inject, y, w, N, EPS, torch.float32)
     hc.hc_gr_combine(want, block.ffn(x), w_ffn)
     torch.testing.assert_close(out, want, rtol=1e-5, atol=1e-5)
+
+
+def _blocks(qtype: str, rows: int, cols: int, seed: int) -> np.ndarray:
+    """`rows` x `cols` values as ggml `qtype` blocks [rows, bytes]: gguf-py's own quantization where it has one (Q8_0),
+    else random block bytes with small positive f16 scales (every other bit pattern dequantizes to finite values)."""
+    from holon_std.vendor.gguf import constants, quants
+
+    qt, g = constants.GGMLQuantizationType[qtype], np.random.default_rng(seed)
+    if qtype == "Q8_0":
+        return quants.quantize(g.standard_normal((rows, cols), dtype=np.float32), qt)
+    block, size = constants.GGML_QUANT_SIZES[qt]
+    raw = g.integers(0, 256, (rows, cols // block, size), dtype=np.uint8)
+    at = size - 2 if qtype == "Q6_K" else 0                       # d (Q6_K: last), else d and dmin first
+    width = 2 if qtype == "Q6_K" else 4
+    raw[..., at:at + width] = g.uniform(1e-3, 1e-2, (rows, cols // block, width // 2)).astype(np.float16).view(np.uint8)
+    return raw.reshape(rows, -1)
+
+
+@pytest.mark.parametrize("qtype", ["Q8_0", "Q6_K", "Q5_K", "Q4_K"])
+@torch.no_grad()
+def test_merged_down_inject_adopted_from_ggml_blocks(qtype):
+    from holon_std.vendor.gguf import constants, quants
+
+    ctx = BuildContext(PluginSet(discover()), torch.device("cpu"), torch.bfloat16)
+    block = ctx.unit(Ref("std.hyper.gr_block@1", n=N, rank=RANK, fused_down_inject=True), layer=0, hidden=H,
+                     mixer=Ref("toy.running_sum@1"), ffn=Ref("std.ffn.swiglu@1", inter=32),
+                     norm=Ref("std.ops.rmsnorm@1", eps=EPS))
+    mix = block.attn_hc
+    assert mix.down is None and mix.inject is None and mix.down_inject.shape == (RANK + N, N * H)
+    _fill(mix, 9)
+    blocks = _blocks(qtype, RANK + N, N * H, seed=10)
+    q = lambda shape, b: QTensor(Layout(Scheme(f"ggml.{qtype.lower()}"), "gguf.native"), shape,     # noqa: E731
+                                 {"blocks": torch.from_numpy(b)})
+    assert mix.adopt_weights(ctx, "down_inject", q((RANK + N, N * H), blocks))
+    want = quants.dequantize(blocks, constants.GGMLQuantizationType[qtype]).reshape(RANK + N, N * H)
+    assert mix.down_inject.dtype == torch.bfloat16 and torch.equal(mix.down_inject,
+                                                                  torch.from_numpy(want).to(torch.bfloat16))
+    with pytest.raises(ValueError, match=r"a quantized up of shape \(16, 256\), not the \(256, 16\)"):
+        mix.adopt_weights(ctx, "up", q((RANK, N * H), blocks[:RANK]))      # a transposed up: its numel alone agrees
+    r = torch.randn(T, N * H, generator=torch.Generator().manual_seed(11))
+    x, w = mix.mix(r)
+    x_ref, w_ref = hc.hc_gr_mix(r, mix.norm, mix.down_inject[:RANK].clone(), mix.up, mix.down_inject[RANK:].clone(),
+                                None, None, N, EPS, torch.bfloat16)
+    assert torch.equal(x, x_ref) and torch.equal(w, w_ref)
+
+
+def test_gdn_refuses_merge_ab_with_fused_ba():
+    with pytest.raises(ValueError, match="merge_ab"):
+        _ctx().unit(Ref("std.mixers.gdn@1", heads_k=2, heads_v=4, head_k_dim=16, head_v_dim=16, merge_ab=True,
+                        fused_ba=True), layer=0, hidden=H)
 
 
 @torch.no_grad()

@@ -22,15 +22,22 @@ from . import kernels
 
 class _HC(nn.Module):
     """One gated-residual mixer's weights and kernel instances: `norm` (float32, zero-centred), `down`, `up`, and with
-    `inject` the per-stream combine weights."""
+    `inject` the per-stream combine weights; with `fused_down_inject` (docs/dev/v1-qwen4-35b.md D2) `down` and `inject`
+    as the checkpoint stores them, one `down_inject` [rank + n, n·H] (down's rows, then inject's), sliced in `mix`.
+    A quantized `down`, `up`, `inject` or `down_inject` is dequantized at load (`adopt_weights`)."""
 
-    def __init__(self, ctx: Any, *, n: int, hidden: int, rank: int, eps: float, inject: bool, site: str) -> None:
+    def __init__(self, ctx: Any, *, n: int, hidden: int, rank: int, eps: float, inject: bool, site: str,
+                 fused_down_inject: bool = False) -> None:
         super().__init__()
         width, dtype = n * hidden, str(ctx.dtype).removeprefix("torch.")
+        weight = lambda *shape: nn.Parameter(torch.empty(*shape, dtype=ctx.dtype), requires_grad=False)  # noqa: E731
+        self.rank = rank
         self.norm = nn.Parameter(torch.empty(width, dtype=torch.float32), requires_grad=False)
-        self.down = nn.Parameter(torch.empty(rank, width, dtype=ctx.dtype), requires_grad=False)
-        self.up = nn.Parameter(torch.empty(width, rank, dtype=ctx.dtype), requires_grad=False)
-        self.inject = nn.Parameter(torch.empty(n, width, dtype=ctx.dtype), requires_grad=False) if inject else None
+        self.down = None if fused_down_inject else weight(rank, width)
+        self.up = weight(width, rank)
+        self.inject = weight(n, width) if inject and not fused_down_inject else None
+        if fused_down_inject:
+            self.down_inject = weight(rank + n, width)
         facts = {"streams": n, "hidden": hidden, "rank": rank, "eps": eps, "dtype": dtype, "inject": inject}
         self._mix = ctx.select_kernel(kernels.MIX, site=site, **facts).impl(ctx, **facts)
         if inject:
@@ -38,7 +45,27 @@ class _HC(nn.Module):
             self._combine = ctx.select_kernel(kernels.COMBINE, site=site, **facts).impl(ctx, **facts)
 
     def mix(self, r: torch.Tensor, y_prev: torch.Tensor | None = None, w_prev: torch.Tensor | None = None):
-        return self._mix(r, self.norm, self.down, self.up, self.inject, y_prev, w_prev)
+        down, inject = (self.down, self.inject) if self.down is not None else (
+            self.down_inject[:self.rank], self.down_inject[self.rank:])     # (views of the loaded tensor: made here)
+        return self._mix(r, self.norm, down, self.up, inject, y_prev, w_prev)
+
+    def adopt_weights(self, ctx: Any, name: str, q: Any, index: int | None = None) -> bool:
+        """A ggml-quantized weight (e.g. the Q8_0 / Q6_K / Q5_K / Q4_K of llama.cpp's Qwen4 files, F4) dequantized at
+        load into the model dtype by the vendored gguf-py (the GGUF oracle; a recorded rounding, D3), as
+        `std.mixers.dsa_mla@1` does; its logical shape must be the parameter's."""
+        param = getattr(self, name, None) if name in ("down", "up", "inject", "down_inject") else None
+        if param is None or index is not None or not q.layout.scheme.elem.startswith("ggml."):
+            return False
+        from holon_std.vendor.gguf import constants, quants
+
+        if tuple(q.logical_shape) != tuple(param.shape):
+            raise ValueError(f"std.hyper: a quantized {name} of shape {tuple(q.logical_shape)}, not the "
+                             f"{tuple(param.shape)} it fills")
+        qtype = constants.GGMLQuantizationType[q.layout.scheme.elem.removeprefix("ggml.").upper()]
+        x = quants.dequantize(q.parts["blocks"].cpu().numpy(), qtype).reshape(param.shape)
+        dense = torch.from_numpy(x.copy()).to(device=ctx.device, dtype=param.dtype)
+        setattr(self, name, nn.Parameter(dense, requires_grad=False))
+        return True
 
     def combine(self, r: torch.Tensor, y: torch.Tensor, w: torch.Tensor) -> None:
         self._combine(r, y, w)
@@ -71,7 +98,8 @@ class GRMix(nn.Module):
 
 class GRBlock(nn.Module):
     """One layer: `pre` (at `pre_at`), then the attention and FFN halves, each a gated-residual mix and combine around
-    its unit. Ignores the `norm` site parameter (the core passes the model's norm: here the output mixer)."""
+    its unit; `fused_down_inject`: both halves' `down` and `inject` stored as one tensor (`_HC`). Ignores the `norm`
+    site parameter (the core passes the model's norm: here the output mixer)."""
 
     @classmethod
     def state_specs(cls, params: dict, layers: tuple[int, ...], ctx: Any) -> list:
@@ -88,13 +116,16 @@ class GRBlock(nn.Module):
         return hooks.planner(dict(pre.params), specs, ctx)
 
     def __init__(self, ctx: Any, *, layer: int, hidden: int, mixer: Ref, ffn: Ref, norm: Ref, n: int, rank: int,
-                 eps: float = 1e-6, pre: Ref | None = None, pre_at: tuple[int, ...] = ()) -> None:
+                 eps: float = 1e-6, pre: Ref | None = None, pre_at: tuple[int, ...] = (),
+                 fused_down_inject: bool = False) -> None:
         super().__init__()
         site = f"std.hyper.gr_block[layer={layer}]"
+        hc = {"n": n, "hidden": hidden, "rank": rank, "eps": eps, "inject": True, "site": site,
+              "fused_down_inject": fused_down_inject}
         self.pre = ctx.unit(pre, layer=layer, hidden=hidden) if pre is not None and layer in pre_at else None
-        self.attn_hc = _HC(ctx, n=n, hidden=hidden, rank=rank, eps=eps, inject=True, site=site)
+        self.attn_hc = _HC(ctx, **hc)
         self.mixer = ctx.unit(mixer, layer=layer, hidden=hidden)
-        self.ffn_hc = _HC(ctx, n=n, hidden=hidden, rank=rank, eps=eps, inject=True, site=site)
+        self.ffn_hc = _HC(ctx, **hc)
         self.ffn = ctx.unit(ffn, layer=layer, hidden=hidden)
 
     def write_kv(self, r: torch.Tensor, ctx: Any) -> None:

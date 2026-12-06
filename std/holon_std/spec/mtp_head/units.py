@@ -49,6 +49,8 @@ class MTPHCHead(nn.Module):
 
         R_s = fc_embedding(enorm(e)) + fc_hidden(hnorm(R))_s    hnorm pooled: one RMS over all n·H features (SGLang's
                                                                 and Strata's form), fc_hidden per stream s
+            = fc([enorm(e) ‖ hnorm(R)_s])                       `fused_fc`: the two as llama.cpp stores them, one
+                                                                `eh_proj` [H, 2H] (docs/dev/v1-qwen4-35b.md D2)
         R = layers(R)                                           gated-residual blocks (`block`), state in the aux
                                                                 model's namespace
         logits = the target's lm_head(out(R))                   `out`: the head's output mixer; R is also what the
@@ -59,13 +61,17 @@ class MTPHCHead(nn.Module):
 
     carries = "residual"
 
-    def __init__(self, ctx, *, layers, hidden: int, n: int, block: Ref, norm: Ref, out: Ref) -> None:
+    def __init__(self, ctx, *, layers, hidden: int, n: int, block: Ref, norm: Ref, out: Ref,
+                 fused_fc: bool = False) -> None:
         super().__init__()
-        self.hidden, self.n, self.dtype = hidden, n, ctx.dtype
+        self.hidden, self.n, self.dtype, self.fused_fc = hidden, n, ctx.dtype, fused_fc
         self.enorm = ctx.unit(norm, dim=hidden)
         self.hnorm = ctx.unit(norm, dim=n * hidden)
-        self.fc_embedding = ctx.unit(Ref(LINEAR, in_features=hidden, out_features=hidden))
-        self.fc_hidden = ctx.unit(Ref(LINEAR, in_features=hidden, out_features=hidden))
+        if fused_fc:
+            self.fc = ctx.unit(Ref(LINEAR, in_features=2 * hidden, out_features=hidden))
+        else:
+            self.fc_embedding = ctx.unit(Ref(LINEAR, in_features=hidden, out_features=hidden))
+            self.fc_hidden = ctx.unit(Ref(LINEAR, in_features=hidden, out_features=hidden))
         self.layers = nn.ModuleList(ctx.unit(block, layer=i, hidden=hidden, mixer=d.mixer, ffn=d.ffn, norm=out)
                                     for i, d in enumerate(layers))
         self.out = ctx.unit(out, dim=hidden)
@@ -96,6 +102,11 @@ class MTPHCHead(nn.Module):
 
     def _input(self, embedded: torch.Tensor, r: torch.Tensor) -> torch.Tensor:
         t, h = r.shape[0], self.hidden
-        e = self.fc_embedding(self.enorm(embedded.to(self.dtype)))
+        e = self.enorm(embedded.to(self.dtype))
+        if self.fused_fc:                                               # [T·n, 2H]: e beside each stream's
+            g = self.hnorm(r.to(self.dtype)).view(t, self.n, h)
+            pairs = torch.cat([e[:, None].expand(t, self.n, h), g], dim=-1).view(t * self.n, 2 * h)
+            return self.fc(pairs).view(t, self.n * h).float()
+        e = self.fc_embedding(e)
         g = self.fc_hidden(self.hnorm(r.to(self.dtype)).view(t * self.n, h)).view(t, self.n, h).float()
         return g.add_(e.float()[:, None]).view(t, self.n * h)          # (in place: one [T, n·H] float32, not two)

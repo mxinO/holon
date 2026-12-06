@@ -1,5 +1,7 @@
 """The Gated DeltaNet mixer (docs/dev/m03-qwen38.md §4.2): `in_proj_qkv`, `in_proj_z`, `in_proj_b`, `in_proj_a` →
-`causal_conv1d` → `gated_delta_rule` → `gated_rmsnorm` → `out_proj`.
+`causal_conv1d` → `gated_delta_rule` → `gated_rmsnorm` → `out_proj`. A checkpoint that stores projections fused
+(docs/dev/v1-qwen4-35b.md D2) is adopted as stored: `fused_qkvz`, one `in_proj_qkvz` (q, k, v | z), and `fused_ba`, one
+`in_proj_ba` (b, then a), their outputs split into column views by `_split`.
 
 Per-request state is two `Slot` specs of one planner group (`recurrent`): the conv state ([C, K-1] per layer, in the
 model dtype — its inputs are model-dtype projections, so storing them is exact) and the delta-rule state ([Hv, Dv, Dk]
@@ -169,7 +171,8 @@ class GDN(nn.Module):
 
     def __init__(self, ctx, *, layer: int, hidden: int, heads_k: int, heads_v: int, head_k_dim: int,
                  head_v_dim: int, conv_kernel: int = 4, v_head_order: str = "grouped", norm_eps: float = 1e-6,
-                 out_gate: str = "silu", merge_ab: bool = False) -> None:
+                 out_gate: str = "silu", merge_ab: bool = False, fused_qkvz: bool = False,
+                 fused_ba: bool = False) -> None:
         super().__init__()
         # a and b as one projection (finalize_weights): one GEMM of 2·HV rows, on CUDA (a CPU BLAS's bits for the
         # merged shape depend on the call's rows, which a prefix hit's must not)
@@ -177,12 +180,21 @@ class GDN(nn.Module):
         if v_head_order not in kernels.ORDERS or heads_v % heads_k or out_gate not in kernels.OUT_GATES:
             raise ValueError(f"v_head_order {v_head_order!r} / heads {heads_k}, {heads_v} / out_gate {out_gate!r}: "
                              "unsupported")
+        if merge_ab and fused_ba:
+            raise ValueError("std.mixers.gdn@1: merge_ab merges separate a and b projections; fused_ba stores them "
+                             "fused already")
         self.hk, self.hv, self.dk, self.dv, self.kernel = heads_k, heads_v, head_k_dim, head_v_dim, conv_kernel
         self.channels = 2 * heads_k * head_k_dim + heads_v * head_v_dim
-        self.in_proj_qkv = ctx.unit(Ref(LINEAR, in_features=hidden, out_features=self.channels))
-        self.in_proj_z = ctx.unit(Ref(LINEAR, in_features=hidden, out_features=heads_v * head_v_dim))
-        self.in_proj_b = ctx.unit(Ref(LINEAR, in_features=hidden, out_features=heads_v))
-        self.in_proj_a = ctx.unit(Ref(LINEAR, in_features=hidden, out_features=heads_v))
+        lin = lambda out: ctx.unit(Ref(LINEAR, in_features=hidden, out_features=out))       # noqa: E731
+        self._fused_qkvz, self._fused_ba = fused_qkvz, fused_ba
+        if fused_qkvz:
+            self.in_proj_qkvz = lin(self.channels + heads_v * head_v_dim)
+        else:
+            self.in_proj_qkv, self.in_proj_z = lin(self.channels), lin(heads_v * head_v_dim)
+        if fused_ba:
+            self.in_proj_ba = lin(2 * heads_v)
+        else:
+            self.in_proj_b, self.in_proj_a = lin(heads_v), lin(heads_v)
         self.out_proj = ctx.unit(Ref(LINEAR, in_features=heads_v * head_v_dim, out_features=hidden))
         self.conv_weight = nn.Parameter(torch.empty(self.channels, conv_kernel, dtype=ctx.dtype), requires_grad=False)
         self.A_log = nn.Parameter(torch.empty(heads_v, dtype=torch.float32), requires_grad=False)
@@ -229,11 +241,28 @@ class GDN(nn.Module):
         """`merge_ab`: a's and b's projections as one unit (a's rows then b's) where the linears allow — at a verify
         pass's few rows cuBLAS runs each tiny GEMM in a kernel of its own of ≈ 15 µs (FN step 7 item 8: 1.1 ms of a
         5080 verify pass), the merged one split-K in ≈ 5."""
-        merge = getattr(type(self.in_proj_a), "merge", None)
-        if self._merge_ab and not hasattr(self, "in_proj_ab") and merge is not None:
+        if not self._merge_ab or hasattr(self, "in_proj_ab"):
+            return
+        if (merge := getattr(type(self.in_proj_a), "merge", None)) is not None:
             merged = merge(self.in_proj_a, self.in_proj_b)
             if merged is not None:
                 self.in_proj_ab = merged
+
+    def _split(self, qkvz: torch.Tensor | None, ba: torch.Tensor | None) -> tuple:
+        """The fused projections' outputs in the checkpoint's row order (llama.cpp's `attn_qkv_gate`: q, k, v | z,
+        the v-heads tiled in both; `ssm_beta_alpha`: b's rows, then a's — the reverse of `merge_ab`'s), on every
+        device: ((qkv, z), (a, b)), column views, None for a projection not fused."""
+        return (None if qkvz is None else qkvz.split([self.channels, self.hv * self.dv], dim=-1),
+                None if ba is None else ba.split(self.hv, dim=-1)[::-1])
+
+    def _ba(self, h: torch.Tensor) -> torch.Tensor:
+        """The fused β / α projection's output; off CUDA, from its dense weight's halves apart (as `merge_ab` runs only
+        on CUDA: a CPU BLAS's bits for the 2·HV-row shape depend on the call's rows, which a prefix hit's must not —
+        measured on the tiny model, v1-qwen4-35b D2's fallback)."""
+        w = self.in_proj_ba.weight
+        if w.is_cuda or not w.is_floating_point():           # (h may be a quantized kernel's handle)
+            return self.in_proj_ba(h)
+        return torch.cat([torch.nn.functional.linear(h, half) for half in w.split(self.hv)], dim=-1)
 
     def forward(self, x: torch.Tensor, ctx) -> torch.Tensor:
         t = x.shape[0]
@@ -245,13 +274,17 @@ class GDN(nn.Module):
             meta = ctx.meta(GROUP)
             conv_state, ssm_state = self._states()
             qs, slots, has_init, rule, handle = meta.query_start, meta.slots, meta.has_init, meta.rule, meta.handle
-        h = getattr(self.in_proj_qkv, "prepare_input", lambda x: x)(x)    # one input, four projections (m07 D6)
-        if hasattr(self, "in_proj_ab"):                 # (column views: a rule that takes strided rows reads them)
-            a, b = (y if getattr(rule, "strided", False) else y.contiguous()
-                    for y in self.in_proj_ab(h).split(self.hv, dim=-1))
+        first = self.in_proj_qkvz if self._fused_qkvz else self.in_proj_qkv
+        h = getattr(first, "prepare_input", lambda x: x)(x)               # one input, four projections (m07 D6)
+        qkv_z, ab = self._split(self.in_proj_qkvz(h) if self._fused_qkvz else None,
+                                self._ba(h) if self._fused_ba else None)
+        if ab is None and hasattr(self, "in_proj_ab"):
+            ab = self.in_proj_ab(h).split(self.hv, dim=-1)
+        if ab is not None:                              # (column views: a rule that takes strided rows reads them)
+            a, b = (y if getattr(rule, "strided", False) else y.contiguous() for y in ab)
         else:
             a, b = self.in_proj_a(h), self.in_proj_b(h)
-        qkv = self.in_proj_qkv(h)
+        qkv, z = qkv_z or (self.in_proj_qkv(h), None)
         out_slots = None
         if self._state is not None and meta.verify:      # keep S0: save what `rewind` reruns, write the state aside
             saved_x, saved_a, saved_b, window = self._replay
@@ -275,7 +308,8 @@ class GDN(nn.Module):
                                            has_init[n:], snapshot)])
         else:
             o = self._rule_call(rule, handle, mixed, a, b, ssm_state, slots, has_init, snapshot, out_slots)
-        o = self._norm(o, self.in_proj_z(h).reshape(t, self.hv, self.dv), self.norm_weight)
+        z = self.in_proj_z(h) if z is None else z
+        o = self._norm(o, z.reshape(t, self.hv, self.dv), self.norm_weight)
         return self.out_proj(o.reshape(t, self.hv * self.dv))
 
     def _rule_call(self, rule, handle, mixed, a, b, ssm_state, slots, has_init, snapshot=None, out_slots=None):
