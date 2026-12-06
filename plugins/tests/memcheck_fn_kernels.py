@@ -9,8 +9,8 @@ are: the index write and pooling in two chunks with padding; the selection at 32
 row re-read, or its tail tile in registers) and below the budget, sub-batched too; the sparse attention over every
 layout this card selects (q8_0's scales are the end of each unit's byte segment, so a scale read past the last unit is
 outside the allocation; the last unit is in use); HC mix and combine at 0 to 77 tokens, and the mix from Q8_0 weights
-at Qwen4-35B-A3B's shapes (docs/dev/v1-qwen4-35b.md L1); PLE rows, and the PLE block one shot and in chunks (NaN state
-of rows without has_init).
+at Qwen4-35B-A3B's shapes (docs/dev/v1-qwen4-35b.md L1), `hc.verify=tc` too; PLE rows, and the PLE block one shot and
+in chunks (NaN state of rows without has_init).
 """
 import torch
 
@@ -28,8 +28,8 @@ def main() -> None:
         qsa.test_attend(layout, dtype, hq)
     for inject in (True, False):
         hp.test_hc(inject)
-    for prefill in ("sgemm", "bf16x3"):
-        hp.test_hc_q8_0(prefill)
+    for prefill, verify in (("sgemm", "gemv"), ("bf16x3", "gemv"), ("bf16x3", "tc")):
+        hp.test_hc_q8_0(prefill, verify)
     hp.test_ple_rows()
     hp.test_ple_block()
     hp.test_ple_block_chunks()

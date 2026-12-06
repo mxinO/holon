@@ -30,6 +30,7 @@ GEMV_ROWS, KCHUNK, BNV, BJ = 16, 512, 16, 16
 # per 4-row call on the RTX 5090, 10.59 -> 8.61 on the RTX 5080; the same bits, each row's sum in the same layout)
 DOWN_ROWS, MIX_ROWS, MIX_ROWS_Q8 = (8, 512, 1), (8, 4), (4, 1)
 WARPS = 4                        # every launch's; L0's stress case runs others
+TC_TILE = (8, 2, 4)              # `_mix_tc`'s columns per stream, warps and stages (RTX 5090 sweep at 4 tokens)
 
 
 @triton.jit
@@ -189,6 +190,42 @@ def _mix_gemv(part_ptr, sq_ptr, a_ptr, rstd_ptr, up_ptr, up_d, r_ptr, rn_ptr, no
             scale = rstd * (1.0 + tl.load(norm_ptr + col, mask=jm, other=0.0).to(tl.float32))
             out += tl.sigmoid(up) * (r_s * scale)
         tl.store(x_ptr + t * H + j, (out / S).to(x_ptr.dtype.element_ty), mask=jm)
+
+
+@triton.jit
+def _mix_tc(a_ptr, rstd_ptr, up_ptr, up_d, r_ptr, rn_ptr, norm_ptr, x_ptr, T, H, RANK, S: tl.constexpr,
+            SP: tl.constexpr, PENDING: tl.constexpr, BJ: tl.constexpr, TP: tl.constexpr, Q8U: tl.constexpr):
+    """`_mix_rows` with the up projection on tensor cores (`hc.verify=tc`, 2 to TP tokens; `_down_sum`'s `a` and
+    `rstd`): per depth run of 32, a's run split in three bf16 terms times every stream's up rows of this program's BJ
+    columns at once (`_x3`: Q8_0 runs or bf16 tiles; columns c = s · BJ + jj of an [SP · BJ] tile), then σ(U) · Rn
+    and the mean over streams (a tree, not `_mix_rows`' order). A pending combine's R from `rn`, written to R for
+    exactly this program's columns."""
+    tt = tl.arange(0, TP)
+    rows = tt < T
+    c = tl.arange(0, SP * BJ)
+    sc, j = c // BJ, tl.program_id(0) * BJ + c % BJ
+    cm = (sc < S) & (j < H)
+    col = sc * H + j
+    u = tl.zeros((TP, SP * BJ), tl.float32)
+    for k0 in range(0, RANK, 32):
+        k = k0 + tl.arange(0, 32)
+        hi, mid, lo = _split(tl.load(a_ptr + tt[:, None] * RANK + k[None, :], mask=rows[:, None], other=0.0))
+        w = tl.load(up_ptr + col[None, :].to(tl.int64) * RANK + k[:, None], mask=cm[None, :], other=0)
+        u = _x3(hi, mid, lo, w, up_d + col.to(tl.int64) * (RANK // 32) + k0 // 32, cm, u, Q8U)
+    here = rows[:, None] & cm[None, :]
+    p = tt[:, None] * S * H + col[None, :]
+    if PENDING:
+        r_s = tl.load(rn_ptr + p, mask=here, other=0.0)
+        tl.store(r_ptr + p, r_s, mask=here)
+    else:
+        r_s = tl.load(r_ptr + p, mask=here, other=0.0)
+    rstd = tl.load(rstd_ptr + tt[:, None] * S + sc[None, :], mask=here, other=0.0)
+    scale = 1.0 + tl.load(norm_ptr + col, mask=cm, other=0.0).to(tl.float32)
+    term = tl.sigmoid(u) * (r_s * (rstd * scale[None, :]))
+    out = tl.sum(tl.reshape(tl.where(here, term, 0.0), (TP, SP, BJ)), 1)
+    jo = tl.program_id(0) * BJ + tl.arange(0, BJ)
+    tl.store(x_ptr + tt[:, None] * H + jo[None, :], (out / S).to(x_ptr.dtype.element_ty),
+             mask=rows[:, None] & (jo < H)[None, :])
 
 
 @triton.jit
@@ -471,9 +508,10 @@ def _stacked(a, b):
 
 
 def hc_gr_mix(r, norm, down, up, inject, y_prev, w_prev, streams: int, eps: float, dtype: torch.dtype,
-              prefill: str = "sgemm", x3_tiles=X3_TILES_DEFAULT):
+              prefill: str = "sgemm", x3_tiles=X3_TILES_DEFAULT, verify: str = "gemv"):
     """At most GEMV_ROWS tokens (decode, verify): `_down_gemv`, then `_mix_gemv` for one token, `_down_sum` and
-    `_mix_rows` for more (a pending combine through `rn`). Prefill, in passes of PREFILL_ROWS rows: `_prep`
+    `_mix_rows` for more (a pending combine through `rn`; under verify="tc" `_mix_tc` instead of `_mix_rows`, for a
+    Q8_0 or bf16 up and a rank that is a multiple of 32). Prefill, in passes of PREFILL_ROWS rows: `_prep`
     (Xn and the sums of squares, a pending combine applied as R is read), the down projection as one cuBLAS batched
     SGEMM per stream (TF32 off: float32 products, IEEE sums, D10), `_act`, the up projection as one SGEMM, and
     `_mix_out` (which applies a pending combine to R); under bf16x3 `_mm3`'s products instead of the SGEMMs, and with
@@ -516,6 +554,12 @@ def hc_gr_mix(r, norm, down, up, inject, y_prev, w_prev, streams: int, eps: floa
             return x, w
         _down_sum[(triton.cdiv(t, BM), triton.cdiv(nout, BN))](
             part, sq, a, sink, rstd, t, hidden, rank, nout, eps, streams, ks, BM, BN, num_warps=WARPS)
+        if verify == "tc" and rank % 32 == 0 and (q8u or up_v.dtype == torch.bfloat16):
+            bj, warps, stages = TC_TILE
+            _mix_tc[(triton.cdiv(hidden, bj),)](
+                a, rstd, up_v, up_d, r, rn, norm, x, t, hidden, rank, streams, triton.next_power_of_2(streams),
+                pending, bj, GEMV_ROWS, q8u, num_warps=warps, num_stages=stages)
+            return x, w
         bj, warps = MIX_ROWS_Q8 if q8u else MIX_ROWS
         _mix_rows[(triton.cdiv(hidden, bj),)](
             a, rstd, up_v, up_d, r, rn, norm, x, t, hidden, rank, streams, pending, bj, triton.next_power_of_2(rank),

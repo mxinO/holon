@@ -23,10 +23,15 @@ class Mix:
         if self.prefill not in ("sgemm", "bf16x3"):
             raise ValueError(f"kernels.hc_triton: hc.prefill {self.prefill!r}: sgemm or bf16x3")
         self.x3_tiles = X3_TILES.get(ctx.fingerprint.sm, X3_TILES_DEFAULT)    # Q8_0's fused prefill tiles
+        # 2-16 token steps (verify): `_down_sum` and `_mix_rows` (gemv), or `_mix_tc` (tc: the up projection on
+        # tensor cores, its order the kernel's)
+        self.verify = str(ctx.options.get("plugins", {}).get("hc.verify", "gemv"))
+        if self.verify not in ("gemv", "tc"):
+            raise ValueError(f"kernels.hc_triton: hc.verify {self.verify!r}: gemv or tc")
 
     def __call__(self, r, norm, down, up, inject, y_prev=None, w_prev=None):
         return hc_gr_mix(r, norm, down, up, inject, y_prev, w_prev, self.streams, self.eps, self.dtype, self.prefill,
-                         self.x3_tiles)
+                         self.x3_tiles, self.verify)
 
 
 class Combine:

@@ -11,10 +11,12 @@ PLE kernels (`kernels.ple_triton`: `qwen4_exp.ple_rows@1`, `qwen4_exp.ple_block@
 - `weight_dtype = "q8_0"` (docs/dev/v1-qwen4-35b.md L1) at Qwen4-35B-A3B's HC shapes (4 streams of 2,048, rank 256):
   Q8_0 pairs (a block's `down_inject` sliced at rank as `std.hyper` does, or the output mixer's `down`; `up`) within
   `l0.check` of the oracle on their float32 values, from decode and verify to prefill (SGEMMs or bf16x3), with and
-  without a pending combine; every call repeated, the same bits.
+  without a pending combine; every call repeated, the same bits. `hc.verify=tc` (`_mix_tc`, the up projection on
+  tensor cores) at 2 to 16 tokens likewise, its bf16 tiles too (an up dequantized at load).
 - The in-place update of R under stress (the GEMV mix's race, FN step 5, §17.1): with a pending combine, at 1 to 300
-  tokens (the GEMV and tiled paths, few to many programs), 4 and 8 warps, repeated under side-stream load of varying
-  size (so programs run in other orders): R bitwise what `hc_gr_combine@1` leaves, x bitwise the same every repeat.
+  tokens (the GEMV and tiled paths, few to many programs; `hc.verify=tc` at 4 and 16), 4 and 8 warps, repeated
+  under side-stream load of varying size (so programs run in other orders): R bitwise what `hc_gr_combine@1` leaves,
+  x bitwise the same every repeat.
   The racy kernel of 30c7fd7 fails it on sm_86.
 - `qwen4_exp.ple_rows@1` bitwise (rows and history), with wrapping int64 products, EOS at a row's start, inside it and
   in the history, decode rows, a zero-token row and rows without has_init.
@@ -147,25 +149,28 @@ def _q8_0(rows: int, cols: int, g: torch.Generator) -> tuple[torch.Tensor, torch
     return values, ((torch.rand(rows, cols // 32, generator=g) + 0.5) / (73 * cols ** 0.5)).half()
 
 
-@pytest.mark.parametrize("prefill", ["sgemm", "bf16x3"])
-def test_hc_q8_0(prefill):
+@pytest.mark.parametrize("prefill, verify", [("sgemm", "gemv"), ("bf16x3", "gemv"), ("bf16x3", "tc")])
+def test_hc_q8_0(prefill, verify):
     streams, hidden, rank = 4, 2048, 256                      # Qwen4-35B-A3B's
     g = torch.Generator().manual_seed(3)
     width = streams * hidden
     norm = (torch.randn(width, generator=g) * 0.1).bfloat16()
     down_inject, up = _q8_0(rank + streams, width, g), _q8_0(width, rank, g)
     ctx = BuildContext(PluginSet(discover()), torch.device("cuda"),
-                       options={"kernels": {"hc_gr_mix": "kernels.hc_triton"}, "plugins": {"hc.prefill": prefill}})
+                       options={"kernels": {"hc_gr_mix": "kernels.hc_triton"},
+                                "plugins": {"hc.prefill": prefill, "hc.verify": verify}})
     for inject in (True, False):
+        bf16_up = verify == "tc" and not inject       # tc's bf16 tiles too (an up dequantized at load)
+        up_w = q8_0_dense(up).bfloat16() if bf16_up else up
         facts = {"streams": streams, "hidden": hidden, "rank": rank, "eps": EPS, "dtype": "bfloat16",
                  "inject": inject, "weight_dtype": "q8_0"}
         mix = ctx.select_kernel(hc_kernels.MIX, site="test", **facts).impl(ctx, **facts)
         values, scales = (t.cuda() for t in down_inject)
-        weights = [norm.cuda(), (values[:rank], scales[:rank]), tuple(t.cuda() for t in up),
+        weights = [norm.cuda(), (values[:rank], scales[:rank]), up_w.cuda() if bf16_up else tuple(t.cuda() for t in up),
                    (values[rank:], scales[rank:]) if inject else None]
-        dense = [norm, *(q8_0_dense(w) for w in (down_inject, up))]
+        dense = [norm, q8_0_dense(down_inject), up_w.float() if bf16_up else q8_0_dense(up)]
         dense = [dense[0], dense[1][:rank], dense[2], dense[1][rank:] if inject else None]
-        for t in (1, 3, 16, 77, 300):                     # 3: verify rows unrolled, not a power of two
+        for t in (3, 4, 16) if verify == "tc" else (1, 3, 16, 77, 300):   # 3: rows unrolled, not a power of 2
             r = torch.randn(t, width, generator=g) * torch.linspace(0.5, 4.0, streams).repeat_interleave(hidden)
             y, w_prev = torch.randn(t, hidden, generator=g).bfloat16(), 2 * torch.rand(t, streams, generator=g)
             for extra in ((None, None), (y, w_prev)):
@@ -177,15 +182,16 @@ def test_hc_q8_0(prefill):
                 x, w, ours = runs[0]
                 r_ref = r.clone()
                 x_ref, w_ref = hc.hc_gr_mix(r_ref, *dense, *extra, streams, EPS, torch.bfloat16)
-                what = f"q8_0 {prefill}, {t} tokens, inject {inject}, pending {extra[0] is not None}"
+                what = (f"q8_0 {prefill} {verify}{' bf16 up' if bf16_up else ''}, {t} tokens, inject {inject}, "
+                        f"pending {extra[0] is not None}")
                 _check(x, x_ref, torch.bfloat16, width, f"mix x, {what}")
                 _check(ours, r_ref, torch.float32, 1, f"mix r, {what}")
                 if inject:
                     _check(w, w_ref, torch.float32, width, f"mix w, {what}")
 
 
-@pytest.mark.parametrize("warps", [4, 8])
-def test_hc_in_place_stress(warps, monkeypatch):
+@pytest.mark.parametrize("warps, verify", [(4, "gemv"), (8, "gemv"), (4, "tc")])
+def test_hc_in_place_stress(warps, verify, monkeypatch):
     from holon_plugins.kernels.hc_triton import kernel
     monkeypatch.setattr(kernel, "WARPS", warps)
     g = torch.Generator().manual_seed(1)
@@ -194,11 +200,13 @@ def test_hc_in_place_stress(warps, monkeypatch):
     down = (torch.randn(RANK, width, generator=g) / width ** 0.5).bfloat16().cuda()
     up = (torch.randn(width, RANK, generator=g) / RANK ** 0.5).bfloat16().cuda()
     gate = (torch.randn(STREAMS, width, generator=g) / width ** 0.5).cuda()
-    mix = _kernel(hc_kernels.MIX, "kernels.hc_triton", streams=STREAMS, hidden=HIDDEN, rank=RANK, eps=EPS,
-                  dtype="bfloat16", inject=True)
+    ctx = BuildContext(PluginSet(discover()), torch.device("cuda"),
+                       options={"kernels": {"hc_gr_mix": "kernels.hc_triton"}, "plugins": {"hc.verify": verify}})
+    facts = {"streams": STREAMS, "hidden": HIDDEN, "rank": RANK, "eps": EPS, "dtype": "bfloat16", "inject": True}
+    mix = ctx.select_kernel(hc_kernels.MIX, site="test", **facts).impl(ctx, **facts)
     combine = _kernel(hc_kernels.COMBINE, "kernels.hc_triton", streams=STREAMS, hidden=HIDDEN, dtype="bfloat16")
     side, load = torch.cuda.Stream(), torch.randn(2048, 2048, device="cuda")
-    for t in (1, 4, 16, 17, 77, 300):
+    for t in (4, 16) if verify == "tc" else (1, 4, 16, 17, 77, 300):
         r = torch.randn(t, width, generator=g).cuda()
         y = torch.randn(t, HIDDEN, generator=g).bfloat16().cuda()
         w_prev = 2 * torch.rand(t, STREAMS, generator=g).cuda()
