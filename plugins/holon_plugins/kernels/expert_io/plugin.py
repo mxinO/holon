@@ -71,7 +71,10 @@ class MoeResolve:
         order = torch.sort(key, stable=True).indices                        # stable: ties keep (expert, layer) order
         holds = torch.zeros(groups, len(need), dtype=torch.bool, device=key.device).scatter_(1, classes, True)
         held = holds.repeat(experts, 1)[order] & whole[order, None]          # [E·G, C] in the order
-        take = (held & (held.cumsum(0) <= need.to(key.device)[None])).any(1)
+        # each class's running count, scanned along a row of the transpose: torch's scan over dim 0 of a few
+        # columns is one CTA walking 10k rows (≈ 1.4 ms on an RTX 5080, per lend call); the same integers
+        count = held.t().contiguous().cumsum(1).t()
+        take = (held & (count <= need.to(key.device)[None])).any(1)
         picked = torch.zeros_like(whole).scatter_(0, order, take)
         return picked.view(experts, groups).t()
 

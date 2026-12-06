@@ -18,7 +18,7 @@ namespace {
 constexpr int PADDING = 0, DECODE = 1;                 // row kinds (std.moe.kernels)
 constexpr int RANGE = 1, OVERFLOW = 2, JOBS = 8;       // error bits: a corrupt slot; a delta record past the log;
                                                        // the CPU's share past its job table
-constexpr int RESOLVE_THREADS = 512;                   // 16 warps: the block scans the fetch lists
+constexpr int RESOLVE_THREADS = 512;                   // 16 warps: a warp per role scans its fetch list
 constexpr int FETCH_CTAS = 8, FETCH_THREADS = 256, FETCH_UNROLL = 8;   // step 0's M1: saturates PCIe
 // Copies beside other work (the ring's beside a prefill pass's compute, a store's moves) hold as few SMs as still keep
 // the link near full (few CTAs, many reads in flight; A5000: more CTAs slow the pass's mmq by more than they gain)
@@ -43,30 +43,15 @@ __host__ __device__ inline int shared_words(int policy, int roles, int experts) 
     return policy == STATIC ? (roles + 2) * experts : (roles + 11) * experts + 1;   // + 1: the pairs' 8-byte alignment
 }
 
-constexpr int64_t COUNT_MASK = (int64_t(1) << 21) - 1;
-
-// The block's exclusive prefix sum of `x` in thread order, and the block's total in `total` (every thread); the
-// block's threads a multiple of 32, at most 1024. Ends with the block synchronized.
-__device__ inline int64_t block_exclusive_sum(int64_t x, int64_t * total) {
-    __shared__ int64_t warps[32];
-    const int lane = threadIdx.x % 32, warp = threadIdx.x / 32, n = blockDim.x / 32;
-    int64_t in = x;
-    for (int d = 1; d < 32; d *= 2) {
-        const int64_t y = __shfl_up_sync(0xffffffffu, in, d);
-        in += lane >= d ? y : 0;
+// [p, p + bytes) into L2, a 128-byte line per thread of the block per trip (and the last byte's line).
+__device__ inline void prefetch_l2(const void * p, int64_t bytes) {
+    const char * c = static_cast<const char *>(p);
+    for (int64_t o = int64_t(threadIdx.x) * 128; o < bytes; o += int64_t(blockDim.x) * 128) {
+        asm volatile("prefetch.global.L2 [%0];" :: "l"(c + o));
     }
-    if (lane == 31) {
-        warps[warp] = in;
+    if (threadIdx.x == 0 && bytes > 0) {
+        asm volatile("prefetch.global.L2 [%0];" :: "l"(c + bytes - 1));
     }
-    __syncthreads();
-    int64_t below = 0, all = 0;
-    for (int w = 0; w < n; ++w) {
-        below += w < warp ? warps[w] : 0;
-        all += warps[w];
-    }
-    __syncthreads();
-    *total = all;
-    return below + in - x;
 }
 
 // The layer's tables of one call (std.moe.kernels' terms).
@@ -118,6 +103,16 @@ __global__ void k_resolve(const int32_t * __restrict__ ids, const uint8_t * __re
     __shared__ int has_decode, n_cand, n_vict, n_admit, base, spare, n_cpu, take;
     const int entries = tokens * k, tid = threadIdx.x;
     const int32_t plan = tid <= experts ? L.plan[tid] : 0;   // loaded now, read after the entries: its latency hides
+    // The tables the later phases read, requested at once: each phase's first read would otherwise be a round trip
+    // to DRAM in turn (a layer's tables are last read a step ago, its experts' weights streamed through L2 since)
+    const int64_t pieces = int64_t(experts) * roles * 4;
+    prefetch_l2(L.residency, pieces);
+    prefetch_l2(L.ring, pieces);
+    prefetch_l2(L.host, pieces);
+    prefetch_l2(L.stage, int64_t(roles) * L.F * 4);
+    if (P != STATIC) {
+        prefetch_l2(P == LFU ? static_cast<const void *>(st.score) : st.last, int64_t(experts) * 4);
+    }
     for (int i = tid; i < shared_words(P, roles, experts); i += blockDim.x) {   // `best`, `first` past every entry
         const bool high = (i >= roles * experts && i < (roles + 1) * experts) ||
                           (i >= (roles + 4) * experts && i < (roles + 5) * experts);
@@ -361,40 +356,35 @@ __global__ void k_resolve(const int32_t * __restrict__ ids, const uint8_t * __re
             __syncthreads();
         }
     }
-    // Each role's fetch list: its missing pieces ranked by id — the whole block scans, each thread a run of `per`
-    // experts in id order (counts packed 21 bits apiece: fetched, staged).
-    const int per = (experts + blockDim.x - 1) / blockDim.x, e0 = tid * per;
-    for (int r = 0; r < roles; ++r) {
+    // Each role's fetch list: its missing pieces ranked by id — a warp per role, 32 experts a trip in id order, its
+    // ranks (fetched, staged) by ballot.
+    if (const int r = tid / 32, lane = tid % 32; r < roles) {
         int32_t * row = need + r * experts;
         int32_t * units = fetch + r * 2 * L.F, * dst = units + L.F;
         const int32_t * stage = L.stage + r * L.F;
-        int64_t mine = 0;
-        for (int e = e0; e < min(e0 + per, experts); ++e) {
-            const int v = row[e];
-            mine += int64_t(v != 0) | int64_t(v == 1) << 21;
+        const unsigned below = (1u << lane) - 1;
+        int seen = 0, staged = 0;
+        for (int b = 0; b < experts; b += 32) {
+            const int e = b + lane;
+            const int v = e < experts ? row[e] : 0;
+            const unsigned f = __ballot_sync(0xffffffffu, v != 0), s = __ballot_sync(0xffffffffu, v == 1);
+            if (v != 0) {
+                const int at = seen + __popc(f & below), st_at = staged + __popc(s & below);
+                if (at < L.F) {
+                    const int32_t unit = L.host[e * roles + r];
+                    units[at] = unit >= 0 ? unit : -2 - e;   // no device-readable tier holds it: moe_tiers@2's
+                    dst[at] = v == 1 ? stage[min(st_at, L.F - 1)] : -2 - v;
+                }
+                if (v == 1) {
+                    row[e] = st_at;
+                }
+            }
+            seen += __popc(f);
+            staged += __popc(s);
         }
-        int64_t total;
-        const int64_t before = block_exclusive_sum(mine, &total);
-        int seen = int(before & COUNT_MASK), staged = int(before >> 21 & COUNT_MASK);
-        for (int e = e0; e < min(e0 + per, experts); ++e) {
-            const int v = row[e];
-            if (v == 0) {
-                continue;
-            }
-            if (seen < L.F) {
-                const int32_t unit = L.host[e * roles + r];
-                units[seen] = unit >= 0 ? unit : -2 - e;   // no device-readable tier holds it: moe_tiers@2's
-                dst[seen] = v == 1 ? stage[min(staged, L.F - 1)] : -2 - v;
-            }
-            ++seen;
-            if (v == 1) {
-                row[e] = staged++;
-            }
-        }
-        if (tid == 0) {
-            const int fetched = int(total & COUNT_MASK);
-            n_fetch[r] = fetched;
-            atomicMax(misses, fetched);
+        if (lane == 0) {
+            n_fetch[r] = seen;
+            atomicMax(misses, seen);
         }
     }
     __syncthreads();

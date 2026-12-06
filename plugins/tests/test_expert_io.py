@@ -3,16 +3,16 @@ plugins' variants `moe_resolve.lfu@1` (F11) and `moe_resolve.lru@1` (F4) with th
 from kernels.expert_io (CUDA) and the CPU providers (testing.ref_kernels; each placement plugin's own) against their
 oracles, exactly.
 
-Resolve at E = 128, k = 8, two roles, 1 to 2049 tokens: decode, prefill and padding rows mixed, dropped routes
-(negative ids), experts resident in one role and missing in the other, the null slots shared by every padding row and
-dropped route of a rank; past its staging slots (the miss count raised, overflowing misses on the last staging
-slot); corrupt map entries (null slots read, the RANGE bit set). The variants besides: whole experts resident or
-missing, states full of ties, calls without decode rows (nothing changes), a full delta log (OVERFLOW); every output,
-the map, the state and the log compared. Up to 64 tokens a split table gives the CPU its share (F5b): its experts
-neither fetched nor admitted, their entries on null slots, the job table and the CPU entries compared too. Fetch:
-units gathered from a mapped host pool's device view (zero-copy) and from device memory into the slots the list
-names, only the first n of the list, nothing else written. `moe_patch_rows@1`: the CPU's inputs published and its
-rows patched in, nothing else."""
+Resolve at E = 128, k = 8, two roles, 1 to 2049 tokens (the LFU variant also at Qwen4-35B-A3B's decode shape, E 256):
+decode, prefill and padding rows mixed, dropped routes (negative ids), experts resident in one role and missing in the
+other, the null slots shared by every padding row and dropped route of a rank; past its staging slots (the miss count
+raised, overflowing misses on the last staging slot); corrupt map entries (null slots read, the RANGE bit set). The
+variants besides: whole experts resident or missing, states full of ties, calls without decode rows (nothing changes), a
+full delta log (OVERFLOW); every output, the map, the state and the log compared. Up to 64 tokens a split table gives
+the CPU its share (F5b): its experts neither fetched nor admitted, their entries on null slots, the job table and the
+CPU entries compared too. Fetch: units gathered from a mapped host pool's device view (zero-copy) and from device memory
+into the slots the list names, only the first n of the list, nothing else written. `moe_patch_rows@1`: the CPU's inputs
+published and its rows patched in, nothing else."""
 import importlib
 
 import numpy as np
@@ -254,6 +254,50 @@ def test_resolve_variants_match_their_oracles(plugins, device, policy, sources, 
             dst = set(want["fetch"][r, 1, :int(want["n_fetch"][r])].tolist())
             assert set(miss[r][miss[r] != null[r]].tolist()) <= dst
             assert not set(hits[r].flatten().tolist()) & (dst - {-1})
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="no GPU")
+@pytest.mark.parametrize("tokens", [1, 4])
+def test_lfu_at_qwen4_decode_shape(plugins, tokens):
+    """Qwen4-35B-A3B's decode and verify calls (E 256, top-8, staging 32): about half the experts resident, the cache
+    full, eight steps of one layer — every output, the map, the scores and the log the oracle's, step after step."""
+    from holon_plugins.placement.lfu.reference import moe_resolve_lfu
+    e, staging = 256, 32
+    resolve = kernel(plugins, "cuda", "moe_resolve.lfu@1", "kernels.expert_io", experts=e, top_k=K, roles=ROLES,
+                     staging=staging)
+    g = torch.Generator().manual_seed(tokens)
+    here = torch.rand(e, generator=g) < 0.52
+    residency = torch.full((e, ROLES), -1, dtype=torch.int32)
+    for r in range(ROLES):
+        residency[here, r] = (K + staging + torch.randperm(int(here.sum()), generator=g)).int()
+    host = torch.stack([torch.randperm(e, generator=g) for _ in range(ROLES)], 1).int()
+    limits = torch.full((ROLES,), K + staging + int(here.sum()), dtype=torch.int32)
+    ring, empty = torch.full((e, ROLES), -1, dtype=torch.int32), torch.zeros(ROLES, e, dtype=torch.int32)
+    stage = (K + torch.arange(staging)).expand(ROLES, staging).int().contiguous()
+    score, plan = (torch.randint(0, 6, (e,), generator=g) * 0.5).float(), torch.zeros(e + 1, dtype=torch.int32)
+    dev = {n: t.cuda() for n, t in dict(residency=residency, host=host, limits=limits, ring=ring, empty=empty,
+                                        stage=stage, score=score, plan=plan).items()}
+    counts, routed, words = (torch.zeros(e, dtype=torch.int32, device="cuda") for _ in range(3))
+    delta, n_delta = _log(8 * tokens * K, 0, "cuda")
+    jobs, admitted = torch.zeros(1, 4, dtype=torch.int32, device="cuda"), 0
+    for _ in range(8):
+        ids = torch.stack([torch.randperm(e, generator=g)[:K] for _ in range(tokens)]).int()
+        kinds = torch.full((tokens,), DECODE, dtype=torch.uint8)
+        want = moe_resolve_lfu(ids, kinds, residency, host, limits, staging, score, 3, ring, stage, empty, 0, plan)
+        slots, fetch, n_fetch, _ = resolve(ids.cuda(), kinds.cuda(), dev["residency"], dev["host"], dev["limits"],
+                                           counts, routed, dev["ring"], dev["stage"], dev["empty"], words[:1],
+                                           words[1:2], words[2:3], delta, n_delta, 3, dev["plan"], jobs,
+                                           score=dev["score"])
+        assert torch.equal(slots.cpu(), want["slots"]) and torch.equal(n_fetch.cpu(), want["n_fetch"])
+        for r in range(ROLES):
+            n = int(n_fetch[r])
+            assert torch.equal(fetch[r, :, :n].cpu(), want["fetch"][r, :, :n])
+        residency, score = want["residency"], want["score"].float()
+        assert torch.equal(dev["residency"].cpu(), residency) and torch.equal(dev["score"].cpu(), score)
+        records = torch.tensor(want["records"], dtype=torch.int32).view(-1, 3)
+        assert torch.equal(delta[admitted:admitted + len(records)].cpu(), records)
+        admitted += len(records)
+    assert int(n_delta[0]) == admitted > 0 and int(words[2]) == 0          # misses admitted, no error bit
 
 
 def _lfu_call(plugins, device: str, ids, kinds, resident: dict[int, int], score: dict[int, float]) -> dict:
