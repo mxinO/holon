@@ -766,3 +766,33 @@ files `qwen4_step3-*.json`):
 - **Tests:** `test_qsa_kernels` on sm_86 9 passed (fp8 skipped), the q8_0 case at 16 heads within the attention
   budget (worst 0.610, max error 0.0312, the old kernel's numbers to the digit); memcheck 0 errors (sm_86);
   `test_qwen4_exp_cpu` with both tiny files 27 passed.
+
+**Step 4 (2026-12-06), D11 at `064417af`** (the evidence files `qwen4_d11_{rtx-5080,rtx-5090,rtx-3090}_*.json`;
+Holon / S-rec, decode and prefill at 1K / 4K / 32K, worst round's median where the verdict is clear):
+
+| Card | Row | Decode | Prefill |
+|---|---|---|---|
+| RTX 5080 | off | 1.04 pass / 0.98 / 0.94 | 0.85 / 1.00 pass / 0.88 |
+| RTX 5080 | MTP | 0.92 / CI [0.953, 0.996] / 0.96 | 0.91 pass / 0.99 pass / 0.87 |
+| RTX 5090 | off | 0.98 / 0.97 / 0.90 | 1.48 pass / 1.08 pass / 0.88 |
+| RTX 5090 | MTP | 0.85 / 0.80 / 0.84 | 1.45 pass / 1.07 pass / 0.87 |
+| RTX 3090 (stand-in) | off | 0.86 / 0.83 / 0.79 | 0.84 / 1.01 pass / 0.78 |
+| RTX 3090 (stand-in) | MTP | 0.83 / 0.74 / 0.74 | 0.92 pass / 1.00 pass / 0.78 |
+
+The RTX 4090 was in maintenance on both clusters: its cells and lock wait for it (required before the close; the
+coordinator's ruling), the 3090 stands in for development. On 24 GB S-rec computes misses on its CPU (0.07–0.67
+experts per layer-window); Holon / S-gpu there: decode 0.97 / 0.91 / 0.87 (the coordinator: a 24 GB cell that ends
+near parity with S-gpu but under S-rec is recorded as the no-CPU-experts rule's structural difference). Holon's
+hit rates exceed Strata's on the 5080 (0.95–0.98 vs 0.93–0.95). The profiles re-ranked §9's levers: QSA's prefill
+attend (≈ 1.0 s of a 32K prompt on the 5080) and decode top-k at 32K (new), L1, the shared expert's split-K and the
+store's `k_resolve` (new), the verify pass's routed-expert multi-row gemv and GDN glue (new, the 5090's MTP gap),
+the 24 GB verify misses (L12, 5.2 ms per pass) and the head's `aux.*` share (L0), prefill expert streaming (3.08 GB
+per 4K chunk against Strata's 1.0 GB). L10 and L4 are dropped (Holon is ahead or the share is ≈ 0.1 ms).
+
+**Lever QSA (kept, `8a7a377f`):** `qsa_attend` reads each token's q8_0 scales once (bitwise the old output: no
+switch); `qsa.topk_tail` (option, off by default: FN's select shapes are Qwen4's) keeps rows past 8,192 blocks in
+registers, the same selection, ties included. RTX 5080 A/B against `064417af`, 6 rounds off / 3 MTP
+(`qwen4_lever-qsa_rtx-5080_2026-12-06.json`): 32K prefill +19.8% (off) / +19.5% (MTP), 32K decode +4.9% / +3.5%,
+4K prefill +16.2%, 1K decode flat; greedy ids identical in every request; the lock advances byte-identical and runs
+identical ×3 with the option on. Against S-rec: 32K prefill 1.05 / 1.04 pass, MTP 32K decode passes, 32K decode off
+CI [0.980, 0.996] still fails. FN's 5080 lock advances byte-identical.
