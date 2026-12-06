@@ -65,6 +65,26 @@ def test_tokenizer_encodes_as_hf(source, hf_tok):
         assert tok.decode(ids) == text and tok.encode(text, add_special_tokens=False) == ids
 
 
+QWEN4 = sorted(HUB.glob("models--unsloth--Qwen4-35B-A3B-GGUF/snapshots/*/UD-Q4_K_XL/*-00001-of-00002.gguf"))
+QWEN4_HF = max(HUB.glob("models--Qwen--Qwen4-35B-A3B/snapshots/*/tokenizer-compat/tokenizer.json"), default=None)
+
+
+@pytest.mark.model
+@pytest.mark.skipif(not (QWEN4 and QWEN4_HF), reason="needs the cached Qwen4-35B-A3B GGUF and its HF tokenizer")
+def test_qwen4_tokenizer_encodes_as_hf():
+    """`qwen4` (docs/dev/v1-qwen4-35b.md F7): qwen35's split, no NFC, a word in the vocabulary taken whole — the
+    first two strings tell those two settings apart; then every judge prompt."""
+    from tokenizers import Tokenizer
+
+    tok, hf = GGUFSource(QWEN4[0]).tokenizer(), Tokenizer.from_file(str(QWEN4_HF))
+    prompts = pathlib.Path(__file__).resolve().parents[2] / "judge" / "prompts"
+    texts = ["俱乐部 毛泽东", "été", *ADVERSARIAL] + [
+        json.loads(line)["text"] for p in sorted(prompts.glob("*.jsonl")) for line in p.read_text().splitlines()
+        if line and json.loads(line).get("text")]
+    for text in texts:
+        assert tok.encode(text, add_special_tokens=False) == hf.encode(text, add_special_tokens=False).ids, text[:80]
+
+
 def test_stop_set_equals_hf_generation_config(source):
     gen = json.loads((HF / "generation_config.json").read_text())["eos_token_id"]
     assert source.eos_token_ids == frozenset(gen)
