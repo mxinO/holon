@@ -1,6 +1,6 @@
 # v1 — Qwen4-35B-A3B on Holon, compared with Strata
 
-Status: **rev 6 (2026-12-06), the panel's rounds 1–5 applied (§11).**
+Status: **rev 7 (2026-12-06), the panel's rounds 1–5 applied (§11); the panel reports nothing remaining.**
 
 **Scope.** Serve `unsloth/Qwen4-35B-A3B-GGUF` (revision `85a51187d937d87d799be9a10fa30732ee31432c`) text-only,
 with its MTP head, on single consumer cards (RTX 5080 16 GB, RTX 4090 / 3090 24 GB, RTX 5090 32 GB); compare decode
@@ -133,7 +133,8 @@ files and nothing else, with auto defaults on each card class; at least as fast 
      reported as a bound, ≤ n_clamped · e^{min_log_prob}. The KL is a lower bound of the full KL where no golden id is
      missing from Holon's list and an estimate where one is imputed (`compare.py:12-18`); at k = 20 it already holds
      95–100% of bf16-scale KL (`compare.py:13-19`), so the gate is lenient by ≤ ≈ 5% at its bar. The imputed
-     (`missing`) ids and the clamped-mass bound are reported beside it. Top-1 is the base's stored argmax, ties to the first index, as
+     (`missing`) ids and the clamped-mass bound are reported beside it. The comparator treats −inf golden slots as
+     padding (step 1; today `kl_topk` counts them missing and imputes mass to them, `compare.py:138-145`). Top-1 is the base's stored argmax, ties to the first index, as
      llama.cpp's (`perplexity.cpp:191-250`). The base stores log-probs clamped at max − 16 nats as 0
      (`perplexity.cpp:79-107`): the tool counts and reports clamped targets. llama.cpp's NLL comes from its own
      printout, not the base: run with `--ppl-output-type 1`, which prints the running mean NLL to 6 decimals
@@ -404,7 +405,7 @@ gap is lever L0 (§9); the 24 GB row is not behind.
 | Step | Work | Checks | Days |
 |---|---|---|---|
 | 0 | N0, N1 (cluster desktops; one heavy job at a time); the harness edits committed | evidence; denominators | 2 |
-| 1 | D1–D6, D13's hub fallback in std and the plugin; the LCm tiny file (`qwen4exp_files.py` with `--llama <LCm>`, its sha256 pinned beside LCo's; the `mtp_hf` key written by the tool); the plants; unit tests; the recipe-hash test (`model`-marked, both FN histories, from the cached headers; runs in the pre-merge full run); `test_config_equals_the_hf_checkpoints` excludes `gguf_tensors` | acceptance 2(a), 2(b) on the CPU; FN's CPU tests unchanged; affected tests only | 3 |
+| 1 | D1–D6, D13's hub fallback in std and the plugin; the LCm tiny file (`qwen4exp_files.py` with `--llama <LCm>`, its sha256 pinned beside LCo's; the `mtp_hf` key written by the tool); the plants; unit tests; the recipe-hash test (`model`-marked, both FN histories, from the cached headers; runs in the pre-merge full run); `test_config_equals_the_hf_checkpoints` excludes `gguf_tensors`; `holon_judge.compare`: −inf golden slots are padding, not missing ids (`kl_topk`'s `found = match.any(-1) \| torch.isinf(g_lp)`, `_summarize`'s `missing` over real ids only; a masked golden's numbers get slightly more correct), with a CPU test | acceptance 2(a), 2(b) on the CPU; FN's CPU tests unchanged; affected tests only | 3 |
 | 2 | First output on the RTX PRO 6000 (all-resident, PLE in RAM) and an A5000 (offload); L0 at the new shapes, 3 SMs, memcheck; `judge/llama_kld.py`; gates (c), (e) with its plants, then (d) vs llama.cpp | acceptance 2(c)–(e), 4; **stop 3: first correct output** | 3 |
 | 3 | Deployments: profile (`route_dump`), the 5080 / 4090 / 5090 fits, MTP experts in the store, exactness (acceptance 3), N3; the MTP + xgrammar smoke (D13) | acceptance 3, 6 | 2 |
 | 4 | D11 on the 5080, 4090 and 5090 (3090 if free); §9's closure loop per losing cell | acceptance 5; **stop 4: the speed table** | 4+ |
@@ -644,6 +645,7 @@ nit, resolved in rev 6:
 | # | Reviewer, severity | Finding | Resolution |
 |---|---|---|---|
 | 75 | A nit | the k = 256 golden's construction: padding with clamped ids inflates `missing`; a 1 − Σ tail cannot be exact | top 256 over unclamped entries, −inf padding; the tail summed directly; the clamped mass a bound; "lower bound where nothing is imputed" |
+| 76 | A nit (rev 6, `c685cc40`) | `compare.kl_topk` treats −inf padding as missing ids and imputes to them (CPU check: bucketed 7.65e-7 against full 2.82e-7, `missing` 5) | step 1: −inf golden slots count as found; `missing` over real ids |
 
 ## 12. Build and speed record
 
