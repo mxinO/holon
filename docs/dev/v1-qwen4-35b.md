@@ -934,3 +934,14 @@ shared expert is mostly off the 4-row pass's critical path). The lock with the o
 byte-identical, the two new `sigmoid_gate@1` sites; FN IQ3_S (5090) advances byte-identical. Off by default: the 20
 committed locks `std.ffn` / `triton_fp8` reach re-pin in the close's round. Holon / S-rec off decode on the 5090 now
 1.019 / 1.035 / 1.035; MTP 0.937 / 0.872 / 0.963. C1 changes nothing on the 5090 (ids 99 / 99, per pass within 0.1%).
+
+**The RTX 5090's MTP pass, graphed** (`qwen4_probe-mtp-timeline_rtx-5090/evidence.json`, nsys over 21 passes at 4K on
+`5e62b120`, node-level under `--trace=cuda-sw` (+1.7%), against Strata's node trace over 123 windows): period 7.18 /
+6.48 ms, GPU busy 7.01 / 6.28, idle 0.165 / 0.177; Holon's host is ≈ 6.6 ms ahead of the GPU (one graph per pass, its
+two event syncs only while the GPU runs). The gap is kernel time inside the graph. Graphed op time, Holon − Strata:
+HC +0.42 ms (three kernels per 4-row mix, 18.0 µs, against two at ≈ 13.4 µs with the up projection on tensor cores;
+the current HC tiles are the fastest of 31 settings), glue +0.29 (mostly core's prologues, C2), the q8_1 activation
+quantize +0.20 (per linear against Strata's once per input), the shared gate and SwiGLU +0.12, the router +0.11;
+QSA −0.18, the dense GEMVs −0.16, GDN −0.08. Next: an opt-in HC 4-row kernel with a tensor-core up pass (est. 3–5% of
+a pass), the router's launch shape for 4 rows (bitwise), the router's q8_1 of x shared with the shared expert (if
+the same provider's handle allows it).
