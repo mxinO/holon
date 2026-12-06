@@ -177,12 +177,30 @@ def _emit(out, key, i, kth, need, above, equal):
 
 
 @triton.jit
+def _at_least(key, tail, n, v, CHUNK: tl.constexpr, TAIL: tl.constexpr, STRICT: tl.constexpr = False):
+    """Keys ≥ v (> v with STRICT) in the row's registers: its first CHUNK keys, and with TAIL its next TAIL when the
+    row has them."""
+    if STRICT:
+        count = tl.sum((key > v).to(tl.int32), 0)
+    else:
+        count = tl.sum((key >= v).to(tl.int32), 0)
+    if TAIL:
+        if n > CHUNK:
+            if STRICT:
+                count += tl.sum((tail > v).to(tl.int32), 0)
+            else:
+                count += tl.sum((tail >= v).to(tl.int32), 0)
+    return count
+
+
+@triton.jit
 def _topk(ws_ptr, seq_ptr, pos_ptr, out_ptr, stride_ws, stride_out, RATIO: tl.constexpr, TOP: tl.constexpr,
-          CHUNK: tl.constexpr, PAD: tl.constexpr, SIGNED: tl.constexpr):
+          CHUNK: tl.constexpr, PAD: tl.constexpr, SIGNED: tl.constexpr, TAIL: tl.constexpr = 0):
     """A query's top min(TOP, n) blocks, ties to the lower block, ascending, then its open block. The k-th largest
     key is found exactly, a bit a round from the top (the largest v with count(key ≥ v) ≥ k; its sign first: from 0
     when k keys are non-negative, else from the int32 minimum), over keys held in registers when the row fits CHUNK
-    (≤ 65,535), else re-read per round; then one pass writes the chosen blocks in index order."""
+    (≤ 65,535) — with TAIL (`qsa.topk_tail`), CHUNK + TAIL, its last keys a second tile —, else re-read per round;
+    then one pass writes the chosen blocks in index order."""
     row = tl.program_id(0).to(tl.int64)
     out = out_ptr + row * stride_out
     pad = tl.arange(0, PAD)
@@ -198,22 +216,29 @@ def _topk(ws_ptr, seq_ptr, pos_ptr, out_ptr, stride_ws, stride_out, RATIO: tl.co
     if n <= TOP:
         for c0 in range(0, n, CHUNK):
             tl.store(out + c0 + i, c0 + i, mask=c0 + i < n)
-    elif n <= CHUNK:
+    elif n <= CHUNK + TAIL:
         key = _keys(base, i, n, SIGNED)
+        j, tail = i, key
+        if TAIL:
+            j = CHUNK + tl.arange(0, TAIL)
+            tail = _keys(base, j, n, SIGNED)
         kth = n * 0
         if SIGNED:
-            kth = tl.where(tl.sum((key >= 0).to(tl.int32), 0) >= k, 0, -2147483648)
+            kth = tl.where(_at_least(key, tail, n, 0, CHUNK, TAIL) >= k, 0, -2147483648)
         settled = n * 0
         for b in tl.static_range(31):
             if settled == 0:                        # until exactly k keys are at or above kth
-                count = tl.sum((key >= kth + (1 << (30 - b))).to(tl.int32), 0)
+                count = _at_least(key, tail, n, kth + (1 << (30 - b)), CHUNK, TAIL)
                 if count >= k:
                     kth += 1 << (30 - b)
                     settled = (count == k).to(tl.int32)
         need = k                                    # settled: every key at or above kth, exactly k of them
         if settled == 0:
-            need = k - tl.sum((key > kth).to(tl.int32), 0)
-        _emit(out, key, i, kth, need, 0, 0)
+            need = k - _at_least(key, tail, n, kth, CHUNK, TAIL, True)
+        above, equal = _emit(out, key, i, kth, need, 0, 0)
+        if TAIL:
+            if n > CHUNK:
+                _emit(out, tail, j, kth, need, above, equal)
     else:
         kth = n * 0
         if SIGNED:
@@ -284,11 +309,15 @@ def _attend(q_ptr, k_ptr, v_ptr, ks_ptr, vs_ptr, blocks_ptr, table_ptr, seq_ptr,
             k = tl.load(k_ptr + row[None, :] + d[:, None], mask=ok[None, :], other=0.0)
             v = tl.load(v_ptr + row[:, None] + d[None, :], mask=ok[:, None], other=0.0)
             if Q8:
+                # a token's D / 32 scales loaded once and broadcast over their 32 values (gathering one per value
+                # cost 3.7x the whole kernel at 4,096 rows); int8 × fp16 is exact before its one rounding to fp16,
+                # so an fp16 product gives the f32 product's rounded bits
                 srow = unit * scale_unit_stride + kvh * scale_kv_head_stride + (tok % PAGE) * (D // 32)
-                k = k.to(tl.float32) * tl.load(ks_ptr + srow[None, :] + (d // 32)[:, None], mask=ok[None, :],
-                                               other=0.0).to(tl.float32)
-                v = v.to(tl.float32) * tl.load(vs_ptr + srow[:, None] + (d // 32)[None, :], mask=ok[:, None],
-                                               other=0.0).to(tl.float32)
+                grp = tl.arange(0, D // 32)
+                ks = tl.load(ks_ptr + srow[None, :] + grp[:, None], mask=ok[None, :], other=0.0)
+                vs = tl.load(vs_ptr + srow[:, None] + grp[None, :], mask=ok[:, None], other=0.0)
+                k = k.to(tl.float16) * tl.reshape(tl.broadcast_to(ks[:, None, :], (D // 32, 32, BN)), (D, BN))
+                v = v.to(tl.float16) * tl.reshape(tl.broadcast_to(vs[:, :, None], (BN, D // 32, 32)), (BN, D))
             scores = tl.dot(q, k.to(q.dtype)) * scale_log2
             scores = tl.where(ok[None, :], scores, -1.0e30)
             m_new = tl.maximum(m, tl.max(scores, 1))
@@ -368,19 +397,24 @@ def scores(q, pooled, table, seq, positions, ratio: int, ws: torch.Tensor, w: to
 
 
 def qsa_select(q, pooled, table, seq, positions, ratio: int, budget: int, sub_batch: int,
-               w: torch.Tensor | None = None) -> torch.Tensor:
+               w: torch.Tensor | None = None, tail: bool = False) -> torch.Tensor:
+    """`tail` (`qsa.topk_tail`): a row past TOPK_CHUNK blocks keeps the rest, up to TOPK_CHUNK more, in registers
+    as a second tile sized to the table's capacity, instead of re-reading the row from memory every round (≈ 3x the
+    select at 32K + 1 tokens). The same selection either way."""
     _dense_rows(pooled)
     t, heads, d = q.shape
     top = budget // ratio
     out = torch.empty(t, top + 1, dtype=torch.int32, device=q.device)
     blocks = table.shape[1] * pooled.shape[1]                  # the most complete blocks a query can see
+    extra = blocks - TOPK_CHUNK
+    tail_tile = triton.next_power_of_2(extra) if tail and 0 < extra <= TOPK_CHUNK else 0
     q = q.contiguous()
     for a in range(0, t, sub_batch):
         rows = min(sub_batch, t - a)
         ws = torch.empty(rows, blocks, dtype=torch.float32, device=q.device)
         scores(q[a:a + rows], pooled, table, seq[a:], positions[a:], ratio, ws, None if w is None else w[a:a + rows])
         _topk[(rows,)](ws, seq[a:], positions[a:], out[a:], ws.stride(0), out.stride(0), ratio, top, TOPK_CHUNK,
-                       triton.next_power_of_2(top + 1), w is not None, num_warps=8)
+                       triton.next_power_of_2(top + 1), w is not None, tail_tile, num_warps=8)
     return out
 
 

@@ -14,6 +14,7 @@ from .kernel import qsa_attend, qsa_index, qsa_select
 INDEX, SELECT, ATTEND = "qsa_index", "qsa_select", "qsa_attend"
 DSA_INDEX, MLA_ATTEND = "dsa_index", "mla_attend"
 SUB_BATCH = 512
+TOPK_TAIL = "qsa.topk_tail"   # the selection's long rows in registers (plugin.toml); off keeps FN's and GLM's locks' path
 LAYOUTS = ("kv.hnd", "kv.hnd.fp8", "kv.hnd.q8_0")
 
 
@@ -30,9 +31,13 @@ class Select:
     def __init__(self, ctx, *, heads: int, head_dim: int, ratio: int, budget: int, page: int,
                  head_weights: bool = False) -> None:
         self.ratio, self.budget = ratio, budget
+        tail = str(ctx.options.get("plugins", {}).get(TOPK_TAIL, "off"))
+        if tail not in ("off", "on"):
+            raise ValueError(f"kernels.qsa_triton: {TOPK_TAIL} {tail!r}: off or on")
+        self.tail = tail == "on"
 
     def __call__(self, q, pooled, table, seq, positions, w=None):
-        return qsa_select(q, pooled, table, seq, positions, self.ratio, self.budget, SUB_BATCH, w)
+        return qsa_select(q, pooled, table, seq, positions, self.ratio, self.budget, SUB_BATCH, w, self.tail)
 
 
 class Attend:

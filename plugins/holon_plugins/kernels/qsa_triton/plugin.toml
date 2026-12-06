@@ -20,6 +20,9 @@ python = ["triton"]
 [support]
 platforms = ["cuda"]
 
+[options]
+"qsa.topk_tail" = { help = "qsa_select's top-k for a row past 8,192 blocks (32K tokens): off re-reads the row's scores every round; on holds its last blocks, up to 8,192 more (the table's capacity), in registers as a second tile. The same blocks either way", default = "off" }
+
 [provenance]
 source = "https://github.com/FlashML-org/FreeToken"
 commit = "21d9578bde22840798b6063824416264fbdcdc25"
