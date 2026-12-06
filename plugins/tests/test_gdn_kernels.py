@@ -14,7 +14,8 @@ build context, on Qwen3.8-27B's shapes (Hk 16, Hv 48: head ratio 3, conv channel
 - `causal_conv1d` within `l0.check(bf16, K)` of the oracle (in f32, unrounded) and its state bitwise, with f32
   weights too (KDA's); `gated_rmsnorm` within `l0.check(dtype, dim)` of the oracle, and KDA's unrounded form (`round
   = "none"`) told apart from the default.
-- Exactness: a 64-aligned split (128 then 72 tokens) bitwise equal to one shot (both ops); a decode step (conv, rule,
+- Exactness: a 64-aligned split (128 then 72 tokens) bitwise equal to one shot (both ops); the conv's narrow channel
+  block for decode and verify steps bitwise the wide one's; a decode step (conv, rule,
   norm) replayed from a CUDA graph with new inputs bitwise equal to eager; runs repeat bitwise; plan and call
   never sync with the host.
 - `gdn_rewind` (docs/dev/m07-perf.md D5) bitwise equal to its oracle on three layers at once, every row accepting a
@@ -397,6 +398,22 @@ def test_conv1d_aligned_split_is_bitwise_and_the_carry_plant_fails():
     y_c = kernel(x[128:], w, dropped, dev([1]), query_start([72]), dev([True], torch.bool))
     assert l0.check(y_b, y_want[128:], torch.bfloat16, KERNEL).passed
     assert not l0.check(y_c, y_want[128:], torch.bfloat16, KERNEL).passed
+
+
+@pytest.mark.parametrize("lens", [[1, 1, 1], [4], [8]], ids=["decode", "verify", "block"])
+def test_conv1d_small_steps_channel_block_is_bitwise(lens, monkeypatch):
+    """A step of at most one token block runs in narrower channel blocks (`BC_SMALL`): bitwise the wide block's."""
+    from holon_plugins.kernels.gdn_triton import kernel as gk
+    c = channels(*SHAPES["qwen3.5"])
+    slots, init = [3, 0, UNITS - 1][:len(lens)], [True, False, True][:len(lens)]
+    x, w, state = conv_case(c, lens, init, slots)
+    runs = []
+    for bc in (gk.BC_SMALL, gk.BC):
+        monkeypatch.setattr(gk, "BC_SMALL", bc)
+        s = state.clone()
+        runs.append((conv(c)(x, w, s, dev(slots), query_start(lens), dev(init, torch.bool)), s))
+    (y0, s0), (y1, s1) = runs
+    assert torch.equal(y0, y1) and torch.equal(s0.view(torch.int16), s1.view(torch.int16))
 
 
 def test_conv1d_plant_has_init_ignored():

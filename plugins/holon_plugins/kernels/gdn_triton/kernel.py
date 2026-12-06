@@ -8,6 +8,10 @@ import triton
 import triton.language as tl
 
 BT, BC, BR = 8, 256, 64         # conv: token block, channel block, rows searched per step
+# A step of at most one token block (decode, verify) in narrower channel blocks: 8,192 channels at 256 were 32 programs,
+# 4.1 us a call (with the state's) on the RTX 5090 at 1 and 4 tokens, 3.0 at 64. Each output is its own taps' sum, so
+# the block changes no bits.
+BC_SMALL = 64
 NORM_ROWS = 16                  # gated norm: (token, head) rows per program
 
 
@@ -99,12 +103,13 @@ def causal_conv1d(x: torch.Tensor, weight: torch.Tensor, state: torch.Tensor, sl
     y = torch.empty(t, c, dtype=x.dtype, device=x.device)
     if t == 0 or r == 0:
         return y
-    _conv[(triton.cdiv(t, BT), triton.cdiv(c, BC))](
+    bc = BC_SMALL if t <= BT else BC
+    _conv[(triton.cdiv(t, BT), triton.cdiv(c, bc))](
         x, weight, state, slots, query_start, has_init, y, t, c, r, x.stride(0), y.stride(0), state.stride(0),
-        state.stride(1), k, BT, BC, BR, num_warps=4)
-    _conv_state[(r, triton.cdiv(c, BC))](
+        state.stride(1), k, BT, bc, BR, num_warps=4)
+    _conv_state[(r, triton.cdiv(c, bc))](
         x, state, slots, query_start, has_init, c, x.stride(0), state.stride(0), state.stride(1), k,
-        triton.next_power_of_2(k - 1), BC, num_warps=4)
+        triton.next_power_of_2(k - 1), bc, num_warps=4)
     return y
 
 
