@@ -14,7 +14,7 @@ from .kernel import qsa_attend, qsa_index, qsa_select
 INDEX, SELECT, ATTEND = "qsa_index", "qsa_select", "qsa_attend"
 DSA_INDEX, MLA_ATTEND = "dsa_index", "mla_attend"
 SUB_BATCH = 512
-TOPK_TAIL = "qsa.topk_tail"   # the selection's long rows in registers (plugin.toml); off keeps FN's and GLM's locks' path
+TOPK_TAIL = "qsa.topk_tail"   # the selection's long rows in registers (plugin.toml); off: the locks' path
 LAYOUTS = ("kv.hnd", "kv.hnd.fp8", "kv.hnd.q8_0")
 
 

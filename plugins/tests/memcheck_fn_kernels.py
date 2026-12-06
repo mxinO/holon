@@ -6,8 +6,9 @@ reads or writes past its allocations (docs/dev/v1-flash-next.md acceptance 3, ru
 
 Without torch's caching allocator every tensor is its own cudaMalloc of exactly its size. The L0 cases run as they
 are: the index write and pooling in two chunks with padding; the selection at 32K (8,192 blocks), past it (8,448: the
-row re-read, or its tail tile in registers) and below the budget, sub-batched too; the sparse attention over every layout this card selects (q8_0's scales are the end of each unit's
-byte segment, so a scale read past the last unit is outside the allocation; the last unit is in use); HC mix and
+row re-read, or its tail tile in registers) and below the budget, sub-batched too; the sparse attention over every
+layout this card selects (q8_0's scales are the end of each unit's byte segment, so a scale read past the last unit is
+outside the allocation; the last unit is in use); HC mix and
 combine at 0 to 77 tokens; PLE rows, and the PLE block one shot and in chunks (NaN state of rows without has_init).
 """
 import torch
