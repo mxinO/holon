@@ -976,3 +976,16 @@ on the A5000; the bf16 path keeps its loop). RTX 5090 A/B against `95fc31dd`, 3 
 prefill +3.1% / +1.1%, off 4K prefill +1.1%, off 1K prefill noise (0.993, rounds +8.2% to −2.1%), off decode noise;
 the 5080's prefill +0.6% (noise) / +0.3%. FN IQ3_S (5090) advances byte-identical; FN IQ2_XS (5080) re-traces
 byte-identical.
+
+**Lever HC verify on tensor cores (kept, `21be0ff5` as cherry-picked; `hc.verify=tc` for Qwen4's MTP locks):** under
+the option (default `gemv`: every binding and trace as before) a 2–16 token mix's up projection runs on tensor cores
+(`_mix_tc`, bf16x3 terms per depth run of 32); `a`, `w` and R stay bitwise the gemv path's, x is within the L0 check
+at Qwen4's shapes (1 bf16 ulp), repeat calls bitwise. Folding `_down_sum` in measured slower. `hc_gr_mix` per call,
+41 Q8_0 sets graphed, unrolled gemv against tc: RTX 5090 4 tokens 17.33 → 14.04 µs, 16 tokens 42.15 → 21.69, 2 tokens
+12.24 → 12.73 (slower on every card, so opt-in per lock); RTX 5080 4 tokens 19.00 → 17.20. RTX 5090 MTP per pass
+against L1b, 3 rounds (`qwen4_lever-hc4_rtx-5090/evidence.json`): 0.976 / 0.980 / 0.972 at 1K / 4K / 32K (0.949 /
+0.955 / 0.948 against the tip before L1b), off noise; per pass against S-rec 1.049 / 1.062 / 1.027. RTX 5080 MTP per
+pass 0.982 (noise) / 0.986 / 0.979. With the option Qwen4's trace moves (`approve`); FN IQ3_S (5090), IQ2_XS (5080)
+and GLM (5080, 5090) advance byte-identical. Dropped: the router's launch shape for 4 rows (the original 4.78 µs on
+the 5090 is the fastest of six bitwise variants). Not built: the router's q8_1 of x shared with the shared expert
+(`std.ffn.Sum` runs on a side stream beside the router: a new cross-unit contract).
