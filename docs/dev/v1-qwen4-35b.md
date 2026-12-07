@@ -1005,3 +1005,20 @@ S-rec serves its misses from its CPU pool). Off 4K and 32K decode fail S-gpu too
 tokens per pass 2.297 / 2.565 / 2.496 against S-rec's 2.306 / 2.510 / 2.415; hit rates 0.996–0.998; peak 23,836 of
 24,576 MiB; swap counters 0. `holon serve <model>` alone: READY in 157 s, the 33,792-token request 8.08 s, MTP 2.436
 tokens per pass, the tool call and `json_schema` parse.
+
+**The RTX 5080's closing D11** (`qwen4_d11-final_rtx-5080/`, code `06b3f6d1`, lock 5080-A: `qsa.topk_tail=on`,
+`moe.stream_tokens=512`, `aux.*=0.75`, `moe.pipeline=8`; `advance` from the tip lock, trace byte-identical). Every
+cell passes §8 against S-rec at 3 rounds (round medians):
+
+| Row | Decode 1K / 4K / 32K | Prefill 1K / 4K / 32K |
+|---|---|---|
+| off | 1.080–1.092 / 1.032–1.048 / 1.021–1.079 | 0.987–1.003 / 1.278–1.298 / 1.147–1.149 |
+| MTP | 1.037–1.093 / 1.034–1.046 / 1.157–1.180 | 1.012–1.030 / 1.262–1.272 / 1.136–1.137 |
+
+Against the other arms (pooled): S-gpu decode 1.21 / 1.12 / 1.14 off, 1.25 / 1.21 / 1.39 MTP; llama.cpp decode
+2.16 / 2.14 / 2.34, prefill 4.9 / 9.7 / 9.2; S-setup (Strata's own draft settings, not gated) MTP decode 0.921 /
+0.902 / 0.929. MTP per pass Holon / S-rec 0.924 / 0.940 / 0.905 (11.20 / 11.97 / 12.29 ms), tokens per pass 2.29 /
+2.39 / 2.47 against 2.28 / 2.38 / 2.33. Hit rates 0.944–0.963 (S-rec 0.902–0.953). Peak 15,354 MiB (S-rec 15,276).
+The host's swap counters moved by 7–104 pages per row (host-wide; 587 MiB of swap was in use before the runs).
+`ffn.shared_gate=fused` with `hc.verify=tc` (5080-B) was 0.04–0.18% faster per off token and mixed per MTP pass
+(+0.33% / −0.70% / +1.63%, no matching ids under offload), so the 5080 lock leaves both off.
