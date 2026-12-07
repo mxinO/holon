@@ -1104,3 +1104,24 @@ other arms as in the closing D11 above), per pass 1.050 / 1.063 of S-rec, tokens
 2.56. The pass's breakdown is the step-4 profile's (§12 above: HC, glue, q8_1, router); its graphed timeline is kernel
 time, not idle (busy 7.01 against 6.28 ms, idle 0.165 against 0.177). Follow-ups: SwiGLU into q8_1, norm + q8_1, QSA's
 IndexMeta.prepare_device.
+
+**The RTX 3090's profile and options at the tip** (`qwen4_probe-decode_rtx-3090/evidence.json`, `qwen4_lever-shared-
+gate-hc-verify_rtx-3090_2026-12-07.json`; the 3090 tip lock). GPU-bound: idle ≈ 0.1 ms per token at every context. 1K
+→ 4K is QSA's dense → sparse switch (136 → 568 µs per token); 4K → 32K is flat. At 4K, against S-gpu, µs per token:
+glue +327, router +197, q8_1 +186, shared gate +139, GDN +56, PLE +37; GEMVs with the routed experts −593, HC −60; at
+32K QSA −40, so the 32K gap is outside QSA. Options, ABBA ×3, passes per second (both move the ids; each arm self-
+consistent): `ffn.shared_gate=fused` off noise at every context, MTP 32K 0.985 (CI [0.978, 0.998], a loss);
+`hc.verify=tc` MTP 32K ≈ 0.986, a loss. Neither goes in the 3090 or 4090 lock.
+
+**QSA's top-k tile kept** (`bfc5d9fa` as cherry-picked; `kernels.qsa_triton` only): `_topk` selects a row in registers
+in the smallest tile that holds it, every selection bitwise. sm_120 bench, 0 mismatches in 56 cases per card, µs: RTX
+5080 4K 7.74 → 3.73 (ties 11.65 → 5.29), 16K 8.22 → 5.29, 32K +0.3 (already the full tile); RTX 5090 4K 7.42 → 3.57,
+16K 7.91 → 5.05. RTX 3090 per token, ABBA ×3 against the tip (`qwen4_lever-topk-tile_rtx-3090_2026-12-07.json`): off
+4K 1.024 (CI [1.008, 1.033]), MTP 4K 1.011 (CI [1.007, 1.028]), 1K and 32K noise, ids identical. FN IQ2_XS (5080), FN
+IQ3_S (5090) and GLM (5080, 5090) advance byte-identical.
+
+**The RTX 4090** (`qwen4_d11-tip_rtx-4090_2026-12-07.json`, incomplete): Strata built for sm_89 and Holon's sm_89
+modules prebuilt; the 4090's 2.lock `approve` (the trace move L1 made), verify byte-identical. One round on the first
+card before it fell off the bus, indicative only (no S-gpu, no verdict): off decode Holon / S-rec 0.977 / 0.929 /
+0.918. The partition's other cards were thermally throttled before any work or known bad; the D11 waits for a cool
+card (required before the close).
