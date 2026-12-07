@@ -1054,3 +1054,18 @@ cells off and MTP, every process of the bench sampled each second): VmSwap 0 kB 
 throughout; the container's `memory.swap.current` 0; the host's `pswpout` unchanged and `pswpin` +1 page (no sampled
 process). Holon's engine peaked at 35,179 MiB RSS with 86.6 GiB of the host's memory still available. The D11 rows'
 7–104 pages were the host's, not Holon's.
+
+**Step 5, the locks' judge input (D15a as GLM's; `89d02573` as cherry-picked; `qwen4_d15a/evidence.json`):** the sets
+`v1-qwen3_5` (24 prompts, 33,396 tokens) and `v1-long` (8, 122,915), both encoding identically under Qwen4's and
+FN's tokenizers. References on the RTX PRO 6000, all-resident, `max_seqs` 1 at 32K steps, q8_0 KV, the code's
+defaults (`v1-long` recorded twice: bitwise); oracle `plugins/tests/test_qwen4_exp_cpu.py`. Pair (ii), the PRO 6000
+against the RTX 5090 both chunked at 512: top-1 91.82% / 86.42%, KL p50 3.76e-3 / 1.85e-2, p99 1.48 / 2.57, ΔPPL
++0.66% / −0.24%; pair (i) (one-shot against chunked) not bitwise, inside them. **Budgets** (committed before any
+candidate): top-1 ≥ 87.68% / 77.47%, KL p50 ≤ 1.04e-2 / 4.32e-2, p99 ≤ 2.96 / 5.15, ΔPPL ≤ +2.12% / +2.91%;
+false-fail 0.75% / 0.5%. **Bite** (the RTX 5090 at its lock's flags): `gdn_z_heads_untiled` fails (KL p50 412× /
+84×), `shexp_gate_off` fails under the fused gate (316× / 60×), a stream-K fixup dropped fails (NaN; top-1 11.4% /
+0.45%), the fixup reordered passes, one layer's experts swapped passes (report only). **The class candidates, dry
+run:** 5090 91.44% / 86.49%, KL p50 3.77e-3 / 1.89e-2; 5080 91.51% / 86.49%, 3.63e-3 / 1.89e-2; 3090 91.44% / 86.38%,
+3.68e-3 / 1.88e-2: all pass. The judge's engine gets no host budget (`--host-memory` given: placement only); on the
+5080 one step a set overflowed its loan into device memory (306 / 244 MiB at 1,322 / 4,007 tokens, the prompt
+logprobs' share; both completed): the 5080 lock's tune checks it.
