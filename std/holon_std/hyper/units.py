@@ -82,7 +82,9 @@ class _HC(nn.Module):
             raise ValueError(f"std.hyper: a quantized {name} of shape {tuple(q.logical_shape)}, not the "
                              f"{tuple(param.shape)} it fills")
         elem, (rows, k) = q.layout.scheme.elem.removeprefix("ggml."), param.shape
-        pinned = ctx.options.get("kernels", {}).get(kernels.MIX.split("@")[0])        # a pin must serve it too
+        # A pin must serve it too: core's `_choose` pin rule (build.py), repeated here until the ABI offers a
+        # pin-aware candidates query (a follow-up).
+        pinned = ctx.options.get("kernels", {}).get(kernels.MIX.split("@")[0])
         served = elem == "q8_0" and any(pinned in (None, spec.provider)
                                         for spec in ctx.candidates(kernels.MIX, self._facts | Q8_0))
         if served:

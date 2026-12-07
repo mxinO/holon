@@ -330,11 +330,12 @@ that built a second one, moved by `f15dd94d`). C2 (`755c43b8`): the step prologu
 close's propagation round. Otherwise every change is in std (`std.weights.gguf`, `std.mixers.gdn`, `std.hyper`,
 `std.spec.mtp_head`, `std.ffn`'s `op.sigmoid_gate@1`, a new contract), in `models.qwen4_exp`, `drafters.mtp`, the
 kernel plugins (`kernels.ggml_cuda`'s Q5_K pass proof, acceptance 4; §12's levers), the judge and the benches. No
-change to `std.ops`, `std.blocks`, `std.sampling` or `abi.txt`, and no existing contract changes; `std.tiered` gains
-only the shipped routing profile (data in its unit directory, step 3: its `src` moves, so its five pinning histories,
-all GGUF ones already in R6's round, re-pin with identical traces) (new defaulted keyword parameters do not alter the
-contracts listing). The seams D1–D6 use exist: the source's `config()`, `adopt_weights` (design §5.5),
-`finalize_weights`, `ctx.unit`, the bundle.
+change to `std.ops`, `std.blocks`, `std.sampling` or `abi.txt`, and no existing contract changes but optional
+extensions (`causal_conv1d`'s `verify`, `gated_delta_rule`'s `layers`, `gdn_rewind`'s `save`, `hc_gr_mix`'s
+`weight_dtype` fact); `std.tiered` gains only the shipped routing profile (data in its unit directory, step 3: its
+`src` moves, so its five pinning histories, all GGUF ones already in R6's round, re-pin with identical traces) (new
+defaulted keyword parameters do not alter the contracts listing). The seams D1–D6 use exist: the source's `config()`,
+`adopt_weights` (design §5.5), `finalize_weights`, `ctx.unit`, the bundle.
 
 | Seam | Today → change | Generality |
 |---|---|---|
@@ -895,6 +896,12 @@ cells and on Qwen3-30B's guard is measured as its own A/B line below.
   rebuilds them for sm_86 / 89 / 120 (v1-pip's publish-time list).
 - The SwiGLU fused into the shared expert's down-input q8_1 quantize (a cross-provider fusion, ≈ 0.06 ms per 5090
   MTP pass; the owner: a follow-up).
+- `qsa.topk_tail` on by default (exact, faster wherever measured, set by every Qwen4 lock; off, an unlocked card
+  such as the RTX 4090 today runs the slower path): the next round that moves `std.mixers.qsa` (panel B, the close).
+- `gdn_rewind@1`'s optional `save` is dead where `causal_conv1d@1`'s `verify` serves (every shipped deployment):
+  remove it in the next round that moves `std.mixers.gdn` (panel B).
+- `std.hyper` repeats core's kernel-pin rule to decide the Q8_0 storage: a pin-aware candidates query at the next ABI
+  change (panel B).
 - The RTX 3090's Qwen4 trace differs between two RTX 3090 desktops (run-identical on each, L2 passing on both; the
   first difference at the first step after a prefill): an open item, accepted as the Qwen3.8-27B's (the coordinator,
   2026-12-07); the lock carries the rounds' desktop's trace.

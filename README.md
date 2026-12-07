@@ -543,8 +543,8 @@ start. A file outside the HF cache is hashed once to find its lock; the hash is 
 
 ## Known limitations
 
-- One GPU per server. Offload covers a MoE model's experts (and Qwen3.8-Flash-Next's PLE table and token
-  embeddings); the rest of the model and its KV cache must fit the card.
+- One GPU per server. Offload covers a MoE model's experts (and Qwen3.8-Flash-Next's and Qwen4-35B-A3B's PLE tables
+  and token embeddings); the rest of the model and its KV cache must fit the card.
 - **Host RAM:** the offload and KV-tier locks pin host RAM for the server's lifetime (Host RAM under Supported GPUs
   and models): ≈ 61 GiB for Qwen3.8-Flash-Next on the RTX 5080 and ≈ 74.5 GiB on the RTX 5090, ≈ 81 GiB for
   GLM-5.3-Flash (≈ 50 GiB in its mode (ii)) (est.), 31.4 GiB for Qwen4-35B-A3B on the RTX 5080 and RTX 3090 (11.0 GiB
@@ -558,9 +558,9 @@ start. A file outside the HF cache is hashed once to find its lock; the hash is 
   Qwen4-35B-A3B's, the RTX 5080's Qwen3-30B-A3B offload lock and GLM-5.3-Flash's 33,792; the other 8B and 30B locks
   8,192 or 16,384 (`holon models` and the lock files show each); without a lock, min(the model's trained context,
   32768). `holon serve <model> --max-model-len N` changes it, and a context that does not fit the card's memory is
-  clamped to what does (logged). Qwen3.8-Flash-Next's KV stays in VRAM: streaming a sparse-attention layer's KV
-  through host RAM, as Strata does from 64K contexts, is not built (`docs/plan.md` §10, "KV streaming for
-  sparse-attention mixers").
+  clamped to what does (logged). Qwen3.8-Flash-Next's and Qwen4-35B-A3B's KV stays in VRAM: streaming a
+  sparse-attention layer's KV through host RAM, as Strata does from 64K contexts, is not built (`docs/plan.md` §10,
+  "KV streaming for sparse-attention mixers").
 - **Speculation is off in every lock but Qwen3.8-Flash-Next's and Qwen4-35B-A3B's** (which draft with MTP:
   Performance); GLM-5.3-Flash's MTP head is not used. On the Qwen3.8-27B, MTP gave 11–45% lower TPOT on a sampled
   Claude-Code-shaped trace, but a speculating stream's longest pauses (p95 per-request maximum gap) grew 1.1–3.1×,
@@ -576,7 +576,8 @@ start. A file outside the HF cache is hashed once to find its lock; the hash is 
   (its state tier's staging units are kept first) and may be clamped to what fits (logged); Claude Code's ≈ 31K side
   requests need it above ≈ 32K.
 - **Traces are run-identical on one machine, not across machines:** two RTX 3090 desktops recorded different
-  Qwen3.8-27B snapshot traces at the same lock, both within the judge's L2 budget (`docs/dev/release.md` §19.1).
+  Qwen3.8-27B snapshot traces at the same lock, both within the judge's L2 budget (`docs/dev/release.md` §19.1), and
+  so did Qwen4-35B-A3B's (`docs/dev/v1-qwen4-35b.md` §12).
 - **No authentication:** the server checks no API key; do not expose it beyond a trusted network.
 - **Every start compiles FlashInfer's CuTe DSL norms** in memory (about 1 s; First start).
 - **M0.6's low-precision files on the RTX 5090 and RTX 3090** (8B NVFP4 and FP8, 30B NVFP4, 30B MXFP4_MOE) run with
