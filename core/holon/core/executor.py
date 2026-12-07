@@ -71,13 +71,25 @@ class _Prep:
     logits_end: torch.Tensor | None = None    # [L] host-staged steps: the row's length after the step
     # Steps whose starts the device may hold (verify rows): positions, lengths and write indices derived on the device.
     row_of_token: torch.Tensor | None = None  # [T] batch row of each token
+    slot_of_token: torch.Tensor | None = None  # [T] its slot
     offset: torch.Tensor | None = None        # [T] index of each token within its row
     n_query: torch.Tensor | None = None       # [B]
     exact: torch.Tensor | None = None         # [B] the host knows this row's start
     draft_index: torch.Tensor | None = None   # [R*k] verify rows: input positions of the drafts
     draft_from: torch.Tensor | None = None    # [R*k] where each draft is in the SeqTable (flat)
+    draft_slot: torch.Tensor | None = None    # [R*k] its slot
+    draft_j: torch.Tensor | None = None       # [R*k] its index among the row's drafts
     mask: torch.Tensor | None = None          # [M, mask_width] the logits processor's masks of the constrained rows
     mask_rows: torch.Tensor | None = None     # [M] their logits rows; past the step's logits rows: padding
+
+
+@dataclasses.dataclass
+class _SubPrep:
+    """Static device inputs of a drafter sub-step's device prep (`Executor._prepare_substep`)."""
+
+    offset: torch.Tensor           # [T] index of each token within its row
+    slot_of_token: torch.Tensor    # [T] its slot
+    lens: torch.Tensor             # [B] tokens held after the sub-step (shared with every group's Pages)
 
 
 class _Substeps:
@@ -106,6 +118,17 @@ def _last_tokens(qstart: np.ndarray, n_logits: np.ndarray) -> np.ndarray:
     ends = np.repeat(qstart[1:], n_logits)
     first = np.repeat(np.cumsum(n_logits) - n_logits, n_logits)          # where each row's run starts in `ends`
     return ends - n_logits.repeat(n_logits) + (np.arange(len(ends)) - first)
+
+
+def _write_indices(pages: Any, positions: torch.Tensor, slot_of_token: torch.Tensor) -> None:
+    """Each page group's write index of each token, `unit · page + position % page`: a page size's quotient and
+    remainder computed once, one gather and one fused multiply-add per group."""
+    split: dict[int, tuple[torch.Tensor, torch.Tensor]] = {}
+    for p in pages:
+        if p.page not in split:
+            split[p.page] = positions // p.page, positions % p.page
+        quotient, remainder = split[p.page]
+        torch.add(remainder, p.table[slot_of_token, quotient], alpha=p.page, out=p.write_index)
 
 
 def profile_rows(cfg: Any, tokens: int = 0) -> list[int]:
@@ -151,7 +174,9 @@ class Executor:
             "start": (seqs, torch.int64), "input_at": (seqs, torch.int64), "logits_slots": (tokens, torch.int64),
             "logits_end": (tokens, torch.int64), "row_of_token": (tokens, torch.int64),
             "offset": (tokens, torch.int64), "n_query": (seqs, torch.int64), "exact": (seqs, torch.bool),
-            "draft_index": (tokens, torch.int64), "draft_from": (tokens, torch.int64)} | self._sub_fields(cfg)
+            "slot_of_token": (tokens, torch.int64), "draft_index": (tokens, torch.int64),
+            "draft_from": (tokens, torch.int64), "draft_slot": (tokens, torch.int64),
+            "draft_j": (tokens, torch.int64)} | self._sub_fields(cfg)
         self.uploader = Uploader(device, fields(tokens))
         # Steps of at most a decode or verify step's tokens (every graphed one) stage into an arena of that size, so
         # their few bytes of inputs lie together and move in one copy.
@@ -200,7 +225,8 @@ class Executor:
             out |= {f"sub{i}.query_start": (rows + 1, torch.int64), f"sub{i}.slots": (rows, torch.int64),
                     f"sub{i}.rows": (tokens, torch.int64), f"sub{i}.offset": (tokens, torch.int64),
                     f"sub{i}.logits": (tokens, torch.int64), f"sub{i}.input_ids": (tokens, torch.int64),
-                    f"sub{i}.positions": (tokens, torch.int64), f"sub{i}.lens": (rows, torch.int32)}
+                    f"sub{i}.positions": (tokens, torch.int64), f"sub{i}.lens": (rows, torch.int32),
+                    f"sub{i}.slot_of_token": (tokens, torch.int64)}
             out |= {f"sub{i}.{g}.write": (tokens, torch.int64) for g in self.sub_planners}
         return out
 
@@ -530,6 +556,7 @@ class Executor:
             prep.host_staged, prep.logits_end = True, up.put("logits_end", (start + n)[logits_rows])
         else:
             prep.row_of_token = up.put("row_of_token", np.repeat(np.arange(rows), n))
+            prep.slot_of_token = up.put("slot_of_token", np.repeat(plan.slots.astype(np.int64), n))
             prep.offset = up.put("offset", offset)
             prep.n_query = up.put("n_query", n.astype(np.int64))
             prep.exact = up.put("exact", np.ones(rows, dtype=bool) if exact is None else exact)
@@ -538,8 +565,9 @@ class Executor:
             k = int(n[verify[0]]) - 1
             j = np.tile(np.arange(k), len(verify))
             prep.draft_index = up.put("draft_index", np.repeat(qstart[verify] + 1, k) + j)
-            cols = self.seq_table.draft_tokens.shape[1]
-            prep.draft_from = up.put("draft_from", np.repeat(plan.slots[verify].astype(np.int64) * cols, k) + j)
+            cols, slot = self.seq_table.draft_tokens.shape[1], np.repeat(plan.slots[verify].astype(np.int64), k)
+            prep.draft_from, prep.draft_slot = up.put("draft_from", slot * cols + j), up.put("draft_slot", slot)
+            prep.draft_j = up.put("draft_j", j)
         if masks is not None:
             # Only the constrained rows' masks are staged. Their logits rows are padded with an index past the step's
             # last row up to the step's count of logits rows, which a captured graph reads in full: no index of an
@@ -584,23 +612,23 @@ class Executor:
             slots=up.put(f + "slots", slots.astype(np.int64)),
             logits_index=up.put(f + "logits", np.arange(tokens)),
             logits_rows=up.put(f + "rows", np.repeat(np.arange(rows), q))))
-        sub_pages = {g: Pages(pages[g].page, pages[g].table, pages[g].host_table, up.dev[f + "lens"][:rows],
+        lens = up.dev[f + "lens"][:rows]
+        sub_pages = {g: Pages(pages[g].page, pages[g].table, pages[g].host_table, lens,
                               up.dev[f"{f}{g}.write"][:tokens]) for g in self.sub_planners}
-        offset = up.put(f + "offset", np.tile(np.arange(q), rows))
-        return StepContext(batch, {}, seq_table=self.seq_table, pages=sub_pages, prep=offset, pools=self.pools,
+        prep = _SubPrep(up.put(f + "offset", np.tile(np.arange(q), rows)),
+                        up.put(f + "slot_of_token", np.repeat(slots.astype(np.int64), q)), lens)
+        return StepContext(batch, {}, seq_table=self.seq_table, pages=sub_pages, prep=prep, pools=self.pools,
                            sampler=self.sampler)
 
     def _prepare_substep(self, sub: StepContext, i: int, offset: int) -> None:
         """The device half of a sub-step (inside the step's graph): positions from the advanced SeqTable."""
-        dev, q = sub.batch.dev, int(sub.batch.plan.n_query[0]) if len(sub.batch.plan.n_query) else 0
-        start = self.num_computed[dev.slots] + offset
-        positions = start[dev.logits_rows] + sub.prep
-        dev.positions.copy_(positions.clamp(max=self.cfg.max_model_len - 1))
-        slot_of_token = dev.slots[dev.logits_rows]
-        for g, pages in sub.pages.items():
-            pages.lens.copy_(start + q)
-            unit = pages.table[slot_of_token, positions // pages.page].long()
-            pages.write_index.copy_(unit * pages.page + positions % pages.page)
+        dev, prep, q = sub.batch.dev, sub.prep, int(sub.batch.plan.n_query[0]) if len(sub.batch.plan.n_query) else 0
+        start = self.num_computed[dev.slots].add_(offset)
+        torch.add(start, q, out=prep.lens)
+        positions = start[dev.logits_rows].add_(prep.offset)
+        torch.clamp(positions, max=self.cfg.max_model_len - 1, out=dev.positions)
+        _write_indices(sub.pages.values(), positions, prep.slot_of_token)
+        for g in sub.pages:
             self.sub_planners[g][i].prepare_device(sub.metas[g], sub)
 
     def _prepare(self, ctx: StepContext) -> None:
@@ -618,29 +646,25 @@ class Executor:
 
     def _derive(self, ctx: StepContext) -> None:
         """Positions, lengths and write indices from the SeqTable's starts, for steps whose starts the device may hold
-        (the host's where `exact`), and a verify row's drafts."""
+        (the host's where `exact`), and a verify row's drafts (steps with a drafter: the others stage them)."""
         dev, prep = ctx.batch.dev, ctx.prep
-        self.num_computed[dev.slots] = torch.where(prep.exact, prep.start, self.num_computed[dev.slots])
-        start = self.num_computed[dev.slots]
+        start = torch.where(prep.exact, prep.start, self.num_computed[dev.slots])
+        self.num_computed[dev.slots] = start            # (graph padding rows share a slot, with equal values)
         # Columns past the length limit (a verify row's padding near it) read and write the block tables' overflow
         # columns, which point at the null unit, and take the last position for position-indexed caches (rope); they
         # are never accepted.
         limit = self.cfg.max_model_len
-        positions = start[prep.row_of_token] + prep.offset
-        dev.positions.copy_(positions.clamp(max=limit - 1) if self.drafter is not None else positions)
-        prep.lens.copy_(start + prep.n_query)
+        positions = start[prep.row_of_token].add_(prep.offset)
+        torch.clamp(positions, max=limit - 1, out=dev.positions)
+        torch.add(start, prep.n_query, out=prep.lens)
         if prep.draft_index is not None:
             # A verify row's drafts past its `n_draft` (capped so its tokens stay within the limit) are token 0.
-            table, cols = self.seq_table, self.seq_table.draft_tokens.shape[1]
-            slot, j = prep.draft_from // cols, prep.draft_from % cols
-            n_draft = torch.minimum(table.n_draft[slot], (limit - 2 - self.num_computed[slot]).clamp(min=0))
+            table, slot = self.seq_table, prep.draft_slot
+            n_draft = torch.minimum(table.n_draft[slot], (limit - 2 - self.num_computed[slot]).clamp_(min=0))
             table.n_draft[slot] = n_draft
             drafts = table.draft_tokens.view(-1)[prep.draft_from]
-            dev.input_ids[prep.draft_index] = torch.where(j < n_draft, drafts, torch.zeros_like(drafts))
-        slot_of_token = dev.slots[prep.row_of_token]
-        for pages in ctx.pages.values():
-            unit = pages.table[slot_of_token, positions // pages.page].long()
-            pages.write_index.copy_(unit * pages.page + positions % pages.page)
+            dev.input_ids[prep.draft_index] = drafts.masked_fill_(prep.draft_j >= n_draft, 0)
+        _write_indices(ctx.pages.values(), positions, prep.slot_of_token)
 
     def _prompt_logprobs(self, h: torch.Tensor, plan: BatchPlan, prompt: list[PromptRows],
                          chunk: int = PROMPT_LOGPROB_CHUNK) -> list[Logprobs]:
