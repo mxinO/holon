@@ -44,6 +44,7 @@ from __future__ import annotations
 import argparse
 import collections
 import datetime
+import gc
 import hashlib
 import http.client as client
 import json
@@ -417,6 +418,7 @@ def holon_worker(a: argparse.Namespace, corpus: list[int] | None) -> dict:
             {"host_memory": budget} if budget is not None else {}) | given
     cfg = EngineConfig(model=a.model, **{k: v for k, v in given.items() if v != "auto"})   # the context: --ctx
     engine = Engine(dataclasses.replace(cfg, max_seqs=1, max_model_len=a.ctx, prefix_cache=False))
+    gc.freeze()             # as the served engine's process (`ipc.serve`): no full collection over startup's objects
     store, seen = engine.ctx.shared_objects.get("std.moe.offload"), {"hits": 0, "routed": 0}
     if store is not None:                    # the layout, for the record: VRAM cache slots and RAM units a class
         print("layout", json.dumps({n: {"cache": c.size - c.null - c.staging, "ram": c.held}

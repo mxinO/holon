@@ -1136,8 +1136,8 @@ card (required before the close).
 8 RTX A5000s):** with the freeze in `Engine.__init__`, a process that built a second engine without closing the first
 kept the first's cyclic garbage, its device tensors included, and `test_prefix_cache_on_vs_off_is_bounded_bf16` and
 `test_first_lock_for_qwen3_0_6b` ran out of device memory (both pass with the freeze removed). The freeze now runs in
-`ipc.serve` after the engine is built and reported ready, the process `holon serve` and D11's Holon arms run; `close`
-no longer unfreezes. No numerics change; the locks are written at this tip.
+`ipc.serve` after the engine is built and reported ready, the process `holon serve` runs; `close` no longer unfreezes;
+D11's Holon arm (`bench/offload_ctx.py`, the engine in process) freezes after its build the same way. No numerics change; the locks are written at this tip.
 
 **Step 5's tree checks at `0fe23a1e` (code `f15dd94d`), RTX A5000 (sm_86):** the full suite `-m ""` sharded over 8
 GPUs 2,138 passed, 146 skipped (the skips: other SMs' kernels and the fixtures of §22's other environments, run
