@@ -346,9 +346,10 @@ class Supervisor:
         self.version = older[0]
         self.counters["rollbacks"] += 1
         if kind == "host":
-            _say(f"trying configuration {self.version} of {len(self.history)} after a host failure (each starts once)")
+            _say(f"trying configuration {self.version + 1} of {len(self.history)} after a host failure "
+                 "(each starts once)")
         else:
-            _say(f"rolled back to configuration {self.version} of {len(self.history)} after "
+            _say(f"rolled back to configuration {self.version + 1} of {len(self.history)} after "
                  + (f"a {kind} failure" if kind else "crashes") + f" {self.memory_only.get(self.version, '')}")
         return True
 
