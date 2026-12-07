@@ -26,13 +26,15 @@ import os
 
 import torch
 
+from holon_plugins import host
+
 NAMESPACE = "mtp"
 HOW = ("pass --plugin-options mtp.path=<file> (`holon serve` names the file a lock needs), or --max-draft-tokens 0")
 
 
 class Plugin:
     def register(self, regs) -> None:
-        pass
+        host.require_c_toolchain()            # Triton's launchers need a C compiler (docs/dev/v1-pip.md D-H)
 
     def build(self, ctx, target):
         spec = target.draft_head(NAMESPACE)
