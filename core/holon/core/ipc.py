@@ -95,6 +95,7 @@ def serve(engine_factory: Callable[[], Any], endpoints: Endpoints,
     try:
         engine = engine_factory()
         ready = report(engine)
+        gc.collect()  # startup's garbage cycles go first: frozen, they (and any CUDA tensors they hold) would live on
         gc.freeze()   # startup's objects leave the collector: a full pass over them (≈ 75 ms) would land in a request
     except Exception as e:  # noqa: BLE001 — reported to the launcher, which raises it
         outbox.send_multipart(_failed(e))
