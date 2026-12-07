@@ -1135,3 +1135,11 @@ kept the first's cyclic garbage, its device tensors included, and `test_prefix_c
 `test_first_lock_for_qwen3_0_6b` ran out of device memory (both pass with the freeze removed). The freeze now runs in
 `ipc.serve` after the engine is built and reported ready, the process `holon serve` and D11's Holon arms run; `close`
 no longer unfreezes. No numerics change; the locks are written at this tip.
+
+**Step 5's tree checks at `f4fcba0c` (code `019b4c2a`), RTX A5000 (sm_86):** the full suite `-m ""` sharded over 8
+GPUs 2,138 passed, 146 skipped (the skips: other SMs' kernels and the fixtures of §22's other environments, run
+separately); with no GPU visible 1,116 passed, 1,108 skipped; `run_all.sh` passes (lock impact warns: 27 locks, the
+propagation round). `compute-sanitizer` memcheck, without torch's caching allocator, 0 errors: `test_qsa_kernels.py`
+(the top-k tile), `tests.memcheck_triton_fp8` (the shared gate), `tests.memcheck_gdn_kernels`,
+`test_hc_mhc_kernels.py` / `test_hc_ple_kernels.py`, `test_expert_io.py`, `test_mtp.py` and `test_gdn_kernels.py` /
+`test_gdn_rewind.py` (graph-capture tests left out: capture needs the caching allocator).
