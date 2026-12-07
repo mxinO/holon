@@ -1079,3 +1079,12 @@ written buffer bitwise against the old functions run beside it (tiny Qwen4 + MTP
 MTP 0.990 / 0.990 / 0.991 (≈ −0.07 ms), off noise; RTX 5080 MTP 0.994 / 0.995 / 0.995; FN IQ2_XS 32K MTP 0.997; ids
 identical everywhere. Qwen4 5090, FN IQ3_S 5090 and Qwen3-30B 5080 advance byte-identical. Not done: one gather for
 the page groups sharing a page size (separate tables: a state-layout change, ≈ 0.017 ms).
+
+**Two fixes found by the branch's test sweep (`0576d8f9`, `b39f6715`):** GDN2 (`49d038f3`) added GDNMeta's `sink`
+between `rewind` and `n_decode`, and the planner built GDNMeta positionally, so a mixed step (chunk_with_decode > 0,
+no drafter) ran whole on its decode rows' plan and every such engine failed its startup's worst-step probe
+(test_reserve); the planner now passes them by keyword. Steps that do not mix computed the same before; the six GDN
+locks checked (Qwen3.8-27B Q4_K_M 5090 and IQ3_S 5080, the mixed-step ones; FN IQ3_S 5090, FN IQ2_XS 5080, GLM 5090
+and 5080) advance byte-identical. The drafter's register now calls `require_c_toolchain` (its glue imports Triton
+since `31f26f96`; test_prebuilt's rule). The sweep, plugins and core tests on the branch against main by junit
+outcome, found nothing else but one load flake (a 60 s cpu_task wait under four shards; 4 of 4 alone).
