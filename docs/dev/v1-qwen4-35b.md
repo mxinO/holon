@@ -1078,10 +1078,10 @@ logprobs' share; both completed): the 5080 lock's tune checks it.
 and the drafts' slot and column staged from the host with the other index arrays; the where / clamp / copy chains
 folded; a sub-step's lengths written once. Core prologue kernels per verify pass (1 + 3 sub-steps) 113 → 63; every
 written buffer bitwise against the old functions run beside it (tiny Qwen4 + MTP, the length limit included); core
-5,342 / 6,000 lines. A/B per pass, 3 rounds (`qwen4_lever-c2_rtx-5090/evidence.json`): RTX 5090
-MTP 0.990 / 0.990 / 0.991 (≈ −0.07 ms), off noise; RTX 5080 MTP 0.994 / 0.995 / 0.995; FN IQ2_XS 32K MTP 0.997; ids
-identical everywhere. Qwen4 5090, FN IQ3_S 5090 and Qwen3-30B 5080 advance byte-identical. Not done: one gather for
-the page groups sharing a page size (separate tables: a state-layout change, ≈ 0.017 ms).
+5,342 / 6,000 lines. A/B per pass, 3 rounds (`qwen4_lever-c2_rtx-5090/evidence.json`): RTX 5090 MTP 0.990 / 0.990 /
+0.991 (≈ −0.07 ms), off noise; RTX 5080 MTP 0.994 / 0.995 / 0.995; FN IQ2_XS 32K MTP 0.997; ids identical everywhere.
+Qwen4 5090, FN IQ3_S 5090 and Qwen3-30B 5080 advance byte-identical. Not done: one gather for the page groups sharing
+a page size (separate tables: a state-layout change, ≈ 0.017 ms).
 
 **Two fixes found by the branch's test sweep (`0576d8f9`, `b39f6715`):** GDN2 (`49d038f3`) added GDNMeta's `sink`
 between `rewind` and `n_decode`, and the planner built GDNMeta positionally, so a mixed step (chunk_with_decode > 0,
