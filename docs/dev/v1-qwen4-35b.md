@@ -898,9 +898,11 @@ cells and on Qwen3-30B's guard is measured as its own A/B line below.
 - The SwiGLU fused into the shared expert's down-input q8_1 quantize (a cross-provider fusion, ≈ 0.06 ms per 5090
   MTP pass; the owner: a follow-up).
 - `qsa.topk_tail` on by default (exact, faster wherever measured, set by every Qwen4 lock; off, an unlocked card
-  such as the RTX 4090 today runs the slower path): the next round that moves `std.mixers.qsa` (panel B, the close).
+  such as the RTX 4090 today runs the slower path): the next round that moves `kernels.qsa_triton`, whose
+  `plugin.toml` holds the default (panel B, the close).
 - `gdn_rewind@1`'s optional `save` is dead where `causal_conv1d@1`'s `verify` serves (every shipped deployment):
-  remove it in the next round that moves `std.mixers.gdn` (panel B).
+  remove it, and `kernels.fla`'s `save` / `_save` with it, in the next round that moves `std.mixers.gdn` and
+  `kernels.fla` (panel B).
 - `std.hyper` repeats core's kernel-pin rule to decide the Q8_0 storage: a pin-aware candidates query at the next ABI
   change (panel B).
 - `gc.collect()` before the engine process's `gc.freeze()` (startup's cyclic garbage is frozen with the rest: memory
