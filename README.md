@@ -79,8 +79,8 @@ measured; "other use" counts Holon's own processes, ≈ 3 GiB, est.):
 | Qwen3.8-Flash-Next IQ3_S, RTX 5090 | the same, ≈ 74.5 GiB | 96 GB, ≤ ≈ 10 GiB other use | the same |
 | GLM-5.3-Flash, RTX 5090 | the experts and the token embeddings, ≈ 81 GiB | 88 GiB (measured: the lock starts under an 88 GiB cap) | mode (ii): the share of the experts the host fits in RAM, the rest read from the model file on the SSD ([GLM-5.3-Flash](#glm-53-flash)); refused below 60 GiB of RAM |
 | GLM-5.3-Flash, RTX 5080 | the same | ≈ 88 GiB (est., as the RTX 5090) | std's generic spill, as the Qwen3-30B-A3B row; refused below 60 GiB of RAM |
-| Qwen4-35B-A3B, RTX 5080 and RTX 3090 | the experts and the PLE table, 31.4 GiB (measured on the RTX 5080) | 64 GB (measured: the RTX 3090 lock on a 64 GB host, 21 GiB left available) | the PLE table read from the model file on the SSD (byte-identical); the experts' RAM short of the lock's is std's generic spill, its speed unmeasured here |
-| Qwen4-35B-A3B, RTX 5090 | the PLE table, 11.0 GiB (measured; the experts in VRAM) | 32 GB (est.) | the PLE table read from the model file on the SSD (byte-identical) |
+| Qwen4-35B-A3B, RTX 5080 and RTX 3090 | the experts, the PLE table and the token embeddings, 31.4 GiB (measured on the RTX 5080) | 64 GB (measured: the RTX 3090 lock on a 64 GB host, 21 GiB left available) | the PLE table read from the model file on the SSD (byte-identical); the experts' RAM short of the lock's is std's generic spill, its speed unmeasured here |
+| Qwen4-35B-A3B, RTX 5090 | the PLE table and the token embeddings, 11.0 GiB (measured; the experts in VRAM) | 32 GB (est.) | the PLE table read from the model file on the SSD (byte-identical) |
 
 On every offload lock the RAM-short retry is std's generic spill (`moe.ram=fit`: the RAM tier sized from the host
 budget, `docs/dev/v1-glm-ram.md`); a model plugin refines it where it measured its own (GLM on the RTX 5090). Its speed
@@ -454,9 +454,9 @@ uv run holon serve ISTA-DASLab/Qwen3.8-Flash-Next-GSQ-RCO-GGUF
 unsloth's UD-Q4_K_XL quantization of Qwen4-35B-A3B (`unsloth/Qwen4-35B-A3B-GGUF`, split in two files: the trunk with
 its MTP head, and the PLE table), text only. `holon serve unsloth/Qwen4-35B-A3B-GGUF` picks the file and this card's
 lock: on the RTX 5080 and RTX 3090 the experts are offloaded and the most used cached in VRAM, on the RTX 5090 they
-are all resident; every lock keeps the PLE table in pinned host RAM, serves 33,792 tokens of context to one sequence,
-drafts three tokens a step with the head in the file (no separate pack) and selects the grammar processor
-(`docs/dev/v1-qwen4-35b.md` §12).
+are all resident; every lock keeps the PLE table and the token embeddings in pinned host RAM, serves 33,792 tokens of
+context to one sequence, drafts three tokens a step with the head in the file (no separate pack) and selects the
+grammar processor (`docs/dev/v1-qwen4-35b.md` §12).
 
 - **Accuracy:** the locks pass L2 against bf16 references recorded on an RTX PRO 6000, with budgets fixed before any
   lock ran (D15a); on the same file, Holon's logits against llama.cpp's (KL mean 0.033, top-1 95%; llama.cpp's own
@@ -686,14 +686,15 @@ Caveats:
 
 ### Qwen4-35B-A3B against Strata
 
-Measured in the Qwen4-35B-A3B milestone on one RTX 5080, RTX 5090 and RTX 3090 with `bench/offload_ctx.py`: batch 1,
-a prompt of natural text of 1K, 4K or 32K tokens, then 256 greedy tokens; 3 rounds, every arm a fresh process, the
-arms interleaved and reversed on odd rounds. Holon runs the card's lock deployment one step before the shipped locks
-(the code's changes since are bitwise or ≈ 1% of an MTP pass; the RTX 5080's shipped lock adds a fixed activation
-loan its accuracy check needed, `docs/dev/v1-qwen4-35b.md` §12); Strata `209be8e61` runs its recommended settings
-(S-rec, the gated arm; on the 16 and 24 GB cards it computes some expert misses on the CPU), drafting off or with the
-same Q8_0 MTP head as Holon's matched arm. Holon's advantage in tokens per second, the range of the round medians,
-above 1 when Holon is faster; the bars, set before measuring, are 1.0 for decode and 0.9 for prefill:
+Measured in the Qwen4-35B-A3B milestone on one RTX 5080, RTX 5090 and RTX 3090 with `bench/offload_ctx.py`: batch 1, a
+prompt of natural text of 1K, 4K or 32K tokens, then 256 greedy tokens; 3 rounds, every arm a fresh process, the arms
+interleaved and reversed on odd rounds. Holon runs the card's lock deployment one step before the shipped locks (the
+code's changes since are bitwise or ≈ 1% of an MTP pass; the RTX 5080's shipped lock adds a fixed activation loan its
+accuracy check needed, `docs/dev/v1-qwen4-35b.md` §12); Strata `209be8e61` runs its recommended settings (S-rec, the
+gated arm; on the 16 and 24 GB cards it computes some expert misses on the CPU), drafting off or with the same Q8_0
+MTP head as Holon's matched arm (unsloth's separate MTP file: the shipped locks draft from the head in the model
+file). Holon's advantage in tokens per second, the range of the round medians, above 1 when Holon is faster; the bars,
+set before measuring, are 1.0 for decode and 0.9 for prefill:
 
 | row | RTX 5080, 1K / 4K / 32K | RTX 5090, 1K / 4K / 32K |
 |---|---|---|
@@ -706,10 +707,10 @@ Caveats:
 - **The RTX 5090's MTP decode at 1K and 4K misses its bar** (a recorded gap): a verify pass takes 5–6% longer than
   Strata's, all of it kernel time (hyper-connections, glue, activation quantization and the router), with slightly
   fewer tokens per pass (2.23 / 2.50 against 2.29 / 2.56).
-- **On the RTX 3090** (24 GB, reported; its cards thermally throttled) Holon prefills faster in every cell
-  (1.11–1.42×) and decodes below S-rec everywhere (0.86–0.93), which serves some expert misses from its CPU pool;
-  against Strata with every expert computed on the GPU, as Holon does, decode is 1.005 / 0.946 / 0.957 drafting off
-  and 1.020 / 1.017 / 1.084 with MTP.
+- **On the RTX 3090** (24 GB, reported; at an earlier code, `95fc31dd`, pooled medians; its cards thermally throttled)
+  Holon prefills faster in every cell (1.11–1.42×) and decodes below S-rec everywhere (0.86–0.93), which serves some
+  expert misses from its CPU pool; against Strata with every expert computed on the GPU, as Holon does, decode is
+  1.005 / 0.946 / 0.957 drafting off and 1.020 / 1.017 / 1.084 with MTP.
 - **The RTX 4090** was not measured to the end (its cards fell off the bus or throttled).
 
 ### GLM-5.3-Flash against Project Maya

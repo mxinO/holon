@@ -325,7 +325,8 @@ revision-pinned download writes none, `std/holon_std/weights/gguf/hub.py:85-90`)
 Two, both approved by the owner during step 4. C1: the engine process (`ipc.serve`, what `holon serve` runs) calls
 `gc.freeze()` once its engine is built, so a full collection over startup's objects never lands in a request (§12, the
 GC pause; first put in `Engine.__init__` as `0de658f4`, which leaked a dropped engine's device memory in a process
-that built a second one, moved by `f15dd94d`). C2 (`755c43b8`): the step prologue in `executor._derive` /
+that built a second one, moved by `f15dd94d`; the benches that build the engine in process, `bench/offload_ctx.py` and
+`bench/holon_tg.py`, freeze after the build the same way). C2 (`755c43b8`): the step prologue in `executor._derive` /
 `_prepare_substep` with fewer launches, bitwise (§12). Both move the `holon` pin in every lock, folded into the
 close's propagation round. Otherwise every change is in std (`std.weights.gguf`, `std.mixers.gdn`, `std.hyper`,
 `std.spec.mtp_head`, `std.ffn`'s `op.sigmoid_gate@1`, a new contract), in `models.qwen4_exp`, `drafters.mtp`, the
@@ -902,6 +903,13 @@ cells and on Qwen3-30B's guard is measured as its own A/B line below.
   remove it in the next round that moves `std.mixers.gdn` (panel B).
 - `std.hyper` repeats core's kernel-pin rule to decide the Q8_0 storage: a pin-aware candidates query at the next ABI
   change (panel B).
+- `gc.collect()` before the engine process's `gc.freeze()` (startup's cyclic garbage is frozen with the rest: memory
+  the budget counted, held for the process's life); a core line, so the next core round (panel C, the close).
+- The RTX 5080 lock's `moe.loan_fixed_mib=386` is the worst overflow its tune measured plus the default 20 MiB:
+  derive the loan from the check steps' peak, or give it headroom, before a moved trace's L2 runs it again (panel C).
+- The 3090 trace's cheap checks (panel C): the native modules' sha256 and the building nvcc on both desktops (their
+  key hashes torch's CUDA version, not the compiler), a non-Qwen4 3090 lock verified on the tuning desktop, a
+  snapshot with drafting off.
 - The RTX 3090's Qwen4 trace differs between two RTX 3090 desktops (run-identical on each, L2 passing on both; the
   first difference at the first step after a prefill): an open item, accepted as the Qwen3.8-27B's (the coordinator,
   2026-12-07); the lock carries the rounds' desktop's trace.
@@ -1144,7 +1152,9 @@ card (required before the close).
 kept the first's cyclic garbage, its device tensors included, and `test_prefix_cache_on_vs_off_is_bounded_bf16` and
 `test_first_lock_for_qwen3_0_6b` ran out of device memory (both pass with the freeze removed). The freeze now runs in
 `ipc.serve` after the engine is built and reported ready, the process `holon serve` runs; `close` no longer unfreezes;
-D11's Holon arm (`bench/offload_ctx.py`, the engine in process) freezes after its build the same way. No numerics change; the locks are written at this tip.
+D11's Holon arm (`bench/offload_ctx.py`, the engine in process) and `bench/holon_tg.py` freeze after their build the
+same way (`0fffd56d` and the close review's fix; the closing D11 at `06b3f6d1` froze in `Engine.__init__`). No
+numerics change; the locks are written at this tip.
 
 **Step 5's tree checks at `0fe23a1e` (code `f15dd94d`), RTX A5000 (sm_86):** the full suite `-m ""` sharded over 8
 GPUs 2,138 passed, 146 skipped (the skips: other SMs' kernels and the fixtures of §22's other environments, run
@@ -1162,8 +1172,10 @@ recordings, per-chunk PPL and `-ub` floors, so the calibrated bars carry over). 
 p50 0.01267 (0.01307) / 0.01275 ≤ 0.01634, pass; chunked vs one-shot KL mean 0.1168 (0.1141) / 0.1183, p50 0.01317
 (0.01245) / 0.01362 ≤ 0.01556, pass; the MTP pair KL mean 0.0062 / 0.0094, p99 0.096 / 0.183 (bars 0.02, 0.3), pass.
 Gate (e), llama_kld: KL mean 0.0330 / 0.0322 (llama.cpp's own `-ub` floor 0.0296–0.0342), top-1 95.03% / 95.06%, ΔPPL
-−1.50% ± 1.10% / −1.27% ± 0.98% (step 2: +0.17%; Holon's PPL 3.214 against llama.cpp's 3.263), pass. Plants rerun, all
-fail: `qsa_decode_select_shift` KL mean 0.204 > 0.13; `gdn_z_heads_untiled` 7.50 and `shexp_gate_off` 3.92.
+−1.50% ± 1.10% / −1.27% ± 0.98% (step 2: +0.17%; Holon's PPL 3.214 against llama.cpp's 3.263; the move is two high-KL
+chunk clusters, v1-qwen3_5's chunk 7 +0.080 → −0.095 and summary-6k −0.062 → −0.147, the other 11 within ≈ 0.013),
+pass. Plants rerun, all fail: `qsa_decode_select_shift` KL mean 0.204 > 0.13; `gdn_z_heads_untiled` 7.50 and
+`shexp_gate_off` 3.92.
 
 **§22's other environments at `0fe23a1e`** (`qwen4_proofs/`; every fixture rebuilt to its pinned sha256): FN's golden
 `test_fn_oracles` 4 and `test_golden_qwen4exp` 5 passed; `test_qwen4_exp_cpu` with both tiny GGUFs 27 passed, none
