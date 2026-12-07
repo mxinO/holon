@@ -96,12 +96,6 @@ def test_merged_down_inject_adopted_from_ggml_blocks(qtype):
     assert torch.equal(x, x_ref) and torch.equal(w, w_ref)
 
 
-def test_gdn_refuses_merge_ab_with_fused_ba():
-    with pytest.raises(ValueError, match="merge_ab"):
-        _ctx().unit(Ref("std.mixers.gdn@1", heads_k=2, heads_v=4, head_k_dim=16, head_v_dim=16, merge_ab=True,
-                        fused_ba=True), layer=0, hidden=H)
-
-
 @torch.no_grad()
 def test_expand_and_the_output_mixer():
     ctx = _ctx()

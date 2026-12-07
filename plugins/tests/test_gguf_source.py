@@ -69,14 +69,22 @@ QWEN4 = sorted(HUB.glob("models--unsloth--Qwen4-35B-A3B-GGUF/snapshots/*/UD-Q4_K
 QWEN4_HF = max(HUB.glob("models--Qwen--Qwen4-35B-A3B/snapshots/*/tokenizer-compat/tokenizer.json"), default=None)
 
 
+@pytest.fixture(scope="module")
+def qwen4_source():
+    """The cached Qwen4-35B-A3B GGUF's source, read once for both tokenizer tests (a 248K vocabulary)."""
+    if not QWEN4:
+        pytest.skip("needs the cached Qwen4-35B-A3B GGUF")
+    return GGUFSource(QWEN4[0])
+
+
 @pytest.mark.model
-@pytest.mark.skipif(not (QWEN4 and QWEN4_HF), reason="needs the cached Qwen4-35B-A3B GGUF and its HF tokenizer")
-def test_qwen4_tokenizer_encodes_as_hf():
+@pytest.mark.skipif(not QWEN4_HF, reason="needs the Qwen4-35B-A3B HF tokenizer")
+def test_qwen4_tokenizer_encodes_as_hf(qwen4_source):
     """`qwen4` (docs/dev/v1-qwen4-35b.md F7): qwen35's split, no NFC, a word in the vocabulary taken whole — the
     first two strings tell those two settings apart; then every judge prompt."""
     from tokenizers import Tokenizer
 
-    tok, hf = GGUFSource(QWEN4[0]).tokenizer(), Tokenizer.from_file(str(QWEN4_HF))
+    tok, hf = qwen4_source.tokenizer(), Tokenizer.from_file(str(QWEN4_HF))
     prompts = pathlib.Path(__file__).resolve().parents[2] / "judge" / "prompts"
     texts = ["俱乐部 毛泽东", "été", *ADVERSARIAL] + [
         json.loads(line)["text"] for p in sorted(prompts.glob("*.jsonl")) for line in p.read_text().splitlines()
@@ -86,14 +94,12 @@ def test_qwen4_tokenizer_encodes_as_hf():
 
 
 @pytest.mark.model
-@pytest.mark.skipif(not QWEN4, reason="needs the cached Qwen4-35B-A3B GGUF")
-def test_qwen4_bundle_keeps_the_template_tags():
+def test_qwen4_bundle_keeps_the_template_tags(qwen4_source):
     """F8 / D6: the six reasoning and tool tags are CONTROL tokens in this file; `models.qwen4_exp`'s bundle decodes
     them as text (the frontend parses reasoning and tool calls out of it), and drops the other control tokens."""
     from holon_plugins.models.qwen4_exp.bundle import TAGS, Bundle
 
-    source = GGUFSource(QWEN4[0])
-    tok = Bundle(source).tokenizer
+    tok = Bundle(qwen4_source).tokenizer
     text = ("<think>\nhm\n</think>\n\n<tool_call>\n<function=f>\n</function>\n</tool_call>"
             "<tool_response>x</tool_response>")
     ids = tok.encode(text + "<|im_end|>")
