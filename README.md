@@ -32,8 +32,9 @@ Other GPUs: GGUF files refuse at startup (the GGUF kernels are built for SM 86, 
 are untested.
 
 Architectures: Qwen3 (`models.qwen3`), Qwen3-MoE (`models.qwen3_moe`), the Qwen3.5 hybrid (`models.qwen3_5`, which
-also serves Qwen3.8), Qwen3.8-Flash-Next (`models.qwen4_exp`, GGUF, with its MTP head) and GLM-5.3-Flash
-(`models.glm5_next`, GGUF, text only, its MTP head unused), from HF safetensors directories or GGUF files. The recommended file per card and its lock
+also serves Qwen3.8), Qwen3.8-Flash-Next and Qwen4-35B-A3B (`models.qwen4_exp`, GGUF, text only, with their MTP
+heads) and GLM-5.3-Flash (`models.glm5_next`, GGUF, text only, its MTP head unused), from HF safetensors directories
+or GGUF files. The recommended file per card and its lock
 (`holon models` lists them for the card it runs on):
 
 | model file (hub repository) | RTX 5080 | RTX 4090 | RTX 5090 | RTX 3090 |
@@ -52,13 +53,15 @@ also serves Qwen3.8), Qwen3.8-Flash-Next (`models.qwen4_exp`, GGUF, with its MTP
 | Qwen3.8-Flash-Next GSQ-RCO IQ2_XS (`ISTA-DASLab/Qwen3.8-Flash-Next-GSQ-RCO-GGUF`) | this card's lock, offload, MTP | borrowed, unverified | borrowed, unverified | borrowed, unverified |
 | Qwen3.8-Flash-Next GSQ-RCO IQ3_S (`ISTA-DASLab/Qwen3.8-Flash-Next-GSQ-RCO-GGUF`) | borrowed, unverified | borrowed, unverified | this card's lock, offload, MTP | borrowed, unverified |
 | GLM-5.3-Flash Maya-S-v2 IQ2_XXS (`peasantsmith/GLM-5.3-Flash-Maya-GGUF`) | this card's lock, offload | borrowed, unverified | this card's lock, offload | borrowed, unverified |
+| Qwen4-35B-A3B UD-Q4_K_XL (`unsloth/Qwen4-35B-A3B-GGUF`) | this card's lock, offload, MTP | borrowed, unverified | this card's lock, MTP | this card's lock, offload, MTP |
 
 **This card's lock**: written and verified on this card (L2 against the judge's floor, the snapshot trace identical
 over three runs), in the release environment (`docs/dev/release.md` §16, §19) or at a later milestone's close
 (`docs/dev/v1-offload.md` "Step 8, part 2", `docs/dev/v1-kv-tiers.md` "Close (2026-10-20)",
 `docs/dev/v1-flash-next.md` §22.7, `docs/dev/v1-glm.md` §13). GLM-5.3-Flash's locks are judged by L2 in its
 reference form (bf16 references recorded on an RTX PRO 6000, with budgets fixed before their runs; `docs/dev/v1-glm.md`
-D15a). Every lock but Qwen3.8-Flash-Next's selects the grammar processor. The Qwen3.8-27B
+D15a), as are Qwen4-35B-A3B's (`docs/dev/v1-qwen4-35b.md` §12). Every lock but Qwen3.8-Flash-Next's selects the
+grammar processor. The Qwen3.8-27B
 locks serve a context of 49,152 tokens (40,960 on the RTX 5080) without speculation (Known limitations).
 
 **Host RAM.** Start every lock with `holon serve <model>` alone: what a lock keeps in pinned host RAM is pinned from
@@ -76,6 +79,8 @@ measured; "other use" counts Holon's own processes, ≈ 3 GiB, est.):
 | Qwen3.8-Flash-Next IQ3_S, RTX 5090 | the same, ≈ 74.5 GiB | 96 GB, ≤ ≈ 10 GiB other use | the same |
 | GLM-5.3-Flash, RTX 5090 | the experts and the token embeddings, ≈ 81 GiB | 88 GiB (measured: the lock starts under an 88 GiB cap) | mode (ii): the share of the experts the host fits in RAM, the rest read from the model file on the SSD ([GLM-5.3-Flash](#glm-53-flash)); refused below 60 GiB of RAM |
 | GLM-5.3-Flash, RTX 5080 | the same | ≈ 88 GiB (est., as the RTX 5090) | std's generic spill, as the Qwen3-30B-A3B row; refused below 60 GiB of RAM |
+| Qwen4-35B-A3B, RTX 5080 and RTX 3090 | the experts and the PLE table, 31.4 GiB (measured on the RTX 5080) | 64 GB (measured: the RTX 3090 lock on a 64 GB host, 21 GiB left available) | the PLE table read from the model file on the SSD (byte-identical); the experts' RAM short of the lock's is std's generic spill, its speed unmeasured here |
+| Qwen4-35B-A3B, RTX 5090 | the PLE table, 11.0 GiB (measured; the experts in VRAM) | 32 GB (est.) | the PLE table read from the model file on the SSD (byte-identical) |
 
 On every offload lock the RAM-short retry is std's generic spill (`moe.ram=fit`: the RAM tier sized from the host
 budget, `docs/dev/v1-glm-ram.md`); a model plugin refines it where it measured its own (GLM on the RTX 5090). Its speed
@@ -444,6 +449,23 @@ uv run holon serve ISTA-DASLab/Qwen3.8-Flash-Next-GSQ-RCO-GGUF
   72 hard task items (greedy, thinking on) Holon answered 70 correctly on the RTX 5080 and 72 on the RTX 5090, Strata
   70 on each.
 
+## Qwen4-35B-A3B
+
+unsloth's UD-Q4_K_XL quantization of Qwen4-35B-A3B (`unsloth/Qwen4-35B-A3B-GGUF`, split in two files: the trunk with
+its MTP head, and the PLE table), text only. `holon serve unsloth/Qwen4-35B-A3B-GGUF` picks the file and this card's
+lock: on the RTX 5080 and RTX 3090 the experts are offloaded and the most used cached in VRAM, on the RTX 5090 they
+are all resident; every lock keeps the PLE table in pinned host RAM, serves 33,792 tokens of context to one sequence,
+drafts three tokens a step with the head in the file (no separate pack) and selects the grammar processor
+(`docs/dev/v1-qwen4-35b.md` §12).
+
+- **Accuracy:** the locks pass L2 against bf16 references recorded on an RTX PRO 6000, with budgets fixed before any
+  lock ran (D15a); on the same file, Holon's logits against llama.cpp's (KL mean 0.033, top-1 95%; llama.cpp's own
+  batch-size floor 0.030–0.034) and its GPU self-consistency (decode against prefill, chunked against one-shot, MTP
+  against plain) sit inside bars fixed before measuring (`docs/dev/v1-qwen4-35b.md` §4, §12).
+- **A host short of RAM** reads the PLE table from the model file instead (byte-identical output), as
+  Qwen3.8-Flash-Next does.
+- **Not served:** the vision tower (`mmproj-*.gguf`); other quantizations borrow the class's lock, unverified.
+
 ## GLM-5.3-Flash
 
 The Maya-S v2 IQ2_XXS quantization of GLM-5.3-Flash (`peasantsmith/GLM-5.3-Flash-Maya-GGUF`, `Maya-S-v2-IQ2_XXS/`,
@@ -524,25 +546,25 @@ start. A file outside the HF cache is hashed once to find its lock; the hash is 
 - One GPU per server. Offload covers a MoE model's experts (and Qwen3.8-Flash-Next's PLE table and token
   embeddings); the rest of the model and its KV cache must fit the card.
 - **Host RAM:** the offload and KV-tier locks pin host RAM for the server's lifetime (Host RAM under Supported GPUs
-  and models): ≈ 61 GiB for Qwen3.8-Flash-Next on the RTX 5080 and ≈ 74.5 GiB on the RTX 5090, ≈ 81 GiB for GLM-5.3-Flash (≈ 50 GiB
-  in its mode (ii)) (est.). The budget is
-  read from `MemAvailable` and a cgroup v2 limit: under cgroup v1, or with ZFS (whose ARC `MemAvailable` does not
-  count), pass `--host-memory`. Starts on one host queue behind each other while one reads the RAM and pins. A
-  desktop's systemd-oomd may kill a server whose host runs short regardless.
+  and models): ≈ 61 GiB for Qwen3.8-Flash-Next on the RTX 5080 and ≈ 74.5 GiB on the RTX 5090, ≈ 81 GiB for
+  GLM-5.3-Flash (≈ 50 GiB in its mode (ii)) (est.), 31.4 GiB for Qwen4-35B-A3B on the RTX 5080 and RTX 3090 (11.0 GiB
+  on the RTX 5090). The budget is read from `MemAvailable` and a cgroup v2 limit: under cgroup v1, or with ZFS (whose
+  ARC `MemAvailable` does not count), pass `--host-memory`. Starts on one host queue behind each other while one reads
+  the RAM and pins. A desktop's systemd-oomd may kill a server whose host runs short regardless.
 - **Offload locks serve one sequence** (`max_seqs` 1): concurrent requests wait their turn. `--max-seqs N` serves
   more at a smaller expert cache, its speed unmeasured; the RTX 5080's Qwen3.8-Flash-Next deployment ran 2 sequences at
   `--memory-fraction 0.9` in its exactness checks and did not start at 64 (`docs/dev/v1-flash-next.md` §22.3).
-- **Context.** The Qwen3.8-27B locks serve 49,152 tokens (40,960 on the RTX 5080); Qwen3.8-Flash-Next's and the RTX
-  5080's Qwen3-30B-A3B offload lock and GLM-5.3-Flash's 33,792; the other 8B and 30B locks 8,192 or 16,384 (`holon models` and the lock
-  files show each); without a lock, min(the model's trained context, 32768). `holon serve <model> --max-model-len N`
-  changes it, and a context that does not fit the card's memory is clamped to what does (logged). Qwen3.8-Flash-Next's
-  KV stays in VRAM: streaming a sparse-attention layer's KV through host RAM, as Strata does from 64K contexts, is not
-  built (`docs/plan.md` §10, "KV streaming for sparse-attention mixers").
-- **Speculation is off in every lock but Qwen3.8-Flash-Next's** (which drafts with MTP: Performance); GLM-5.3-Flash's
-  MTP head is not used. On the
-  Qwen3.8-27B, MTP gave 11–45% lower TPOT on a sampled Claude-Code-shaped trace, but a speculating stream's longest
-  pauses (p95 per-request maximum gap) grew 1.1–3.1×, past the ≤ 1.10× rule fixed before measuring
-  (`docs/dev/release.md` §16.6). Turn it on with the flags under Options.
+- **Context.** The Qwen3.8-27B locks serve 49,152 tokens (40,960 on the RTX 5080); Qwen3.8-Flash-Next's,
+  Qwen4-35B-A3B's, the RTX 5080's Qwen3-30B-A3B offload lock and GLM-5.3-Flash's 33,792; the other 8B and 30B locks
+  8,192 or 16,384 (`holon models` and the lock files show each); without a lock, min(the model's trained context,
+  32768). `holon serve <model> --max-model-len N` changes it, and a context that does not fit the card's memory is
+  clamped to what does (logged). Qwen3.8-Flash-Next's KV stays in VRAM: streaming a sparse-attention layer's KV
+  through host RAM, as Strata does from 64K contexts, is not built (`docs/plan.md` §10, "KV streaming for
+  sparse-attention mixers").
+- **Speculation is off in every lock but Qwen3.8-Flash-Next's and Qwen4-35B-A3B's** (which draft with MTP:
+  Performance); GLM-5.3-Flash's MTP head is not used. On the Qwen3.8-27B, MTP gave 11–45% lower TPOT on a sampled
+  Claude-Code-shaped trace, but a speculating stream's longest pauses (p95 per-request maximum gap) grew 1.1–3.1×,
+  past the ≤ 1.10× rule fixed before measuring (`docs/dev/release.md` §16.6). Turn it on with the flags under Options.
 - **Structured output on Qwen3.8-Flash-Next is unverified:** its locks select no grammar processor (Structured
   output).
 - **A long prompt stalls the streams already decoding** on the locks that set `chunk_with_decode` 0: every 8B and 30B
@@ -660,6 +682,34 @@ Caveats:
 - **Exact against exact.** Strata's defaults add approximations (a routed-expert tail skip, int8 KV, a suffix
   drafter), with which it decoded faster than its exact arms when first measured (`docs/dev/v1-flash-next.md` §13);
   the close did not measure Holon against them.
+
+### Qwen4-35B-A3B against Strata
+
+Measured in the Qwen4-35B-A3B milestone on one RTX 5080, RTX 5090 and RTX 3090 with `bench/offload_ctx.py`: batch 1,
+a prompt of natural text of 1K, 4K or 32K tokens, then 256 greedy tokens; 3 rounds, every arm a fresh process, the
+arms interleaved and reversed on odd rounds. Holon runs the card's lock deployment one step before the shipped locks
+(the code's changes since are bitwise or ≈ 1% of an MTP pass; the RTX 5080's shipped lock adds a fixed activation
+loan its accuracy check needed, `docs/dev/v1-qwen4-35b.md` §12); Strata `209be8e61` runs its recommended settings
+(S-rec, the gated arm; on the 16 and 24 GB cards it computes some expert misses on the CPU), drafting off or with the
+same Q8_0 MTP head as Holon's matched arm. Holon's advantage in tokens per second, the range of the round medians,
+above 1 when Holon is faster; the bars, set before measuring, are 1.0 for decode and 0.9 for prefill:
+
+| row | RTX 5080, 1K / 4K / 32K | RTX 5090, 1K / 4K / 32K |
+|---|---|---|
+| decode, drafting off | 1.080–1.092 / 1.032–1.048 / 1.021–1.079 | 1.038–1.040 / 1.034–1.035 / 1.035–1.036 |
+| decode, MTP | 1.037–1.093 / 1.034–1.046 / 1.157–1.180 | 0.958–0.959 / 0.924–0.925 / 1.011–1.013 |
+| prefill, drafting off | 0.987–1.003 / 1.278–1.298 / 1.147–1.149 | 1.425–1.445 / 1.299–1.302 / 1.084–1.086 |
+| prefill, MTP | 1.012–1.030 / 1.262–1.272 / 1.136–1.137 | 1.401–1.409 / 1.275–1.282 / 1.056–1.068 |
+
+Caveats:
+- **The RTX 5090's MTP decode at 1K and 4K misses its bar** (a recorded gap): a verify pass takes 5–6% longer than
+  Strata's, all of it kernel time (hyper-connections, glue, activation quantization and the router), with slightly
+  fewer tokens per pass (2.23 / 2.50 against 2.29 / 2.56).
+- **On the RTX 3090** (24 GB, reported; its cards thermally throttled) Holon prefills faster in every cell
+  (1.11–1.42×) and decodes below S-rec everywhere (0.86–0.93), which serves some expert misses from its CPU pool;
+  against Strata with every expert computed on the GPU, as Holon does, decode is 1.005 / 0.946 / 0.957 drafting off
+  and 1.020 / 1.017 / 1.084 with MTP.
+- **The RTX 4090** was not measured to the end (its cards fell off the bus or throttled).
 
 ### GLM-5.3-Flash against Project Maya
 
