@@ -1143,3 +1143,14 @@ propagation round). `compute-sanitizer` memcheck, without torch's caching alloca
 (the top-k tile), `tests.memcheck_triton_fp8` (the shared gate), `tests.memcheck_gdn_kernels`,
 `test_hc_mhc_kernels.py` / `test_hc_ple_kernels.py`, `test_expert_io.py`, `test_mtp.py` and `test_gdn_kernels.py` /
 `test_gdn_rewind.py` (graph-capture tests left out: capture needs the caching allocator).
+
+**Gates (c) and (e) at the final numerics** (`qwen4_gates-final_rtx-pro-6000/evidence.json`; code `bfc5d9fa`, whose
+numerics `019b4c2a` keeps; an RTX PRO 6000 Max-Q, on which llama.cpp reproduces steps 2–3 bitwise: its calibration
+recordings, per-chunk PPL and `-ub` floors, so the calibrated bars carry over). Two configurations: the defaults
+(`kv.format=q8_0`) and the RTX 5090 lock's numerics (plus `ffn.shared_gate=fused`, `hc.verify=tc`,
+`qsa.topk_tail=on`). Gate (c), v1-long, Holon (llama.cpp): decode vs prefill KL mean 0.1156 (0.1207) / lock 0.1134,
+p50 0.01267 (0.01307) / 0.01275 ≤ 0.01634, pass; chunked vs one-shot KL mean 0.1168 (0.1141) / 0.1183, p50 0.01317
+(0.01245) / 0.01362 ≤ 0.01556, pass; the MTP pair KL mean 0.0062 / 0.0094, p99 0.096 / 0.183 (bars 0.02, 0.3), pass.
+Gate (e), llama_kld: KL mean 0.0330 / 0.0322 (llama.cpp's own `-ub` floor 0.0296–0.0342), top-1 95.03% / 95.06%, ΔPPL
+−1.50% ± 1.10% / −1.27% ± 0.98% (step 2: +0.17%; Holon's PPL 3.214 against llama.cpp's 3.263), pass. Plants rerun, all
+fail: `qsa_decode_select_shift` KL mean 0.204 > 0.13; `gdn_z_heads_untiled` 7.50 and `shexp_gate_off` 3.92.
