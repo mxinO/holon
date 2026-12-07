@@ -1022,3 +1022,19 @@ Against the other arms (pooled): S-gpu decode 1.21 / 1.12 / 1.14 off, 1.25 / 1.2
 The host's swap counters moved by 7–104 pages per row (host-wide; 587 MiB of swap was in use before the runs).
 `ffn.shared_gate=fused` with `hc.verify=tc` (5080-B) was 0.04–0.18% faster per off token and mixed per MTP pass
 (+0.33% / −0.70% / +1.63%, no matching ids under offload), so the 5080 lock leaves both off.
+
+**The RTX 5090's closing D11** (`qwen4_d11-final_rtx-5090/`, code `06b3f6d1`, step 4's lock with `qsa.topk_tail=on`,
+`ffn.shared_gate=fused`, `hc.verify=tc`: `approve`, run-identical, the trace the HC lever's). §8 at 3 rounds, Holon /
+S-rec round medians:
+
+| Row | Decode 1K / 4K / 32K | Prefill 1K / 4K / 32K |
+|---|---|---|
+| off | 1.038–1.040 / 1.034–1.035 / 1.035–1.036, pass | 1.425–1.445 / 1.299–1.302 / 1.084–1.086, pass |
+| MTP | 0.958–0.959 fail / 0.924–0.925 fail / 1.011–1.013 pass | 1.401–1.409 / 1.275–1.282 / 1.056–1.068, pass |
+
+Step 4 had off decode 0.98 / 0.97 / 0.90, 32K prefill 0.88, MTP decode 0.85 / 0.80 / 0.84. The two failing cells are
+per pass and acceptance together: per pass Holon / S-rec 1.050 / 1.063 / 1.028 (6.62 / 6.91 / 6.98 against 6.30 /
+6.48 / 6.81 ms), tokens per pass 2.23 / 2.50 / 2.36 against 2.29 / 2.56 / 2.43 (the text: before L1 moved it Holon's
+were 2.431 / 2.536 / 2.455 on the same requests). Other arms (pooled): S-gpu off decode 1.040 / 1.035 / 1.036;
+llama.cpp decode 1.38 / 1.33 / 1.56, prefill 2.39 / 2.00 / 1.81; S-setup MTP decode 0.862 / 0.790 / 0.810. Peak
+31,382 MiB (S-rec 26,760: Holon's pools take the memory fraction); swap 0.
