@@ -1154,3 +1154,30 @@ p50 0.01267 (0.01307) / 0.01275 ≤ 0.01634, pass; chunked vs one-shot KL mean 0
 Gate (e), llama_kld: KL mean 0.0330 / 0.0322 (llama.cpp's own `-ub` floor 0.0296–0.0342), top-1 95.03% / 95.06%, ΔPPL
 −1.50% ± 1.10% / −1.27% ± 0.98% (step 2: +0.17%; Holon's PPL 3.214 against llama.cpp's 3.263), pass. Plants rerun, all
 fail: `qsa_decode_select_shift` KL mean 0.204 > 0.13; `gdn_z_heads_untiled` 7.50 and `shexp_gate_off` 3.92.
+
+**§22's other environments at `f4fcba0c`** (`qwen4_proofs/`; every fixture rebuilt to its pinned sha256): FN's golden
+`test_fn_oracles` 4 and `test_golden_qwen4exp` 5 passed; `test_qwen4_exp_cpu` with both tiny GGUFs 27 passed, none
+skipped; GLM's `test_golden_glm5next` 5, `test_glm_oracles` 2, `test_glm5_next_cpu` 14, and on an RTX A5000
+`test_glm5_next_gpu` 9, `test_reserve` 11, `test_glm_deployment_memory` 4 passed (the Q8_0 fixture, the 4-, 8- and
+12-block Maya-S slices). `test_qwen4_exp_offload` (FN IQ2_XS, 64 sequences, MTP, an RTX A5000) failed at start: GDN2's
+one-launch replay (`49d038f3`) put layers × rows × v-heads on the grid's y, which holds 65,535 programs, and that
+deployment's 256-row verify step needs 110,592. **Fixed** (`b5b09334` as cherry-picked; `kernels.fla` only): that axis
+on the grid's x; bitwise against the old kernel at the 38 shapes it launched, the replay test parametrized past 65,535
+(its 4 new cases fail on the old kernel), memcheck 0 errors, the offload test passes. GDN2's other grids, the conv
+saves' and the drafter glue's cannot overflow (rows or channel blocks on y).
+
+**The Qwen4 locks** (`tune --new-model --reference` at `f4fcba0c`, each `approve` as a first lock, run-identical over
+3 runs, its [judged] table naming both references and budgets; `holon serve unsloth/Qwen4-35B-A3B-GGUF` with no other
+flag serves 33,792 tokens, MTP and MTP + xgrammar, swap 0; `qwen4_locks_rtx-5080-rtx-5090/`, the 3090's in its
+evidence):
+
+| Class | Options beyond q8_0 KV, MTP k = 3, xgrammar | v1-qwen3_5 top-1 / ΔPPL | v1-long top-1 / ΔPPL | Peak VRAM |
+|---|---|---|---|---|
+| RTX 5080 (`7dcb9cac`) | offload; `qsa.topk_tail`, `moe.stream_tokens=512`, aux 0.75, pipeline 8, `moe.loan_fixed_mib=386` | 91.508% / +0.744% | 86.491% / +0.576% | 15,294 of 16,303 MiB |
+| RTX 5090 (`7dcb9cac`) | resident; `qsa.topk_tail`, `ffn.shared_gate=fused`, `hc.verify=tc` | 91.436% / −0.219% | 86.486% / +0.741% | 31,320 of 32,607 MiB |
+| RTX 3090 (`def74963`) | offload; `qsa.topk_tail`, `moe.stream_tokens=512`, aux 1.0 | 91.436% / +0.525% | 86.382% / +0.667% | 23,784 of 24,576 MiB |
+
+The RTX 5080's loan: its tune's own L2 check refused the first lock (23 check steps over their activation loan by up
+to 366 MiB, the prompt-logprob steps D15a saw); `moe.loan_fixed_mib=386` is the default 20 MiB plus the worst measured
+overflow, and the retry overflowed none. The 3090's ran on a 64 GB host (RSS ≤ 35.9 GiB, 21.4 GiB still available;
+nothing in the lock forced by it). The RTX 4090's waits for a card.
