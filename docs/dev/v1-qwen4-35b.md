@@ -322,16 +322,19 @@ revision-pinned download writes none, `std/holon_std/weights/gguf/hub.py:85-90`)
 
 ## 3. Core seams
 
-One, approved by the owner during step 4 (C1, `0de658f4`): `Engine.__init__` ends with `gc.freeze()` and `close`
-unfreezes before its collect, so a full collection over startup's objects never lands in a request (§12, the GC
-pause); it moves the `holon` pin in every lock, folded into the close's propagation round. A fused step prologue
-(C2) is deferred (§12's follow-ups). Otherwise every change is in std (`std.weights.gguf`, `std.mixers.gdn`, `std.hyper`, `std.spec.mtp_head`), in
-`models.qwen4_exp`, `drafters.mtp`'s message, `kernels.ggml_cuda`'s Q5_K pass proof (acceptance 4), the judge and the benches. No change to `std.ops`, `std.blocks`,
-`std.sampling`, `abi.txt` or the contracts; `std.tiered` gains only the shipped routing profile (data in its unit
-directory, step 3: its `src` moves, so its five pinning histories, all GGUF ones already in R6's round, re-pin with
-identical traces) (new defaulted keyword parameters do not alter the contracts
-listing). The seams D1–D6 use exist: the source's `config()`, `adopt_weights` (design §5.5), `finalize_weights`,
-`ctx.unit`, the bundle.
+Two, both approved by the owner during step 4. C1: the engine process (`ipc.serve`, what `holon serve` runs) calls
+`gc.freeze()` once its engine is built, so a full collection over startup's objects never lands in a request (§12, the
+GC pause; first put in `Engine.__init__` as `0de658f4`, which leaked a dropped engine's device memory in a process
+that built a second one, moved by `019b4c2a`). C2 (`755c43b8`): the step prologue in `executor._derive` /
+`_prepare_substep` with fewer launches, bitwise (§12). Both move the `holon` pin in every lock, folded into the
+close's propagation round. Otherwise every change is in std (`std.weights.gguf`, `std.mixers.gdn`, `std.hyper`,
+`std.spec.mtp_head`, `std.ffn`'s `op.sigmoid_gate@1`, a new contract), in `models.qwen4_exp`, `drafters.mtp`, the
+kernel plugins (`kernels.ggml_cuda`'s Q5_K pass proof, acceptance 4; §12's levers), the judge and the benches. No
+change to `std.ops`, `std.blocks`, `std.sampling` or `abi.txt`, and no existing contract changes; `std.tiered` gains
+only the shipped routing profile (data in its unit directory, step 3: its `src` moves, so its five pinning histories,
+all GGUF ones already in R6's round, re-pin with identical traces) (new defaulted keyword parameters do not alter the
+contracts listing). The seams D1–D6 use exist: the source's `config()`, `adopt_weights` (design §5.5),
+`finalize_weights`, `ctx.unit`, the bundle.
 
 | Seam | Today → change | Generality |
 |---|---|---|
@@ -1125,3 +1128,10 @@ modules prebuilt; the 4090's 2.lock `approve` (the trace move L1 made), verify b
 card before it fell off the bus, indicative only (no S-gpu, no verdict): off decode Holon / S-rec 0.977 / 0.929 /
 0.918. The partition's other cards were thermally throttled before any work or known bad; the D11 waits for a cool
 card (required before the close).
+
+**C1 moved (`019b4c2a`, found by step 5's full suite at `931a3208`: 2 failed, 2,136 passed, 146 skipped, sharded over
+8 RTX A5000s):** with the freeze in `Engine.__init__`, a process that built a second engine without closing the first
+kept the first's cyclic garbage, its device tensors included, and `test_prefix_cache_on_vs_off_is_bounded_bf16` and
+`test_first_lock_for_qwen3_0_6b` ran out of device memory (both pass with the freeze removed). The freeze now runs in
+`ipc.serve` after the engine is built and reported ready, the process `holon serve` and D11's Holon arms run; `close`
+no longer unfreezes. No numerics change; the locks are written at this tip.
