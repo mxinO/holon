@@ -1181,3 +1181,14 @@ The RTX 5080's loan: its tune's own L2 check refused the first lock (23 check st
 to 366 MiB, the prompt-logprob steps D15a saw); `moe.loan_fixed_mib=386` is the default 20 MiB plus the worst measured
 overflow, and the retry overflowed none. The 3090's ran on a 64 GB host (RSS ≤ 35.9 GiB, 21.4 GiB still available;
 nothing in the lock forced by it). The RTX 4090's waits for a card.
+
+**The RTX 3090's round at `5b37b671`** (`6eec8e5f`, `95dd89cb` as cherry-picked; on the desktop every earlier 3090
+round used): Qwen3-8B bf16 14 → 15, Qwen3-8B Q4_K_M 15 → 16, Qwen3-30B-A3B Q4_K_M 16 → 17 and Qwen3.8-27B UD-Q4_K_M 17
+→ 18 advance byte-identical. Qwen4's 3090 1.lock, tuned on another RTX 3090 desktop (the rounds' was queued), does not
+re-trace there: `propagate --verify` at its own code differs. On the rounds' desktop the trace is run-identical ×3
+(`cb263e57…` against `20b546bb…`), the plan identical (only the commit and the `kernels.fla` pin change); the first
+difference is the first step after a prefill (796 of 986 steps, the tokens of 15 of 64 requests); L2 passes both sets
+(v1-qwen3_5 top-1 91.436%, KL p50 3.80e-3, p99 1.83, ΔPPL +0.836%; v1-long 86.535%, 1.86e-2, 2.61, −0.988%). Approved
+as the class's 2.lock on that desktop, so later rounds re-trace it. The two desktops share the driver and VBIOS and
+differ in CPU, RAM and PCIe generation; the cause is not found. It is the Qwen3.8-27B's open item (README, Known
+limitations: traces are run-identical on one machine, not across machines).
