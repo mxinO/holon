@@ -325,7 +325,7 @@ revision-pinned download writes none, `std/holon_std/weights/gguf/hub.py:85-90`)
 Two, both approved by the owner during step 4. C1: the engine process (`ipc.serve`, what `holon serve` runs) calls
 `gc.freeze()` once its engine is built, so a full collection over startup's objects never lands in a request (§12, the
 GC pause; first put in `Engine.__init__` as `0de658f4`, which leaked a dropped engine's device memory in a process
-that built a second one, moved by `019b4c2a`). C2 (`755c43b8`): the step prologue in `executor._derive` /
+that built a second one, moved by `f15dd94d`). C2 (`755c43b8`): the step prologue in `executor._derive` /
 `_prepare_substep` with fewer launches, bitwise (§12). Both move the `holon` pin in every lock, folded into the
 close's propagation round. Otherwise every change is in std (`std.weights.gguf`, `std.mixers.gdn`, `std.hyper`,
 `std.spec.mtp_head`, `std.ffn`'s `op.sigmoid_gate@1`, a new contract), in `models.qwen4_exp`, `drafters.mtp`, the
@@ -895,6 +895,9 @@ cells and on Qwen3-30B's guard is measured as its own A/B line below.
   rebuilds them for sm_86 / 89 / 120 (v1-pip's publish-time list).
 - The SwiGLU fused into the shared expert's down-input q8_1 quantize (a cross-provider fusion, ≈ 0.06 ms per 5090
   MTP pass; the owner: a follow-up).
+- The RTX 3090's Qwen4 trace differs between two RTX 3090 desktops (run-identical on each, L2 passing on both; the
+  first difference at the first step after a prefill): an open item, accepted as the Qwen3.8-27B's (the coordinator,
+  2026-12-07); the lock carries the rounds' desktop's trace.
 
 **MoE lever (L14, L15 kept as `ebd57a0b`, `5f604ac8`; `moe.pipeline=2` later superseded by 512-token streaming; L13
 held, then kept):** `expert_io`'s `k_resolve` lists its fetches a warp per role with its tables prefetched into L2,
@@ -1083,7 +1086,7 @@ written buffer bitwise against the old functions run beside it (tiny Qwen4 + MTP
 Qwen4 5090, FN IQ3_S 5090 and Qwen3-30B 5080 advance byte-identical. Not done: one gather for the page groups sharing
 a page size (separate tables: a state-layout change, ≈ 0.017 ms).
 
-**Two fixes found by the branch's test sweep (`0576d8f9`, `b39f6715`):** GDN2 (`49d038f3`) added GDNMeta's `sink`
+**Two fixes found by the branch's test sweep (`09463b6f`, `1fa0be1e`):** GDN2 (`49d038f3`) added GDNMeta's `sink`
 between `rewind` and `n_decode`, and the planner built GDNMeta positionally, so a mixed step (chunk_with_decode > 0,
 no drafter) ran whole on its decode rows' plan and every such engine failed its startup's worst-step probe
 (test_reserve); the planner now passes them by keyword. Steps that do not mix computed the same before; the six GDN
@@ -1116,7 +1119,7 @@ glue +327, router +197, q8_1 +186, shared gate +139, GDN +56, PLE +37; GEMVs wit
 consistent): `ffn.shared_gate=fused` off noise at every context, MTP 32K 0.985 (CI [0.978, 0.998], a loss);
 `hc.verify=tc` MTP 32K ≈ 0.986, a loss. Neither goes in the 3090 or 4090 lock.
 
-**QSA's top-k tile kept** (`bfc5d9fa` as cherry-picked; `kernels.qsa_triton` only): `_topk` selects a row in registers
+**QSA's top-k tile kept** (`166a891f` as cherry-picked; `kernels.qsa_triton` only): `_topk` selects a row in registers
 in the smallest tile that holds it, every selection bitwise. sm_120 bench, 0 mismatches in 56 cases per card, µs: RTX
 5080 4K 7.74 → 3.73 (ties 11.65 → 5.29), 16K 8.22 → 5.29, 32K +0.3 (already the full tile); RTX 5090 4K 7.42 → 3.57,
 16K 7.91 → 5.05. RTX 3090 per token, ABBA ×3 against the tip (`qwen4_lever-topk-tile_rtx-3090_2026-12-07.json`): off
@@ -1129,14 +1132,14 @@ card before it fell off the bus, indicative only (no S-gpu, no verdict): off dec
 0.918. The partition's other cards were thermally throttled before any work or known bad; the D11 waits for a cool
 card (required before the close).
 
-**C1 moved (`019b4c2a`, found by step 5's full suite at `931a3208`: 2 failed, 2,136 passed, 146 skipped, sharded over
+**C1 moved (`f15dd94d`, found by step 5's full suite at `df48f207`: 2 failed, 2,136 passed, 146 skipped, sharded over
 8 RTX A5000s):** with the freeze in `Engine.__init__`, a process that built a second engine without closing the first
 kept the first's cyclic garbage, its device tensors included, and `test_prefix_cache_on_vs_off_is_bounded_bf16` and
 `test_first_lock_for_qwen3_0_6b` ran out of device memory (both pass with the freeze removed). The freeze now runs in
 `ipc.serve` after the engine is built and reported ready, the process `holon serve` and D11's Holon arms run; `close`
 no longer unfreezes. No numerics change; the locks are written at this tip.
 
-**Step 5's tree checks at `f4fcba0c` (code `019b4c2a`), RTX A5000 (sm_86):** the full suite `-m ""` sharded over 8
+**Step 5's tree checks at `0fe23a1e` (code `f15dd94d`), RTX A5000 (sm_86):** the full suite `-m ""` sharded over 8
 GPUs 2,138 passed, 146 skipped (the skips: other SMs' kernels and the fixtures of §22's other environments, run
 separately); with no GPU visible 1,116 passed, 1,108 skipped; `run_all.sh` passes (lock impact warns: 27 locks, the
 propagation round). `compute-sanitizer` memcheck, without torch's caching allocator, 0 errors: `test_qsa_kernels.py`
@@ -1144,8 +1147,8 @@ propagation round). `compute-sanitizer` memcheck, without torch's caching alloca
 `test_hc_mhc_kernels.py` / `test_hc_ple_kernels.py`, `test_expert_io.py`, `test_mtp.py` and `test_gdn_kernels.py` /
 `test_gdn_rewind.py` (graph-capture tests left out: capture needs the caching allocator).
 
-**Gates (c) and (e) at the final numerics** (`qwen4_gates-final_rtx-pro-6000/evidence.json`; code `bfc5d9fa`, whose
-numerics `019b4c2a` keeps; an RTX PRO 6000 Max-Q, on which llama.cpp reproduces steps 2–3 bitwise: its calibration
+**Gates (c) and (e) at the final numerics** (`qwen4_gates-final_rtx-pro-6000/evidence.json`; code `166a891f`, whose
+numerics `f15dd94d` keeps; an RTX PRO 6000 Max-Q, on which llama.cpp reproduces steps 2–3 bitwise: its calibration
 recordings, per-chunk PPL and `-ub` floors, so the calibrated bars carry over). Two configurations: the defaults
 (`kv.format=q8_0`) and the RTX 5090 lock's numerics (plus `ffn.shared_gate=fused`, `hc.verify=tc`,
 `qsa.topk_tail=on`). Gate (c), v1-long, Holon (llama.cpp): decode vs prefill KL mean 0.1156 (0.1207) / lock 0.1134,
@@ -1155,34 +1158,34 @@ Gate (e), llama_kld: KL mean 0.0330 / 0.0322 (llama.cpp's own `-ub` floor 0.0296
 −1.50% ± 1.10% / −1.27% ± 0.98% (step 2: +0.17%; Holon's PPL 3.214 against llama.cpp's 3.263), pass. Plants rerun, all
 fail: `qsa_decode_select_shift` KL mean 0.204 > 0.13; `gdn_z_heads_untiled` 7.50 and `shexp_gate_off` 3.92.
 
-**§22's other environments at `f4fcba0c`** (`qwen4_proofs/`; every fixture rebuilt to its pinned sha256): FN's golden
+**§22's other environments at `0fe23a1e`** (`qwen4_proofs/`; every fixture rebuilt to its pinned sha256): FN's golden
 `test_fn_oracles` 4 and `test_golden_qwen4exp` 5 passed; `test_qwen4_exp_cpu` with both tiny GGUFs 27 passed, none
 skipped; GLM's `test_golden_glm5next` 5, `test_glm_oracles` 2, `test_glm5_next_cpu` 14, and on an RTX A5000
 `test_glm5_next_gpu` 9, `test_reserve` 11, `test_glm_deployment_memory` 4 passed (the Q8_0 fixture, the 4-, 8- and
 12-block Maya-S slices). `test_qwen4_exp_offload` (FN IQ2_XS, 64 sequences, MTP, an RTX A5000) failed at start: GDN2's
 one-launch replay (`49d038f3`) put layers × rows × v-heads on the grid's y, which holds 65,535 programs, and that
-deployment's 256-row verify step needs 110,592. **Fixed** (`b5b09334` as cherry-picked; `kernels.fla` only): that axis
+deployment's 256-row verify step needs 110,592. **Fixed** (`805100b2` as cherry-picked; `kernels.fla` only): that axis
 on the grid's x; bitwise against the old kernel at the 38 shapes it launched, the replay test parametrized past 65,535
 (its 4 new cases fail on the old kernel), memcheck 0 errors, the offload test passes. GDN2's other grids, the conv
 saves' and the drafter glue's cannot overflow (rows or channel blocks on y).
 
-**The Qwen4 locks** (`tune --new-model --reference` at `f4fcba0c`, each `approve` as a first lock, run-identical over
+**The Qwen4 locks** (`tune --new-model --reference` at `0fe23a1e`, each `approve` as a first lock, run-identical over
 3 runs, its [judged] table naming both references and budgets; `holon serve unsloth/Qwen4-35B-A3B-GGUF` with no other
 flag serves 33,792 tokens, MTP and MTP + xgrammar, swap 0; `qwen4_locks_rtx-5080-rtx-5090/`, the 3090's in its
 evidence):
 
 | Class | Options beyond q8_0 KV, MTP k = 3, xgrammar | v1-qwen3_5 top-1 / ΔPPL | v1-long top-1 / ΔPPL | Peak VRAM |
 |---|---|---|---|---|
-| RTX 5080 (`7dcb9cac`) | offload; `qsa.topk_tail`, `moe.stream_tokens=512`, aux 0.75, pipeline 8, `moe.loan_fixed_mib=386` | 91.508% / +0.744% | 86.491% / +0.576% | 15,294 of 16,303 MiB |
-| RTX 5090 (`7dcb9cac`) | resident; `qsa.topk_tail`, `ffn.shared_gate=fused`, `hc.verify=tc` | 91.436% / −0.219% | 86.486% / +0.741% | 31,320 of 32,607 MiB |
-| RTX 3090 (`def74963`) | offload; `qsa.topk_tail`, `moe.stream_tokens=512`, aux 1.0 | 91.436% / +0.525% | 86.382% / +0.667% | 23,784 of 24,576 MiB |
+| RTX 5080 (`62a58c39`) | offload; `qsa.topk_tail`, `moe.stream_tokens=512`, aux 0.75, pipeline 8, `moe.loan_fixed_mib=386` | 91.508% / +0.744% | 86.491% / +0.576% | 15,294 of 16,303 MiB |
+| RTX 5090 (`62a58c39`) | resident; `qsa.topk_tail`, `ffn.shared_gate=fused`, `hc.verify=tc` | 91.436% / −0.219% | 86.486% / +0.741% | 31,320 of 32,607 MiB |
+| RTX 3090 (`68c8eb86`) | offload; `qsa.topk_tail`, `moe.stream_tokens=512`, aux 1.0 | 91.436% / +0.525% | 86.382% / +0.667% | 23,784 of 24,576 MiB |
 
 The RTX 5080's loan: its tune's own L2 check refused the first lock (23 check steps over their activation loan by up
 to 366 MiB, the prompt-logprob steps D15a saw); `moe.loan_fixed_mib=386` is the default 20 MiB plus the worst measured
 overflow, and the retry overflowed none. The 3090's ran on a 64 GB host (RSS ≤ 35.9 GiB, 21.4 GiB still available;
 nothing in the lock forced by it). The RTX 4090's waits for a card.
 
-**The RTX 3090's round at `5b37b671`** (`6eec8e5f`, `95dd89cb` as cherry-picked; on the desktop every earlier 3090
+**The RTX 3090's round at `70d6d467`** (`5e544596`, `252a9804` as cherry-picked; on the desktop every earlier 3090
 round used): Qwen3-8B bf16 14 → 15, Qwen3-8B Q4_K_M 15 → 16, Qwen3-30B-A3B Q4_K_M 16 → 17 and Qwen3.8-27B UD-Q4_K_M 17
 → 18 advance byte-identical. Qwen4's 3090 1.lock, tuned on another RTX 3090 desktop (the rounds' was queued), does not
 re-trace there: `propagate --verify` at its own code differs. On the rounds' desktop the trace is run-identical ×3
@@ -1193,10 +1196,18 @@ as the class's 2.lock on that desktop, so later rounds re-trace it. The two desk
 differ in CPU, RAM and PCIe generation; the cause is not found. It is the Qwen3.8-27B's open item (README, Known
 limitations: traces are run-identical on one machine, not across machines).
 
-**The RTX 5080's and RTX 5090's round at `5b37b671`** (`874206e5` as cherry-picked;
+**The RTX 5080's and RTX 5090's round at `70d6d467`** (`a561f5cf` as cherry-picked;
 `qwen4_locks_rtx-5080-rtx-5090/evidence.json`): all 17 advance byte-identical over 3 runs, no L2. RTX 5080: Qwen3-8B
 Q4_K_M 23 → 24, UD-IQ3_XXS 23 → 24, NVFP4 18 → 19, FP8 15 → 16; Qwen3-30B-A3B UD-IQ3_XXS 22 → 23, Q4_K_M offload 15 →
 16; Qwen3.8-27B UD-IQ3_S tier 22 → 23; FN IQ2_XS 13 → 14; GLM 9 → 10; Qwen4 1 → 2. RTX 5090: Qwen3-8B bf16 20 → 21,
 Q4_K_M 15 → 16; Qwen3-30B-A3B Q4_K_M 16 → 17; Qwen3.8-27B UD-Q4_K_M tier 16 → 17; FN IQ3_S 13 → 14; GLM 9 → 10; Qwen4
 1 → 2. L0 on sm_120 (an RTX 5080, the CUDA 13.0.0 image): 927 passed, 6 skipped. `check_locks.py --release` now lists
 only the RTX 4090's 8.
+
+**The branch's history rewritten before merge (the coordinator, 2026-12-07):** a cluster name had reached this
+document in one commit (the worktrees lacked the untracked `.private-patterns`, so `check_private` there checked the
+generic patterns only). Every commit from that one on was re-made with the name removed and re-signed, the final tree
+identical; this record names the new SHAs. The locks written in step 5 at the code before the rewrite pin its SHAs
+(`f4fcba0c` for the 5080, 5090 and 3090 1.locks, `5b37b671` for their 2.locks and the round), whose trees equal the
+new `0fe23a1e` and `70d6d467` but for that line. `check_private` now reads the main checkout's `.private-patterns`
+from a worktree, and says so when it finds none (`155af2c3`).
