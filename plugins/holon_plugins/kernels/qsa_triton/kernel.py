@@ -194,13 +194,45 @@ def _at_least(key, tail, n, v, CHUNK: tl.constexpr, TAIL: tl.constexpr, STRICT: 
 
 
 @triton.jit
+def _select(base, out, n, k, SIGNED: tl.constexpr, CHUNK: tl.constexpr, TAIL: tl.constexpr):
+    """`_topk`'s selection over a row held in registers: its first CHUNK keys, with TAIL its next TAIL as a second
+    tile. The k-th largest key a bit a round from the top (its sign first), with an early exit once exactly k keys
+    are at or above it; then the chosen blocks written in index order."""
+    i = tl.arange(0, CHUNK)
+    key = _keys(base, i, n, SIGNED)
+    j, tail = i, key
+    if TAIL:
+        j = CHUNK + tl.arange(0, TAIL)
+        tail = _keys(base, j, n, SIGNED)
+    kth = n * 0
+    if SIGNED:
+        kth = tl.where(_at_least(key, tail, n, 0, CHUNK, TAIL) >= k, 0, -2147483648)
+    settled = n * 0
+    for b in tl.static_range(31):
+        if settled == 0:                        # until exactly k keys are at or above kth
+            count = _at_least(key, tail, n, kth + (1 << (30 - b)), CHUNK, TAIL)
+            if count >= k:
+                kth += 1 << (30 - b)
+                settled = (count == k).to(tl.int32)
+    need = k                                    # settled: every key at or above kth, exactly k of them
+    if settled == 0:
+        need = k - _at_least(key, tail, n, kth, CHUNK, TAIL, True)
+    above, equal = _emit(out, key, i, kth, need, 0, 0)
+    if TAIL:
+        if n > CHUNK:
+            _emit(out, tail, j, kth, need, above, equal)
+
+
+@triton.jit
 def _topk(ws_ptr, seq_ptr, pos_ptr, out_ptr, stride_ws, stride_out, RATIO: tl.constexpr, TOP: tl.constexpr,
           CHUNK: tl.constexpr, PAD: tl.constexpr, SIGNED: tl.constexpr, TAIL: tl.constexpr = 0):
     """A query's top min(TOP, n) blocks, ties to the lower block, ascending, then its open block. The k-th largest
     key is found exactly, a bit a round from the top (the largest v with count(key ≥ v) ≥ k; its sign first: from 0
     when k keys are non-negative, else from the int32 minimum), over keys held in registers when the row fits CHUNK
     (≤ 65,535) — with TAIL (`qsa.topk_tail`), CHUNK + TAIL, its last keys a second tile —, else re-read per round;
-    then one pass writes the chosen blocks in index order."""
+    then one pass writes the chosen blocks in index order. A row in registers takes the smallest of CHUNK / 8, / 4,
+    / 2 and CHUNK that holds it (the work a round is the tile's width: 1,024 blocks at 4K tokens, not 8,192); the
+    same selection whichever."""
     row = tl.program_id(0).to(tl.int64)
     out = out_ptr + row * stride_out
     pad = tl.arange(0, PAD)
@@ -216,29 +248,15 @@ def _topk(ws_ptr, seq_ptr, pos_ptr, out_ptr, stride_ws, stride_out, RATIO: tl.co
     if n <= TOP:
         for c0 in range(0, n, CHUNK):
             tl.store(out + c0 + i, c0 + i, mask=c0 + i < n)
-    elif n <= CHUNK + TAIL:
-        key = _keys(base, i, n, SIGNED)
-        j, tail = i, key
-        if TAIL:
-            j = CHUNK + tl.arange(0, TAIL)
-            tail = _keys(base, j, n, SIGNED)
-        kth = n * 0
-        if SIGNED:
-            kth = tl.where(_at_least(key, tail, n, 0, CHUNK, TAIL) >= k, 0, -2147483648)
-        settled = n * 0
-        for b in tl.static_range(31):
-            if settled == 0:                        # until exactly k keys are at or above kth
-                count = _at_least(key, tail, n, kth + (1 << (30 - b)), CHUNK, TAIL)
-                if count >= k:
-                    kth += 1 << (30 - b)
-                    settled = (count == k).to(tl.int32)
-        need = k                                    # settled: every key at or above kth, exactly k of them
-        if settled == 0:
-            need = k - _at_least(key, tail, n, kth, CHUNK, TAIL, True)
-        above, equal = _emit(out, key, i, kth, need, 0, 0)
-        if TAIL:
-            if n > CHUNK:
-                _emit(out, tail, j, kth, need, above, equal)
+    elif n <= CHUNK + TAIL:                     # in registers, in the smallest tile that holds the row
+        if n <= CHUNK // 8:
+            _select(base, out, n, k, SIGNED, CHUNK // 8, 0)
+        elif n <= CHUNK // 4:
+            _select(base, out, n, k, SIGNED, CHUNK // 4, 0)
+        elif n <= CHUNK // 2:
+            _select(base, out, n, k, SIGNED, CHUNK // 2, 0)
+        else:
+            _select(base, out, n, k, SIGNED, CHUNK, TAIL)
     else:
         kth = n * 0
         if SIGNED:
