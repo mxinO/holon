@@ -3,7 +3,8 @@
 Checks every tracked or trackable (non-ignored) file — recordings' safetensors metadata included — for absolute user
 paths, machine details (CPU models, memory generations, driver versions: records name the GPU and nothing else of
 the host), plus the host/cluster/user patterns listed one regex per line in the untracked `.private-patterns` file,
-so the names themselves never enter the repo.
+so the names themselves never enter the repo. A worktree without its own copy reads the main checkout's; with
+neither, a note says those patterns went unchecked (not under CI, which has none by design).
 
 `--wheels DIR` scans built wheels instead (docs/dev/v1-pip.md D10.6, before any upload): every member, binaries
 through their printable strings (what a compiled module embeds: `__FILE__`, header paths), RECORD and METADATA
@@ -13,7 +14,9 @@ binary only as paths and names.
 """
 from __future__ import annotations
 
+import functools
 import json
+import os
 import pathlib
 import re
 import struct
@@ -33,9 +36,22 @@ VENDORED = ("plugins/holon_plugins/kernels/ggml_cuda/vendor/", "plugins/holon_pl
 SELF = "scripts/ci/check_private.py"         # its patterns name what they look for
 
 
+@functools.cache
+def _local() -> pathlib.Path | None:
+    """The untracked `.private-patterns`: this checkout's, else the main checkout's (a worktree's git common dir's
+    parent), else None with a note."""
+    common = subprocess.run(["git", "rev-parse", "--git-common-dir"], cwd=ROOT, capture_output=True, text=True)
+    homes = [ROOT] + ([(ROOT / common.stdout.strip()).resolve().parent] if common.returncode == 0 else [])
+    if found := next((h / ".private-patterns" for h in homes if (h / ".private-patterns").is_file()), None):
+        return found
+    if not os.environ.get("CI"):
+        print("note: no .private-patterns here or in the main checkout: host, cluster and user names went unchecked")
+    return None
+
+
 def patterns(machine: bool = True) -> re.Pattern[str]:
-    local = ROOT / ".private-patterns"
-    extra = [] if not local.is_file() else [
+    local = _local()
+    extra = [] if local is None else [
         line.strip() for line in local.read_text().splitlines() if line.strip() and not line.startswith("#")]
     return re.compile("|".join(f"(?:{p})" for p in GENERIC + MACHINE * machine + extra), re.IGNORECASE)
 
