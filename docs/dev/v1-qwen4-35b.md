@@ -881,13 +881,17 @@ lock's `holon` pin moves; the close's round re-pins them with identical traces).
 cells and on Qwen3-30B's guard is measured as its own A/B line below.
 
 **Step 4 follow-ups (not this milestone):**
-- **C2, a fused step prologue** (deferred by the owner): core's `executor._derive` (positions, verify drafts, per
-  page group the table gather and write index: ≈ 100 small kernels per step, 0.14 ms eager) and `_prepare_substep`
-  (≈ 24 per draft step, ≈ 75 µs per pass) are 2–3% of a 4K verify pass on the RTX 5090 (eager; graphs hide part).
-  Back only if the 5090's MTP decode is the last failing cell after every other lever.
+- **C2, a fused step prologue** (deferred, then approved at stop 4): core's `executor._derive` (positions, verify
+  drafts, per page group the table gather and write index: ≈ 100 small kernels per step, 0.14 ms eager) and
+  `_prepare_substep` (≈ 24 per draft step, ≈ 75 µs per pass) are 2–3% of a 4K verify pass on the RTX 5090 (eager;
+  graphs hide part). It came back when the 5090's MTP decode was the last failing cell (the stop-4 rulings below).
 - `std.mixers.qsa`'s `IndexMeta.prepare_device` in one launch (bitwise, ≈ 20–25 µs per pass, every QSA model's path).
 - The gated norm fused with ggml_cuda's q8_1 quantize (a cross-provider `qlinear@2` contract, ≤ 0.3%).
 - `mtp.front=off` under offload with a partly resident head (the store's error 4).
+- The prebuilt native modules: L14 (`ebd57a0b`) changes `kernels.expert_io`'s CUDA source, so the next pip release
+  rebuilds them for sm_86 / 89 / 120 (v1-pip's publish-time list).
+- The SwiGLU fused into the shared expert's down-input q8_1 quantize (a cross-provider fusion, ≈ 0.06 ms per 5090
+  MTP pass; the owner: a follow-up).
 
 **MoE lever (L14, L15 kept as `ebd57a0b`, `5f604ac8`; `moe.pipeline=2` later superseded by 512-token streaming; L13
 held, then kept):** `expert_io`'s `k_resolve` lists its fetches a warp per role with its tables prefetched into L2,
@@ -1038,3 +1042,9 @@ per pass and acceptance together: per pass Holon / S-rec 1.050 / 1.063 / 1.028 (
 were 2.431 / 2.536 / 2.455 on the same requests). Other arms (pooled): S-gpu off decode 1.040 / 1.035 / 1.036;
 llama.cpp decode 1.38 / 1.33 / 1.56, prefill 2.39 / 2.00 / 1.81; S-setup MTP decode 0.862 / 0.790 / 0.810. Peak
 31,382 MiB (S-rec 26,760: Holon's pools take the memory fraction); swap 0.
+
+**Owner's rulings at stop 4 (2026-12-07):** C2 approved (bitwise, under the core cap, its own A/B line; stop if it
+grows into a contract change); 3a (the router's q8_1 of x shared with the shared expert, a minimal contract inside
+std) after C2, only if the 5090's MTP 1K / 4K cells still fail; what C2 and 3a leave is a recorded gap with its
+per-pass breakdown, as are 3090 cells after their profile and the shared-gate A/B, the S-rec / S-gpu split explicit;
+Holon's own process is shown not to swap on the 5080's host.
