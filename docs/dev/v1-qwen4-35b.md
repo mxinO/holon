@@ -1088,3 +1088,19 @@ locks checked (Qwen3.8-27B Q4_K_M 5090 and IQ3_S 5080, the mixed-step ones; FN I
 and 5080) advance byte-identical. The drafter's register now calls `require_c_toolchain` (its glue imports Triton
 since `31f26f96`; test_prebuilt's rule). The sweep, plugins and core tests on the branch against main by junit
 outcome, found nothing else but one load flake (a 60 s cpu_task wait under four shards; 4 of 4 alone).
+
+**3a, dropped (`aaa0cd69` on its own branch; `qwen4_lever-3a_rtx-5090/evidence.json`):** std.moe hands a deferred
+residual the router's prepared q8_1 of x (kernels.ggml_cuda's route handle exposes `input`; std.ffn's SwiGLU parts
+take it; no core or std.ops change). Bitwise: 64 greedy ids identical eager and graphed, every A/B pair's ids
+identical; quantize_q8_1 launches per step −43 (MTP) / −40 (off). A/B per pass, 3 rounds, 3a / base: RTX 5090 MTP
+1.008 / 1.008 / 1.007 (6.459 → 6.522 ms at 1K), off 1.020 / 1.028 / 1.022, prefill 4K 0.993; RTX 5080 MTP 0.997 /
+0.996 / 0.996. The shared expert's gate/up now waits for the router's launch, where its own quantize had run hidden
+beside it; the router's launch is what writes the q8_1, so no variant keeps both. A 5080-only option is not worth 27
+locks for 0.4%.
+
+**The 5090's MTP 1K / 4K cells: a recorded gap (ruling 4 at stop 4).** C2 took ≈ 1% of the pass and 3a lost; the cells
+stand at their closing D11 (`06b3f6d1`): decode Holon / S-rec 0.958 / 0.924 (fail against S-rec, the gated arm; the
+other arms as in the closing D11 above), per pass 1.050 / 1.063 of S-rec, tokens per pass 2.23 / 2.50 against 2.29 /
+2.56. The pass's breakdown is the step-4 profile's (§12 above: HC, glue, q8_1, router); its graphed timeline is kernel
+time, not idle (busy 7.01 against 6.28 ms, idle 0.165 against 0.177). Follow-ups: SwiGLU into q8_1, norm + q8_1, QSA's
+IndexMeta.prepare_device.
