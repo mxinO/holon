@@ -6,31 +6,33 @@ time; decode tok/s = (tokens - 1) / (last token - first token). Prompts are span
 every engine and round, so an expert cache sees real routing and no prefix cache can reuse one prompt for another:
 - `--corpus v1` (X): the judge prompt set's token ids, concatenated and cut at fixed, distinct offsets (wrapping),
   one request per context;
-- `--corpus fn` (FN, D11) / `glm` (GLM, docs/dev/v1-glm.md D11): the text of v1-long, v1-qwen3_5 and v1, concatenated in
-  that order and tokenized with Qwen3.8-Flash-Next's / GLM-5.3-Flash's tokenizer (N tokens); context C (index c in
+- `--corpus fn` (FN, D11) / `glm` (GLM, docs/dev/v1-glm.md D11) / `qwen4` (docs/dev/v1-qwen4-35b.md §8): the text of
+  v1-long, v1-qwen3_5 and v1, concatenated in that order and tokenized with Qwen3.8-Flash-Next's / GLM-5.3-Flash's /
+  Qwen4-35B-A3B's tokenizer (N tokens); context C (index c in
   `--contexts`) has the candidate starts (k * (N // 6) + c * (N // 18)) mod N, k = 0..5, a start inside the warm-up
   span (the corpus's last 2,048 tokens) moved past it, and `--spans` picks the candidates timed (default the first 3).
 The orchestrator writes the warm-up and the timed requests' ids to `requests.json`; workers read only that file.
 
 Engines: `llama` = llama-server (`--server`; its own `timings`: prompt_ms, and predicted_ms over the tokens after the
-first); `freetoken` = FreeToken's offline `LLM` in its own venv (`--python`), timed in process as each token reaches
-the frontend; `strata` = Strata's engine (`--strata`) in its `--serve` mode with raw token ids on stdin, timed in
-this client as each verify window's tokens reach stdout (`--eos-ids 999999`, an id outside the vocabulary, so a
-request ends only at its length; `--prompt-cache 0`; every request must report 0 reused tokens); `maya` = Project
-Maya's engine (`--maya`, GLM-5.3-Flash) in its `--serve` mode, the same raw-id protocol as Strata's (`--eos-ids
-2147483647`, an id no request produces; `DONE`'s `reused` must be 0); `holon` = Holon's `Engine` in process
-(`--holon-python`), stamped as each token reaches the host, prefix cache off. An arm's flags are
-the engine's own command-line flags (FreeToken's parsed by its `parse_args`, so its CLI defaults apply; Holon's by
-`holon serve`'s, with `--auto` the values `holon serve` derives where no flag gives them: the host budget, the GPU
-slack, a tier fitted to the RAM, though no pin lock; without it the engine's own defaults), an arm's `env` its
-environment, its `python` the interpreter its worker runs in (e.g. a Holon arm on another checkout's venv, for an A/B
-against `main`), and its `wrap` a command prefix for the server (Holon's: the worker). Arms are interleaved: every
-round runs each arm once, in reverse order on odd rounds, each after checking that the GPU is idle; peak VRAM is
-sampled with nvidia-smi.
+first); `freetoken` = FreeToken's offline `LLM` in its own venv (`--python`), timed in process as each token reaches the
+frontend; `strata` = Strata's engine (`--strata`) in its `--serve` mode with raw token ids on stdin, timed in this
+client as each verify window's tokens reach stdout (`--eos-ids 999999`, an id outside the vocabulary, so a request ends
+only at its length; `--prompt-cache 0`; every request must report 0 reused tokens; `--strata-native` a trunk view read
+in place of the model, e.g. Qwen4's `trunk40.gguf`, and `--strata-ple` the PLE table's file when it is not the model's
+second shard); `maya` = Project Maya's engine (`--maya`, GLM-5.3-Flash) in its `--serve` mode, the same raw-id protocol
+as Strata's (`--eos-ids 2147483647`, an id no request produces; `DONE`'s `reused` must be 0); `holon` = Holon's `Engine`
+in process (`--holon-python`), stamped as each token reaches the host, prefix cache off. An arm's flags are the engine's
+own command-line flags (FreeToken's parsed by its `parse_args`, so its CLI defaults apply; Holon's by `holon serve`'s,
+with `--auto` the values `holon serve` derives where no flag gives them: the host budget, the GPU slack, a tier fitted
+to the RAM, though no pin lock; without it the engine's own defaults), an arm's `env` its environment, its `python` the
+interpreter its worker runs in (e.g. a Holon arm on another checkout's venv, for an A/B against `main`), and its `wrap`
+a command prefix for the server (Holon's: the worker). Arms are interleaved: every round runs each arm once, in reverse
+order on odd rounds, each after checking that the GPU is idle; peak VRAM is sampled with nvidia-smi.
 
     python bench/offload_ctx.py run --name <name> --gpu 0 --model <file.gguf> --arms arms.json --rounds 3 \\
-        [--contexts 1024 4096 32768] [--ctx 33792] [--corpus v1|fn] [--spans 0 1 2] [--server <llama-server>] \\
-        [--python <freetoken venv python>] [--strata <strata engine>] [--holon-python <python>]
+        [--contexts 1024 4096 32768] [--ctx 33792] [--corpus v1|fn|glm|qwen4] [--spans 0 1 2] \\
+        [--server <llama-server>] [--python <freetoken venv python>] [--strata <strata engine>] \\
+        [--strata-native <trunk view>] [--strata-ple <PLE shard>] [--holon-python <python>]
     python bench/offload_ctx.py worker --engine llama --server <llama-server> --model <file.gguf> --flags '-cmoe' \\
         --requests <requests.json>
 
@@ -42,6 +44,7 @@ from __future__ import annotations
 import argparse
 import collections
 import datetime
+import gc
 import hashlib
 import http.client as client
 import json
@@ -66,8 +69,13 @@ OFFSETS = {1024: 4096, 4096: 8192, 32768: 20000}         # distinct starts: no p
 OUTPUT = 256
 # D11's corpus (docs/dev/v1-flash-next.md): these prompt sets' text, in this order, in Qwen3.8-Flash-Next's tokenizer
 FN_SETS = ("v1-long.jsonl", "v1-qwen3_5.jsonl", "v1.jsonl")
-FN_TOKENIZER = ("Qwen/Qwen3.8-Flash-Next", "de4b8e4d43b917e7706784d8bb445c9af86a3540")
-TOKENIZERS = {"fn": FN_TOKENIZER, "glm": ("zai-org/GLM-5.3-Flash", "46a050bec13002ad29ee795c16e61cf4fa3c4a9c")}
+# (repo, revision, file); Qwen4's GGUF tokenizer (pre `qwen4`: no normalizer, ignore_merges) is the repo's
+# tokenizer-compat/ one, not its primary (tiktoken) tokenizer
+FN_TOKENIZER = ("Qwen/Qwen3.8-Flash-Next", "de4b8e4d43b917e7706784d8bb445c9af86a3540", "tokenizer.json")
+TOKENIZERS = {"fn": FN_TOKENIZER,
+              "glm": ("zai-org/GLM-5.3-Flash", "46a050bec13002ad29ee795c16e61cf4fa3c4a9c", "tokenizer.json"),
+              "qwen4": ("Qwen/Qwen4-35B-A3B", "849378c8db0d4537b7c6731738147378729d8920",
+                        "tokenizer-compat/tokenizer.json")}
 FN_WARMUP = 2048                                        # the warm-up span: the corpus's last 2,048 tokens
 STRATA_NO_EOS = 999999                                  # an id outside the vocabulary: Strata's ignore-EOS
 MAYA_NO_EOS = 2147483647                                # Maya accepts any id in [0, 2^31 - 1] (generate.cpp:524-543)
@@ -89,10 +97,10 @@ def fn_corpus(name: str = "fn") -> list[int]:
     """D11's corpus: the prompt sets' text concatenated and tokenized with the model's tokenizer (special tokens kept
     as the template wrote them)."""
     from tokenizers import Tokenizer
-    repo, rev = TOKENIZERS[name]
+    repo, rev, file = TOKENIZERS[name]
     hub = pathlib.Path(os.environ.get("HF_HUB_CACHE") or pathlib.Path(os.environ.get("HF_HOME") or
                                                                        "~/.cache/huggingface").expanduser() / "hub")
-    tok = Tokenizer.from_file(str(hub / f"models--{repo.replace('/', '--')}" / "snapshots" / rev / "tokenizer.json"))
+    tok = Tokenizer.from_file(str(hub / f"models--{repo.replace('/', '--')}" / "snapshots" / rev / file))
     text = "".join(json.loads(line)["text"] for name in FN_SETS
                    for line in (ROOT / "judge" / "prompts" / name).read_text().splitlines() if line)
     return tok.encode(text, add_special_tokens=False).ids
@@ -235,9 +243,12 @@ def strata_worker(a: argparse.Namespace, corpus: list[int] | None) -> dict:
     """Strata's engine in `--serve` mode: `GEN <n> <ids>` on stdin; `T <id>` per token (flushed per verify window),
     then `DONE <generated> <prompt> <prompt_ms> <decode_ms> <reason> <accepted> <offered> <reused> <hits> <lookups>
     <RAM blobs> <file blobs> <file MB> <prompt read> <offloaded> ...` on stdout (St generate.cpp:10635-10732,
-    12936-12942). The PLE shard is the model's second."""
-    ple = a.model.replace("-00001-of-00002.gguf", "-00002-of-00002.gguf")
-    cmd = [*shlex.split(a.wrap), a.server, "--serve", "--native", a.model, "--ple-gguf", ple, "--max-context",
+    12936-12942). The PLE shard is `--strata-ple`, else the model's second; a trunk view (`--strata-native`) is also
+    the dense weights' file (St QWEN4_35B.md:55-56: the PLE file is refused otherwise)."""
+    native = a.strata_native or a.model
+    ple = a.strata_ple or a.model.replace("-00001-of-00002.gguf", "-00002-of-00002.gguf")
+    dense = ["--native-dense-gguf", native] if native != a.model else []
+    cmd = [*shlex.split(a.wrap), a.server, "--serve", "--native", native, *dense, "--ple-gguf", ple, "--max-context",
            str(a.ctx), "--eos-ids", str(STRATA_NO_EOS), "--prompt-cache", "0", *shlex.split(a.flags)]
     log = open(a.log, "w") if a.log else subprocess.DEVNULL
     engine = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=log, text=True, bufsize=1)
@@ -407,6 +418,8 @@ def holon_worker(a: argparse.Namespace, corpus: list[int] | None) -> dict:
             {"host_memory": budget} if budget is not None else {}) | given
     cfg = EngineConfig(model=a.model, **{k: v for k, v in given.items() if v != "auto"})   # the context: --ctx
     engine = Engine(dataclasses.replace(cfg, max_seqs=1, max_model_len=a.ctx, prefix_cache=False))
+    gc.collect()
+    gc.freeze()             # as the served engine's process (`ipc.serve`): no full collection over startup's objects
     store, seen = engine.ctx.shared_objects.get("std.moe.offload"), {"hits": 0, "routed": 0}
     if store is not None:                    # the layout, for the record: VRAM cache slots and RAM units a class
         print("layout", json.dumps({n: {"cache": c.size - c.null - c.staging, "ram": c.held}
@@ -528,6 +541,8 @@ def run_arm(arm: dict, a: argparse.Namespace, log: pathlib.Path) -> dict:
     if arm["engine"] in ("llama", "strata", "maya"):
         cmd += ["--server", {"llama": a.server, "strata": a.strata, "maya": a.maya}[arm["engine"]],
                 "--log", str(log.with_suffix(".server.log")), "--wrap", arm.get("wrap", "")]
+        if arm["engine"] == "strata":
+            cmd += [f"--strata-{k}={v}" for k, v in (("native", a.strata_native), ("ple", a.strata_ple)) if v]
     elif arm.get("wrap"):                    # an in-process engine: the worker itself under the wrap (e.g. hygiene)
         cmd = shlex.split(arm["wrap"]) + cmd
     env = dict(os.environ, CUDA_VISIBLE_DEVICES=str(a.gpu), CUDA_DEVICE_ORDER="PCI_BUS_ID", **arm.get("env", {}))
@@ -628,7 +643,7 @@ def main() -> None:
     pl = sub.add_parser("plan", help="write requests.json")
     pl.add_argument("--out", required=True)
     for p in (o, pl):
-        p.add_argument("--corpus", choices=("v1", "fn", "glm"), default="v1")
+        p.add_argument("--corpus", choices=("v1", *TOKENIZERS), default="v1")
         p.add_argument("--spans", type=int, nargs="+", default=[0, 1, 2],
                        help="fn: the candidate starts timed (0-11; past 5 the midpoints between the six D11 starts)")
         p.add_argument("--contexts", type=int, nargs="+", default=[1024, 4096, 32768])
@@ -636,6 +651,9 @@ def main() -> None:
     o.add_argument("--resume", action="store_true", help="keep the rows of bench/.out/<name>/raw.jsonl")
     for p in (w, o):
         p.add_argument("--model", required=True)
+        p.add_argument("--strata-native", help="Strata: a trunk view to read in place of the model (Qwen4's "
+                       "trunk40.gguf), also passed as --native-dense-gguf")
+        p.add_argument("--strata-ple", help="Strata: the PLE table's file (default: the model's second shard)")
         if p is w:
             p.add_argument("--contexts", type=int, nargs="+", default=[1024, 4096, 32768])
         p.add_argument("--ctx", type=int, default=33792, help="context each engine allocates (KV) for every run")

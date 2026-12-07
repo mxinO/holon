@@ -9,14 +9,14 @@
 #                                       $COMMIT: the [provenance] of the units that use it (a re-vendor outdates their
 #                                       locks) and the workspace's gguf source (the judge's oracle reads the same tables)
 #
-# A refresh to a new commit: change COMMIT, the three units' [provenance] commit and the root pyproject's gguf rev,
+# A refresh to a new commit: change COMMIT, the four units' [provenance] commit and the root pyproject's gguf rev,
 # run ./vendor.sh, then the GGUF tests and a propagation of the locks those units pin.
 set -euo pipefail
 COMMIT=27c7a769da1671c97b2e3f6cb88704a6e1e0d0cd
 HERE=$(cd "$(dirname "$0")" && pwd)
 ROOT=$(cd "$HERE/../../.." && pwd)
 FILES="LICENSE constants.py quants.py lazy.py"
-STAMPED="std/holon_std/weights/gguf/plugin.toml std/holon_std/mixers/qsa/plugin.toml std/holon_std/moe/plugin.toml"
+STAMPED="std/holon_std/weights/gguf/plugin.toml std/holon_std/mixers/qsa/plugin.toml std/holon_std/moe/plugin.toml std/holon_std/hyper/plugin.toml"
 
 if [ "${1:-}" = "--check" ]; then
   (cd "$HERE/gguf" && sha256sum --quiet -c "$HERE/SHA256SUMS")

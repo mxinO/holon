@@ -23,7 +23,9 @@ the bounded gate `lower_bound · σ(exp(A_log) · (f + dt_bias))`), its chunks t
 gate and chunk-local cumsum (vendored `kda.py`; FLA's 16-row sub-chunks keep the in-chunk decay exponents finite at
 the −5 bound).
 
-Also `gdn_rewind@1` (`rewind.py`, ours): a verify step's rewind glue for every GDN layer in one launch (D5)."""
+Also `gdn_rewind@1` (`rewind.py`, ours): a verify step's rewind glue for every GDN layer in one launch (D5); and the
+rule's `layers` (`replay.py`, ours): the rewind's per-token replay of every GDN layer in one launch, each layer's state
+the recurrent kernel's bits."""
 from __future__ import annotations
 
 import dataclasses
@@ -36,7 +38,7 @@ from holon.api import Constraint, KernelSpec
 
 from holon_plugins import host
 
-from . import rewind
+from . import replay, rewind
 from .vendor import chunk_gated_delta_rule, fused_sigmoid_gating_delta_rule_update
 from .vendor.kda import chunk_kda_with_fused_gate
 from .vendor.utils import FLA_CHUNK_SIZE
@@ -172,6 +174,15 @@ class GatedDeltaRule:
                 state.index_copy_(0, units[i0:i1], cur)
         return o
 
+    @torch.no_grad()
+    def layers(self, h: _Handle, q, k, v, a, b, a_log, dt_bias, state, slots, has_init, out_slots) -> None:
+        """A per-token plan's call for every layer at once (q, k, v, a, b, a_log, dt_bias and state with a leading layer
+        axis; std.mixers.gdn's contract): each layer's final states as its own call stores them, its outputs not
+        computed, in one launch (`replay.py`). GDN's rule only: KDA serves no verify rows."""
+        if not h.decode or q.shape[1] != h.tokens:
+            raise ValueError("gated_delta_rule.layers takes a per-token plan's tokens")
+        replay.replay(h.cu_seqlens, k, v, a, b, a_log, dt_bias, state, slots, has_init, out_slots, self.tiled)
+
     # The rule's gate, by path: GDN's scalar gate per v-head.
     _recurrent: types.MappingProxyType = types.MappingProxyType({})   # the fused recurrent kernel's gate arguments
 
@@ -206,6 +217,7 @@ class KDA(GatedDeltaRule):
         super().__init__(ctx, heads_k=heads, heads_v=heads, head_k_dim=head_k_dim, head_v_dim=head_v_dim,
                          v_head_order="grouped", dtype=dtype, out_slots=out_slots)
         self.heads, self.dk, self.lower_bound = heads, head_k_dim, float(lower_bound)
+        self.layers = None                                  # (KDA serves no verify rows: no replay)
         self._recurrent = types.MappingProxyType({"is_kda": True, "lower_bound": self.lower_bound})
 
     def _gate_rows(self, f: torch.Tensor) -> torch.Tensor:

@@ -14,11 +14,14 @@ build context, on Qwen3.8-27B's shapes (Hk 16, Hv 48: head ratio 3, conv channel
 - `causal_conv1d` within `l0.check(bf16, K)` of the oracle (in f32, unrounded) and its state bitwise, with f32
   weights too (KDA's); `gated_rmsnorm` within `l0.check(dtype, dim)` of the oracle, and KDA's unrounded form (`round
   = "none"`) told apart from the default.
-- Exactness: a 64-aligned split (128 then 72 tokens) bitwise equal to one shot (both ops); a decode step (conv, rule,
+- Exactness: a 64-aligned split (128 then 72 tokens) bitwise equal to one shot (both ops); the conv's narrow channel
+  block for decode and verify steps bitwise the wide one's; a decode step (conv, rule,
   norm) replayed from a CUDA graph with new inputs bitwise equal to eager; runs repeat bitwise; plan and call
   never sync with the host.
 - `gdn_rewind` (docs/dev/m07-perf.md D5) bitwise equal to its oracle on three layers at once, every row accepting a
-  different number of drafts, at the widths of MTP and DFlash2.
+  different number of drafts, at the widths of MTP and DFlash2; the rule's `layers` (the replay of three layers in one
+  launch) bitwise equal to a per-token call per layer; a verify step's saves (the rewind's `save`, the conv's `verify`)
+  the plain copies, the conv's output and state bitwise its plain call's.
 - Plants that must fail: conv1d without its state carry; has_init ignored (states read when False); a row on slot 0
   skipped (fla's original `<= 0` sentinel, rebuilt from the vendored source).
 
@@ -399,6 +402,22 @@ def test_conv1d_aligned_split_is_bitwise_and_the_carry_plant_fails():
     assert not l0.check(y_c, y_want[128:], torch.bfloat16, KERNEL).passed
 
 
+@pytest.mark.parametrize("lens", [[1, 1, 1], [4], [8]], ids=["decode", "verify", "block"])
+def test_conv1d_small_steps_channel_block_is_bitwise(lens, monkeypatch):
+    """A step of at most one token block runs in narrower channel blocks (`BC_SMALL`): bitwise the wide block's."""
+    from holon_plugins.kernels.gdn_triton import kernel as gk
+    c = channels(*SHAPES["qwen3.5"])
+    slots, init = [3, 0, UNITS - 1][:len(lens)], [True, False, True][:len(lens)]
+    x, w, state = conv_case(c, lens, init, slots)
+    runs = []
+    for bc in (gk.BC_SMALL, gk.BC):
+        monkeypatch.setattr(gk, "BC_SMALL", bc)
+        s = state.clone()
+        runs.append((conv(c)(x, w, s, dev(slots), query_start(lens), dev(init, torch.bool)), s))
+    (y0, s0), (y1, s1) = runs
+    assert torch.equal(y0, y1) and torch.equal(s0.view(torch.int16), s1.view(torch.int16))
+
+
 def test_conv1d_plant_has_init_ignored():
     c = channels(*SHAPES["qwen3.5"])
     x, w, state = conv_case(c, LENS, INIT, SLOTS)
@@ -732,3 +751,71 @@ def test_rewind_glue_is_its_oracle(shape, width):
     ref.gdn_rewind(*want, dev(slots, torch.long), accepted, width)
     assert all(torch.equal(g, w) for g, w in zip(got, want, strict=True))
     assert not torch.equal(got[0], bufs[0]) and not torch.equal(got[3], bufs[3])
+
+
+@pytest.mark.parametrize("wide", [False, True], ids=["rows", "past-65535"])
+@pytest.mark.parametrize("order", ["grouped", "tiled"])
+@pytest.mark.parametrize("shape", ["qwen3.8-27b", "qwen3.5"])
+def test_layers_replay_is_each_layers_call_bitwise(shape, order, wide):
+    # The rule's `layers` (a verify step's replay of every layer in one launch) against one per-token call per layer:
+    # q, k, v column views of the saved conv outputs (wider than the step), gates past the accepted tokens masked,
+    # each layer its own A_log and dt_bias; rows on slot 0, the last unit and one without has_init. Every unit of every
+    # layer bitwise (the rows' states; the others untouched). `wide`: padding rows (slot -1) past layers · rows ·
+    # v-heads = 65,535, CUDA's cap on a grid's y and z (FN's 24 GB offload case launched 110,592: the grid's x).
+    hk, hv, d = SHAPES[shape]
+    rule, layers, q, slots, init, accepted = gdn(shape, order), 3, 4, [3, 0, UNITS - 1], [True, False, True], [0, 3, 2]
+    if wide:
+        pad = 65536 // (layers * hv) + 1 - len(slots)
+        slots, init, accepted = slots + [-1] * pad, init + [False] * pad, accepted + [0] * pad
+    t, c = q * len(slots), channels(hk, hv, d)
+    mixed = torch.randn(layers, t + 4, c, device="cuda").bfloat16()
+    keep = (torch.arange(q, device="cuda")[None, :] < 1 + dev(accepted)[:, None]).reshape(1, t, 1)
+    a, b = (torch.randn(layers, t + 4, hv, device="cuda").bfloat16() for _ in range(2))
+    a[:, :t].masked_fill_(~keep, MASKED)
+    b[:, :t].masked_fill_(~keep, MASKED)
+    a_log = torch.stack([gates(hv)["a_log"] + 0.1 * i for i in range(layers)])
+    dt_bias = torch.randn(layers, hv, device="cuda")
+    s0 = torch.randn(layers, UNITS, hv, d, d, device="cuda") * 0.1
+    qv, kv, vv = mixed[:, :t].split([hk * d, hk * d, hv * d], dim=-1)
+    h, units, has_init = rule.plan([q] * len(slots), per_token=True), dev(slots), dev(init, torch.bool)
+    want = s0.clone()
+    for i in range(layers):
+        rule(h, qv[i].reshape(t, hk, d), kv[i].reshape(t, hk, d), vv[i].reshape(t, hv, d), a[i, :t], b[i, :t],
+             a_log[i], dt_bias[i], want[i], units, has_init, out_slots=units)
+    got = s0.clone()
+    rule.layers(h, qv.reshape(layers, t, hk, d), kv.reshape(layers, t, hk, d), vv.reshape(layers, t, hv, d),
+                a[:, :t], b[:, :t], a_log, dt_bias, got, units, has_init, units)
+    assert torch.equal(got, want)
+    assert not torch.equal(got, s0)
+
+
+@pytest.mark.parametrize("by", ["rewind", "conv"])
+def test_verify_saves_are_the_copies(by):
+    # A verify step's saves (`gdn_rewind`'s `save`, or the conv's `verify` in its own launches): x, a and b from column
+    # views of wider rows (the projections' outputs), the rows' conv windows by slot (slot 0, the last unit, a row
+    # without tokens) as before the conv, into the heads of wider buffers; the rest untouched. The conv's y (into
+    # `out`) and state bitwise its plain call's.
+    hk, hv, d = SHAPES["qwen3.5"]
+    c, lens, slots, init = channels(hk, hv, d), [4, 0, 4], [UNITS - 1, 5, 0], [True, True, True]
+    t = sum(lens)
+    qkvz, ba = torch.randn(t, c + hv * d, device="cuda").bfloat16(), torch.randn(t, 2 * hv, device="cuda").bfloat16()
+    x, b, a = qkvz[:, :c], ba[:, :hv], ba[:, hv:]
+    state = torch.randn(UNITS, c, KERNEL - 1, device="cuda").bfloat16()
+    bufs = [torch.randn(t + 4, c, device="cuda").bfloat16(), torch.randn(t + 4, hv, device="cuda").bfloat16(),
+            torch.randn(t + 4, hv, device="cuda").bfloat16(), torch.randn(4, c, KERNEL - 1, device="cuda").bfloat16()]
+    want = [buf.clone() for buf in bufs]
+    for buf, src in zip(want, (x, a, b, state[slots]), strict=True):
+        buf[:len(src)] = src
+    if by == "rewind":
+        glue = select("gdn_rewind@1", channels=c, kernel_size=KERNEL, heads_v=hv, dtype="bfloat16")
+        glue.save(x, a, b, state, dev(slots, torch.long), *bufs)
+    else:
+        kernel, w = conv(c), (torch.randn(c, KERNEL, device="cuda") * 0.5).bfloat16()
+        args = (dev(slots), query_start(lens), dev(init, torch.bool))
+        s_want = state.clone()
+        y_want = kernel(x, w, s_want, *args)
+        out = torch.randn(t + 4, c, device="cuda").bfloat16()
+        sx, sa, sb, win = bufs
+        y = kernel.verify(x, w, state, *args, out[:t], sx, win, a, sa, b, sb)
+        assert y.data_ptr() == out.data_ptr() and torch.equal(y, y_want) and torch.equal(state, s_want)
+    assert all(torch.equal(g, w) for g, w in zip(bufs, want, strict=True))

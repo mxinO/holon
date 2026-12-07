@@ -302,7 +302,7 @@ def test_pass_rows_rule():
     assert rows(86, "iq3_s", 10, 4096) == rows(120, "iq2_s", 10, 4096) == 3072            # FN's
     assert rows(86, "q4_k", 8) == rows(86, "q4_k", 8, 4096) == PASS_ROWS
     assert rows(86, "q4_k", 8, step=2048) == rows(89, "q4_k", 8, 2048) == 2048
-    assert rows(86, "q5_k", 8, 16384) == CHUNK                                              # unproven: CHUNK
+    assert rows(86, "q3_k", 8, 16384) == CHUNK                                              # unproven: CHUNK
     assert rows(86, "iq2_xxs", 8, 16384, 32768) == 16384                                    # GLM's
     assert rows(86, "iq3_xxs", 8, 16384, 8192) == 8192
     assert rows(86, "iq2_s", 10, 16384, 32768) == 25 * CHUNK                                # MAX_PAIRS // 10

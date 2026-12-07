@@ -77,9 +77,9 @@ class GGUFSource:
     def config(self) -> Mapping[str, Any]:
         raw = {k.removeprefix(f"{self._arch}."): v for k, v in self._fields.items() if k.startswith(f"{self._arch}.")}
         cfg: dict[str, Any] = {hf: _shortest(raw[k]) for k, hf in _KEYS.items() if k in raw}
-        names = {t.name for t in self._tensors}
+        names = {t.name: t.shape for t in self._tensors}      # torch order: a recipe reads the layout off the names
         cfg |= {"vocab_size": len(self._value("tokenizer.ggml.tokens") or []),
-                "tie_word_embeddings": "output.weight" not in names, "gguf": raw}
+                "tie_word_embeddings": "output.weight" not in names, "gguf": raw, "gguf_tensors": names}
         if (mask := self._value("tokenizer.ggml.mask_token_id")) is not None:      # e.g. a block drafter's mask row
             cfg["mask_token_id"] = mask
         return cfg

@@ -12,6 +12,7 @@ provides = [
     "unit.std.ffn.gated_swiglu@1",
     "unit.std.ffn.sum@1",
     "op.silu_mul@1",
+    "op.sigmoid_gate@1",
 ]
 
 [properties]
@@ -22,3 +23,4 @@ module = "reference"
 
 [options]
 "ffn.fork" = { help = "on CUDA, std.ffn.sum@1's later parts (a shared expert) on a side stream beside the first (the routed experts), joined at its combine: on or off", default = "on" }
+"ffn.shared_gate" = { help = "std.ffn.gated_swiglu@1's gate: linear (a dense linear, then sigmoid and the product: torch ops) or fused (one sigmoid_gate@1 kernel where one serves a dense gate)", default = "linear" }

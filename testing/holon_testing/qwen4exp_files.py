@@ -8,13 +8,18 @@ packed by `tools/mtp_pack.py`.
 
 The GGUF (145 MB at the 248,320-token vocabulary) and the pack are not committed: this script rebuilds them, byte for
 byte, and checks their sha256 against `GGUF_SHA256` / `MTP_PACK_SHA256` (D2's deviation: no host to fetch them from).
-What is committed are the small fixtures (`FIXTURES`, written with `--fixtures`): for each test prompt, HF's ids
-(the prompt and its 24 greedy tokens), the output mixer's x, the indexer's selected token sets per QSA layer and
-position, and PLE's row ids, all from HF's one-shot forward under D2's tie rule. Importing this module needs no
-transformers with `qwen4_exp`; building does (the golden venv).
+The same checkpoint converted by a later llama.cpp (db7654fe6: GDN's and the HC's projections merged, the MTP block in
+the file as `blk.8.*`, docs/dev/v1-qwen4-35b.md acceptance 2(a)) is pinned too, `MERGED_GGUF_SHA256`; the pack
+(`--strata`, with llama.cpp 27c7a76's gguf-py) goes with the first. What is committed are the small fixtures
+(`FIXTURES`, written with `--fixtures`): for each test prompt, HF's ids (the prompt and its 24 greedy tokens), the
+output mixer's x, the indexer's selected token sets per QSA layer and position, and PLE's row ids, all from HF's
+one-shot forward under D2's tie rule, and the MTP head's output by the judge's pooled reference over the pack's
+tensors (`mtp_x`) and over HF's own (`mtp_hf`); a rewrite keeps every key it had bitwise. Importing this module needs
+no transformers with `qwen4_exp`; building does (the golden venv).
 
     python -m holon_testing.qwen4exp_files --out <dir> --llama <llama.cpp 27c7a76> --strata <Strata 296b59d> \
         [--fixtures]
+    python -m holon_testing.qwen4exp_files --out <dir> --llama <llama.cpp db7654fe6>
 """
 from __future__ import annotations
 
@@ -34,7 +39,8 @@ from . import gguf_files
 TOKENIZER = ("Qwen/Qwen3.8-Flash-Next", "de4b8e4d43b917e7706784d8bb445c9af86a3540")
 EOS = 248044
 NAME = "tiny-qwen4exp"                               # the converter's general.name (it defaults to the directory's)
-GGUF_SHA256 = "eb8a60380b850383c931eee5e156a7d468ff89393bc9ddfb77fe52d975183998"
+GGUF_SHA256 = "eb8a60380b850383c931eee5e156a7d468ff89393bc9ddfb77fe52d975183998"            # llama.cpp 27c7a76's
+MERGED_GGUF_SHA256 = "c7b0163e4196d324f9fc1a92ac5f3e4113c3cf5dae9da189fad19f0d4afce4d5"     # llama.cpp db7654fe6's
 MTP_PACK_SHA256 = "37ab79892e8d4140eaba19ad45560cf92c925f0c149340eb5e90caa0b1b1ff65"
 FIXTURES = pathlib.Path(__file__).with_name("qwen4exp_fixtures.safetensors")
 PROMPT, DECODE, EOS_AT = 100, 24, (40, 71)           # §6.1: 100-token prompts with an EOS, then 24 decode steps
@@ -130,9 +136,9 @@ def tokenizer_dir() -> pathlib.Path:
 
 def convert(path: pathlib.Path, llama: pathlib.Path) -> pathlib.Path:
     """`path` (the checkpoint directory) converted by llama.cpp's `convert_hf_to_gguf.py` to f32, with the model's
-    tokenizer (the converter needs the full 248,320-token vocabulary)."""
+    tokenizer (the converter needs the full 248,320-token vocabulary) and its MTP block (`blk.8.*`)."""
     gguf_files.copy_tokenizer(tokenizer_dir(), path, ("tokenizer.json", "tokenizer_config.json", "chat_template.jinja"))
-    return gguf_files.convert(path, llama, NAME)
+    return gguf_files.convert(path, llama, NAME, mtp=True)
 
 
 def mtp_pack(model: torch.nn.Module, path: pathlib.Path, strata: pathlib.Path, llama: pathlib.Path) -> pathlib.Path:
@@ -169,14 +175,16 @@ def fixtures(model: torch.nn.Module, pack: pathlib.Path | None = None
              ) -> tuple[dict[str, torch.Tensor], dict[str, str]]:
     """HF's reference per prompt `p<i>`: `ids` [T] (the prompt and its greedy tokens), `x` [T, H] (the output mixer's
     output, one-shot), `sets.<layer>` [T, budget + ratio - 1] (each position's selected tokens, ascending, -1 padded)
-    and `ple_ids` [T, heads]; the boundary ties per prompt in the metadata. With the MTP `pack`, `mtp_x` [T, H]: the
-    MTP head's output-mixer x by the judge's pooled reference over the pack's tensors, row p from token p and the
-    trunk's R of p − 1 (zeros for the first: llama.cpp's pairing, the drafter's). Wraps `model`'s indexers with the
-    judge's tie rule (`holon_judge.qwen4exp`), so pass a model of its own."""
+    and `ple_ids` [T, heads]; the boundary ties per prompt in the metadata. `mtp_hf` [T, H]: the MTP head's
+    output-mixer x by the judge's pooled reference over HF's own float MTP tensors (`mtp_tensors`: no file's layout or
+    quantization in it), row p from token p and the trunk's R of p − 1 (zeros for the first: llama.cpp's pairing, the
+    drafter's); with the MTP `pack`, `mtp_x` [T, H], the same over the pack's tensors. Wraps `model`'s indexers with
+    the judge's tie rule (`holon_judge.qwen4exp`), so pass a model of its own."""
     from holon_judge.qwen4exp import mtp_pooled, pack_state, wrap_indexers
 
     c = model.config
     width = c.indexer_budget + c.indexer_compress_ratio - 1
+    hf_mtp = {k: v.float() for k, v in mtp_tensors(model).items()}
     seen: dict[str, torch.Tensor] = {}
     ties = [0]
     wrap_indexers(model, lambda tied: ties.__setitem__(0, ties[0] + tied))
@@ -188,9 +196,8 @@ def fixtures(model: torch.nn.Module, pack: pathlib.Path | None = None
         if layer.ple is not None:
             hooks.append(layer.ple.ple_embedding.ngram_embedding.register_forward_hook(
                 lambda m, a, out: seen.__setitem__("ple_ids", a[0][0])))
-    if pack is not None:                                        # the trunk's R, before the output mixer
-        hooks.append(model.model.hyper_connection_mixer.register_forward_pre_hook(
-            lambda m, a: seen.__setitem__("trunk", a[0][0].float())))
+    hooks.append(model.model.hyper_connection_mixer.register_forward_pre_hook(       # the trunk's R, before the
+        lambda m, a: seen.__setitem__("trunk", a[0][0].float())))                       # output mixer
     tensors, meta = {}, {}
     try:
         for p, ids in enumerate(prompts()):
@@ -199,11 +206,12 @@ def fixtures(model: torch.nn.Module, pack: pathlib.Path | None = None
             ties[0] = 0
             x = model.model(torch.tensor([ids])).last_hidden_state[0]
             tensors[f"p{p}.ids"], tensors[f"p{p}.x"] = torch.tensor(ids), x.float().contiguous()
-            if pack is not None:
-                trunk = seen.pop("trunk")
-                prev = torch.cat([torch.zeros(1, trunk.shape[1]), trunk[:-1]])
-                tensors[f"p{p}.mtp_x"] = mtp_pooled(pack_state(pack), model.config,
-                                                    model.model.embed_tokens(torch.tensor(ids)), prev).contiguous()
+            trunk = seen.pop("trunk")
+            prev = torch.cat([torch.zeros(1, trunk.shape[1]), trunk[:-1]])
+            embeds = model.model.embed_tokens(torch.tensor(ids))
+            states = {"mtp_hf": hf_mtp} | ({"mtp_x": pack_state(pack)} if pack is not None else {})
+            for key, state in states.items():
+                tensors[f"p{p}.{key}"] = mtp_pooled(state, model.config, embeds, prev).contiguous()
             for name, mask in seen.items():
                 if name == "ple_ids":
                     tensors[f"p{p}.ple_ids"] = mask.contiguous()
@@ -228,25 +236,34 @@ def load_fixtures() -> tuple[dict[str, torch.Tensor], dict[str, str]]:
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--out", required=True, type=pathlib.Path)
-    ap.add_argument("--llama", required=True, type=pathlib.Path, help="a llama.cpp checkout at 27c7a76")
-    ap.add_argument("--strata", required=True, type=pathlib.Path, help="a Strata checkout at 296b59d (the MTP pack)")
-    ap.add_argument("--fixtures", action="store_true", help=f"(re)write {FIXTURES.name}")
+    ap.add_argument("--llama", required=True, type=pathlib.Path,
+                    help="a llama.cpp checkout at 27c7a76 (split tensors) or db7654fe6 (merged; the MTP block in it)")
+    ap.add_argument("--strata", type=pathlib.Path, help="a Strata checkout at 296b59d: the MTP pack (with 27c7a76)")
+    ap.add_argument("--fixtures", action="store_true", help=f"(re)write {FIXTURES.name} (needs --strata)")
     a = ap.parse_args()
+    if a.fixtures and a.strata is None:
+        ap.error("--fixtures needs --strata: the pack's reference (mtp_x)")
     import transformers
 
     model = tiny_hf()
     path = save(model, a.out / NAME)
-    files = {convert(path, a.llama): GGUF_SHA256, mtp_pack(model, path, a.strata, a.llama): MTP_PACK_SHA256}
+    gguf = convert(path, a.llama)
+    files = {gguf: (GGUF_SHA256, MERGED_GGUF_SHA256)}
+    if a.strata is not None:
+        files[mtp_pack(model, path, a.strata, a.llama)] = (MTP_PACK_SHA256,)
     digests = {f: hashlib.sha256(f.read_bytes()).hexdigest() for f in files}
     for f, digest in digests.items():
-        print(f"{digest}  {f.name}  {'ok' if digest == files[f] else 'DIFFERS from the pin ' + files[f]}")
+        print(f"{digest}  {f.name}  {'ok' if digest in files[f] else 'DIFFERS from the pins ' + str(files[f])}")
     if a.fixtures:
         tensors, meta = fixtures(model, next(f for f in files if "mtp" in f.name))
-        meta |= {"transformers": transformers.__version__, "llama_cpp": "27c7a76",
-                 "gguf_sha256": digests[next(iter(files))]}
+        meta |= {"transformers": transformers.__version__, "llama_cpp": "27c7a76", "gguf_sha256": GGUF_SHA256}
+        if FIXTURES.is_file():                      # a rewrite adds keys, never changes one
+            old, _ = load_fixtures()
+            if changed := sorted(k for k, v in old.items() if k not in tensors or not torch.equal(v, tensors[k])):
+                sys.exit(f"{FIXTURES.name}: keys {changed} would change; not written")
         save_file(tensors, str(FIXTURES), metadata=meta)
         print(f"wrote {FIXTURES.name}: {meta}")
-    if any(d != files[f] for f, d in digests.items()):
+    if any(d not in files[f] for f, d in digests.items()):
         sys.exit(1)
 
 

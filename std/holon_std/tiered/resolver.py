@@ -297,7 +297,7 @@ class DeviceResolver:
                 pos = torch.arange(table.shape[-1], device=slots.device)
                 at = torch.where(pos < count[r], table[r, 1].long(), c.size).clamp(0, c.size)
                 of.scatter_(0, at, self._round_part(r, first, pos + off, size))
-            of[c.size] = -1
+            of[c.size:].fill_(-1)                # (a kernel: an int index assignment syncs)
             part = torch.maximum(part, of[slots[r].long().clamp(0, c.size)])
         self._whole(lists)
         return part
@@ -384,7 +384,7 @@ class DeviceResolver:
             listed = torch.arange(width, device=slots.device) < n[r]
             rank = torch.full((units + 1,), -1, dtype=torch.int64, device=slots.device)
             rank.scatter_(0, torch.where(listed, fetch[r, 0].long(), units), torch.arange(width, device=slots.device))
-            rank[units] = -1
+            rank[units:].fill_(-1)               # (a kernel: `rank[units] = -1` copies the value in and syncs)
             at = torch.where(live, rank[self.host[ids.long().clamp(min=0), r].long()], -1)
             q = (n[r:r + 1].long().clamp(max=width) + parts - 1) // parts
             # an entry's part, the latest of its roles' (each role's list the same experts: residency is whole)

@@ -975,7 +975,7 @@ found no driver under pyxis.
 
 **Findings left open.** The supervisor's host-failure line counts configurations from 0 ("trying configuration 0 of
 2"). It is cosmetic, but fixing it moves the core's `src` and so every lock: it is left for the next change that
-propagates anyway.
+propagates anyway (fixed with v1-qwen4-35b's round, whose C1 moves core's `src`).
 
 **The README until the first upload (pre-merge review, C P1).** The packages are not on PyPI and their names are
 not reserved, so the merged README's Install section leads with the source install. The pip install is a marked
@@ -986,3 +986,7 @@ subsection, "pip (from the first PyPI release)", holding the requirements, sizes
 - the MTP pack's recipe gets a pip-install form;
 - the "First start" and "editable" wording is reworded for an installed Holon;
 - the Install section leads with pip.
+
+**Native sources changed since the RC (rebuild before the next upload).** The prebuilt modules are per (plugin, SM)
+and keyed by their sources, so a wheel built before a change ships stale ones:
+- `kernels.expert_io` (v1-qwen4-35b's L14, `ebd57a0b`): rebuild for sm_86, sm_89 and sm_120.

@@ -16,12 +16,15 @@ from tokenizers import AddedToken, Regex, Tokenizer, decoders, models, normalize
 CONTROL, USER_DEFINED = 3, 4                     # llama.cpp token types
 
 _PRE = {   # tokenizer.ggml.pre -> (normalizer, split regex, ignore_merges), copied from the model's own tokenizer.json
-          # (qwen2: Qwen2/Qwen3; qwen35: Qwen3.5/3.8, marks joining letters; glm4: GLM-5.3-Flash, numbers in threes,
-          # a word already in the vocabulary taken whole; Apache-2.0 / MIT)
+          # (qwen2: Qwen2/Qwen3; qwen35: Qwen3.5/3.8, marks joining letters; qwen4: Qwen4, qwen35's split without
+          # NFC, a word already in the vocabulary taken whole; glm4: GLM-5.3-Flash, numbers in threes, words whole;
+          # Apache-2.0 / MIT)
     "qwen2": (normalizers.NFC(), r"(?i:'s|'t|'re|'ve|'m|'ll|'d)|[^\r\n\p{L}\p{N}]?\p{L}+|\p{N}"
                                  r"| ?[^\s\p{L}\p{N}]+[\r\n]*|\s*[\r\n]+|\s+(?!\S)|\s+", False),
     "qwen35": (normalizers.NFC(), r"(?i:'s|'t|'re|'ve|'m|'ll|'d)|[^\r\n\p{L}\p{N}]?[\p{L}\p{M}]+|\p{N}"
                                   r"| ?[^\s\p{L}\p{M}\p{N}]+[\r\n]*|\s*[\r\n]+|\s+(?!\S)|\s+", False),
+    "qwen4": (None, r"(?i:'s|'t|'re|'ve|'m|'ll|'d)|[^\r\n\p{L}\p{N}]?[\p{L}\p{M}]+|\p{N}"
+                    r"| ?[^\s\p{L}\p{M}\p{N}]+[\r\n]*|\s*[\r\n]+|\s+(?!\S)|\s+", True),
     "glm4": (None, r"(?i:'s|'t|'re|'ve|'m|'ll|'d)|[^\r\n\p{L}\p{N}]?\p{L}+|\p{N}{1,3}"
                    r"| ?[^\s\p{L}\p{N}]+[\r\n]*|\s*[\r\n]+|\s+(?!\S)|\s+", True),
 }

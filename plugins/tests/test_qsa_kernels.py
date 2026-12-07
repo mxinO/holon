@@ -1,6 +1,7 @@
 """L0 for `kernels.qsa_triton` (docs/dev/v1-flash-next.md acceptance 3) against std.mixers.qsa's oracles, on
 Qwen3.8-Flash-Next's shapes (indexer 4 × 128, rotary 64 at θ 1e7; attention 24 q / 2 kv heads of 256; ratio 4,
-budget 2,048), through the build context.
+budget 2,048) and Qwen4-35B-A3B's (the same indexer; 16 q / 2 kv heads, from the q8_0 cache), through the build
+context.
 
 - `qsa_index@1` (one launch): prefill in two chunks per sequence, the second starting inside a block (its pooled keys
   read raw keys of the first chunk and of its own), and padding tokens; k in bf16 and in f32 (pooled from k as raw
@@ -9,8 +10,9 @@ budget 2,048), through the build context.
   out: views of one segment per unit (raw keys, then pooled; units strided), as `std.mixers.qsa@1`'s `_idx_layer`.
 - `qsa_select@1`, exactly equal to the oracle where its float32 scores have no near-ties: pooled keys drawn from six
   vectors, one of them zero, so every boundary is a large tie that D2's lower-block rule decides, a tie at ReLU's 0.0
-  among them (asserted). Rows: 32K-token queries (8,192 blocks, and 8,195: past the kernel's in-register row), queries
-  just above, at and below the budget, open blocks, padding. With continuous keys, a valid top-k of the oracle's
+  among them (asserted). Rows: 32K-token queries (8,192 blocks, and 8,195 and 8,448: past the kernel's in-register
+  row; with `qsa.topk_tail` its second tile, here the table's 33,792 tokens), queries just above, at and below the
+  budget, open blocks, padding. With continuous keys, a valid top-k of the oracle's
   scores within float32 rounding. Shape invariance (B-1): a query's scores and selection are the same bits alone and
   in a 128-row call; sub-batching changes no bit.
 - `qsa_attend@1` for prefill, decode and verify rows (sparse past 2,051 tokens, dense below, padding) in bf16 and fp16,
@@ -100,8 +102,10 @@ def test_index(k_dtype):
 
 
 SELECT_ROWS = [(2, 32 * 1024 - 1, 3), (3, 32 * 1024 + 12, 1), (5, 2048, 1), (1, 2047, 2), (4, 2043, 1), (7, 100, 2),
-               (-1, 0, 2), (6, 0, 1), (0, 2052, 4), (1, 2400, 1)]
-# 8,192 blocks from registers, 8,195 re-read per round; at 600 blocks the k-th score is ReLU's 0.0, tied many times
+               (-1, 0, 2), (6, 0, 1), (0, 2052, 4), (5, 33791, 1), (1, 2400, 1)]
+SELECT_LEN = 33792        # the table's tokens (8,448 blocks): an engine's at --max-model-len 33792 (Qwen4's, FN's)
+# 8,192 blocks from registers, 8,195 and 8,448 re-read per round (or a tail tile); at 600 blocks the k-th score is
+# ReLU's 0.0, tied many times
 
 
 def _pooled(table: torch.Tensor, palette: int | None, seed: int) -> torch.Tensor:
@@ -124,7 +128,7 @@ def _oracle_scores(q, pooled, table, seq: int, n: int) -> torch.Tensor:
 
 
 def _select(palette: int | None, seed: int = 0):
-    table = _table(32 * 1024 + 8, seed)
+    table = _table(SELECT_LEN, seed)
     pooled = _pooled(table, palette, seed)
     seq, pos = _addresses(SELECT_ROWS)
     q = torch.randn(len(seq), HI, DK, generator=torch.Generator().manual_seed(seed + 1)).bfloat16()
@@ -140,6 +144,7 @@ def test_select_ties():
     assert torch.equal(ours, oracle)
     small = qsa_kernel.qsa_select(*args, RATIO, BUDGET, sub_batch=3)
     assert torch.equal(small.cpu(), ours)
+    assert torch.equal(qsa_kernel.qsa_select(*args, RATIO, BUDGET, 512, tail=True).cpu(), ours)   # qsa.topk_tail
     seq, pos = _addresses(SELECT_ROWS)                   # a boundary tie at 0.0 occurs, many keys deep
     k, t = BUDGET // RATIO, len(seq) - 1
     scores = _oracle_scores(q[t], pooled, table, int(seq[t]), (int(pos[t]) + 1) // RATIO).sort(descending=True).values
@@ -192,9 +197,10 @@ ATTEND_BATCHES = {32: [(1, 5000, 1), (-1, 0, 1), (6, 9, 1)],
                   1: [(3, 0, 130), (1, 4800, 3)]}
 
 
-@pytest.mark.parametrize("layout,dtype", [("kv.hnd", torch.bfloat16), ("kv.hnd", torch.float16),
-                                          ("kv.hnd.q8_0", torch.bfloat16), ("kv.hnd.fp8", torch.bfloat16)])
-def test_attend(layout, dtype):
+@pytest.mark.parametrize("layout,dtype,hq", [("kv.hnd", torch.bfloat16, HQ), ("kv.hnd", torch.float16, HQ),
+                                             ("kv.hnd.q8_0", torch.bfloat16, HQ), ("kv.hnd.fp8", torch.bfloat16, HQ),
+                                             ("kv.hnd.q8_0", torch.bfloat16, 16)])        # Qwen4-35B-A3B's
+def test_attend(layout, dtype, hq):
     if layout == "kv.hnd.fp8" and not fp8_device():
         pytest.skip("fp8 KV kernels are selected from sm_89 on")
     table = _table(5008, 2)
@@ -209,7 +215,7 @@ def test_attend(layout, dtype):
     else:
         kv.copy_(gqa.to_fp8(values) if layout == "kv.hnd.fp8" else values.to(dtype))
     stored = tuple(x.cpu() for x in kv) if isinstance(kv, tuple) else kv.cpu()
-    kernel = _kernel(qsa_kernels.ATTEND, heads=HQ, kv_heads=HKV, head_dim=D, ratio=RATIO, width=WIDTH, page=PAGE,
+    kernel = _kernel(qsa_kernels.ATTEND, heads=hq, kv_heads=HKV, head_dim=D, ratio=RATIO, width=WIDTH, page=PAGE,
                      layout=layout, q_dtype=str(dtype).split(".")[1],
                      kv_dtype={"kv.hnd.q8_0": "q8_0", "kv.hnd.fp8": "float8_e4m3fn"}.get(layout, str(dtype)[6:]))
     for splits, rows in ATTEND_BATCHES.items():
@@ -223,7 +229,7 @@ def test_attend(layout, dtype):
             blocks[t, :len(chosen)] = chosen.int()
             if (int(pos[t]) + 1) % RATIO:
                 blocks[t, len(chosen)] = n
-        qg = torch.randn(len(seq), HQ, 2 * D, generator=g).to(dtype)        # gqa's gated layout: q, then gate
+        qg = torch.randn(len(seq), hq, 2 * D, generator=g).to(dtype)        # gqa's gated layout: q, then gate
         qg[seq < 0, :, D:] = float("nan")                # stale padding: its output must still be 0
         q, gate = qg[..., :D].contiguous(), qg[..., D:]
         for gated in (False, True):
@@ -232,7 +238,8 @@ def test_attend(layout, dtype):
             oracle = ref.qsa_attend(q, stored, blocks, table, seq, pos, gate if gated else None, RATIO)
             assert (ours[seq < 0] == 0).all()
             worst = usage(ours, oracle)
-            print(f"\n{layout} {dtype}, {splits} splits{', gated' if gated else ''}: attention budget {worst:.3f}")
+            print(f"\n{layout} {dtype} {hq} heads, {splits} splits{', gated' if gated else ''}: attention budget "
+                  f"{worst:.3f}, max error {(ours.float() - oracle.float()).abs().max().item():.3g}")
             assert worst <= 1.0
         if splits == 32:                                 # a plant: the open block reading one token more (p + 1)
             mutated = ref.qsa_attend(q, stored, blocks, table, seq, pos + 1, gate, RATIO)

@@ -9,6 +9,12 @@ template's default), stopping at the model's end-of-turn ids, at most `--max-tok
   `bench/offload_ctx.py` drives it: `GEN <n> [temperature=0] <ids>`, `T <id>` per token, `DONE ...`), one request at
   a time, the end-of-turn ids given (`--eos-ids`); `--ref-flags` the arm's (FN: §17's no-approximation arm; GLM: Maya's
   step-0 default arm), `--ref-env` its environment, `--ref-cwd` its working directory.
+- `generate --engine llama`: llama.cpp (Qwen4: docs/dev/v1-qwen4-35b.md D10, acceptance 2(d)), a `llama-server` the
+  user starts on the same GGUF with `-c` ≥ the longest prompt + `--max-tokens` and `--parallel 1` (checked on its
+  `/props`), at `--url`: `/completion` with the prompt ids, `n_predict`, greedy and `"return_tokens": true`, one request
+  at a time; the ids are decoded with the bundle like every engine's (its `content` drops CONTROL tokens such as
+  `</think>`). `/completion` takes no stop ids (it stops at the vocabulary's end-of-generation tokens), so the answer is
+  cut here at the bundle's.
 - `score`: each answer's text after the reasoning (`</think>`), its last `Final answer:` line checked against the item:
   `number` (exact, commas ignored), `text` (exact, case-insensitive), `letter` (A–E), `code` (the last ```python
   block and the item's asserts run in a fresh interpreter, 20 s). An answer is flagged degenerate if it hits the
@@ -24,6 +30,7 @@ answer is degenerate where the reference's is not (`--degenerate items`, FN's §
         --out <answers.jsonl>
     python judge/tasks/run.py generate --engine strata --model <gguf> --ref <engine> --ref-flags '...' \\
         --out <answers.jsonl>
+    python judge/tasks/run.py generate --engine llama --model <gguf> --url http://127.0.0.1:8080 --out <answers.jsonl>
     python judge/tasks/run.py score [--tasks <set.jsonl>] --answers holon=<a.jsonl> strata=<b.jsonl> --out <json> \\
         --samples <md> [--degenerate items|rates]
 
@@ -42,6 +49,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import urllib.request
 
 HERE = pathlib.Path(__file__).resolve().parent
 TAIL = 800
@@ -127,6 +135,31 @@ def reference(a, prompts: list[list[int]], eos: tuple[int, ...]) -> list[dict]:
     return out
 
 
+def llama(a, prompts: list[list[int]], eos: tuple[int, ...]) -> list[dict]:
+    """llama.cpp's answers, one request at a time to `llama-server`'s `/completion`, each cut at the first stop id."""
+    def call(path: str, body: dict | None = None) -> dict:
+        data = None if body is None else json.dumps(body).encode()
+        request = urllib.request.Request(a.url + path, data, {"Content-Type": "application/json"})
+        with urllib.request.urlopen(request, timeout=3600) as r:
+            return json.load(r)
+
+    props = call("/props")
+    n_ctx, slots = props["default_generation_settings"]["n_ctx"], props["total_slots"]
+    if n_ctx < (need := max(map(len, prompts)) + a.max_tokens) or slots != 1:
+        raise SystemExit(f"llama-server runs {slots} slots of {n_ctx} tokens: start it with -c {need} --parallel 1")
+    out = []
+    for p in prompts:
+        t0 = time.perf_counter()
+        r = call("/completion", {"prompt": p, "n_predict": a.max_tokens, "temperature": 0, "top_k": 1,
+                                 "return_tokens": True})
+        tokens = r["tokens"]
+        cut = next((i + 1 for i, t in enumerate(tokens) if t in eos), None)
+        finish = "stop" if cut else "length" if r["stop_type"] == "limit" else r["stop_type"]
+        out.append({"tokens": tokens[:cut], "finish": finish, "wall_s": round(time.perf_counter() - t0, 1)})
+        print(len(out), len(out[-1]["tokens"]), finish, flush=True)
+    return out
+
+
 def generate(a) -> None:
     b, eos = bundle_and_eos(a.model)
     rows = [r for r in items(a.tasks) if not a.only or r["id"] in a.only]
@@ -134,7 +167,7 @@ def generate(a) -> None:
     if a.prompts_out:
         pathlib.Path(a.prompts_out).write_text(json.dumps({r["id"]: p for r, p in zip(rows, prompts, strict=True)}))
     t0 = time.perf_counter()
-    runs = (holon if a.engine == "holon" else reference)(a, prompts, eos)
+    runs = {"holon": holon, "llama": llama}.get(a.engine, reference)(a, prompts, eos)
     total = round(time.perf_counter() - t0, 1)
     with open(a.out, "w") as f:
         for r, p, o in zip(rows, prompts, runs, strict=True):
@@ -244,12 +277,13 @@ def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     sub = ap.add_subparsers(dest="cmd", required=True)
     g = sub.add_parser("generate")
-    g.add_argument("--engine", choices=("holon", "strata", "maya"), required=True)
+    g.add_argument("--engine", choices=("holon", "strata", "maya", "llama"), required=True)
     g.add_argument("--model", required=True)
     g.add_argument("--max-tokens", type=int, default=8192, help="new tokens a request")
     g.add_argument("--max-len", type=int, default=40960, help="the context (Holon's and the reference's)")
     g.add_argument("--holon-flags", default="", help="engine flags over the defaults (the deployment's)")
     g.add_argument("--ref", "--strata", "--maya", dest="ref", help="the reference engine's binary")
+    g.add_argument("--url", default="http://127.0.0.1:8080", help="llama-server's address (--engine llama)")
     g.add_argument("--ref-flags", "--strata-flags", "--maya-flags", dest="ref_flags", default="")
     g.add_argument("--ref-env", "--maya-env", dest="ref_env", default="", help="K=V ... for the reference's process")
     g.add_argument("--ref-cwd", "--maya-cwd", dest="ref_cwd", default="", help="its working directory (data files)")

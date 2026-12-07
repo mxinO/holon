@@ -16,6 +16,9 @@ pack). After each step `run`:
 2. carries, per slot, the hidden of the row's last committed token (a verify row: the last accepted one);
 3. for the rows that sampled, drafts k tokens greedily by k one-row sub-steps: the first pairs the new last token with
    that hidden, each next one its own draft with the head's previous output.
+
+On CUDA the pairing, the carry and each draft's argmax with its store run as our Triton kernels (kernel.py), bitwise
+the torch ops they replace.
 """
 from __future__ import annotations
 
@@ -23,14 +26,15 @@ import os
 
 import torch
 
+from holon_plugins import host
+
 NAMESPACE = "mtp"
-HOW = ("make Strata's pack (README, \"Qwen3.8-Flash-Next\": `mtp_fetch.py`, `mtp_pack.py`) and pass "
-       "--plugin-options mtp.path=<file>, or serve without drafting: --max-draft-tokens 0")
+HOW = ("pass --plugin-options mtp.path=<file> (`holon serve` names the file a lock needs), or --max-draft-tokens 0")
 
 
 class Plugin:
     def register(self, regs) -> None:
-        pass
+        host.require_c_toolchain()            # Triton's launchers need a C compiler (docs/dev/v1-pip.md D-H)
 
     def build(self, ctx, target):
         spec = target.draft_head(NAMESPACE)
@@ -43,8 +47,9 @@ class Plugin:
         try:
             head = ctx.aux_model(NAMESPACE, spec, tensors)
         except Exception as e:              # the same type: its failure kind (a resolver's: no start would serve)
-            if path:
-                raise
+            if path:                        # (any cause: binding the head's state and building it fail here too)
+                raise type(e)(f"drafters.mtp: the MTP head did not load from {path} ({e}); a head file must match "
+                              f"the model's own form; {HOW}") from e
             raise type(e)(f"drafters.mtp: the MTP head did not load from the model's files ({e}), and no pack of its "
                           f"own is named (mtp.path): a lock drafting from one records it under its [sources] as "
                           f"`mtp.path` (the lock `holon serve` named at start); {HOW}") from e
@@ -68,6 +73,10 @@ class MTPDrafter:
         self.carry = ctx.static("drafter.mtp.carry", (slots, width), dtype)          # per slot: a hidden ...
         self.carry_at = ctx.static("drafter.mtp.carry_at", (slots,), torch.int64)    # ... and its position
         self.carry_at.fill_(-1)
+        self.kernel = None                          # the glue's Triton kernels where CUDA runs them
+        if torch.device(ctx.device).type == "cuda":
+            from . import kernel
+            self.kernel = kernel
 
     def substeps(self, k: int) -> list[int]:
         return [1] * k
@@ -87,18 +96,25 @@ class MTPDrafter:
         # each token's predecessor in its row, in the model's dtype (the head casts it so first: half a float32
         # residual's bytes in a prompt step's peak) …
         prev = torch.empty(hn.shape, dtype=self.dtype, device=hn.device)
-        prev[1:] = hn[:-1]
-        start = dev.positions[first]                                     # a request's first token carries nothing
-        carried = self.carry[slots] * ((self.carry_at[slots] == start - 1) & (start > 0))[:, None]
-        prev[first] = carried.to(prev.dtype)                             # … or the slot's carried hidden
+        if self.kernel is not None:                                      # (one launch, bitwise the ops below)
+            self.kernel.pair(hn, prev, self.carry, self.carry_at, dev.positions, dev.query_start, slots)
+        else:
+            prev[1:] = hn[:-1]
+            start = dev.positions[first]                                 # a request's first token carries nothing
+            carried = self.carry[slots] * ((self.carry_at[slots] == start - 1) & (start > 0))[:, None]
+            prev[first] = carried.to(prev.dtype)                         # … or the slot's carried hidden
         # the head's KV for the step's tokens: its state writes only where the head has them (nothing reads its output
         # here), else its whole forward; `mtp.front=off` runs the whole forward
         write = getattr(self.head, "write_kv", None) if self.front else None
         (write or self.head)(self.embed(dev.input_ids), prev, view)
         verify = bool((plan.n_logits > 1).any())
-        last = first + table.n_accept[slots] if verify else dev.query_start[1:] - 1
-        self.carry[slots] = hn[last]
-        self.carry_at[slots] = dev.positions[last]
+        if self.kernel is not None:
+            self.kernel.commit(hn, self.carry, self.carry_at, dev.positions, dev.query_start, slots,
+                               table.n_accept if verify else None)
+        else:
+            last = first + table.n_accept[slots] if verify else dev.query_start[1:] - 1
+            self.carry[slots] = hn[last]
+            self.carry_at[slots] = dev.positions[last]
         sampled = dev.slots[dev.logits_rows] if not verify else slots
         k = plan.draft_k
         if not k or not len(dev.logits_rows):
@@ -108,6 +124,10 @@ class MTPDrafter:
         for i in range(k):
             sub = view.substep(1, i)
             x = self.head(self.embed(token), x, sub)
-            token = self.lm_head(self.out(x)).argmax(-1)
-            table.draft_tokens[sampled, i] = token
+            logits = self.lm_head(self.out(x))
+            if self.kernel is not None:                                  # (argmax and its store: two launches)
+                token = self.kernel.argmax(logits, table.draft_tokens, sampled, i)
+            else:
+                token = logits.argmax(-1)
+                table.draft_tokens[sampled, i] = token
         table.n_draft.index_fill_(0, sampled, k)

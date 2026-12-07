@@ -21,3 +21,4 @@ platforms = ["cuda"]
 
 [options]
 "hc.prefill" = { help = "hc_gr_mix's prefill projections: sgemm (float32 products, IEEE sums) or bf16x3 (three bf16 tensor-core products of the activation's exact split, float32 accumulation)", default = "sgemm" }
+"hc.verify" = { help = "hc_gr_mix's 2-16 token steps: gemv (float32 products, IEEE sums) or tc (the up projection as three bf16 tensor-core products of the activations' exact split, a Q8_0 or bf16 up)", default = "gemv" }

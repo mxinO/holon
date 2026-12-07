@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import argparse
 import dataclasses
+import gc
 import json
 import random
 import shlex
@@ -46,6 +47,8 @@ def main() -> None:
     cfg = engine_config(a.model, flags.parse_args(shlex.split(a.engine_args)))
     engine = Engine(dataclasses.replace(cfg, max_seqs=max(a.batch), max_model_len=max(a.depths) + a.n + 16,
                                         prefix_cache=False))
+    gc.collect()
+    gc.freeze()             # as the served engine's process (`ipc.serve`): no full collection over startup's objects
     rng = random.Random(a.seed)
 
     def generate(batch: int, depth: int, tokens: int) -> float:

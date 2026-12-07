@@ -107,7 +107,7 @@ def _reference(engine, gdn, slots, starts, q, accepted, device) -> None:
     """From the states in the pools: 1 + n one-token calls per row of the same kernels over the inputs the verify step
     saved; on a GPU, the delta rule in one per-token call over the accepted tokens instead."""
     conv, ssm = gdn._states()
-    saved_x, saved_a, saved_b, _ = gdn._replay
+    saved_x, saved_a, saved_b = gdn._replay[:3]
     mixed = {}
     for j in range(1 + max(accepted)):
         rows = [r for r, n in enumerate(accepted) if j <= n]

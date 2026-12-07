@@ -23,10 +23,10 @@ def resolve(ref: str) -> Resolved | None:
         repo, tag, stem = "/".join(parts[:2]), None, "/".join(parts[2:]).removesuffix(".gguf")
     if not REPO.fullmatch(repo):
         return None
-    found, cached = listing(repo)
+    found, snapshot = listing(repo)
     files = {p: n for p, n in found.items() if p.endswith(".gguf") and "mmproj" not in p.lower()}
     if not files and tag is None and not stem:
-        if cached:                                    # the hub unreachable: say what the cache lacks
+        if snapshot is not None:                      # the hub unreachable: say what the cache lacks
             raise ValueError(f"{repo}: its cached snapshot holds no GGUF file")
         return None                                   # not a GGUF repository: another source's
     paths = pick(sorted(files), tag, stem, repo)
@@ -34,7 +34,8 @@ def resolve(ref: str) -> Resolved | None:
     def fetch() -> str:
         from huggingface_hub import hf_hub_download
 
-        return [hf_hub_download(repo, p) for p in paths][0]    # the shards side by side; the source opens the first
+        # the shards side by side; the source opens the first (offline: the listed snapshot's, refs/main or not)
+        return [hf_hub_download(repo, p, revision=snapshot) for p in paths][0]
 
     what = f"{repo}/{paths[0]}" + (f" ({len(paths)} files)" if len(paths) > 1 else "")
     return Resolved(what, sum(files[p] for p in paths), fetch)
@@ -65,15 +66,16 @@ def pick(files: list[str], tag: str | None, stem: str, repo: str) -> list[str]:
                      + (", ".join(sorted(set(whole.values()))) or "it has none"))
 
 
-def listing(repo: str) -> tuple[dict[str, int], bool]:
-    """Path in the repository -> size, and whether it came from the cache: the hub's listing; offline or unreachable,
-    the cached snapshot's. A ValueError says why neither is there."""
+def listing(repo: str) -> tuple[dict[str, int], str | None]:
+    """Path in the repository -> size, and the cached snapshot's revision if it came from the cache (None: the hub's):
+    the hub's listing; offline or unreachable, the snapshot `refs/main` names, else the only one (a revision-pinned
+    download writes no `refs/main`). A ValueError says why neither is there."""
     from huggingface_hub import HfApi, constants, errors
 
     error = "HF_HUB_OFFLINE is set"
     if not constants.HF_HUB_OFFLINE:
         try:
-            return {f.path: f.size for f in HfApi().list_repo_tree(repo, recursive=True) if hasattr(f, "size")}, False
+            return {f.path: f.size for f in HfApi().list_repo_tree(repo, recursive=True) if hasattr(f, "size")}, None
         except errors.HFValidationError as e:
             raise ValueError(f"{repo}: not a hub repository id ({e})") from None
         except errors.GatedRepoError:
@@ -83,8 +85,12 @@ def listing(repo: str) -> tuple[dict[str, int], bool]:
         except Exception as e:  # noqa: BLE001 — a connection failure: the cache may still have it
             error = f"the hub is unreachable ({type(e).__name__}; offline, HF_HUB_OFFLINE=1 serves cached models)"
     root = pathlib.Path(constants.HF_HUB_CACHE, "models--" + repo.replace("/", "--"))
-    ref = root / "refs" / "main"
-    snapshot = root / "snapshots" / ref.read_text().strip() if ref.is_file() else None
-    if snapshot is None or not snapshot.is_dir():
-        raise ValueError(f"{error}, and {repo} is not in the HF cache")
-    return {p.relative_to(snapshot).as_posix(): p.stat().st_size for p in snapshot.rglob("*") if p.is_file()}, True
+    ref, snapshots = root / "refs" / "main", root / "snapshots"
+    found = [snapshots / ref.read_text().strip()] if ref.is_file() else (
+        list(snapshots.iterdir()) if snapshots.is_dir() else [])
+    if len(found) != 1 or not found[0].is_dir():
+        raise ValueError(f"{error}, and {repo} is not in the HF cache"
+                         + (f" (no refs/main among its {len(found)} snapshots)" if len(found) > 1 else ""))
+    snapshot = found[0]
+    return ({p.relative_to(snapshot).as_posix(): p.stat().st_size for p in snapshot.rglob("*") if p.is_file()},
+            snapshot.name)

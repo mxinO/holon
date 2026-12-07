@@ -415,11 +415,22 @@ class GDNRewind:
 
 
 class HcMix:
-    def __init__(self, ctx, *, streams: int, hidden: int, rank: int, eps: float, dtype: str, inject: bool) -> None:
+    def __init__(self, ctx, *, streams: int, hidden: int, rank: int, eps: float, dtype: str, inject: bool,
+                 weight_dtype: str | None = None) -> None:
         self.streams, self.eps, self.dtype = streams, eps, getattr(torch, dtype)
 
     def __call__(self, r, norm, down, up, inject, y_prev=None, w_prev=None):
+        down, up, inject = (q8_0_dense(w) for w in (down, up, inject))
         return hyper.hc_gr_mix(r, norm, down, up, inject, y_prev, w_prev, self.streams, self.eps, self.dtype)
+
+
+def q8_0_dense(w):
+    """A Q8_0 pair (int8 values [rows, K], float16 scales [rows, K / 32]; `hc_gr_mix@1`'s weight_dtype) in float32,
+    exactly; any other weight as given."""
+    if not isinstance(w, tuple):
+        return w
+    values, scales = w
+    return values.float() * scales.float().repeat_interleave(32, dim=1)
 
 
 class HcCombine:

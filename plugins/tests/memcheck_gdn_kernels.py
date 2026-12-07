@@ -9,7 +9,8 @@ pool (a row on the last unit), the inputs, the chunk indices or the outputs is o
 shape (Hv 32) and the small one (head dim 64) in both v-head orders: the mixed batch of the L0 (lengths 1 to 1000,
 a zero-token row, slot 0 and the last slot) on the chunked path and a decode batch on the recurrent path, each with
 has_init mixed and then all set (so the last unit is read too); the convolution on the same batches; the gated norm
-with a strided z; the recurrent path on column views of wider rows (q, k, v, a and b read in place).
+with a strided z; the recurrent path on column views of wider rows (q, k, v, a and b read in place); a verify step's
+`gdn_rewind.save`, the conv's `verify` and the rule's `layers`.
 """
 import torch
 
@@ -38,9 +39,38 @@ def main() -> None:
         views = {n: wide[n][:, :x[n][0].numel()].view(x[n].shape) for n in x}
         pool = torch.zeros(t.UNITS, hv, d, d, device="cuda")
         t.run_batch(t.gdn(shape, "tiled"), views, g, pool, [1] * len(t.DECODE_SLOTS), t.DECODE_INIT, t.DECODE_SLOTS)
+        verify(shape, hk, hv, d, c)
     torch.cuda.synchronize()
-    print("memcheck run: gated_delta_rule (contiguous and column views), causal_conv1d, gated_rmsnorm on qwen3.5 and "
-          "small")
+    print("memcheck run: gated_delta_rule (contiguous and column views, `layers`), causal_conv1d, gated_rmsnorm, "
+          "gdn_rewind's save, the conv's verify on qwen3.5 and small")
+
+
+def verify(shape: str, hk: int, hv: int, d: int, c: int) -> None:
+    """A verify step's kernels on exact-size buffers: the rewind's `save` and the conv's `verify` (into `out`) from
+    column views (rows on slot 0 and the last unit) and the rule's `layers` over two layers' column views of the saved
+    conv outputs."""
+    rows, width, layers = [0, t.UNITS - 1], 4, 2
+    n = len(rows) * width
+    qkvz, ba = torch.randn(n, c + hv * d, device="cuda").bfloat16(), torch.randn(n, 2 * hv, device="cuda").bfloat16()
+    state = torch.randn(t.UNITS, c, t.KERNEL - 1, device="cuda").bfloat16()
+    bf16 = {"device": "cuda", "dtype": torch.bfloat16}
+    bufs = [torch.empty(n, c, **bf16), torch.empty(n, hv, **bf16), torch.empty(n, hv, **bf16),
+            torch.empty(len(rows), c, t.KERNEL - 1, **bf16)]
+    glue = t.select("gdn_rewind@1", channels=c, kernel_size=t.KERNEL, heads_v=hv, dtype="bfloat16")
+    glue.save(qkvz[:, :c], ba[:, hv:], ba[:, :hv], state, t.dev(rows, torch.long), *bufs)
+    sx, sa, sb, win = bufs
+    t.conv(c).verify(qkvz[:, :c], torch.randn(c, t.KERNEL, device="cuda").bfloat16(), state, t.dev(rows),
+                     t.query_start([width] * len(rows)), t.dev([True, True], torch.bool), torch.empty(n, c, **bf16),
+                     sx, win, ba[:, hv:], sa, ba[:, :hv], sb)
+    rule, mixed = t.gdn(shape, "tiled"), torch.randn(layers, n, c, device="cuda").bfloat16()
+    q, k, v = mixed.split([hk * d, hk * d, hv * d], dim=-1)
+    ab = torch.randn(layers, n, 2 * hv, device="cuda").bfloat16()
+    pools = torch.zeros(layers, t.UNITS, hv, d, d, device="cuda")
+    units = t.dev(rows)
+    rule.layers(rule.plan([width] * len(rows), per_token=True), q.reshape(layers, n, hk, d),
+                k.reshape(layers, n, hk, d), v.reshape(layers, n, hv, d), ab[..., hv:], ab[..., :hv],
+                torch.zeros(layers, hv, device="cuda"),
+                torch.zeros(layers, hv, device="cuda"), pools, units, t.dev([True, True], torch.bool), units)
 
 
 if __name__ == "__main__":

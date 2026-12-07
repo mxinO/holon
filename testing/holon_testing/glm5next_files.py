@@ -184,7 +184,7 @@ def save(model: torch.nn.Module, path: pathlib.Path, kind: str = "cpu") -> pathl
 
 def convert(path: pathlib.Path, llama: pathlib.Path) -> pathlib.Path:
     """`path` converted by llama.cpp's `convert_hf_to_gguf.py` to f32."""
-    return gguf_files.convert(path, llama, NAME)
+    return gguf_files.convert(path, llama, NAME, mtp=True)    # (the default; it has no MTP block)
 
 
 def quantize(f32: pathlib.Path, quantizer: pathlib.Path) -> pathlib.Path:

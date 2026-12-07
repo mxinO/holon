@@ -13,15 +13,20 @@ emulations, on random e4m3 bytes (every finite code, subnormals and ±448 includ
 - CUDA graphs replay bitwise like eager calls on both paths, and calls are run-to-run identical.
 - `linear_rows@1` (bf16, 2 to 16 rows; a GDN a/b projection's shape and the narrowest served): `l0.check` against
   its f64 product, run-to-run identical, and a graph replay bitwise like the eager call.
+- `sigmoid_gate@1` (Qwen4-35B-A3B's shared gate, hidden 2048; and a hidden past one step, masked): bitwise the
+  oracle's composition (std.ffn) where the dot is exact in any order, else within the L0 budget of the f64 gate; a
+  row's bits do not depend on the call's other rows; graphs. `std.ffn.gated_swiglu@1` binds it under
+  `ffn.shared_gate=fused` only (a lock site of its own), and then is its composition at the kernel's gate.
 """
 import pytest
 import torch
-from holon.api import Layout, QTensor, Scheme
+from holon.api import Layout, QTensor, Ref, Scheme
 from holon.core.build import BuildContext
 from holon.core.plugins import PluginSet, discover
 from holon_judge import l0, modes
-from holon_plugins.kernels.triton_fp8 import kernel
-from holon_plugins.kernels.triton_fp8.plugin import LinearRows, QLinear
+from holon_plugins.kernels.triton_fp8 import gate, kernel
+from holon_plugins.kernels.triton_fp8.plugin import LinearRows, QLinear, SigmoidGate
+from holon_std.ffn import reference as ffn
 from holon_std.weights.hf import reference as hf
 
 pytestmark = [pytest.mark.l0, pytest.mark.skipif(not torch.cuda.is_available(), reason="needs a GPU")]
@@ -155,3 +160,46 @@ def test_linear_rows(out):
     assert torch.equal(captured, rows(x, w))
     with pytest.raises(ValueError, match="dense rows"):
         rows(x, w.t().contiguous().t())
+
+
+@pytest.mark.parametrize("h", [2048, 2560 + 2048])
+def test_sigmoid_gate(h):
+    fused = SigmoidGate(None, hidden=h, dtype="bfloat16")
+    g = torch.Generator().manual_seed(h)
+    for t in (1, 4, 1024):
+        y, x = (torch.randn(t, h, generator=g).bfloat16().cuda() for _ in range(2))
+        # small integers: every partial sum exact in f32, so the dot's order cannot matter (the roundings are tested)
+        xi, wi = torch.randint(-8, 9, (t, h), generator=g), torch.randint(-8, 9, (h,), generator=g)
+        xi, wi = xi.bfloat16().cuda(), (wi / 2 ** 12).bfloat16().cuda()
+        assert torch.equal(fused(y.clone(), xi, wi), ffn.sigmoid_gate(y, xi, wi))
+        w = (torch.randn(h, generator=g) / h ** 0.5).bfloat16().cuda()
+        out = fused(y.clone(), x, w)
+        exact = y.double() * torch.sigmoid(x.double() @ w.double())[:, None]
+        assert l0.check(out, exact, torch.bfloat16, h).passed
+        assert torch.equal(fused(y[-1:].clone(), x[-1:], w)[0], out[-1]), "a row's bits depend on the call"
+    graph, buf = torch.cuda.CUDAGraph(), y.clone()
+    with torch.cuda.graph(graph):
+        fused(buf, x, w)
+    buf.copy_(y)
+    graph.replay()
+    assert torch.equal(buf, out)
+
+
+@torch.no_grad()
+@pytest.mark.parametrize("option", ["linear", "fused"])
+def test_gated_swiglu_binds_the_gate_under_its_option(option):
+    ctx = BuildContext(PluginSet(discover()), torch.device("cuda"), torch.bfloat16,
+                       {"plugins": {"ffn.shared_gate": option}})
+    unit = ctx.unit(Ref("std.ffn.gated_swiglu@1", inter=512), hidden=2048, layer=0)
+    g = torch.Generator().manual_seed(0)
+    for p in unit.parameters():
+        p.data = (torch.randn(p.shape, generator=g) * p.shape[-1] ** -0.5).to("cuda", torch.bfloat16)
+    unit.finalize_weights(ctx)
+    for m in unit.modules():
+        if hasattr(m, "bind_kernels"):
+            m.bind_kernels(ctx)
+    assert ("std.ffn.gated_swiglu[hidden=2048]/sigmoid_gate@1" in ctx.kernels) is (option == "fused")
+    x = torch.randn(4, 2048, generator=g).bfloat16().cuda()
+    y, w = unit.down_proj(unit._act(unit._gate_up(x))), unit.gate.weight
+    want = gate.sigmoid_gate(y, x, w[0]) if option == "fused" else y * torch.sigmoid(torch.nn.functional.linear(x, w))
+    assert torch.equal(unit(x), want)

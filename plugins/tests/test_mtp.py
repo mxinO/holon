@@ -1,4 +1,4 @@
-"""The MTP drafter (docs/dev/m04-spec.md D2, D3) on a tiny Qwen3.5 with an MTP block, on CPU.
+"""The MTP drafter (docs/dev/m04-spec.md D2, D3) on a tiny Qwen3.5 with an MTP block, on CPU; and its CUDA glue.
 
 - Lossless: speculative greedy decoding with `drafters.mtp` emits what plain greedy decoding does (depth 0 and 1,
   prefix hits).
@@ -6,6 +6,8 @@
   hidden of the position before it, the next ones chained on the head's own output — equal those of transformers' own
   Qwen3.5 decoder layer loaded with the MTP block's weights (llama.cpp's pairing: the head's row at position p takes
   token p and the target's hidden of p − 1, zeros for the first), to fp32 rounding.
+- The drafter's CUDA glue kernels (pairing, carry, each draft's argmax and store) bitwise the torch ops they replace
+  (with a GPU; compute-sanitizer memcheck: `-k glue`).
 """
 import pytest
 import torch
@@ -119,8 +121,11 @@ def test_mtp_from_gguf_drafts_as_from_hf(tmp_path):
 
 def test_a_missing_mtp_pack_is_named(tiny, tmp_path):
     """A target whose files hold no MTP head (Qwen3.8-Flash-Next's GGUF: its lock names a pack of its own) and no
-    `mtp.path`: the start fails with the resolver's error (no retry would serve), saying where the pack comes from
-    and how to serve without it; `mtp.path` naming no file says so."""
+    `mtp.path`: the start fails with the resolver's error (no retry would serve), saying how to name a head file and
+    how to serve without one; `mtp.path` naming no file says so, and naming a file the head does not load from (here
+    one of another form) fails with the same error type, naming the file (docs/dev/v1-qwen4-35b.md D5)."""
+    import gguf
+    import numpy as np
     from holon.core.plugins import PluginError
 
     _, path, _, _ = tiny
@@ -130,5 +135,65 @@ def test_a_missing_mtp_pack_is_named(tiny, tmp_path):
               metadata={"format": "pt"})
     with pytest.raises(PluginError, match=r"no pack of its own is named \(mtp.path\).*--max-draft-tokens 0"):
         _engine(tmp_path)
-    with pytest.raises(FileNotFoundError, match=r"no MTP pack .*absent.gguf \(mtp.path\).*Strata's pack"):
+    with pytest.raises(FileNotFoundError, match=r"no MTP pack .*absent.gguf \(mtp.path\).*--max-draft-tokens 0"):
         _engine(path, plugin_options={"spec.k": "3", "mtp.path": str(tmp_path / "absent.gguf")})
+    other = gguf.GGUFWriter(tmp_path / "other.gguf", "qwen35")
+    other.add_tensor("blk.0.other.weight", np.zeros(4, np.float32))
+    other.write_header_to_file()
+    other.write_kv_data_to_file()
+    other.write_tensors_to_file()
+    other.close()
+    with pytest.raises(PluginError, match=r"did not load from .*other.gguf \(.*\); a head file must match the "
+                                          r"model's own form; pass --plugin-options mtp.path=<file>"):
+        _engine(path, plugin_options={"spec.k": "3", "mtp.path": str(tmp_path / "other.gguf")})
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="needs a GPU")
+@pytest.mark.parametrize("dtype", [torch.float32, torch.bfloat16], ids=["residual", "norm"])
+def test_glue_kernels_are_the_torch_ops(dtype):
+    """The drafter's CUDA glue (kernel.py) bitwise the torch ops it replaces: the pairing (rows inside the step, a row
+    without tokens, a carried hidden kept, one dropped as not the position before, a sequence's start), the carry
+    after a verify step and after a prompt step, and each draft's argmax with its store (ties, a NaN, -inf, bf16 and
+    f32 logits, a vocabulary not a multiple of the block)."""
+    from holon_plugins.drafters.mtp import kernel
+    g = torch.Generator(device="cuda").manual_seed(0)
+    w, units = 3000, 6
+    qs = torch.tensor([0, 4, 4, 8, 9, 13], dtype=torch.int32, device="cuda")      # row 1 has no tokens
+    slots = torch.tensor([5, 1, 0, 3, 2], device="cuda")
+    t = int(qs[-1])
+    hn = torch.randn(t, w, device="cuda", generator=g).to(dtype)
+    positions = torch.tensor([7, 8, 9, 10, 20, 21, 22, 23, 0, 5, 6, 7, 8], device="cuda")
+    carry0 = torch.randn(units, w, device="cuda", generator=g).to(dtype)
+    carry_at0 = torch.tensor([19, 3, 3, 0, -1, 6], device="cuda")    # rows 0, 2 kept; 3 starts; 4 not the one before
+    first = qs[:-1]
+    prev = torch.full((t, w), float("nan"), device="cuda").bfloat16()
+    want = prev.clone()
+    want[1:] = hn[:-1]
+    start = positions[first]
+    carried = carry0[slots] * ((carry_at0[slots] == start - 1) & (start > 0))[:, None]
+    want[first[[0, 2, 3, 4]]] = carried[[0, 2, 3, 4]].to(want.dtype)              # (the empty row's first is row 2's)
+    kernel.pair(hn, prev, carry0.clone(), carry_at0.clone(), positions, qs, slots)
+    assert torch.equal(prev[1:].view(torch.int16), want[1:].view(torch.int16))
+    assert torch.equal(prev[0].view(torch.int16), want[0].view(torch.int16))
+    accept = torch.tensor([1, 0, 3, 0, 0, 2], device="cuda")
+    vslots, vqs = slots[[0, 2, 4]], torch.tensor([0, 4, 8, 12], dtype=torch.int32, device="cuda")
+    for verify in (True, False):
+        s, q = (vslots, vqs) if verify else (slots[[0, 2, 3, 4]], qs[[0, 1, 3, 4, 5]])
+        c, ca, c_want, ca_want = carry0.clone(), carry_at0.clone(), carry0.clone(), carry_at0.clone()
+        last = q[:-1] + accept[s] if verify else q[1:] - 1
+        c_want[s], ca_want[s] = hn[last], positions[last]
+        kernel.commit(hn, c, ca, positions, q, s, accept if verify else None)
+        assert torch.equal(c, c_want) and torch.equal(ca, ca_want)
+    v = 248_320 + 7
+    for ldtype in (torch.float32, torch.bfloat16):
+        logits = torch.randn(4, v, device="cuda", generator=g).to(ldtype)
+        logits[1, [10, 9000, v - 1]] = 100.0                      # a tie across blocks: the first
+        logits[2] = float("-inf")
+        logits[3, [5, v - 3]] = float("nan")                      # NaN above any number: the first NaN
+        logits[3, 7] = float("inf")
+        drafts = torch.zeros(8, 3, dtype=torch.int64, device="cuda")
+        rows = torch.tensor([6, 0, 3, 2], device="cuda")
+        want_d = drafts.clone()
+        want_d[rows, 1] = logits.argmax(-1)
+        got = kernel.argmax(logits, drafts, rows, 1)
+        assert torch.equal(got, logits.argmax(-1)) and torch.equal(drafts, want_d)

@@ -8,7 +8,7 @@ The trunk carries the residual R [T, n·H] in float32: n streams of the hidden s
 returns, so the trunk, taps, C1's consumers, drafters and the output mixer only ever see a complete R. A pending combine
 may ride into the next mix only within one block (the attention half's into the FFN half's mix), never across blocks.
 Every projection is computed in float32 with IEEE products and sums (no TF32; D10), from weights of any float dtype,
-each read in float32.
+each read in float32, or ggml Q8_0 ones (q · d, exact in float32; docs/dev/v1-qwen4-35b.md L1).
 
 - `hc_gr_mix@1`: instance `(r [T, n·H] f32, norm [n·H], down [rank, n·H], up [n·H, rank], inject [n, n·H] | None,
   y_prev [T, H] | None, w_prev [T, n] f32 | None) -> (x [T, H] of `dtype`, w [T, n] f32 | None)`:
@@ -19,7 +19,9 @@ each read in float32.
   - `Rn` = R normed per stream (`x · rsqrt(mean_H(x²) + eps)`) times (1 + norm) (a zero-centred weight);
   - `x = mean_s(sigmoid(up · silu(down · Rn / n))_s ⊙ Rn_s)`, rounded once to `dtype`;
   - with `inject` (a block's mixer; None for the output mixer): `w = 2 · sigmoid(inject · Rn / n)`.
-  Any T ≥ 0; `r`'s rows contiguous. Facts: streams, hidden, rank, eps, dtype, inject (bool).
+  Any T ≥ 0; `r`'s rows contiguous. Facts: streams, hidden, rank, eps, dtype, inject (bool)[, weight_dtype: "q8_0"
+  when any of down, up and inject may be a Q8_0 weight: a pair (values int8 [rows, K], scales float16 [rows, K / 32]),
+  weight (i, k) = values[i, k] · scales[i, k // 32], ggml's blocks unpacked; the others are float tensors].
 - `hc_gr_combine@1`: instance `(r [T, n·H] f32, y [T, H], w [T, n] f32) -> None`: in place, `R_s += w_s · y` (y read in
   float32). Facts: streams, hidden, dtype (y's).
 

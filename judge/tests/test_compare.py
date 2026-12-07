@@ -1,7 +1,7 @@
 """L2 comparator math on synthetic recordings."""
 import pytest
 import torch
-from holon_judge.compare import Budgets, compare, compare_drafter, kl_topk
+from holon_judge.compare import Budgets, compare, compare_drafter, kl_topk, metrics
 from holon_judge.recording import Recording
 
 V, K = 64, 20
@@ -92,6 +92,31 @@ def test_bucketed_kl_is_a_tight_lower_bound(case):
     full, _ = kl_topk(*(_recording(x, targets, lens, k=V) for x in (logits.masked_fill(refused, float("-inf")),
                                                                      cand_logits.masked_fill(refused, float("-inf")))))
     assert torch.allclose(full, exact, atol=1e-6)
+
+
+def test_minus_inf_golden_slots_are_padding():
+    """A golden with fewer real ids than k (2(e)'s top-k over a clamped base's unclamped entries, padded with -inf;
+    docs/dev/v1-qwen4-35b.md §11 row 76): no mass is imputed to the padding, so a confident row's bucketed KL is the
+    full KL, and `missing` counts over the real ids only."""
+    gen = torch.Generator().manual_seed(0)
+    v, k = 1000, 8
+    logits = torch.randn(v, generator=gen) * 3
+    logits[0] = 25                                                      # a confident position
+    p, q = logits.log_softmax(-1), (logits + 0.05 * torch.randn(v, generator=gen)).log_softmax(-1)
+    order = p.argsort(descending=True)
+    meta = {"prompts_sha256": "x", "categories": ["chat"]}
+    golden = Recording(torch.cat([order[:3], torch.full((k - 3,), -1)])[None].int(),
+                       torch.cat([p[order[:3]], torch.full((k - 3,), float("-inf"))])[None], p[:1],
+                       p[order[3:]].logsumexp(0)[None], torch.tensor([0, 1]), meta)
+
+    def cand(n: int) -> Recording:
+        top = q.topk(n)
+        return Recording(top.indices[None].int(), top.values[None], q[:1], q[q < top.values[-1]].logsumexp(0)[None],
+                         torch.tensor([0, 1]), meta)
+    kl, missing = kl_topk(golden, cand(k))
+    full = (p.double().exp() * (p.double() - q.double())).sum().item()
+    assert 0.95 * full < kl.item() <= full and missing.item() == 0     # a tight lower bound (imputing: 2.7× full)
+    assert metrics(golden, cand(2))[0].missing == pytest.approx(1 / 3)  # the third real id absent: 1 of 3, not 6 of 8
 
 
 def test_budgets_follow_design_rule():

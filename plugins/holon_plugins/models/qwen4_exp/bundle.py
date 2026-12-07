@@ -1,22 +1,27 @@
 """Qwen3.8-Flash-Next's frontend bundle, carried over from `models.qwen3_5`'s (`derived_from`): the checkpoint's
 tokenizer and chat template, from whichever source holds the weights (a GGUF file), and the formats the template
 writes reasoning and tool calls in (docs/dev/m05-grammar.md §3.8; the frontend parses and constrains each format); the
-tool format is read off the template."""
+tool format is read off the template. The text keeps the template's reasoning and tool tags, which Qwen4-35B-A3B's
+file marks CONTROL (docs/dev/v1-qwen4-35b.md F8, D6): decoding drops every other control token, not those."""
 from __future__ import annotations
 
 import json
 from typing import Any
 
+TAGS = ("<think>", "</think>", "<tool_call>", "</tool_call>", "<tool_response>", "</tool_response>")
+
 
 class Tokenizer:
     def __init__(self, source: Any) -> None:
         self._tok = source.tokenizer()
+        self._dropped = frozenset(i for i, t in self._tok.added_tokens_decoder.items()     # control tokens but the
+                                  if t.special and t.content not in TAGS)                  # template's tags
 
     def encode(self, text: str) -> list[int]:
         return self._tok.encode(text, add_special_tokens=False)
 
     def decode(self, ids: list[int]) -> str:
-        return self._tok.decode(ids, skip_special_tokens=True)
+        return self._tok.decode([i for i in ids if i not in self._dropped], skip_special_tokens=False)
 
 
 class Bundle:

@@ -3,7 +3,8 @@ step
 for every GDN layer of a group — the saved gates masked past each row's accepted tokens, and the conv state at the
 accepted end gathered from window ‖ saved x straight into the pool. Data movement only (the oracle's values exactly);
 nothing is read back to the host, so it captures into the verify step's graph. The gate a may be wider than b (KDA's
-per-channel gate, H·Dk a token, docs/dev/v1-glm.md D4): each is masked over its own width, in blocks."""
+per-channel gate, H·Dk a token, docs/dev/v1-glm.md D4): each is masked over its own width, in blocks. Its `save`: a
+verify step's copies for the rewind (x, a, b and the rows' conv windows), one launch per layer where they were four."""
 from __future__ import annotations
 
 import torch
@@ -13,6 +14,7 @@ import triton.language as tl
 MASKED = tl.constexpr(float("-inf"))     # the contract's gates past the accepted tokens (the rules' identity step)
 BLOCK_C = 256                   # channels per program
 BLOCK_G = 1024                  # gate columns per masking pass (KDA's a: 8,192 a token)
+BLOCK_SAVE = 1024               # elements per program of `save`
 
 
 @triton.jit
@@ -49,9 +51,46 @@ def _rewind(state_ptr, window_ptr, x_ptr, a_ptr, b_ptr, slots_ptr, accepted_ptr,
                      mask=rows[:, None] & (h < HB)[None, :])
 
 
+@triton.jit
+def _save(x_ptr, a_ptr, b_ptr, state_ptr, slots_ptr, sx_ptr, sa_ptr, sb_ptr, win_ptr, NX, NA, NB, NW, C, HA, HB,
+          stride_x, stride_a, stride_b, stride_su, UNIT: tl.constexpr, BLOCK: tl.constexpr):
+    """Program i: block i of x's, then a's, b's and the windows' elements (each destination contiguous)."""
+    pid = tl.program_id(0)
+    bx, ba, bb = tl.cdiv(NX, BLOCK), tl.cdiv(NA, BLOCK), tl.cdiv(NB, BLOCK)
+    if pid < bx:
+        e = pid * BLOCK + tl.arange(0, BLOCK)
+        tl.store(sx_ptr + e, tl.load(x_ptr + (e // C).to(tl.int64) * stride_x + e % C, mask=e < NX), mask=e < NX)
+    elif pid < bx + ba:
+        e = (pid - bx) * BLOCK + tl.arange(0, BLOCK)
+        tl.store(sa_ptr + e, tl.load(a_ptr + (e // HA).to(tl.int64) * stride_a + e % HA, mask=e < NA), mask=e < NA)
+    elif pid < bx + ba + bb:
+        e = (pid - bx - ba) * BLOCK + tl.arange(0, BLOCK)
+        tl.store(sb_ptr + e, tl.load(b_ptr + (e // HB).to(tl.int64) * stride_b + e % HB, mask=e < NB), mask=e < NB)
+    else:
+        e = (pid - bx - ba - bb) * BLOCK + tl.arange(0, BLOCK)
+        unit = tl.load(slots_ptr + e // UNIT, mask=e < NW, other=0).to(tl.int64)
+        tl.store(win_ptr + e, tl.load(state_ptr + unit * stride_su + e % UNIT, mask=e < NW), mask=e < NW)
+
+
 class GDNRewind:
     def __init__(self, ctx, *, channels: int, kernel_size: int, heads_v: int, dtype: str, gate_width: int = 0) -> None:
         pass
+
+    @torch.no_grad()
+    def save(self, x, a, b, state, slots, saved_x, saved_a, saved_b, window) -> None:
+        """What a verify step saves for its rewind, in one launch (std.mixers.gdn's contract): x, a and b (each token's
+        row contiguous, tokens evenly strided: column views of the projections' outputs) into the heads of saved_x,
+        saved_a and saved_b, and the rows' conv states state[slots] into the head of window."""
+        t, c = x.shape
+        ha, hb, rows, unit = a.shape[1], b.shape[1], len(slots), state.shape[1] * state.shape[2]
+        if not (x.stride(1) == a.stride(1) == b.stride(1) == 1 and state.stride()[1:] == (state.shape[2], 1)
+                and all(s.is_contiguous() for s in (saved_x, saved_a, saved_b, window))):
+            raise ValueError("gdn_rewind.save: rows and units contiguous, the destinations contiguous")
+        n = (t * c, t * ha, t * hb, rows * unit)
+        if any(n):
+            _save[(sum(triton.cdiv(m, BLOCK_SAVE) for m in n),)](
+                x, a, b, state, slots, saved_x, saved_a, saved_b, window, *n, c, ha, hb, x.stride(0), a.stride(0),
+                b.stride(0), state.stride(0), UNIT=unit, BLOCK=BLOCK_SAVE)
 
     @torch.no_grad()
     def __call__(self, state, window, x, a, b, slots, accepted, width: int) -> None:
