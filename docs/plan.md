@@ -743,17 +743,18 @@ with an HTTP error while four desktops listed it within minutes. Next: step 11 o
   80 GiB, flat to the lock from ≈ 88 GiB; at 64 GiB at or above the close's mode (ii); the knee 72 GiB. Byte-identical
   under `exact.py` on GLM (RTX 5090 and 5080), Qwen3-30B-A3B and Flash-Next. Core +12 (5,266 → 5,278), ABI 1.7.
   Cleared by A, B and C. Open: the RTX 5080's tuned set (D7).
-  **Qwen4-35B-A3B status (2026-12-07): at stop 5, for the A/B/C review; the RTX 4090 row pending a card.** Design
-  and record: `docs/dev/v1-qwen4-35b.md` (§12 the build and speed record).
+  **Qwen4-35B-A3B status (2026-12-07): closed; every bar met but decode on the 24 GB cards against Strata's
+  CPU-assisted default (structural: Holon computes no expert on the CPU) and the RTX 5090's MTP decode at 1K / 4K (a
+  recorded gap).** Design and record: `docs/dev/v1-qwen4-35b.md` (§12 the build and speed record).
 
   | # | Result |
   |---|---|
-  | 1 | Qwen4-35B-A3B (`models.qwen4_exp`, generalized from Qwen3.8-Flash-Next: unsloth's UD-Q4_K_XL as published, the in-file MTP head, text only) on 16 GB (RTX 5080, offload), 24 GB (RTX 3090, offload) and 32 GB (RTX 5090, resident) |
+  | 1 | Qwen4-35B-A3B (`models.qwen4_exp`, generalized from Qwen3.8-Flash-Next: unsloth's UD-Q4_K_XL as published, the in-file MTP head, text only) on 16 GB (RTX 5080, offload), 24 GB (RTX 4090 and RTX 3090, offload) and 32 GB (RTX 5090, resident) |
   | 2 | Accuracy by the owner's method: the tiny models against HF on the CPU; GPU self-consistency (c) and Holon against llama.cpp's logits (e) on the final numerics, both pass (defaults and the RTX 5090 lock's options); the locks pass L2 in its reference form (D15a, the RTX PRO 6000's bf16 references) |
-  | 3 | D11 against Strata `209be8e61` (S-rec gated): RTX 5080 12 / 12 cells pass; RTX 5090 10 / 12, MTP decode at 1K / 4K 0.958 / 0.924 a recorded gap (a verify pass 5–6% longer, all kernel time); RTX 3090 prefill passes, decode below S-rec (its CPU pool) and against S-gpu 1.005 / 0.946 / 0.957 off, 1.020 / 1.017 / 1.084 MTP |
+  | 3 | D11 against Strata `209be8e61` (S-rec gated): RTX 5080 12 / 12 cells pass; RTX 5090 10 / 12, MTP decode at 1K / 4K 0.958 / 0.924 a recorded gap (a verify pass 5–6% longer, all kernel time); RTX 4090 prefill passes, decode below S-rec at off 4K / 32K and MTP 1K / 32K (its CPU pool), against S-gpu every cell passes (1.001–1.131); RTX 3090 prefill passes, decode below S-rec (its CPU pool) and against S-gpu 1.005 / 0.946 / 0.957 off, 1.020 / 1.017 / 1.084 MTP |
   | 4 | Core: C1 (`gc.freeze()` in the engine process, `ipc.serve`) and C2 (the step prologue's launches 113 → 63 per MTP pass, bitwise), both approved by the owner; 5,342 / 6,000; one new contract (`op.sigmoid_gate@1`) |
-  | 5 | Locks: `rtx-5080`, `rtx-5090`, `rtx-3090` (`tune --new-model --reference`, the grammar processor, MTP); every other lock of those classes propagated byte-identical at the final code; the RTX 3090's Qwen4 trace differs between two desktops (as the 27B's), the lock carries the rounds' desktop's |
-  | 6 | Open at stop 5: the RTX 4090's D11, lock and its class's 8 propagations (`check_locks.py --release` lists only them) |
+  | 5 | Locks: `rtx-5080`, `rtx-5090`, `rtx-3090` (`tune --new-model --reference`, the grammar processor, MTP), `rtx-4090` (tuned from the RTX 3090's lock, L2 in the reference form); every other lock of those classes propagated byte-identical at the final code; the RTX 3090's Qwen4 trace differs between two desktops (as the 27B's), the lock carries the rounds' desktop's |
+  | 6 | Open: the RTX 3090 cross-desktop trace (not the build, not the drafter; `docs/dev/v1-qwen4-35b.md` §11), the follow-ups listed there |
 - **Required staging units and a short card** (panel, K's close): when the staging units are in a pool's minimum
   (a state tier's, `max_seqs` + 1), a shortfall should come out of the context instead of refusing the start. Checked
   at the close review: a served start already does (`clamp_context`: `rtx-5080/12.lock` at a 2.79 GiB state budget

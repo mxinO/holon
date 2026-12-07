@@ -1,6 +1,7 @@
 # v1 — Qwen4-35B-A3B on Holon, compared with Strata
 
-Status: **rev 7 (2026-12-06), the panel's rounds 1–5 applied (§11); the panel reports nothing remaining.**
+Status: **closed 2026-12-07** (rev 7 as approved, the panel's rounds 1–5 applied, §11; `docs/plan.md` §10, the
+Qwen4-35B-A3B status; §12 the build and speed record).
 
 **Scope.** Serve `unsloth/Qwen4-35B-A3B-GGUF` (revision `85a51187d937d87d799be9a10fa30732ee31432c`) text-only,
 with its MTP head, on single consumer cards (RTX 5080 16 GB, RTX 4090 / 3090 24 GB, RTX 5090 32 GB); compare decode
@@ -324,19 +325,20 @@ revision-pinned download writes none, `std/holon_std/weights/gguf/hub.py:85-90`)
 
 Two, both approved by the owner during step 4. C1: the engine process (`ipc.serve`, what `holon serve` runs) calls
 `gc.freeze()` once its engine is built, so a full collection over startup's objects never lands in a request (§12, the
-GC pause; first put in `Engine.__init__` as `0de658f4`, which leaked a dropped engine's device memory in a process
-that built a second one, moved by `f15dd94d`; the benches that build the engine in process, `bench/offload_ctx.py` and
-`bench/holon_tg.py`, freeze after the build the same way). C2 (`755c43b8`): the step prologue in `executor._derive` /
-`_prepare_substep` with fewer launches, bitwise (§12). Both move the `holon` pin in every lock, folded into the
-close's propagation round. Otherwise every change is in std (`std.weights.gguf`, `std.mixers.gdn`, `std.hyper`,
-`std.spec.mtp_head`, `std.ffn`'s `op.sigmoid_gate@1`, a new contract), in `models.qwen4_exp`, `drafters.mtp`, the
-kernel plugins (`kernels.ggml_cuda`'s Q5_K pass proof, acceptance 4; §12's levers), the judge and the benches. No
-change to `std.ops`, `std.blocks`, `std.sampling` or `abi.txt`, and no existing contract changes but optional
-extensions (`causal_conv1d`'s `verify`, `gated_delta_rule`'s `layers`, `gdn_rewind`'s `save`, `hc_gr_mix`'s
-`weight_dtype` fact); `std.tiered` gains only the shipped routing profile (data in its unit directory, step 3: its
-`src` moves, so its five pinning histories, all GGUF ones already in R6's round, re-pin with identical traces) (new
-defaulted keyword parameters do not alter the contracts listing). The seams D1–D6 use exist: the source's `config()`,
-`adopt_weights` (design §5.5), `finalize_weights`, `ctx.unit`, the bundle.
+GC pause; first put in `Engine.__init__` as `0de658f4`, which leaked a dropped engine's device memory in a process that
+built a second one, moved by `f15dd94d`; the benches that build the engine in process, `bench/offload_ctx.py` and
+`bench/holon_tg.py`, freeze after the build the same way; `gc.collect()` runs just before each freeze, so startup's
+garbage cycles are freed rather than frozen for the process's life: panel A, ruled in at stop 5, `784e3734`). C2
+(`755c43b8`): the step prologue in `executor._derive` / `_prepare_substep` with fewer launches, bitwise (§12). Both move
+the `holon` pin in every lock, folded into the close's propagation round. Otherwise every change is in std
+(`std.weights.gguf`, `std.mixers.gdn`, `std.hyper`, `std.spec.mtp_head`, `std.ffn`'s `op.sigmoid_gate@1`, a new
+contract), in `models.qwen4_exp`, `drafters.mtp`, the kernel plugins (`kernels.ggml_cuda`'s Q5_K pass proof, acceptance
+4; §12's levers), the judge and the benches. No change to `std.ops`, `std.blocks`, `std.sampling` or `abi.txt`, and no
+existing contract changes but optional extensions (`causal_conv1d`'s `verify`, `gated_delta_rule`'s `layers`,
+`gdn_rewind`'s `save`, `hc_gr_mix`'s `weight_dtype` fact); `std.tiered` gains only the shipped routing profile (data in
+its unit directory, step 3: its `src` moves, so its five pinning histories, all GGUF ones already in R6's round, re-pin
+with identical traces) (new defaulted keyword parameters do not alter the contracts listing). The seams D1–D6 use exist:
+the source's `config()`, `adopt_weights` (design §5.5), `finalize_weights`, `ctx.unit`, the bundle.
 
 | Seam | Today → change | Generality |
 |---|---|---|
@@ -905,16 +907,20 @@ cells and on Qwen3-30B's guard is measured as its own A/B line below.
   `kernels.fla` (panel B).
 - `std.hyper` repeats core's kernel-pin rule to decide the Q8_0 storage: a pin-aware candidates query at the next ABI
   change (panel B).
-- `gc.collect()` before the engine process's `gc.freeze()` (startup's cyclic garbage is frozen with the rest: memory
-  the budget counted, held for the process's life); a core line, so the next core round (panel C, the close).
+- `test_triton_fp8::test_linear_rows` under compute-sanitizer memcheck (torch's caching allocator off): 16 errors,
+  the same on main (`954c060f`) and this branch (L40, sm_89), all CUDA API errors of its graph capture, none a memory
+  access: `cudaErrorStreamCaptureUnsupported` (900) on `cudaMalloc` and `cudaGetLastError` during capture, then
+  `cudaErrorStreamCaptureInvalidated` (901) on `cudaStreamEndCapture` and `cudaGetLastError`, each ×4 (one per
+  parametrization); without the caching allocator the capture allocates. Pre-existing: memcheck runs skip the graph
+  tests, or warm their buffers before capture (the coordinator, the close).
 - The RTX 5080 lock's `moe.loan_fixed_mib=386` is the worst overflow its tune measured plus the default 20 MiB:
   derive the loan from the check steps' peak, or give it headroom, before a moved trace's L2 runs it again (panel C).
-- The 3090 trace's cheap checks (panel C): the native modules' sha256 and the building nvcc on both desktops (their
-  key hashes torch's CUDA version, not the compiler), a non-Qwen4 3090 lock verified on the tuning desktop, a
-  snapshot with drafting off.
 - The RTX 3090's Qwen4 trace differs between two RTX 3090 desktops (run-identical on each, L2 passing on both; the
   first difference at the first step after a prefill): an open item, accepted as the Qwen3.8-27B's (the coordinator,
-  2026-12-07); the lock carries the rounds' desktop's trace.
+  2026-12-07); the lock carries the rounds' desktop's trace. Panel C's cheap checks, run at `1138502c`, rule out the
+  build and the drafter: every sm_86 and x86 native module's sha256 and the building nvcc (13.0.48) are the same on
+  both desktops; Qwen3-30B-A3B Q4_K_M's 3090 lock verifies byte-identical on the other desktop; a Qwen4 snapshot with
+  drafting off (the 2.lock's flags, `--max-draft-tokens 0`) still differs between them (`ca012cd6` / `784e6176`).
 
 **MoE lever (L14, L15 kept as `ebd57a0b`, `5f604ac8`; `moe.pipeline=2` later superseded by 512-token streaming; L13
 held, then kept):** `expert_io`'s `k_resolve` lists its fetches a warp per role with its tables prefetched into L2,
@@ -1242,3 +1248,35 @@ against S-rec; Holon / S-rec round medians, the closing D11 in brackets: off dec
 1.135–1.137. The fixed loan costs ≈ 3 points of 1K prefill (still over 0.9); decode is unchanged within noise. MTP per
 pass 0.923–0.933 / 0.909–0.946 / 0.911–0.923 of S-rec (11.14 / 11.78 / 12.29 ms), tokens per pass 2.29 / 2.39 / 2.47
 against 2.29 / 2.43 / 2.35. Peak 15,322 MiB; swap 0; clocks steady. The README's RTX 5080 column is this run.
+
+**`gc.collect()` before the freeze (the coordinator at stop 5, `784e3734`; panel A confirmed the one-line delta,
+`final-A-gc`):** freezing startup's garbage cycles would hold them, and any CUDA tensors in them, for the process's
+life, so the collection runs first, in `ipc.serve` and both benches. Every lock's `holon` pin moves again. The RTX
+5080's and RTX 5090's round at `784e3734` (`938cc617` as cherry-picked;
+`qwen4_locks-gc_rtx-5080-rtx-5090/evidence.json`): all 17 advance byte-identical over 3 runs, no L2, `holon` the only
+pin moved; each lock one past the `70d6d467` round's, Qwen4 2 → 3 on both classes.
+
+**The RTX 4090 at `784e3734`** (`qwen4_locks24_rtx-4090_2026-12-07.json`,
+`qwen4_d11-784e3734_rtx-4090_2026-12-07.table.json`; the card steady, 445.7–446.1 tok/s on every clock screen, no
+slowdown, swap counters 0). The class's 8 locks advance byte-identical over 3 runs, no L2 (`a2babb64`): Qwen3-8B bf16 26
+→ 27, Q4_K_M 15 → 16, NVFP4 18 → 19, FP8 15 → 16; Qwen3-30B-A3B Q4_K_M 23 → 24, NVFP4 19 → 20, MXFP4_MOE 18 → 19;
+Qwen3.8-27B UD-Q4_K_M 21 → 22. Qwen4's 1.lock (`d382c593`): tuned from the RTX 3090's 2.lock (the class nearest;
+`--new-model` refuses once the model has a lock), the plan the 3090's but for the class, the commit and the `holon` pin;
+`approve`, run-identical ×3 (trace `52bd4323`), L2 in the reference form passes both sets (v1-qwen3_5 top-1 91.433%, KL
+p50 3.69e-3, p99 1.72, ΔPPL +0.137%; v1-long 86.571%, 1.85e-2, 2.62, −0.653%). Its [deploy] commit is `a2babb64` (the
+tune ran after the round's commit; the code is `784e3734`'s), kept in this branch's history. `holon serve` with no flag
+picks the lock: READY in 68 s, the 33,792-token request 3.94 s, MTP 2.391 tokens per pass, the tool call and
+`json_schema` parse; peak 22,238 of 23,028 MiB, RSS ≤ 35.94 GiB. L0 on sm_89: 930 passed, 14 skipped;
+`test_prebuilt_modules_load_without_compiling` failed once (ninja's stored mtime 4 ns off on a network filesystem, so it
+rebuilt) and passed on both reruns. D11, ABBA ×3, Holon's arm the 1.lock's deployment (the levers' 2.lock: engine,
+recipe, all 265 sites and the trace identical), Holon / S-rec round medians: off decode 0.989–0.997 / 0.958–0.965 /
+0.932–0.938, prefill 1.269–1.280 / 1.395–1.398 / 1.208–1.236; MTP decode 0.929–0.974 / 0.999–1.027 / 0.908–0.963,
+prefill 1.027–1.051 / 1.484–1.553 / 1.372–1.387. Every prefill cell passes; decode fails at off 4K / 32K and MTP 1K /
+32K, none under the kill line. Against S-gpu every cell passes (decode 1.076 / 1.028 / 1.001 off, 1.042 / 1.097 / 1.131
+MTP, pooled): the 24 GB ruling's structural difference (S-rec computes some expert misses on its CPU). Tokens per pass
+2.23 / 2.57 / 2.39 against S-rec's 2.37 / 2.44 / 2.43.
+
+**The RTX 3090 at `d382c593`** (the round's desktop pinned to the one whose round approved Qwen4's 2.lock): the
+class's 5 locks advance byte-identical over 3 runs, no L2 (`2edb4b0d`): Qwen3-8B bf16 15 → 16, Q4_K_M 16 → 17;
+Qwen3-30B-A3B Q4_K_M 17 → 18; Qwen3.8-27B UD-Q4_K_M 18 → 19; Qwen4 2 → 3 (trace `cb263e57` kept). With it
+`check_locks.py --release` passes: every class's locks pin this branch's final code.
