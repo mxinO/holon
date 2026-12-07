@@ -753,15 +753,20 @@ def test_rewind_glue_is_its_oracle(shape, width):
     assert not torch.equal(got[0], bufs[0]) and not torch.equal(got[3], bufs[3])
 
 
+@pytest.mark.parametrize("wide", [False, True], ids=["rows", "past-65535"])
 @pytest.mark.parametrize("order", ["grouped", "tiled"])
 @pytest.mark.parametrize("shape", ["qwen3.8-27b", "qwen3.5"])
-def test_layers_replay_is_each_layers_call_bitwise(shape, order):
+def test_layers_replay_is_each_layers_call_bitwise(shape, order, wide):
     # The rule's `layers` (a verify step's replay of every layer in one launch) against one per-token call per layer:
     # q, k, v column views of the saved conv outputs (wider than the step), gates past the accepted tokens masked,
     # each layer its own A_log and dt_bias; rows on slot 0, the last unit and one without has_init. Every unit of every
-    # layer bitwise (the rows' states; the others untouched).
+    # layer bitwise (the rows' states; the others untouched). `wide`: padding rows (slot -1) past layers · rows ·
+    # v-heads = 65,535, CUDA's cap on a grid's y and z (FN's 24 GB offload case launched 110,592: the grid's x).
     hk, hv, d = SHAPES[shape]
     rule, layers, q, slots, init, accepted = gdn(shape, order), 3, 4, [3, 0, UNITS - 1], [True, False, True], [0, 3, 2]
+    if wide:
+        pad = 65536 // (layers * hv) + 1 - len(slots)
+        slots, init, accepted = slots + [-1] * pad, init + [False] * pad, accepted + [0] * pad
     t, c = q * len(slots), channels(hk, hv, d)
     mixed = torch.randn(layers, t + 4, c, device="cuda").bfloat16()
     keep = (torch.arange(q, device="cuda")[None, :] < 1 + dev(accepted)[:, None]).reshape(1, t, 1)

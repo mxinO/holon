@@ -16,8 +16,8 @@ def _replay(A_log, a, b, dt_bias, beta, threshold, k, v, h, cu_seqlens, slots, h
             stride_v, stride_a, stride_b, stride_lk, stride_lv, stride_la, stride_lb, stride_lh, stride_unit, R,
             H: tl.constexpr, HV: tl.constexpr, K: tl.constexpr, V: tl.constexpr,
             BK: tl.constexpr, BV: tl.constexpr, V_HEAD_TILED: tl.constexpr):
-    """Program (v block, layer · row · v-head)."""
-    i_v, i_lnh = tl.program_id(0), tl.program_id(1)
+    """Program (layer · row · v-head, v block): the larger on the grid's x (2^31 − 1; y and z hold 65,535)."""
+    i_lnh, i_v = tl.program_id(0), tl.program_id(1)
     i_l, i_nh = i_lnh // (R * HV), i_lnh % (R * HV)
     i_n, i_hv = i_nh // HV, i_nh % HV
     i_h = i_hv % H if V_HEAD_TILED else i_hv // (HV // H)
@@ -82,7 +82,7 @@ def replay(cu_seqlens: torch.Tensor, k: torch.Tensor, v: torch.Tensor, a: torch.
     if not rows or not tokens:
         return
     bk, bv = triton.next_power_of_2(dk), min(triton.next_power_of_2(dv), 32)   # the vendored kernel's tile
-    _replay[(triton.cdiv(dv, bv), layers * rows * hv)](
+    _replay[(layers * rows * hv, triton.cdiv(dv, bv))](
         a_log, a, b, dt_bias, 1.0, 20.0, k, v, state, cu_seqlens, slots, has_init, out_slots, k.stride(1),
         v.stride(1), a.stride(1), b.stride(1), k.stride(0), v.stride(0), a.stride(0), b.stride(0), state.stride(0),
         state.stride(1), rows, H=heads, HV=hv, K=dk, V=dv, BK=bk, BV=bv, V_HEAD_TILED=tiled, num_warps=4,
