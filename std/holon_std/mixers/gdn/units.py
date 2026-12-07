@@ -89,7 +89,7 @@ class Planner:
         meta = GDNMeta(self.rule, self.rule.plan(lens[:n] if n else lens, () if n else ssm, per_token=verify),
                        batch.dev.slots, batch.dev.query_start,
                        ("gdn", len(lens)) if decode else ("gdn.verify", len(lens), lens[0]) if verify else None,
-                       verify, self.rewind, n, self.rule.plan(lens[n:], ssm) if n else None)
+                       verify, self.rewind, n_decode=n, chunks=self.rule.plan(lens[n:], ssm) if n else None)
         if ssm:
             meta.ssm_pool = pubs[SSM][0].payload.pool
         if conv := pubs[CONV]:                   # the window before each position, from the step's rows
