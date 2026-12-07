@@ -1192,3 +1192,11 @@ difference is the first step after a prefill (796 of 986 steps, the tokens of 15
 as the class's 2.lock on that desktop, so later rounds re-trace it. The two desktops share the driver and VBIOS and
 differ in CPU, RAM and PCIe generation; the cause is not found. It is the Qwen3.8-27B's open item (README, Known
 limitations: traces are run-identical on one machine, not across machines).
+
+**The RTX 5080's and RTX 5090's round at `5b37b671`** (`874206e5` as cherry-picked;
+`qwen4_locks_rtx-5080-rtx-5090/evidence.json`): all 17 advance byte-identical over 3 runs, no L2. RTX 5080: Qwen3-8B
+Q4_K_M 23 → 24, UD-IQ3_XXS 23 → 24, NVFP4 18 → 19, FP8 15 → 16; Qwen3-30B-A3B UD-IQ3_XXS 22 → 23, Q4_K_M offload 15 →
+16; Qwen3.8-27B UD-IQ3_S tier 22 → 23; FN IQ2_XS 13 → 14; GLM 9 → 10; Qwen4 1 → 2. RTX 5090: Qwen3-8B bf16 20 → 21,
+Q4_K_M 15 → 16; Qwen3-30B-A3B Q4_K_M 16 → 17; Qwen3.8-27B UD-Q4_K_M tier 16 → 17; FN IQ3_S 13 → 14; GLM 9 → 10; Qwen4
+1 → 2. L0 on sm_120 (an RTX 5080, the CUDA 13.0.0 image): 927 passed, 6 skipped. `check_locks.py --release` now lists
+only the RTX 4090's 8.
