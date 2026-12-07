@@ -1069,3 +1069,13 @@ run:** 5090 91.44% / 86.49%, KL p50 3.77e-3 / 1.89e-2; 5080 91.51% / 86.49%, 3.6
 3.68e-3 / 1.88e-2: all pass. The judge's engine gets no host budget (`--host-memory` given: placement only); on the
 5080 one step a set overflowed its loan into device memory (306 / 244 MiB at 1,322 / 4,007 tokens, the prompt
 logprobs' share; both completed): the 5080 lock's tune checks it.
+
+**C2 (approved at stop 4, `755c43b8` as cherry-picked; core, `executor.py` only, pure torch):** each page size's
+`positions // page` and `% page` once, a group's write index one `torch.add(..., alpha=page, out=)`; the token slots
+and the drafts' slot and column staged from the host with the other index arrays; the where / clamp / copy chains
+folded; a sub-step's lengths written once. Core prologue kernels per verify pass (1 + 3 sub-steps) 113 → 63; every
+written buffer bitwise against the old functions run beside it (tiny Qwen4 + MTP, the length limit included); core
+5,342 / 6,000 lines. A/B per pass, 3 rounds (`qwen4_lever-c2_rtx-5090/evidence.json`): RTX 5090
+MTP 0.990 / 0.990 / 0.991 (≈ −0.07 ms), off noise; RTX 5080 MTP 0.994 / 0.995 / 0.995; FN IQ2_XS 32K MTP 0.997; ids
+identical everywhere. Qwen4 5090, FN IQ3_S 5090 and Qwen3-30B 5080 advance byte-identical. Not done: one gather for
+the page groups sharing a page size (separate tables: a state-layout change, ≈ 0.017 ms).
