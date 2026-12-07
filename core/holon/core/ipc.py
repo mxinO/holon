@@ -17,6 +17,7 @@ import asyncio
 import collections
 import contextlib
 import dataclasses
+import gc
 import multiprocessing
 import os
 import pathlib
@@ -94,6 +95,7 @@ def serve(engine_factory: Callable[[], Any], endpoints: Endpoints,
     try:
         engine = engine_factory()
         ready = report(engine)
+        gc.freeze()   # startup's objects leave the collector: a full pass over them (≈ 75 ms) would land in a request
     except Exception as e:  # noqa: BLE001 — reported to the launcher, which raises it
         outbox.send_multipart(_failed(e))
         if _kind(e) != "error":                   # a refusal ("memory", "plugin"): its reason, which the launcher
