@@ -1048,3 +1048,9 @@ grows into a contract change); 3a (the router's q8_1 of x shared with the shared
 std) after C2, only if the 5090's MTP 1K / 4K cells still fail; what C2 and 3a leave is a recorded gap with its
 per-pass breakdown, as are 3090 cells after their profile and the shared-gate A/B, the S-rec / S-gpu split explicit;
 Holon's own process is shown not to swap on the 5080's host.
+
+**Swap on the RTX 5080's host** (`qwen4_swap-check_rtx-5080/evidence.json`; lock 5080-A at `06b3f6d1`, the 32K
+cells off and MTP, every process of the bench sampled each second): VmSwap 0 kB in every Holon and Strata process
+throughout; the container's `memory.swap.current` 0; the host's `pswpout` unchanged and `pswpin` +1 page (no sampled
+process). Holon's engine peaked at 35,179 MiB RSS with 86.6 GiB of the host's memory still available. The D11 rows'
+7–104 pages were the host's, not Holon's.
