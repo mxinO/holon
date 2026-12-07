@@ -1232,3 +1232,13 @@ identical; this record names the new SHAs. The locks written in step 5 at the co
 (`f4fcba0c` for the 5080, 5090 and 3090 1.locks, `5b37b671` for their 2.locks and the round), whose trees equal the
 new `0fe23a1e` and `70d6d467` but for that line. `check_private` now reads the main checkout's `.private-patterns`
 from a worktree, and says so when it finds none (`155af2c3`).
+
+**The RTX 5080's D11 at its shipped lock** (the coordinator's ruling at stop 5: `moe.loan_fixed_mib=386` can move
+offload speed; `qwen4_d11-lock2_rtx-5080/evidence.json`, code `0fffd56d` with the harness's freeze, the 2.lock, the
+closing D11's desktop, both arms ABBA ×3, S-rec not reused as the harness's hash changed). Every cell passes §8
+against S-rec; Holon / S-rec round medians, the closing D11 in brackets: off decode 1.076–1.093 / 1.039–1.051 /
+1.016–1.050 (1.080–1.092 / 1.032–1.048 / 1.021–1.079), prefill 0.954–0.961 / 1.190–1.294 / 1.071–1.145 (0.987–1.003 /
+1.278–1.298 / 1.147–1.149); MTP decode 1.052–1.064 / 1.038–1.055 / 1.125–1.179, prefill 0.982–0.999 / 1.263–1.264 /
+1.135–1.137. The fixed loan costs ≈ 3 points of 1K prefill (still over 0.9); decode is unchanged within noise. MTP per
+pass 0.923–0.933 / 0.909–0.946 / 0.911–0.923 of S-rec (11.14 / 11.78 / 12.29 ms), tokens per pass 2.29 / 2.39 / 2.47
+against 2.29 / 2.43 / 2.35. Peak 15,322 MiB; swap 0; clocks steady. The README's RTX 5080 column is this run.

@@ -688,20 +688,20 @@ Caveats:
 
 Measured in the Qwen4-35B-A3B milestone on one RTX 5080, RTX 5090 and RTX 3090 with `bench/offload_ctx.py`: batch 1, a
 prompt of natural text of 1K, 4K or 32K tokens, then 256 greedy tokens; 3 rounds, every arm a fresh process, the arms
-interleaved and reversed on odd rounds. Holon runs the card's lock deployment one step before the shipped locks (the
-code's changes since are bitwise or ≈ 1% of an MTP pass; the RTX 5080's shipped lock adds a fixed activation loan its
-accuracy check needed, `docs/dev/v1-qwen4-35b.md` §12); Strata `209be8e61` runs its recommended settings (S-rec, the
-gated arm; on the 16 and 24 GB cards it computes some expert misses on the CPU), drafting off or with the same Q8_0
-MTP head as Holon's matched arm (unsloth's separate MTP file: the shipped locks draft from the head in the model
-file). Holon's advantage in tokens per second, the range of the round medians, above 1 when Holon is faster; the bars,
-set before measuring, are 1.0 for decode and 0.9 for prefill:
+interleaved and reversed on odd rounds. Holon runs the card's lock deployment: on the RTX 5080 its shipped lock at the
+shipped code (`0fffd56d`), on the RTX 5090 and RTX 3090 the lock one step before at `06b3f6d1` and `95fc31dd` (the
+code's changes since are bitwise or ≈ 1% of an MTP pass, `docs/dev/v1-qwen4-35b.md` §12); Strata `209be8e61` runs its
+recommended settings (S-rec, the gated arm; on the 16 and 24 GB cards it computes some expert misses on the CPU),
+drafting off or with the same Q8_0 MTP head as Holon's matched arm (unsloth's separate MTP file: the shipped locks
+draft from the head in the model file). Holon's advantage in tokens per second, the range of the round medians, above
+1 when Holon is faster; the bars, set before measuring, are 1.0 for decode and 0.9 for prefill:
 
 | row | RTX 5080, 1K / 4K / 32K | RTX 5090, 1K / 4K / 32K |
 |---|---|---|
-| decode, drafting off | 1.080–1.092 / 1.032–1.048 / 1.021–1.079 | 1.038–1.040 / 1.034–1.035 / 1.035–1.036 |
-| decode, MTP | 1.037–1.093 / 1.034–1.046 / 1.157–1.180 | 0.958–0.959 / 0.924–0.925 / 1.011–1.013 |
-| prefill, drafting off | 0.987–1.003 / 1.278–1.298 / 1.147–1.149 | 1.425–1.445 / 1.299–1.302 / 1.084–1.086 |
-| prefill, MTP | 1.012–1.030 / 1.262–1.272 / 1.136–1.137 | 1.401–1.409 / 1.275–1.282 / 1.056–1.068 |
+| decode, drafting off | 1.076–1.093 / 1.039–1.051 / 1.016–1.050 | 1.038–1.040 / 1.034–1.035 / 1.035–1.036 |
+| decode, MTP | 1.052–1.064 / 1.038–1.055 / 1.125–1.179 | 0.958–0.959 / 0.924–0.925 / 1.011–1.013 |
+| prefill, drafting off | 0.954–0.961 / 1.190–1.294 / 1.071–1.145 | 1.425–1.445 / 1.299–1.302 / 1.084–1.086 |
+| prefill, MTP | 0.982–0.999 / 1.263–1.264 / 1.135–1.137 | 1.401–1.409 / 1.275–1.282 / 1.056–1.068 |
 
 Caveats:
 - **The RTX 5090's MTP decode at 1K and 4K misses its bar** (a recorded gap): a verify pass takes 5–6% longer than
