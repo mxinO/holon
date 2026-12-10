@@ -1,0 +1,431 @@
+# v1-pip D12 (docs/dev/v1-pip.md §7, §18, §19): the 0.3.0 release candidate's wheels served on the four card classes
+# Wheels: GitHub Actions run 48531854921 of .github/workflows/wheels.yml on c4c320e5 (version 0.3.0), its `wheels`
+# artifact as downloaded (`gh run download 48531854921 -n wheels`). The record (`sha256sum *.whl`); the same seven
+# lines alone are docs/dev/evidence/pip_acceptance_2026-12-10.sha256, the file publish.yml's `record` input names
+# (its `sha256sum --strict -c` and file-list check need a file of these lines only, not this one):
+51bb526f68966357edfbfc91fa009dbaa576d0b9c09c7741183002d0a8d39287  holonlm-0.3.0-py3-none-any.whl
+4ff88c49bce368e87da0a53cf6e7f30b8811e1550b95ac374c1ad4b4a640d70d  holonlm_core-0.3.0-py3-none-any.whl
+53ca1aeb96dc249a2eb53f90dc4bc759a18b4b371e83cc320fd88c7564367c11  holonlm_cuda_sm120-0.3.0-cp312-cp312-manylinux_2_28_x86_64.whl
+8e4ddd73cd16dceea115f5c38d13dba2d827b73ff529521ca2b1c1752194ad6c  holonlm_cuda_sm86-0.3.0-cp312-cp312-manylinux_2_28_x86_64.whl
+2361b020867b507592b6594611ebced50ae9ea569f77ae4a5ac89af4fa719abb  holonlm_cuda_sm89-0.3.0-cp312-cp312-manylinux_2_28_x86_64.whl
+987b9f688be701861c20ca37d0b3f27a9d52f19aa331b831b77870b2fea6cd3f  holonlm_plugins-0.3.0-py3-none-any.whl
+9a8f30674a4f0ae72b6a958df31e812011e8b8c26cd6786fcfc7302ef33ce695  holonlm_std-0.3.0-py3-none-any.whl
+#
+# Gates in the run's check job (CPU only):
+#   SASS gate: sm 86 6459 functions and 7153 data sections, sm 89 7051 and 8205, sm 120 7051 and 7320: every shipped
+#     module's SASS and device data equal the reference build's (the locks' image)
+#   wheel privacy scan (generic and machine patterns): no private details
+#   CPU check: 7 wheels (sizes, licenses, PyPI pages, overlay layouts disjoint); a fresh venv installs them: 31 lock
+#     histories current, no drift, every module shipped
+# Rerun locally on the downloaded wheels: the CPU check (the same result) and the privacy scan with the full patterns
+#   (.private-patterns, untracked): no private details.
+# Sizes: holonlm_cuda_sm86 39.8 MB, sm89 52.3 MB, sm120 60.9 MB; holonlm 2.0, plugins 0.8, std 0.5, core 0.2 MB.
+# Native change since the first RC (318e33c2's wheels): only kernels.expert_io's prebuilt key moved (v1-qwen4-35b's L14;
+#   sm86 c2a99562dbf21328 -> c62a8ec2855941d2, the key the repository install's `holon prebuild` makes); ggml_cuda,
+#   promote, state_copy and cpu_task ship the same keys.
+#
+# The image: Dockerfile on these wheels (≈ 7.0 GB; no toolkit, no prebuild), and one built with `--build-arg HEADERS=`
+# for the negative run, each run on the desktops as an imported container image (root-remapped; the read-only run as
+# the user).
+# Desktops: the RTX 3090 on the desktop the last RTX 3090 lock rounds ran on (the serve fixes' round and
+# Qwen4-35B-A3B's), the RTX 4090 on the serve fixes' round's desktop; the RTX 5080 and RTX 5090 each on another
+# desktop of the class (the round's were taken), as in the first RC's acceptance. All 31 snapshot traces are
+# byte-identical there.
+# Speed: the repository arm needs nvcc at run time (a source install loads FlashInfer through its JIT path), so both
+# speed arms ran in the CUDA 13.0.0 devel container on uv's Python 3.12.12: the repository install (a clone of
+# c4c320e5, `uv sync --frozen`, `holon prebuild`) against these wheels pip-installed into a uv-Python venv. The pip
+# install's starts ran in the wheel image with no toolkit. Every perf_smoke clock screen was steady (no void).
+# Cold start: the pip arm's fresh cache directory also hashes the weight file once; the rule is the compile set.
+# Qwen4-35B-A3B start: `holon serve` of the class's lock with the propagation round's --host-memory (50 GB; 16 GiB on
+# the RTX 5090, whose lock keeps the experts in VRAM), from the pip install; its pools are page-locked by the serve
+# fixes' host_memory (fault-in first, huge pages while they come cheaply). /proc/vmstat is the whole host's.
+# Install: fresh venvs with empty caches, pip by path and `uv pip install`; bytes are all the host's received bytes
+# during the install: pip's rows show ≈ 6,400 MiB, uv's ≈ 3,200 MiB for the same wheels (as in the first RC's
+# record: ≈ 3,200 MiB is the download). Holon's seven wheels came from a local directory (≈ 156 MB), the rest from
+# PyPI.
+# Not rerun: the upgrade test (`pip install --upgrade` from a previous release's wheels) waits for a published release.
+# The repository install's `uv sync` wrote its .venv onto the shared network filesystem (the speed and start runs use
+# it).
+
+==== rtx-3090
+-- the wheel image (no toolkit): host, wheel_check, models, smoke, install
+NVIDIA GeForce RTX 3090, 24576 MiB
+pip venv: python 3.12.3 torch 2.11.0+cu130
+nvcc: none; CUDA_HOME=unset; /usr/local/cuda*: none
+image venv: 92 packages
+=== 04:50:07 wheel_check
+ok   toolkit: absent
+ok   origins: 1112 installed files hash as the wheels' RECORDs say
+ok   load: 13 modules for sm 86 from prebuilt/: ggml_cuda, expert_io, promote, state_copy, cpu_task and FlashInfer's
+exit 0
+=== 04:50:10 models
+exit 0
+=== 04:50:13 smoke 8b-q4_k_m
+ready after 50.3 s
+finish stop; answer '391'; tokens 4
+holon: starting from <plans>/unsloth/Qwen3-8B-GGUF/Qwen3-8B-Q4_K_M@120307ba529eb243/rtx-3090/cu130-torch2.11/18.lock
+holon: engine ready, plan sha256:fa17557594ddb10a9a8e1ded0427d2ef63570f7e4bec051331cce7bb87bea202, from <plans>/unsloth/Qwen3-8B-GGUF/Qwen3-8B-Q4_K_M@120307ba529eb243/rtx-3090/cu130-torch2.11/18.lock
+rtx-3090/cu130-torch2.11 (the first visible GPU); locks in <site-packages>/holon_locks/plans
+  Qwen/Qwen3-8B                                      this card's lock 17; context 8192, 64 sequences
+  unsloth/Qwen3-30B-A3B-GGUF/Qwen3-30B-A3B-Q4_K_M    this card's lock 19; context 8192, 64 sequences
+  unsloth/Qwen3-8B-GGUF/Qwen3-8B-Q4_K_M              this card's lock 18; context 8192, 48 sequences
+  unsloth/Qwen3.8-27B-GGUF/Qwen3.8-27B-UD-Q4_K_M     this card's lock 20; context 49152, 4 sequences
+  unsloth/Qwen4-35B-A3B-GGUF/Qwen4-35B-A3B-UD-Q4_K_XL this card's lock 4; context 33792, 1 sequences
+=== 04:51:05 install pip
+exit 0 after 89.4 s; received 6370 MiB; venv 6218 MiB
+=== 04:52:39 install uv
+exit 0 after 13.0 s; received 3173 MiB; venv 5942 MiB
+-- traces from the pip install (judge/tools layer, `holon_tools propagate --verify`)
+=== 04:52:57 layer
+removed or changed:
+added: 13
+=== 04:53:32 verify 8b-bf16 (plans/Qwen/Qwen3-8B@f1add50ee1c6e469/rtx-3090/cu130-torch2.11/17.lock)
+verify: identical
+  snapshot trace byte-identical to the lock's
+time 8b-bf16 68 s
+=== 04:54:44 verify 8b-q4_k_m (plans/unsloth/Qwen3-8B-GGUF/Qwen3-8B-Q4_K_M@120307ba529eb243/rtx-3090/cu130-torch2.11/18.lock)
+verify: identical
+  snapshot trace byte-identical to the lock's
+time 8b-q4_k_m 21 s
+=== 04:55:09 verify 30b-q4_k_m (plans/unsloth/Qwen3-30B-A3B-GGUF/Qwen3-30B-A3B-Q4_K_M@9f1a24700a339b09/rtx-3090/cu130-torch2.11/19.lock)
+verify: identical
+  snapshot trace byte-identical to the lock's
+time 30b-q4_k_m 158 s
+=== 04:57:52 verify 27b-ud-q4_k_m (plans/unsloth/Qwen3.8-27B-GGUF/Qwen3.8-27B-UD-Q4_K_M@322e194ff79741c7/rtx-3090/cu130-torch2.11/20.lock)
+verify: identical
+  snapshot trace byte-identical to the lock's
+time 27b-ud-q4_k_m 186 s
+=== 05:01:02 verify qwen4-35b (plans/unsloth/Qwen4-35B-A3B-GGUF/Qwen4-35B-A3B-UD-Q4_K_XL@1de1def5050b865f/rtx-3090/cu130-torch2.11/4.lock)
+verify: identical
+  snapshot trace byte-identical to the lock's
+time qwen4-35b 200 s
+-- the repository install (the CUDA devel container: a clone of the worktree, `uv sync --frozen` with an empty uv cache onto the shared filesystem, `holon prebuild`)
+clone 21.6 s
+=== 03:17:46 uv sync --frozen (empty cache; Python from uv's directory)
+exit 0 after 170.2 s; received 3254 MiB; .venv 5715 MiB
+=== 03:21:21 holon prebuild --sm 86 into the repository arm's caches
+exit 0 after 912.2 s
+=== 05:09:45 pip install of the RC wheels on uv's Python
+exit 0 after 342.7 s
+-- speed: perf_smoke ABBA, 3 rounds, each lock's engine flags, batch 1, depth 1024, 128 tokens; candidate = the RC wheels in a uv-Python venv, base = the repository install (devel container)
+ perf-8b-q4_k_m:
+  round 0: candidate 153.12 tok/s (SM clock p10/p50 1800.0/1815.0 MHz, steady True), base 153.00 tok/s (SM clock p10/p50 1770.0/1815.0 MHz, steady True)
+  round 1: base 152.90 tok/s (SM clock p10/p50 1785.0/1815.0 MHz, steady True), candidate 152.86 tok/s (SM clock p10/p50 1785.0/1800.0 MHz, steady True)
+  round 2: candidate 152.70 tok/s (SM clock p10/p50 1770.0/1800.0 MHz, steady True), base 152.61 tok/s (SM clock p10/p50 1785.0/1785.0 MHz, steady True)
+  ratios [1.0008, 0.9997, 1.0006], median 1.0006: within noise
+-- first start (bench/cold_start.py): the pip install in the wheel image (no toolkit), the 8B Q4_K_M lock
+  cold: serving after 52.0 s (engine start 45.7 s), first answer 0.25 s, compiled {'flashinfer': 0, 'holon': 0, 'prebuilt': 0, 'triton': 23, 'cute_dsl': 0}, engine RSS 1789 MiB, plan sha256:fa17557594dd, lock diff lines 0
+  warm: serving after 17.0 s (engine start 10.0 s), first answer 0.25 s, compiled {'flashinfer': 0, 'holon': 0, 'prebuilt': 0, 'triton': 0, 'cute_dsl': 0}, engine RSS 1741 MiB, plan sha256:fa17557594dd, lock diff lines 0
+   the repository install (devel container), the 8B Q4_K_M lock
+  cold: serving after 43.0 s (engine start 23.7 s), first answer 0.41 s, compiled {'flashinfer': 0, 'holon': 0, 'prebuilt': 0, 'triton': 23, 'cute_dsl': 0}, engine RSS 1756 MiB, plan sha256:fa17557594dd, lock diff lines 0
+  warm: serving after 36.0 s (engine start 20.8 s), first answer 0.3 s, compiled {'flashinfer': 0, 'holon': 0, 'prebuilt': 0, 'triton': 0, 'cute_dsl': 0}, engine RSS 1711 MiB, plan sha256:fa17557594dd, lock diff lines 0
+   the pip install in the wheel image, the Qwen4-35B-A3B UD-Q4_K_XL lock (offload but on the RTX 5090), with the round's --host-memory
+  cold: serving after 123.1 s (engine start 115.2 s), first answer 9.04 s, compiled {'flashinfer': 0, 'holon': 0, 'prebuilt': 0, 'triton': 141, 'cute_dsl': 0}, engine RSS 34707 MiB, plan sha256:7916f648d52a, lock diff lines 0
+  warm: serving after 46.0 s (engine start 37.7 s), first answer 0.57 s, compiled {'flashinfer': 0, 'holon': 0, 'prebuilt': 0, 'triton': 0, 'cute_dsl': 0}, engine RSS 34604 MiB, plan sha256:7916f648d52a, lock diff lines 0
+  host-wide /proc/vmstat over the two Qwen4 starts: compaction stalls 0 (failed 0), direct reclaims 0, huge-page faults 32182 (fallbacks 0)
+
+==== rtx-4090
+-- the wheel image (no toolkit): host, wheel_check, models, smoke, install
+NVIDIA GeForce RTX 4090, 23028 MiB
+pip venv: python 3.12.3 torch 2.11.0+cu130
+nvcc: none; CUDA_HOME=unset; /usr/local/cuda*: none
+image venv: 92 packages
+=== 04:50:01 wheel_check
+ok   toolkit: absent
+ok   origins: 1112 installed files hash as the wheels' RECORDs say
+ok   load: 19 modules for sm 89 from prebuilt/: ggml_cuda, expert_io, promote, state_copy, cpu_task and FlashInfer's
+exit 0
+=== 04:50:04 models
+exit 0
+=== 04:50:07 smoke 8b-q4_k_m
+ready after 50.3 s
+finish stop; answer '391'; tokens 4
+holon: starting from <plans>/unsloth/Qwen3-8B-GGUF/Qwen3-8B-Q4_K_M@120307ba529eb243/rtx-4090/cu130-torch2.11/17.lock
+holon: engine ready, plan sha256:8266aa15d9805fb41ee2ebe6036f8c45ee7b51e629fa6b75ec2d60dbde0753fa, from <plans>/unsloth/Qwen3-8B-GGUF/Qwen3-8B-Q4_K_M@120307ba529eb243/rtx-4090/cu130-torch2.11/17.lock
+rtx-4090/cu130-torch2.11 (the first visible GPU); locks in <site-packages>/holon_locks/plans
+  Face314/Qwen3-30B-A3B-Instruct-2507-MXFP4_MOE/Qwen3-30B-A3B-Instruct-2507-MXFP4_MOE this card's lock 20; context 16384, 32 sequences
+  Qwen/Qwen3-8B                                      this card's lock 28; context 8192, 64 sequences
+  Qwen/Qwen3-8B-FP8                                  this card's lock 17; context 16384, 32 sequences
+  nvidia/Qwen3-30B-A3B-NVFP4                         this card's lock 21; context 16384, 32 sequences
+  nvidia/Qwen3-8B-NVFP4                              this card's lock 20; context 16384, 32 sequences
+  unsloth/Qwen3-30B-A3B-GGUF/Qwen3-30B-A3B-Q4_K_M    this card's lock 25; context 8192, 64 sequences
+  unsloth/Qwen3-8B-GGUF/Qwen3-8B-Q4_K_M              this card's lock 17; context 8192, 48 sequences
+  unsloth/Qwen3.8-27B-GGUF/Qwen3.8-27B-UD-Q4_K_M     this card's lock 23; context 49152, 4 sequences
+  unsloth/Qwen4-35B-A3B-GGUF/Qwen4-35B-A3B-UD-Q4_K_XL this card's lock 2; context 33792, 1 sequences
+=== 04:50:59 install pip
+exit 0 after 88.3 s; received 6400 MiB; venv 6218 MiB
+=== 04:52:32 install uv
+exit 0 after 13.1 s; received 3176 MiB; venv 5942 MiB
+-- traces from the pip install (judge/tools layer, `holon_tools propagate --verify`)
+=== 04:52:49 layer
+removed or changed:
+added: 13
+=== 04:53:23 verify 8b-bf16 (plans/Qwen/Qwen3-8B@f1add50ee1c6e469/rtx-4090/cu130-torch2.11/28.lock)
+verify: identical
+  snapshot trace byte-identical to the lock's
+time 8b-bf16 66 s
+=== 04:54:32 verify 8b-q4_k_m (plans/unsloth/Qwen3-8B-GGUF/Qwen3-8B-Q4_K_M@120307ba529eb243/rtx-4090/cu130-torch2.11/17.lock)
+verify: identical
+  snapshot trace byte-identical to the lock's
+time 8b-q4_k_m 21 s
+=== 04:54:56 verify 8b-nvfp4 (plans/nvidia/Qwen3-8B-NVFP4@70613544a162fdd3/rtx-4090/cu130-torch2.11/20.lock)
+verify: identical
+  snapshot trace byte-identical to the lock's
+time 8b-nvfp4 35 s
+=== 04:55:35 verify 8b-fp8 (plans/Qwen/Qwen3-8B-FP8@b50e1cc92cc71ad4/rtx-4090/cu130-torch2.11/17.lock)
+verify: identical
+  snapshot trace byte-identical to the lock's
+time 8b-fp8 42 s
+=== 04:56:20 verify 30b-q4_k_m (plans/unsloth/Qwen3-30B-A3B-GGUF/Qwen3-30B-A3B-Q4_K_M@9f1a24700a339b09/rtx-4090/cu130-torch2.11/25.lock)
+verify: identical
+  snapshot trace byte-identical to the lock's
+time 30b-q4_k_m 169 s
+=== 04:59:13 verify 30b-nvfp4 (plans/nvidia/Qwen3-30B-A3B-NVFP4@18a0f0f7a93c6f99/rtx-4090/cu130-torch2.11/21.lock)
+verify: identical
+  snapshot trace byte-identical to the lock's
+time 30b-nvfp4 87 s
+=== 05:00:44 verify 30b-mxfp4_moe (plans/Face314/Qwen3-30B-A3B-Instruct-2507-MXFP4_MOE/Qwen3-30B-A3B-Instruct-2507-MXFP4_MOE@84e3f62a338c23dd/rtx-4090/cu130-torch2.11/20.lock)
+verify: identical
+  snapshot trace byte-identical to the lock's
+time 30b-mxfp4_moe 133 s
+=== 05:03:01 verify 27b-ud-q4_k_m (plans/unsloth/Qwen3.8-27B-GGUF/Qwen3.8-27B-UD-Q4_K_M@322e194ff79741c7/rtx-4090/cu130-torch2.11/23.lock)
+verify: identical
+  snapshot trace byte-identical to the lock's
+time 27b-ud-q4_k_m 164 s
+=== 05:05:50 verify qwen4-35b (plans/unsloth/Qwen4-35B-A3B-GGUF/Qwen4-35B-A3B-UD-Q4_K_XL@1de1def5050b865f/rtx-4090/cu130-torch2.11/2.lock)
+verify: identical
+  snapshot trace byte-identical to the lock's
+time qwen4-35b 212 s
+-- the repository install (the CUDA devel container: a clone of the worktree, `uv sync --frozen` with an empty uv cache onto the shared filesystem, `holon prebuild`)
+clone 21.3 s
+=== 03:17:46 uv sync --frozen (empty cache; Python from uv's directory)
+exit 0 after 167.3 s; received 3290 MiB; .venv 5715 MiB
+=== 03:21:20 holon prebuild --sm 89 into the repository arm's caches
+exit 0 after 1115.3 s
+=== 05:14:53 pip install of the RC wheels on uv's Python
+exit 0 after 292.6 s
+-- speed: perf_smoke ABBA, 3 rounds, each lock's engine flags, batch 1, depth 1024, 128 tokens; candidate = the RC wheels in a uv-Python venv, base = the repository install (devel container)
+ perf-8b-q4_k_m:
+  round 0: candidate 152.61 tok/s (SM clock p10/p50 2685.0/2685.0 MHz, steady True), base 152.60 tok/s (SM clock p10/p50 2685.0/2685.0 MHz, steady True)
+  round 1: base 152.63 tok/s (SM clock p10/p50 2685.0/2685.0 MHz, steady True), candidate 152.60 tok/s (SM clock p10/p50 2685.0/2685.0 MHz, steady True)
+  round 2: candidate 152.60 tok/s (SM clock p10/p50 2685.0/2685.0 MHz, steady True), base 152.59 tok/s (SM clock p10/p50 2685.0/2685.0 MHz, steady True)
+  ratios [1.0001, 0.9998, 1.0001], median 1.0001: within noise
+-- first start (bench/cold_start.py): the pip install in the wheel image (no toolkit), the 8B Q4_K_M lock
+  cold: serving after 60.1 s (engine start 52.9 s), first answer 0.25 s, compiled {'flashinfer': 0, 'holon': 0, 'prebuilt': 0, 'triton': 23, 'cute_dsl': 0}, engine RSS 1787 MiB, plan sha256:8266aa15d980, lock diff lines 0
+  warm: serving after 17.0 s (engine start 9.9 s), first answer 0.25 s, compiled {'flashinfer': 0, 'holon': 0, 'prebuilt': 0, 'triton': 0, 'cute_dsl': 0}, engine RSS 1741 MiB, plan sha256:8266aa15d980, lock diff lines 0
+   the repository install (devel container), the 8B Q4_K_M lock
+  cold: serving after 48.0 s (engine start 25.7 s), first answer 0.39 s, compiled {'flashinfer': 0, 'holon': 0, 'prebuilt': 0, 'triton': 23, 'cute_dsl': 0}, engine RSS 1755 MiB, plan sha256:8266aa15d980, lock diff lines 0
+  warm: serving after 37.0 s (engine start 21.6 s), first answer 0.42 s, compiled {'flashinfer': 0, 'holon': 0, 'prebuilt': 0, 'triton': 0, 'cute_dsl': 0}, engine RSS 1711 MiB, plan sha256:8266aa15d980, lock diff lines 0
+   the pip install in the wheel image, the Qwen4-35B-A3B UD-Q4_K_XL lock (offload but on the RTX 5090), with the round's --host-memory
+  cold: serving after 122.1 s (engine start 114.1 s), first answer 7.61 s, compiled {'flashinfer': 0, 'holon': 0, 'prebuilt': 0, 'triton': 141, 'cute_dsl': 0}, engine RSS 34670 MiB, plan sha256:ac61f1d806fc, lock diff lines 0
+  warm: serving after 45.0 s (engine start 36.7 s), first answer 0.59 s, compiled {'flashinfer': 0, 'holon': 0, 'prebuilt': 0, 'triton': 0, 'cute_dsl': 0}, engine RSS 34568 MiB, plan sha256:ac61f1d806fc, lock diff lines 0
+  host-wide /proc/vmstat over the two Qwen4 starts: compaction stalls 0 (failed 0), direct reclaims 0, huge-page faults 32183 (fallbacks 0)
+
+==== rtx-5080
+-- the wheel image (no toolkit): host, wheel_check, models, smoke, install
+NVIDIA GeForce RTX 5080, 16303 MiB
+pip venv: python 3.12.3 torch 2.11.0+cu130
+nvcc: none; CUDA_HOME=unset; /usr/local/cuda*: none
+image venv: 92 packages
+=== 04:49:27 wheel_check
+ok   toolkit: absent
+ok   origins: 1112 installed files hash as the wheels' RECORDs say
+ok   load: 19 modules for sm 120 from prebuilt/: ggml_cuda, expert_io, promote, state_copy, cpu_task and FlashInfer's
+exit 0
+=== 04:49:29 models
+exit 0
+=== 04:49:31 smoke 8b-q4_k_m
+ready after 54.3 s
+finish stop; answer '391'; tokens 4
+holon: starting from <plans>/unsloth/Qwen3-8B-GGUF/Qwen3-8B-Q4_K_M@120307ba529eb243/rtx-5080/cu130-torch2.11/26.lock
+holon: engine ready, plan sha256:dfc4925e5b8945aa2594f9bbf20c7d334340c5c19ee4212a58c456f05a833298, from <plans>/unsloth/Qwen3-8B-GGUF/Qwen3-8B-Q4_K_M@120307ba529eb243/rtx-5080/cu130-torch2.11/26.lock
+rtx-5080/cu130-torch2.11 (the first visible GPU); locks in <site-packages>/holon_locks/plans
+  ISTA-DASLab/Qwen3.8-Flash-Next-GSQ-RCO-GGUF/Qwen3.8-Flash-Next-GSQ-RCO-IQ2_XS this card's lock 16; context 33792, 1 sequences
+  Qwen/Qwen3-8B-FP8                                  this card's lock 18; context 16384, 32 sequences
+  nvidia/Qwen3-8B-NVFP4                              this card's lock 21; context 16384, 32 sequences
+  peasantsmith/GLM-5.3-Flash-Maya-GGUF/GLM-5.3-Flash-Maya-S-v2-IQ2_XXS this card's lock 12; context 33792, 1 sequences
+  unsloth/Qwen3-30B-A3B-GGUF/Qwen3-30B-A3B-Q4_K_M    this card's lock 18; context 33792, 1 sequences
+  unsloth/Qwen3-30B-A3B-GGUF/Qwen3-30B-A3B-UD-IQ3_XXS this card's lock 25; context 16384, 32 sequences
+  unsloth/Qwen3-8B-GGUF/Qwen3-8B-Q4_K_M              this card's lock 26; context 8192, 48 sequences
+  unsloth/Qwen3-8B-GGUF/Qwen3-8B-UD-IQ3_XXS          this card's lock 26; context 8192, 64 sequences
+  unsloth/Qwen3.8-27B-GGUF/Qwen3.8-27B-UD-IQ3_S      this card's lock 25; context 40960, 4 sequences
+  unsloth/Qwen4-35B-A3B-GGUF/Qwen4-35B-A3B-UD-Q4_K_XL this card's lock 4; context 33792, 1 sequences
+=== 04:50:26 install pip
+exit 0 after 69.2 s; received 6392 MiB; venv 6218 MiB
+=== 04:51:39 install uv
+exit 0 after 10.6 s; received 3176 MiB; venv 5942 MiB
+-- traces from the pip install (judge/tools layer, `holon_tools propagate --verify`)
+=== 04:51:52 layer
+removed or changed:
+added: 13
+=== 04:52:21 verify 8b-q4_k_m (plans/unsloth/Qwen3-8B-GGUF/Qwen3-8B-Q4_K_M@120307ba529eb243/rtx-5080/cu130-torch2.11/26.lock)
+verify: identical
+  snapshot trace byte-identical to the lock's
+time 8b-q4_k_m 26 s
+=== 04:52:51 verify 8b-ud-iq3_xxs (plans/unsloth/Qwen3-8B-GGUF/Qwen3-8B-UD-IQ3_XXS@495e28b50d2373d0/rtx-5080/cu130-torch2.11/26.lock)
+verify: identical
+  snapshot trace byte-identical to the lock's
+time 8b-ud-iq3_xxs 35 s
+=== 04:53:30 verify 8b-nvfp4 (plans/nvidia/Qwen3-8B-NVFP4@70613544a162fdd3/rtx-5080/cu130-torch2.11/21.lock)
+verify: identical
+  snapshot trace byte-identical to the lock's
+time 8b-nvfp4 41 s
+=== 04:54:13 verify 8b-fp8 (plans/Qwen/Qwen3-8B-FP8@b50e1cc92cc71ad4/rtx-5080/cu130-torch2.11/18.lock)
+verify: identical
+  snapshot trace byte-identical to the lock's
+time 8b-fp8 36 s
+=== 04:54:52 verify 30b-ud-iq3_xxs (plans/unsloth/Qwen3-30B-A3B-GGUF/Qwen3-30B-A3B-UD-IQ3_XXS@dbe47df66091cac6/rtx-5080/cu130-torch2.11/25.lock)
+verify: identical
+  snapshot trace byte-identical to the lock's
+time 30b-ud-iq3_xxs 84 s
+=== 04:56:19 verify 30b-q4_k_m-offload (plans/unsloth/Qwen3-30B-A3B-GGUF/Qwen3-30B-A3B-Q4_K_M@9f1a24700a339b09/rtx-5080/cu130-torch2.11/18.lock)
+verify: identical
+  snapshot trace byte-identical to the lock's
+time 30b-q4_k_m-offload 67 s
+=== 04:57:31 verify 27b-ud-iq3_s-tier (plans/unsloth/Qwen3.8-27B-GGUF/Qwen3.8-27B-UD-IQ3_S@d847e2c1e4aa276e/rtx-5080/cu130-torch2.11/25.lock)
+verify: identical
+  snapshot trace byte-identical to the lock's
+time 27b-ud-iq3_s-tier 142 s
+=== 04:59:57 verify fn-IQ2_XS (plans/ISTA-DASLab/Qwen3.8-Flash-Next-GSQ-RCO-GGUF/Qwen3.8-Flash-Next-GSQ-RCO-IQ2_XS@7dd8036e721e953b/rtx-5080/cu130-torch2.11/16.lock)
+verify: identical
+  snapshot trace byte-identical to the lock's
+time fn-IQ2_XS 584 s
+=== 05:16:52 verify glm (plans/peasantsmith/GLM-5.3-Flash-Maya-GGUF/GLM-5.3-Flash-Maya-S-v2-IQ2_XXS@771c37e77b593850/rtx-5080/cu130-torch2.11/12.lock)
+verify: identical
+  snapshot trace byte-identical to the lock's
+time glm 436 s
+=== 05:24:11 verify qwen4-35b (plans/unsloth/Qwen4-35B-A3B-GGUF/Qwen4-35B-A3B-UD-Q4_K_XL@1de1def5050b865f/rtx-5080/cu130-torch2.11/4.lock)
+verify: identical
+  snapshot trace byte-identical to the lock's
+time qwen4-35b 142 s
+-- the repository install (the CUDA devel container: a clone of the worktree, `uv sync --frozen` with an empty uv cache onto the shared filesystem, `holon prebuild`)
+clone 18.9 s
+=== 03:17:50 uv sync --frozen (empty cache; Python from uv's directory)
+exit 0 after 139.2 s; received 3283 MiB; .venv 5715 MiB
+=== 03:20:55 holon prebuild --sm 120 into the repository arm's caches
+exit 0 after 741.1 s
+=== 05:31:51 pip install of the RC wheels on uv's Python
+exit 0 after 248.4 s
+-- speed: perf_smoke ABBA, 3 rounds, each lock's engine flags, batch 1, depth 1024, 128 tokens; candidate = the RC wheels in a uv-Python venv, base = the repository install (devel container)
+ perf-30b-q4_k_m-offload:
+  round 0: candidate 268.33 tok/s (SM clock p10/p50 2752.0/2760.0 MHz, steady True), base 267.99 tok/s (SM clock p10/p50 2752.0/2760.0 MHz, steady True)
+  round 1: base 266.94 tok/s (SM clock p10/p50 2752.0/2760.0 MHz, steady True), candidate 265.79 tok/s (SM clock p10/p50 2752.0/2760.0 MHz, steady True)
+  round 2: candidate 268.39 tok/s (SM clock p10/p50 2752.0/2760.0 MHz, steady True), base 267.93 tok/s (SM clock p10/p50 2752.0/2760.0 MHz, steady True)
+  ratios [1.0013, 0.9957, 1.0017], median 1.0013: within noise
+ perf-8b-q4_k_m:
+  round 0: candidate 162.30 tok/s (SM clock p10/p50 2730.0/2767.0 MHz, steady True), base 162.88 tok/s (SM clock p10/p50 2722.0/2767.0 MHz, steady True)
+  round 1: base 162.90 tok/s (SM clock p10/p50 2737.0/2760.0 MHz, steady True), candidate 162.89 tok/s (SM clock p10/p50 2722.0/2767.0 MHz, steady True)
+  round 2: candidate 162.88 tok/s (SM clock p10/p50 2722.0/2760.0 MHz, steady True), base 162.91 tok/s (SM clock p10/p50 2737.0/2767.0 MHz, steady True)
+  ratios [0.9964, 0.9999, 0.9998], median 0.9998: within noise
+-- first start (bench/cold_start.py): the pip install in the wheel image (no toolkit), the 8B Q4_K_M lock
+  cold: serving after 55.0 s (engine start 50.5 s), first answer 0.22 s, compiled {'flashinfer': 0, 'holon': 0, 'prebuilt': 0, 'triton': 23, 'cute_dsl': 0}, engine RSS 2016 MiB, plan sha256:dfc4925e5b89, lock diff lines 0
+  warm: serving after 23.0 s (engine start 19.0 s), first answer 0.22 s, compiled {'flashinfer': 0, 'holon': 0, 'prebuilt': 0, 'triton': 0, 'cute_dsl': 0}, engine RSS 1974 MiB, plan sha256:dfc4925e5b89, lock diff lines 0
+   the repository install (devel container), the 8B Q4_K_M lock
+  cold: serving after 60.0 s (engine start 35.4 s), first answer 0.57 s, compiled {'flashinfer': 0, 'holon': 0, 'prebuilt': 0, 'triton': 23, 'cute_dsl': 0}, engine RSS 1984 MiB, plan sha256:dfc4925e5b89, lock diff lines 0
+  warm: serving after 45.0 s (engine start 21.6 s), first answer 0.32 s, compiled {'flashinfer': 0, 'holon': 0, 'prebuilt': 0, 'triton': 0, 'cute_dsl': 0}, engine RSS 1933 MiB, plan sha256:dfc4925e5b89, lock diff lines 0
+   the pip install in the wheel image, the Qwen4-35B-A3B UD-Q4_K_XL lock (offload but on the RTX 5090), with the round's --host-memory
+  cold: serving after 113.0 s (engine start 107.1 s), first answer 0.24 s, compiled {'flashinfer': 0, 'holon': 0, 'prebuilt': 0, 'triton': 141, 'cute_dsl': 0}, engine RSS 34957 MiB, plan sha256:aff26ccc8eb1, lock diff lines 0
+  warm: serving after 45.0 s (engine start 39.9 s), first answer 0.24 s, compiled {'flashinfer': 0, 'holon': 0, 'prebuilt': 0, 'triton': 0, 'cute_dsl': 0}, engine RSS 34855 MiB, plan sha256:aff26ccc8eb1, lock diff lines 0
+  host-wide /proc/vmstat over the two Qwen4 starts: compaction stalls 0 (failed 0), direct reclaims 0, huge-page faults 32183 (fallbacks 0)
+-- negative (the image without python3.12-dev) and read-only (non-root, read-only image) runs
+=== negative: Python.h absent; gcc 13.3.0
+Qwen3-8B-Q4_K_M.gguf: exit 1 after 9.2 s; retries 1
+holon: trying configuration 1 of 2 after a host failure (each starts once)
+holon: start failed (host): engine failed to start: PluginLoadFailed: plugin 'kernels.triton_attn' failed to load: HostError: Triton compiles a small C launcher at first use, and this host has no Python.h in /usr/include/python3.12: install a C compiler and Python 3.12's headers (Ubuntu: `sudo apt i
+holon: the engine fails to start on every configuration in its history (last: engine failed to start: PluginLoadFailed: plugin 'kernels.triton_attn' failed to load: HostError: Triton compiles a small C launcher at first use, and this host has no Python.h in /usr/include/python3.12: install a C compi
+Qwen3-8B-FP8: exit 1 after 7.0 s; retries 1
+holon: trying configuration 1 of 2 after a host failure (each starts once)
+holon: start failed (host): engine failed to start: PluginLoadFailed: plugin 'kernels.triton_attn' failed to load: HostError: Triton compiles a small C launcher at first use, and this host has no Python.h in /usr/include/python3.12: install a C compiler and Python 3.12's headers (Ubuntu: `sudo apt i
+holon: the engine fails to start on every configuration in its history (last: engine failed to start: PluginLoadFailed: plugin 'kernels.triton_attn' failed to load: HostError: Triton compiles a small C launcher at first use, and this host has no Python.h in /usr/include/python3.12: install a C compi
+=== read-only: uid <non-root>; site-packages writable: no
+ready after 86.5 s
+finish stop answer '391'
+site-packages unchanged: yes
+holon: engine ready, plan sha256:dfc4925e5b8945aa2594f9bbf20c7d334340c5c19ee4212a58c456f05a833298, from <plans>/unsloth/Qwen3-8B-GGUF/Qwen3-8B-Q4_K_M@120307ba529eb243/rtx-5080/cu130-torch2.11/26.lock
+
+==== rtx-5090
+-- the wheel image (no toolkit): host, wheel_check, models, smoke, install
+NVIDIA GeForce RTX 5090, 32607 MiB
+pip venv: python 3.12.3 torch 2.11.0+cu130
+nvcc: none; CUDA_HOME=unset; /usr/local/cuda*: none
+image venv: 92 packages
+=== 04:49:05 wheel_check
+ok   toolkit: absent
+ok   origins: 1112 installed files hash as the wheels' RECORDs say
+ok   load: 19 modules for sm 120 from prebuilt/: ggml_cuda, expert_io, promote, state_copy, cpu_task and FlashInfer's
+exit 0
+=== 04:49:06 models
+exit 0
+=== 04:49:09 smoke 8b-q4_k_m
+ready after 53.3 s
+finish stop; answer '391'; tokens 4
+holon: starting from <plans>/unsloth/Qwen3-8B-GGUF/Qwen3-8B-Q4_K_M@120307ba529eb243/rtx-5090/cu130-torch2.11/18.lock
+holon: engine ready, plan sha256:a8cd9d19baf455ddc7d7a3917f5c91f5631befaca902cbb4ab00f13ca24e0d6f, from <plans>/unsloth/Qwen3-8B-GGUF/Qwen3-8B-Q4_K_M@120307ba529eb243/rtx-5090/cu130-torch2.11/18.lock
+rtx-5090/cu130-torch2.11 (the first visible GPU); locks in <site-packages>/holon_locks/plans
+  ISTA-DASLab/Qwen3.8-Flash-Next-GSQ-RCO-GGUF/Qwen3.8-Flash-Next-GSQ-RCO-IQ3_S this card's lock 16; context 33792, 1 sequences
+  Qwen/Qwen3-8B                                      this card's lock 23; context 8192, 64 sequences
+  peasantsmith/GLM-5.3-Flash-Maya-GGUF/GLM-5.3-Flash-Maya-S-v2-IQ2_XXS this card's lock 12; context 33792, 1 sequences
+  unsloth/Qwen3-30B-A3B-GGUF/Qwen3-30B-A3B-Q4_K_M    this card's lock 19; context 8192, 64 sequences
+  unsloth/Qwen3-8B-GGUF/Qwen3-8B-Q4_K_M              this card's lock 18; context 8192, 48 sequences
+  unsloth/Qwen3.8-27B-GGUF/Qwen3.8-27B-UD-Q4_K_M     this card's lock 19; context 49152, 4 sequences
+  unsloth/Qwen4-35B-A3B-GGUF/Qwen4-35B-A3B-UD-Q4_K_XL this card's lock 4; context 33792, 1 sequences
+=== 04:50:03 install pip
+exit 0 after 70.8 s; received 6412 MiB; venv 6218 MiB
+=== 04:51:17 install uv
+exit 0 after 11.0 s; received 3177 MiB; venv 5942 MiB
+-- traces from the pip install (judge/tools layer, `holon_tools propagate --verify`)
+=== 04:51:32 layer
+removed or changed:
+added: 13
+=== 04:52:04 verify 8b-bf16 (plans/Qwen/Qwen3-8B@f1add50ee1c6e469/rtx-5090/cu130-torch2.11/23.lock)
+verify: identical
+  snapshot trace byte-identical to the lock's
+time 8b-bf16 71 s
+=== 04:53:18 verify 8b-q4_k_m (plans/unsloth/Qwen3-8B-GGUF/Qwen3-8B-Q4_K_M@120307ba529eb243/rtx-5090/cu130-torch2.11/18.lock)
+verify: identical
+  snapshot trace byte-identical to the lock's
+time 8b-q4_k_m 20 s
+=== 04:53:41 verify 30b-q4_k_m (plans/unsloth/Qwen3-30B-A3B-GGUF/Qwen3-30B-A3B-Q4_K_M@9f1a24700a339b09/rtx-5090/cu130-torch2.11/19.lock)
+verify: identical
+  snapshot trace byte-identical to the lock's
+time 30b-q4_k_m 112 s
+=== 04:55:36 verify 27b-ud-q4_k_m-tier (plans/unsloth/Qwen3.8-27B-GGUF/Qwen3.8-27B-UD-Q4_K_M@322e194ff79741c7/rtx-5090/cu130-torch2.11/19.lock)
+verify: identical
+  snapshot trace byte-identical to the lock's
+time 27b-ud-q4_k_m-tier 142 s
+=== 04:58:01 verify fn-IQ3_S (plans/ISTA-DASLab/Qwen3.8-Flash-Next-GSQ-RCO-GGUF/Qwen3.8-Flash-Next-GSQ-RCO-IQ3_S@26ec2600cd9e57d7/rtx-5090/cu130-torch2.11/16.lock)
+verify: identical
+  snapshot trace byte-identical to the lock's
+time fn-IQ3_S 680 s
+=== 05:14:58 verify glm (plans/peasantsmith/GLM-5.3-Flash-Maya-GGUF/GLM-5.3-Flash-Maya-S-v2-IQ2_XXS@771c37e77b593850/rtx-5090/cu130-torch2.11/12.lock)
+verify: identical
+  snapshot trace byte-identical to the lock's
+time glm 336 s
+=== 05:20:37 verify qwen4-35b (plans/unsloth/Qwen4-35B-A3B-GGUF/Qwen4-35B-A3B-UD-Q4_K_XL@1de1def5050b865f/rtx-5090/cu130-torch2.11/4.lock)
+verify: identical
+  snapshot trace byte-identical to the lock's
+time qwen4-35b 193 s
+-- the repository install (the CUDA devel container: a clone of the worktree, `uv sync --frozen` with an empty uv cache onto the shared filesystem, `holon prebuild`)
+clone 26.8 s
+=== 03:18:21 uv sync --frozen (empty cache; Python from uv's directory)
+exit 0 after 92.4 s; received 3375 MiB; .venv 5715 MiB
+=== 03:20:18 holon prebuild --sm 120 into the repository arm's caches
+exit 0 after 667.0 s
+=== 05:30:06 pip install of the RC wheels on uv's Python
+exit 0 after 276.6 s
+-- speed: perf_smoke ABBA, 3 rounds, each lock's engine flags, batch 1, depth 1024, 128 tokens; candidate = the RC wheels in a uv-Python venv, base = the repository install (devel container)
+ perf-8b-q4_k_m:
+  round 0: candidate 270.63 tok/s (SM clock p10/p50 2482.0/2625.0 MHz, steady True), base 271.46 tok/s (SM clock p10/p50 2595.0/2625.0 MHz, steady True)
+  round 1: base 271.51 tok/s (SM clock p10/p50 2595.0/2632.0 MHz, steady True), candidate 271.40 tok/s (SM clock p10/p50 2595.0/2632.0 MHz, steady True)
+  round 2: candidate 271.35 tok/s (SM clock p10/p50 2520.0/2610.0 MHz, steady True), base 271.37 tok/s (SM clock p10/p50 2512.0/2632.0 MHz, steady True)
+  ratios [0.9969, 0.9996, 0.9999], median 0.9996: within noise
+-- first start (bench/cold_start.py): the pip install in the wheel image (no toolkit), the 8B Q4_K_M lock
+  cold: serving after 56.0 s (engine start 51.1 s), first answer 0.15 s, compiled {'flashinfer': 0, 'holon': 0, 'prebuilt': 0, 'triton': 25, 'cute_dsl': 0}, engine RSS 2031 MiB, plan sha256:a8cd9d19baf4, lock diff lines 0
+  warm: serving after 24.0 s (engine start 19.0 s), first answer 0.15 s, compiled {'flashinfer': 0, 'holon': 0, 'prebuilt': 0, 'triton': 0, 'cute_dsl': 0}, engine RSS 1987 MiB, plan sha256:a8cd9d19baf4, lock diff lines 0
+   the repository install (devel container), the 8B Q4_K_M lock
+  cold: serving after 36.0 s (engine start 21.4 s), first answer 0.29 s, compiled {'flashinfer': 0, 'holon': 0, 'prebuilt': 0, 'triton': 25, 'cute_dsl': 0}, engine RSS 2000 MiB, plan sha256:a8cd9d19baf4, lock diff lines 0
+  warm: serving after 26.0 s (engine start 14.0 s), first answer 0.19 s, compiled {'flashinfer': 0, 'holon': 0, 'prebuilt': 0, 'triton': 0, 'cute_dsl': 0}, engine RSS 1943 MiB, plan sha256:a8cd9d19baf4, lock diff lines 0
+   the pip install in the wheel image, the Qwen4-35B-A3B UD-Q4_K_XL lock (offload but on the RTX 5090), with the round's --host-memory
+  cold: serving after 195.1 s (engine start 189.4 s), first answer 5.42 s, compiled {'flashinfer': 0, 'holon': 0, 'prebuilt': 0, 'triton': 143, 'cute_dsl': 0}, engine RSS 14026 MiB, plan sha256:d59702f3f5ed, lock diff lines 0
+  warm: serving after 30.0 s (engine start 24.6 s), first answer 4.13 s, compiled {'flashinfer': 0, 'holon': 0, 'prebuilt': 0, 'triton': 0, 'cute_dsl': 0}, engine RSS 13952 MiB, plan sha256:d59702f3f5ed, lock diff lines 0
+  host-wide /proc/vmstat over the two Qwen4 starts: compaction stalls 0 (failed 0), direct reclaims 0, huge-page faults 11254 (fallbacks 0)
