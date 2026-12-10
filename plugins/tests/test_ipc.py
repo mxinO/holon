@@ -172,7 +172,7 @@ def test_an_engine_dies_with_a_launcher_killed_while_it_starts(tmp_path, monkeyp
         launcher.join()
 
         def gone():
-            with contextlib.suppress(FileNotFoundError):
+            with contextlib.suppress(FileNotFoundError, ProcessLookupError):     # (gone between open and read)
                 return pathlib.Path(f"/proc/{engine}/stat").read_text().rpartition(")")[2].split()[0] == "Z"
             return True
         deadline = time.monotonic() + 10
