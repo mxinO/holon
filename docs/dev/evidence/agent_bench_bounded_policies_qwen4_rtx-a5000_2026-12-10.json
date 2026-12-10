@@ -1,0 +1,241 @@
+{
+ "sessions": 24,
+ "turns": 4,
+ "system_len": 1024,
+ "max_tokens": 128,
+ "results": {
+  "baseline": {
+   "config": {
+    "cuda_graphs": true,
+    "prefix_cache": false,
+    "overlap": false
+   },
+   "top1": {
+    "value": 0.941650390625,
+    "se": 0.006118217122199641,
+    "n": 12288
+   },
+   "confident": {
+    "value": 0.9512276045122761,
+    "se": 0.00586775787887789,
+    "n": 12056
+   },
+   "regret": {
+    "value": 0.07256469904677942,
+    "se": 0.011932316523128567,
+    "n": 12288
+   },
+   "kl": {
+    "kl": {
+     "value": 0.06276222488589316,
+     "se": 0.008544052029343345,
+     "n": 12288
+    },
+    "p50": 0.0018571276999113854,
+    "p99": 1.12707149465126,
+    "p50_se": 0.0003821879385146637,
+    "p99_se": 0.17615227049299043,
+    "by_wave": {
+     "first": {
+      "n": 8192,
+      "p50": 0.0021456102778601212,
+      "p99": 1.1395759054042347
+     },
+     "late": {
+      "n": 4096,
+      "p50": 0.001342036336527514,
+      "p99": 1.1205107369046408
+     }
+    }
+   },
+   "tokens_saved": 0,
+   "mixed_steps": 0,
+   "margins": {
+    "top1": 0.02163116407939505,
+    "confident": 0.020745656932576743,
+    "kl_p50": 0.0018571276999113854,
+    "kl_p99": 1.12707149465126
+   },
+   "failures": [],
+   "passed": true
+  },
+  "branch, tier": {
+   "config": {
+    "cuda_graphs": true,
+    "prefix_cache": true,
+    "overlap": true,
+    "slots": {
+     "draft_policy": "std.spec.fixed_k",
+     "drafter": "drafters.mtp",
+     "verifier": "std.spec.greedy",
+     "tier": "std.state_tier"
+    },
+    "plugin_options": {
+     "expert_io.fetch_ctas": "4",
+     "ggml_cuda.pass_rows": "4096",
+     "hc.prefill": "bf16x3",
+     "kv.format": "q8_0",
+     "moe.cache": "aux.*=1.0",
+     "moe.pipeline": "8",
+     "moe.placement.profile": "Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.profile.json",
+     "moe.ring_copy": "dma",
+     "moe.ring_lend": "tail",
+     "moe.router_dtype": "bfloat16",
+     "moe.split": "on",
+     "moe.store": "std.moe.offload@1",
+     "moe.stream_tokens": "512",
+     "qsa.topk_tail": "on",
+     "rows.place": "ple:host,token_embd:host",
+     "spec.k": "3",
+     "state_tier.host.bytes": "16GiB",
+     "recurrent.checkpoints": "5",
+     "recurrent.policy": "prompt_end,branch"
+    }
+   },
+   "top1": {
+    "value": 0.9497884114583334,
+    "se": 0.005408570523539473,
+    "n": 12288
+   },
+   "confident": {
+    "value": 0.9573251574411668,
+    "se": 0.005005524211058026,
+    "n": 12068
+   },
+   "regret": {
+    "value": 0.05977892602822976,
+    "se": 0.010437388640603153,
+    "n": 12288
+   },
+   "kl": {
+    "kl": {
+     "value": 0.06143274089009562,
+     "se": 0.0096119719559265,
+     "n": 12288
+    },
+    "p50": 0.0013022769067917034,
+    "p99": 1.1175284582331375,
+    "p50_se": 0.00033164931441763033,
+    "p99_se": 0.21696092968240444,
+    "by_wave": {
+     "first": {
+      "n": 8192,
+      "p50": 0.0011832407361028903,
+      "p99": 1.057241563288946
+     },
+     "late": {
+      "n": 4096,
+      "p50": 0.0015496480943444652,
+      "p99": 1.174779622816123
+     }
+    }
+   },
+   "tokens_saved": 209920,
+   "mixed_steps": 0,
+   "margins": {
+    "top1": 0.02163116407939505,
+    "confident": 0.020745656932576743,
+    "kl_p50": 0.0018571276999113854,
+    "kl_p99": 1.12707149465126
+   },
+   "failures": [],
+   "passed": true
+  },
+  "answer:1, tier": {
+   "config": {
+    "cuda_graphs": true,
+    "prefix_cache": true,
+    "overlap": true,
+    "slots": {
+     "draft_policy": "std.spec.fixed_k",
+     "drafter": "drafters.mtp",
+     "verifier": "std.spec.greedy",
+     "tier": "std.state_tier"
+    },
+    "plugin_options": {
+     "expert_io.fetch_ctas": "4",
+     "ggml_cuda.pass_rows": "4096",
+     "hc.prefill": "bf16x3",
+     "kv.format": "q8_0",
+     "moe.cache": "aux.*=1.0",
+     "moe.pipeline": "8",
+     "moe.placement.profile": "Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.profile.json",
+     "moe.ring_copy": "dma",
+     "moe.ring_lend": "tail",
+     "moe.router_dtype": "bfloat16",
+     "moe.split": "on",
+     "moe.store": "std.moe.offload@1",
+     "moe.stream_tokens": "512",
+     "qsa.topk_tail": "on",
+     "rows.place": "ple:host,token_embd:host",
+     "spec.k": "3",
+     "state_tier.host.bytes": "16GiB",
+     "recurrent.checkpoints": "5",
+     "recurrent.policy": "prompt_end,answer:1"
+    }
+   },
+   "top1": {
+    "value": 0.9444986979166666,
+    "se": 0.005151298154440914,
+    "n": 12288
+   },
+   "confident": {
+    "value": 0.9541680504815676,
+    "se": 0.005077040871899522,
+    "n": 12044
+   },
+   "regret": {
+    "value": 0.06731212913291529,
+    "se": 0.012606316578640753,
+    "n": 12288
+   },
+   "kl": {
+    "kl": {
+     "value": 0.05846762692719679,
+     "se": 0.008051804510949322,
+     "n": 12288
+    },
+    "p50": 0.0017475242187276964,
+    "p99": 0.9719919733480845,
+    "p50_se": 0.00038865460933011295,
+    "p99_se": 0.15972907887464027,
+    "by_wave": {
+     "first": {
+      "n": 8192,
+      "p50": 0.0018875052026256435,
+      "p99": 0.9166583620640913
+     },
+     "late": {
+      "n": 4096,
+      "p50": 0.001437061317039503,
+      "p99": 1.1233524116389264
+     }
+    }
+   },
+   "tokens_saved": 45440,
+   "mixed_steps": 0,
+   "margins": {
+    "top1": 0.02163116407939505,
+    "confident": 0.020745656932576743,
+    "kl_p50": 0.0018571276999113854,
+    "kl_p99": 1.12707149465126
+   },
+   "failures": [],
+   "passed": true
+  }
+ },
+ "passed": true,
+ "model": "unsloth/Qwen4-35B-A3B-GGUF/Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002",
+ "dtype": "bfloat16",
+ "graphs_vs_eager": false,
+ "spec_vs_plain": false,
+ "mixed": null,
+ "policies": true,
+ "late": 8,
+ "engine_args": "--chunk-with-decode 0 --cuda-graphs --max-draft-tokens 3 --max-seqs 4 --max-step-tokens 4096 --overlap --page-size 16 --host-memory 80000000000 --plugin-options expert_io.fetch_ctas=4 ggml_cuda.pass_rows=4096 hc.prefill=bf16x3 kv.format=q8_0 moe.cache=aux.*=1.0 moe.pipeline=8 moe.placement.profile=Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.profile.json moe.ring_copy=dma moe.ring_lend=tail moe.router_dtype=bfloat16 moe.split=on moe.store=std.moe.offload@1 moe.stream_tokens=512 qsa.topk_tail=on rows.place=ple:host,token_embd:host spec.k=3 state_tier.host.bytes=16GiB recurrent.checkpoints=5 --slots draft_policy=std.spec.fixed_k drafter=drafters.mtp verifier=std.spec.greedy --source gguf",
+ "hardware": "NVIDIA RTX A5000",
+ "torch": "2.11.0+cu130",
+ "plant": null,
+ "fired": null,
+ "engine_args_note": "the RTX 3090 lock 3 engine table (the A5000 borrows it), max_seqs 4, plus state_tier.host.bytes=16GiB recurrent.checkpoints=5"
+}
