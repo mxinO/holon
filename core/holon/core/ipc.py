@@ -283,7 +283,8 @@ def engine_main(config: Any, endpoints: Endpoints, lock: str | None = None) -> N
 def launch(config: Any, target: Callable[..., None] = engine_main, lock: str | None = None
            ) -> tuple[multiprocessing.process.BaseProcess, Endpoints]:
     """Start an engine process for `config` (an EngineConfig, from `lock` if one); connect a `Client` to the returned
-    endpoints."""
+    endpoints. Until it is ready the engine dies with the thread that called this (`serve`'s PR_SET_PDEATHSIG), so the
+    caller's thread must outlive the start: the event loop's, today."""
     endpoints = Endpoints.local()
     proc = multiprocessing.get_context("spawn").Process(target=target, args=(config, endpoints, lock), daemon=True)
     proc.start()

@@ -100,6 +100,9 @@ run.
 - `ipc.serve` asks the kernel to SIGKILL the engine when its launcher exits (`prctl(PR_SET_PDEATHSIG)`), from its first
   line until it reports ready. After that it clears the signal and keeps its own check, which shuts the engine down
   cleanly. The launcher is identified by its pid, so an engine whose launcher exited before the `prctl` exits at once.
+  The signal follows the thread that started the engine, not the process: a caller starting an engine from a
+  short-lived thread would see it killed when that thread exits during the start. `launch` runs on the event
+  loop's thread (`holon serve`, the supervisor), which lives as long as the launcher.
 
 **Measured** (Qwen3-0.6B, `holon serve` on an RTX A5000, signal sent 3 s into the engine's start, the process tree
 checked 15 s later):
