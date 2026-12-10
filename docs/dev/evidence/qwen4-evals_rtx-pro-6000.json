@@ -1,0 +1,658 @@
+{
+ "what": "Qwen4-35B-A3B UD-Q4_K_XL (unsloth, revision 85a51187): Holon 68d531db against Strata 209be8e61, thinking on at xhigh effort, NeMo Evaluator Launcher 0.2.6 nemo-skills on both OpenAI endpoints; one RTX PRO 6000 Blackwell per server; docs/dev/v1-qwen4-evals.md",
+ "harness": {
+  "nel": "0.2.6",
+  "container": "nvcr.io/nvidia/eval-factory/nemo-skills:26.03",
+  "container_digest": "sha256:ac1b048e13fe7f2a59751b528fc23f5f471452197ad9ae40b715a77cda0a9612",
+  "config": "judge/nel/qwen4-thinking.yaml",
+  "lcb_grader": "wasiahmad/livecodebench@7b16053825437528ce2e00a58213f0ae4f6e5f92",
+  "method": "NVIDIA/Model-Optimizer@c168be8 modelopt-evaluation skill"
+ },
+ "data": {
+  "MathArena/aime_2026": {
+   "revision": "main",
+   "commit": "d61f486805306e6e6b5913504c07763a99e1b112",
+   "files": {
+    ".gitattributes": "9e75dd981de037ec3769f24f790e126bc5a160b6871f510214e68dc70649aeeb",
+    "README.md": "1a48ad03a780e3a0b1f3398292723f36c5f088e810533c59a29cbbd4768f401c",
+    "eval.yaml": "59af16ec4d4ee54114c094a5ee1d6ad01b1043e191b9dd6b5bdf9cb8af8305fc",
+    "data/train-00000-of-00001.parquet": "ae72853349a46c5f08666feb42db2d09fb4ac4fd4768c726b29702df21c7768e"
+   }
+  },
+  "livecodebench/code_generation_lite": {
+   "revision": "refs/pr/7",
+   "commit": "c52cd175916e995019dcd848d1054b419d2e70b5",
+   "files": {
+    "README.md": "dd2b05cf3071485fc3755cd8f586bfdd0af6130342520aed81bfe2232fffabf1",
+    ".gitattributes": "15c0076a2875434dfb2078bcc5e1deeb9472ca4ee12ded40f3a9c8f9d38efea5",
+    "release_v6/test-00000-of-00009.parquet": "e4b2a6aaee6ca2a1a8184f5baa204e6e2268578e8d2078aa962f1cca81f53eb0",
+    "release_v6/test-00007-of-00009.parquet": "51fb6fe6d044d02b22148ef06af8107a3e20addb270f871de6a624cc25875701",
+    "release_v6/test-00001-of-00009.parquet": "f9eb539b5e53e4239ef5a21e77222dda5d215b1888b0fc357dfcba97a15f60a0",
+    "release_v6/test-00006-of-00009.parquet": "08f27c58294c3083320c2419bf9f38308231331d252670492793729bf4ed1675",
+    "release_v6/test-00004-of-00009.parquet": "f12e8713eb4c672b8eec0d59fdff39efa08956b96bef1cbc5fa9edaa5248b1b4",
+    "release_v6/test-00002-of-00009.parquet": "afad0f12028daf2a2732296fe83b032dbb297a2160c83a64d731fec972d3d23d",
+    "release_v6/test-00005-of-00009.parquet": "8dd281cf754501824bcaadad5baa3c89f7e2c83cf0d299c27eba6fae67f6ea1d",
+    "release_v6/test-00003-of-00009.parquet": "c7ff518dfa4a836511f026481cc42bb60cf8efa25ed9aea776277cff2f5710e0",
+    "release_v6/test-00008-of-00009.parquet": "735aaeeaf6d9302faa2cf943dd607f6ab21a637289a6e1e6ff5878c3648d5435"
+   }
+  }
+ },
+ "settings": {
+  "temperature": 1.0,
+  "top_p": 0.95,
+  "top_k": 20,
+  "min_p": 0.0,
+  "presence_penalty": 0.0,
+  "chat_template_kwargs": {
+   "enable_thinking": true,
+   "reasoning_effort": "xhigh"
+  },
+  "max_new_tokens": 65536,
+  "max_model_len": 73728,
+  "server_slots": 8,
+  "parallelism": 8,
+  "repeats": {
+   "livecodebench": 8,
+   "aime26": 64
+  },
+  "margins_points": {
+   "livecodebench": 3,
+   "aime26": 5
+  },
+  "bootstrap": {
+   "resamples": 10000,
+   "seed": 0,
+   "unit": "problem, paired"
+  },
+  "truncation": "finish_reason length scored wrong, never rerun or dropped"
+ },
+ "engines": {
+  "holon": {
+   "commit": "68d531db",
+   "plan": "RTX 5090 lock 3 (borrowed, --plans)",
+   "kv": "q8_0",
+   "draft": "MTP k=3, std.spec.greedy (exact law)",
+   "interventions": "none"
+  },
+  "strata": {
+   "commit": "209be8e61",
+   "kv": "int8",
+   "draft": "MTP --spec 3 --spec-min-p 0.5, rejection-sampled verify",
+   "weights": "qwen4_split_gguf + iq_pack --compat-bf16 (routers, SSM gates rounded to bf16)",
+   "interventions": "answer_room off, repeat_stop_tokens 0 (defaults changed)"
+  }
+ },
+ "served_plan_checks": {
+  "gate_d": {
+   "holon": {
+    "correct": 71,
+    "of": 72,
+    "degenerate": 1
+   },
+   "llama": {
+    "correct": 71,
+    "of": 72,
+    "degenerate": 1
+   },
+   "note": "72 items, greedy, 8,192 tokens, sent 8 at a time through Holon's endpoint; llama = llama.cpp"
+  },
+  "recall_60k": {
+   "holon": {
+    "pass": 4,
+    "of": 4,
+    "prompt_tokens": [
+     59877,
+     59882,
+     59884
+    ]
+   },
+   "strata": {
+    "pass": 4,
+    "of": 4,
+    "prompt_tokens": [
+     59877,
+     59882,
+     59884
+    ]
+   }
+  }
+ },
+ "pilot_one_repeat": {
+  "aime26": {
+   "benchmark": "aime26",
+   "holon": {
+    "problems": 30,
+    "repeats": 1,
+    "responses": 30,
+    "score": 86.67,
+    "metrics_json_score": 86.66666666666667,
+    "score_matches_metrics_json": true,
+    "response_gate": {
+     "length": 3,
+     "empty_answer": 3,
+     "think_tag_in_answer": 0,
+     "failures": 3,
+     "of": 30,
+     "rate": 0.1
+    },
+    "no_reasoning": 0,
+    "trial_gate": {
+     "expected": 30,
+     "missing": 0,
+     "request_attempts": 30,
+     "retries": 0,
+     "non_200": 0,
+     "status_codes": {
+      "200": 30
+     },
+     "rate": 0.0
+    },
+    "grader_errors": {},
+    "tokens": {
+     "mean": 14385,
+     "p50": 3910,
+     "p99": 65536,
+     "max": 65536,
+     "sum": 431559
+    }
+   },
+   "strata": {
+    "problems": 30,
+    "repeats": 1,
+    "responses": 30,
+    "score": 86.67,
+    "metrics_json_score": 86.66666666666667,
+    "score_matches_metrics_json": true,
+    "response_gate": {
+     "length": 2,
+     "empty_answer": 2,
+     "think_tag_in_answer": 0,
+     "failures": 2,
+     "of": 30,
+     "rate": 0.0667
+    },
+    "no_reasoning": 0,
+    "trial_gate": {
+     "expected": 30,
+     "missing": 0,
+     "request_attempts": 30,
+     "retries": 0,
+     "non_200": 0,
+     "status_codes": {
+      "200": 30
+     },
+     "rate": 0.0
+    },
+    "grader_errors": {},
+    "tokens": {
+     "mean": 12158,
+     "p50": 4481,
+     "p99": 65536,
+     "max": 65536,
+     "sum": 364739
+    }
+   },
+   "holon - strata": {
+    "score": {
+     "difference": 0.0,
+     "ci95": [
+      -13.33,
+      13.33
+     ],
+     "problems": 30,
+     "margin": 5.0,
+     "equivalent": false,
+     "nonzero": false,
+     "problems_differing": 4
+    },
+    "length_rate": {
+     "difference": 3.33,
+     "ci95": [
+      -6.67,
+      13.33
+     ],
+     "problems": 30
+    },
+    "score_untruncated": {
+     "difference": 3.85,
+     "ci95": [
+      0.0,
+      11.54
+     ],
+     "problems": 26
+    },
+    "resamples": 10000,
+    "seed": 0
+   }
+  },
+  "livecodebench_first_48": {
+   "benchmark": "livecodebench",
+   "holon": {
+    "problems": 48,
+    "repeats": 1,
+    "responses": 48,
+    "score": 79.17,
+    "metrics_json_score": 79.16666666666667,
+    "score_matches_metrics_json": true,
+    "response_gate": {
+     "length": 4,
+     "empty_answer": 4,
+     "think_tag_in_answer": 0,
+     "failures": 4,
+     "of": 48,
+     "rate": 0.0833
+    },
+    "no_reasoning": 0,
+    "trial_gate": {
+     "expected": 48,
+     "missing": 0,
+     "request_attempts": 48,
+     "retries": 0,
+     "non_200": 0,
+     "status_codes": {
+      "200": 48
+     },
+     "rate": 0.0
+    },
+    "grader_errors": {
+     "wrong_answer": 4,
+     "runtime": 2,
+     "compile_or_other": 4
+    },
+    "tokens": {
+     "mean": 11166,
+     "p50": 1934,
+     "p99": 65536,
+     "max": 65536,
+     "sum": 535984
+    }
+   },
+   "strata": {
+    "problems": 48,
+    "repeats": 1,
+    "responses": 48,
+    "score": 75.0,
+    "metrics_json_score": 75.0,
+    "score_matches_metrics_json": true,
+    "response_gate": {
+     "length": 5,
+     "empty_answer": 5,
+     "think_tag_in_answer": 0,
+     "failures": 5,
+     "of": 48,
+     "rate": 0.1042
+    },
+    "no_reasoning": 0,
+    "trial_gate": {
+     "expected": 48,
+     "missing": 0,
+     "request_attempts": 48,
+     "retries": 0,
+     "non_200": 0,
+     "status_codes": {
+      "200": 48
+     },
+     "rate": 0.0
+    },
+    "grader_errors": {
+     "wrong_answer": 6,
+     "compile_or_other": 5,
+     "runtime": 1
+    },
+    "tokens": {
+     "mean": 11996,
+     "p50": 2002,
+     "p99": 65536,
+     "max": 65536,
+     "sum": 575784
+    }
+   },
+   "holon - strata": {
+    "score": {
+     "difference": 4.17,
+     "ci95": [
+      -6.25,
+      14.58
+     ],
+     "problems": 48,
+     "margin": 3.0,
+     "equivalent": false,
+     "nonzero": false,
+     "problems_differing": 6
+    },
+    "length_rate": {
+     "difference": -2.08,
+     "ci95": [
+      -6.25,
+      0.0
+     ],
+     "problems": 48
+    },
+    "score_untruncated": {
+     "difference": 2.33,
+     "ci95": [
+      -6.98,
+      11.63
+     ],
+     "problems": 43
+    },
+    "resamples": 10000,
+    "seed": 0
+   }
+  }
+ },
+ "results": {
+  "aime26": {
+   "benchmark": "aime26",
+   "holon": {
+    "problems": 30,
+    "repeats": 64,
+    "responses": 1920,
+    "score": 90.62,
+    "metrics_json_score": 90.625,
+    "score_matches_metrics_json": true,
+    "response_gate": {
+     "length": 133,
+     "empty_answer": 128,
+     "think_tag_in_answer": 0,
+     "failures": 133,
+     "of": 1920,
+     "rate": 0.0693
+    },
+    "no_reasoning": 0,
+    "trial_gate": {
+     "expected": 1920,
+     "missing": 0,
+     "request_attempts": 1920,
+     "retries": 0,
+     "non_200": 0,
+     "status_codes": {
+      "200": 1920
+     },
+     "non_200_rate_upper_bound": 0.0
+    },
+    "grader_errors": {},
+    "tokens": {
+     "mean": 12411,
+     "p50": 3873,
+     "p99": 65536,
+     "max": 65536,
+     "sum": 23828631
+    }
+   },
+   "strata": {
+    "problems": 30,
+    "repeats": 64,
+    "responses": 1920,
+    "score": 90.1,
+    "metrics_json_score": 90.10416666666667,
+    "score_matches_metrics_json": true,
+    "response_gate": {
+     "length": 137,
+     "empty_answer": 132,
+     "think_tag_in_answer": 0,
+     "failures": 137,
+     "of": 1920,
+     "rate": 0.0714
+    },
+    "no_reasoning": 0,
+    "trial_gate": {
+     "expected": 1920,
+     "missing": 0,
+     "request_attempts": 1940,
+     "retries": 20,
+     "non_200": 0,
+     "status_codes": {
+      "200": 1940
+     },
+     "non_200_rate_upper_bound": 0.0
+    },
+    "grader_errors": {},
+    "tokens": {
+     "mean": 12827,
+     "p50": 4179,
+     "p99": 65536,
+     "max": 65536,
+     "sum": 24627108
+    }
+   },
+   "holon - strata": {
+    "score": {
+     "difference": 0.52,
+     "ci95": [
+      -0.31,
+      1.56
+     ],
+     "problems": 30,
+     "margin": 5.0,
+     "equivalent": true,
+     "nonzero": false,
+     "problems_differing": 15
+    },
+    "length_rate": {
+     "difference": -0.21,
+     "ci95": [
+      -0.68,
+      0.21
+     ],
+     "problems": 30
+    },
+    "score_untruncated": {
+     "difference": 0.2,
+     "ci95": [
+      -0.75,
+      1.3
+     ],
+     "problems": 29
+    },
+    "resamples": 10000,
+    "seed": 0
+   }
+  },
+  "livecodebench": {
+   "holon_full": {
+    "problems": 454,
+    "repeats": 8,
+    "responses": 3632,
+    "score": 71.67,
+    "metrics_json_score": 71.66850220264317,
+    "score_matches_metrics_json": true,
+    "response_gate": {
+     "length": 572,
+     "empty_answer": 564,
+     "think_tag_in_answer": 1,
+     "failures": 573,
+     "of": 3632,
+     "rate": 0.1578
+    },
+    "no_reasoning": 11,
+    "trial_gate": {
+     "expected": 3632,
+     "missing": 0,
+     "request_attempts": 3632,
+     "retries": 0,
+     "non_200": 0,
+     "status_codes": {
+      "200": 3632
+     },
+     "non_200_rate_upper_bound": 0.0
+    },
+    "grader_errors": {
+     "runtime": 63,
+     "wrong_answer": 370,
+     "compile_or_other": 585,
+     "time_limit": 11
+    },
+    "tokens": {
+     "mean": 19647,
+     "p50": 4772,
+     "p99": 65536,
+     "max": 65536,
+     "sum": 71359007
+    }
+   },
+   "strata_partial": {
+    "stopped": "by the owner's decision at 2,985 of 3,632 replies (stop line and wall time), the server stopped, every finished reply kept",
+    "subset": "the problems with all 8 repeats finished: the first 371 of the split's 454 in nemo-skills' file order (not shuffled; roughly by contest date: the 83 left out are all dated 2025-01-11 to 2025-04-06); difficulty easy / medium / hard 93 / 112 / 166 of 110 / 141 / 203",
+    "grading": "both engines' replies on the subset graded again in one pass by the pinned grader in the eval image (no network, the run's limits, nemo-skills' local path and defaults); Holon's regrade equals its run's own grades on all 2,968 replies",
+    "strata_requests_snapshot": {
+     "at": "2026-12-09T22:11Z (the evaluator statistics, last periodic write before the stop)",
+     "requests": 2900,
+     "status_codes": {
+      "200": 2900
+     },
+     "finish_reason": {
+      "stop": 2507,
+      "length": 393
+     },
+     "max_latency_s": 2042
+    },
+    "paired": {
+     "benchmark": "livecodebench",
+     "holon": {
+      "problems": 371,
+      "repeats": 8,
+      "responses": 2968,
+      "score": 72.71,
+      "metrics_json_score": null,
+      "score_matches_metrics_json": null,
+      "response_gate": {
+       "length": 439,
+       "empty_answer": 432,
+       "think_tag_in_answer": 1,
+       "failures": 440,
+       "of": 2968,
+       "rate": 0.1482
+      },
+      "no_reasoning": 10,
+      "trial_gate": {
+       "expected": 2968,
+       "missing": 0,
+       "request_attempts": "unknown",
+       "retries": "unknown",
+       "non_200": "unknown",
+       "status_codes": "unknown",
+       "non_200_rate_upper_bound": "unknown"
+      },
+      "grader_errors": {
+       "wrong_answer": 300,
+       "compile_or_other": 448,
+       "runtime": 56,
+       "time_limit": 6
+      },
+      "tokens": {
+       "mean": 18580,
+       "p50": 3968,
+       "p99": 65536,
+       "max": 65536,
+       "sum": 55146133
+      }
+     },
+     "strata": {
+      "problems": 371,
+      "repeats": 8,
+      "responses": 2968,
+      "score": 71.9,
+      "metrics_json_score": null,
+      "score_matches_metrics_json": null,
+      "response_gate": {
+       "length": 432,
+       "empty_answer": 424,
+       "think_tag_in_answer": 0,
+       "failures": 432,
+       "of": 2968,
+       "rate": 0.1456
+      },
+      "no_reasoning": 9,
+      "trial_gate": {
+       "expected": 2968,
+       "missing": 0,
+       "request_attempts": "unknown",
+       "retries": "unknown",
+       "non_200": "unknown",
+       "status_codes": "unknown",
+       "non_200_rate_upper_bound": "unknown"
+      },
+      "grader_errors": {
+       "wrong_answer": 333,
+       "compile_or_other": 436,
+       "runtime": 63,
+       "time_limit": 2
+      },
+      "tokens": {
+       "mean": 18322,
+       "p50": 3962,
+       "p99": 65536,
+       "max": 65536,
+       "sum": 54378672
+      }
+     },
+     "holon - strata": {
+      "score": {
+       "difference": 0.81,
+       "ci95": [
+        -0.77,
+        2.43
+       ],
+       "problems": 371,
+       "margin": 3.0,
+       "equivalent": true,
+       "nonzero": false,
+       "problems_differing": 173
+      },
+      "length_rate": {
+       "difference": 0.24,
+       "ci95": [
+        -0.64,
+        1.08
+       ],
+       "problems": 371
+      },
+      "score_untruncated": {
+       "difference": 0.67,
+       "ci95": [
+        -1.15,
+        2.47
+       ],
+       "problems": 337
+      },
+      "resamples": 10000,
+      "seed": 0
+     }
+    },
+    "holon_score_full_454": 71.67,
+    "holon_score_subset_371": 72.71,
+    "holon_score_other_83": 67.02
+   }
+  }
+ },
+ "cost": {
+  "unit": "RTX PRO 6000 GPU-hours, each card from its server's start to its stop",
+  "servers": {
+   "holon, LiveCodeBench (and the pilot, served-plan checks)": 37.05,
+   "strata, AIME (and the pilot)": 28.81,
+   "holon, AIME (its failed first start included)": 11.97,
+   "strata, LiveCodeBench (stopped)": 46.15
+  },
+  "start_profile": 0.17,
+  "total": 124.1,
+  "estimate_before": 93,
+  "stop_lines": [
+   110,
+   145,
+   160
+  ],
+  "wall": {
+   "first_server": "2026-12-08T01:30Z",
+   "aime_holon_end": "2026-12-08T14:42Z",
+   "aime_strata_end": "2026-12-09T06:16Z",
+   "lcb_holon_end": "2026-12-09T14:29Z",
+   "lcb_strata_stopped": "2026-12-10T00:54Z"
+  }
+ },
+ "notes": {
+  "status": "provisional: the response gate (length-capped replies, scored wrong) fails on both engines at 65,536 tokens, as declared before the runs; externally unverified",
+  "aime_strata_retries": "20 Strata AIME requests passed the client's 14,400 s timeout in its queue and were retried, their first replies (served, 6 of them length-capped) discarded: this can only flatter Strata, by ~0.24 points from the truncations, at most 1.04 points (20 / 1,920), at which the difference would be ~+1.56: equivalence holds, the nonzero flag is not robust to it",
+  "config": "OPENBLAS_NUM_THREADS was added to the config before AIME's relaunch, after LiveCodeBench had started: each benchmark ran one config on both engines"
+ }
+}
