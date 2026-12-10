@@ -280,15 +280,35 @@ def test_units_demoted_to_host_and_back_are_bitwise_and_a_late_copy_stalls_its_s
     platform.host_memory(2 * 4096, device, mapped=True)     # registers, mostly at the same pages: unregistered first
 
 
+def _maps(start: int, end: int) -> list[tuple[int, set[str]]]:
+    """This process's maps overlapping [start, end), in order: (Rss in KiB, which of the THP flags `hg` / `nh`)."""
+    out: list[tuple[int, set[str]]] = []
+    for line in open("/proc/self/smaps"):
+        key, _, value = line.partition(" ")
+        if "-" in key and not key.endswith(":"):                                  # a map's header: lo-hi perms …
+            lo, hi = (int(x, 16) for x in key.split("-"))
+            within = lo < end and hi > start
+        elif within and key == "Rss:":
+            out.append((int(value.split()[0]), set()))
+        elif within and key == "VmFlags:":
+            out[-1][1].update({"hg", "nh"} & set(value.split()))
+    return out
+
+
 def test_host_memory_is_registered_exactly_and_unregistered_with_its_last_view(monkeypatch):
     """S2 on the CPU, CUDA recorded: one registration of exactly the bytes asked for (no power-of-two rounding), one
     unregistration once the last view — the device alias included — is gone, before the pages are unmapped; an error
-    because CUDA has shut down first is not raised."""
+    because CUDA has shut down first is not raised. The pages are faulted in before registering, as huge pages until
+    that is slow (here at once: the first chunk), the rest of the map left to small pages."""
     calls = []
+    monkeypatch.setattr(platform, "_HUGE_CHUNK", 4096)
+    monkeypatch.setattr(platform, "_HUGE_SLOW", (0.0, 0.0))
 
     class Cudart:
         def cudaHostRegister(self, ptr, n, flags):
             calls.append(("register", ptr, n, flags))
+            maps = _maps(ptr, ptr + n)                   # huge pages asked for the first chunk only, faulted in
+            assert [flags for _, flags in maps] == [{"hg"}, {"nh"}][:1 + (n > 4096)] and maps[0][0] >= 4
             return 0
 
         def cudaHostUnregister(self, ptr):

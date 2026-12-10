@@ -6,6 +6,7 @@ import mmap
 import os
 import pathlib
 import re
+import time
 import types
 from collections.abc import Callable, Sequence
 
@@ -215,18 +216,41 @@ def host_memory(nbytes: int, device: torch.device, mapped: bool) -> torch.Tensor
     """Exactly `nbytes` of host memory in whole pages (an anonymous map), page-locked for CUDA by registering it — not
     torch's pinned allocator, which rounds up to a power of two —, with `mapped` also addressable by kernels
     (`device_alias`). Plain memory off CUDA. It is unregistered and unmapped with the last tensor viewing it. The map is
-    private (never shared with a child process). On CUDA it asks for transparent huge pages (`MADV_HUGEPAGE`): the
-    link reads them faster, kernels' zero-copy reads ≈ 4% and copy-engine DMA ≈ 13% on an RTX 5090, and they page-lock
-    4× faster (0.06 s per GiB there, 0.26 with 4 KiB pages; FN §23.6). Where the kernel cannot find huge pages it falls
-    back to small ones."""
+    private (never shared with a child process). On CUDA its pages are faulted in first (`_fault_in`), as transparent
+    huge pages where they come cheaply: the link reads them faster, kernels' zero-copy reads ≈ 4% and copy-engine DMA
+    ≈ 13% on an RTX 5090, and they page-lock 4× faster (0.06 s per GiB there, 0.26 with 4 KiB pages; FN §23.6)."""
     region = _Pinned(-1, nbytes, flags=mmap.MAP_PRIVATE)                # anonymous: fileno -1
     out = torch.frombuffer(region, dtype=torch.uint8)                    # its views keep the map alive
     if device.type == "cuda":
-        region.madvise(mmap.MADV_HUGEPAGE)                               # before registering faults the pages in
+        _fault_in(region, out)
         _check(torch.cuda.cudart().cudaHostRegister(out.data_ptr(), nbytes, 1 | 2 * mapped),  # portable, mapped
                "cudaHostRegister")
         region.registered = out.data_ptr()
     return out
+
+
+_HUGE_CHUNK = 64 << 20      # bytes faulted in at a time while huge pages come cheaply
+_HUGE_SLOW = 1.0, 1.0       # (s per GiB, s): faulting slower than that, so the kernel is compacting (4 KiB pages
+                            # fault in at ≈ 0.3 s per GiB), ends huge pages for the rest of a map
+
+
+def _fault_in(region: mmap.mmap, out: torch.Tensor) -> None:
+    """Fault a fresh map's pages in by writing them, as huge pages (`MADV_HUGEPAGE`) while the time spent stays within
+    `_HUGE_SLOW`; the rest of the map is then left to 4 KiB pages (`MADV_NOHUGEPAGE`), which registering faults in.
+    Registering a map not faulted in first stalls where memory is fragmented and THP defragments on fault (`defrag`
+    `madvise` or `always`): a long-term pin's huge pages come from unmovable memory, whose compaction fails (7–20 s per
+    GiB measured, against 0.1 by plain faults of huge pages); plain faults stall too once no free huge page is left
+    (17 s per GiB; docs/dev/v1-serve-fixes.md, bug 1)."""
+    region.madvise(mmap.MADV_HUGEPAGE)
+    per_gib, grace = _HUGE_SLOW
+    began = time.perf_counter()
+    for start in range(0, len(out), _HUGE_CHUNK):
+        out[start:start + _HUGE_CHUNK:mmap.PAGESIZE].zero_()           # one write a page faults it in
+        done = min(start + _HUGE_CHUNK, len(out))
+        if time.perf_counter() - began > per_gib * done / 2**30 + grace:
+            if done < len(out):
+                region.madvise(mmap.MADV_NOHUGEPAGE, done)
+            return
 
 
 class _Pinned(mmap.mmap):
