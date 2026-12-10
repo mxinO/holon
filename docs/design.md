@@ -289,18 +289,19 @@ There is no separate database. The **Registry** is the git history of lockfiles 
   **Kernel correctness** (L0, memcheck) runs on every kernel change on sm_86 (the A5000), sm_89 and sm_120a; a card of a covered SM with no lock
   borrows the nearest one (below). Evidence is produced on these cards (plan §1).
 - **Missing or outdated lock for a class** (an outdated lock pins unit `src`s that the deployed commit does not
-  contain) → the nearest class's current lock (same SM preferred) is used, flagged `unverified`, with an alert. The engine **never refuses to serve** for lack of a lock; `holon tune` on the host produces a
-  verified lock for its class.
+  contain) → the nearest class's current lock (same SM preferred, then a class whose VRAM fits, the nearest VRAM) is
+  used, flagged `unverified`, with an alert. The engine **never refuses to serve** for lack of a lock; `holon tune`
+  on the host produces a verified lock for its class.
 - Evidence records (command, fingerprint, plan_id, raw numbers) point at lock hashes and are written after the
   lock commit.
 
 **Implemented (M0).** The core reads locks (`holon.core.plans`: `read`/`loads`, `history`/`newest`,
 `nearest_class(plans, model_id, fingerprint, current_srcs)` → `(lock, unverified)` — own class, then same GPU, same
-SM, same toolchain; with `current_srcs`, locks pinning other code are skipped — and `lock_overrides(lock)` →
-EngineConfig overrides: the engine settings and a kernel preference per op, as per-site pins are not expressible
-yet). `plan_of(engine)` (`holon.core.plans`, shared by `holon serve` and the tools, which write locks with
-`holon_tools.locks`) reads the Plan off a built engine — `model_id`
-from the weight source (`<hub id or directory name>@<16 hex of config + weight file hashes>`), the class from
+SM, a class whose VRAM (`Lock.vram_gib`) fits and the nearest VRAM, same toolchain; with `current_srcs`, locks
+pinning other code are skipped — and `lock_overrides(lock)` → EngineConfig overrides: the engine settings and a
+kernel preference per op, as per-site pins are not expressible yet). `plan_of(engine)` (`holon.core.plans`, shared
+by `holon serve` and the tools, which write locks with `holon_tools.locks`) reads the Plan off a built engine —
+`model_id` from the weight source (`<hub id or directory name>@<16 hex of config + weight file hashes>`), the class from
 `platform.fingerprint`, `recipe = canonical_hash(spec)`, `commit`, `uv_lock`, a `[units]` pin for the core (unit
 `holon`) and every plugin whose code runs (the units built, the kernels bound, model, weight source, sampler, state
 kinds …; not kernel providers loaded only as candidates), one `[sites]` binding per kernel site (`<site>/<op>` →

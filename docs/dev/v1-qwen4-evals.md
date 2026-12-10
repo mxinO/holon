@@ -226,12 +226,15 @@ Equivalence holds even at that bound; the `nonzero` flag is not robust to it. Me
   for stalls. The eval servers
   started through a launcher that raises only the supervisor's start timeout to 1,800 s (no other change). A fix
   belongs in core (ask for huge pages only where they fault cheaply, or bound the start by progress, not wall time).
+  **Fixed** ([v1-serve-fixes.md](v1-serve-fixes.md), bug 1).
 - `holon serve` on an RTX PRO 6000 (no lock for the class) borrows the first lock of the same SM alphabetically, the
   RTX 5080's (offloaded experts), not the RTX 5090's that fits with every expert resident; the eval servers name the
-  RTX 5090's with `--plans`.
+  RTX 5090's with `--plans`. **Fixed** ([v1-serve-fixes.md](v1-serve-fixes.md), bug 2).
 - Stopping `holon serve` while its engine is still starting left the engine process running (it was stopped by hand).
+  **Fixed** ([v1-serve-fixes.md](v1-serve-fixes.md), bug 3).
 - Holon's chat usage does not report `completion_tokens_details.reasoning_tokens` (Strata does): nemo-skills'
-  reasoning-token statistics are empty for Holon; scoring and the token counts are unaffected.
+  reasoning-token statistics are empty for Holon; scoring and the token counts are unaffected. **Fixed**
+  ([v1-serve-fixes.md](v1-serve-fixes.md), bug 4).
 - AIME's first full launch was stopped after 10 minutes: 64 repeat clients each starting a BLAS thread pool sized to
   the host passed the container's pid limit (some clients failed to start). `OPENBLAS_NUM_THREADS: 1` was added to the
   config and AIME relaunched from nothing on both engines; the LiveCodeBench runs (8 clients, no failure) had started
