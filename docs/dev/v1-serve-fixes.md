@@ -1,6 +1,7 @@
 # v1 — Serve fixes: four open items of the Qwen4-35B-A3B evals
 
-Status: **built; its lock round is pending, to run with the 0.3.0 version bump on the release branch.**
+Status: **built; one lock round with the 0.3.0 version bump: all 31 locks advanced, each snapshot trace
+byte-identical over three runs (RTX 5080: 10, RTX 5090: 7, RTX 4090: 9, RTX 3090: 5).**
 
 Four items from `docs/dev/v1-qwen4-evals.md` §10. Each has its cause, its evidence, its fix and a test that fails
 before the fix and passes after it. Bugs 1 to 3 change core (`holon.core.platform`, `holon.core.plans`,
@@ -74,7 +75,9 @@ first in name order on a tie. An RTX PRO 6000 (SM 120, 96 GB) with no lock of it
 0 in older locks: not recorded). Among other GPUs' locks, the rank is the same SM, then a lock whose VRAM fits in this
 card's, then the nearest VRAM, then the same toolchain. The field is in `holon.api`, so the plugin ABI is 1.10. It is
 not part of `plan_id`: a lock round writes it into every lock and still advances them on identical snapshot traces.
-Until that round, locks record 0 and the order is as before.
+Until that round, locks record 0 and the order is as before. The round recorded what the cards report, rounded:
+16 GiB for the RTX 5080, 31 for the RTX 5090, 22 for the RTX 4090 and 24 for the RTX 3090; an RTX PRO 6000 (96)
+now borrows the RTX 5090's locks.
 
 **Test.** `tools/tests/test_locks.py::test_nearest_class_borrows_the_class_that_fits_nearest`, with RTX 5080, RTX 5090
 and RTX 4090 locks and an unknown card: SM 120 with 96 GiB takes the RTX 5090's (main: the RTX 5080's), SM 120 with
