@@ -254,6 +254,7 @@ class StateManager:
                 todo.append((b.kind.adopt(view, load.payloads[entry.key, b.spec.name]), None))
         if todo:
             self._adopting[seq.slot] = todo
+            idx.use(entry)
 
     def _promote(self, seq: Seq, entries: list, resident: int) -> list:
         """Device units for the hit's blocks only the tier holds, from free units and pure evictions — never more: a
