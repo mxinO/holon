@@ -1,0 +1,7 @@
+51bb526f68966357edfbfc91fa009dbaa576d0b9c09c7741183002d0a8d39287  holonlm-0.3.0-py3-none-any.whl
+4ff88c49bce368e87da0a53cf6e7f30b8811e1550b95ac374c1ad4b4a640d70d  holonlm_core-0.3.0-py3-none-any.whl
+53ca1aeb96dc249a2eb53f90dc4bc759a18b4b371e83cc320fd88c7564367c11  holonlm_cuda_sm120-0.3.0-cp312-cp312-manylinux_2_28_x86_64.whl
+8e4ddd73cd16dceea115f5c38d13dba2d827b73ff529521ca2b1c1752194ad6c  holonlm_cuda_sm86-0.3.0-cp312-cp312-manylinux_2_28_x86_64.whl
+2361b020867b507592b6594611ebced50ae9ea569f77ae4a5ac89af4fa719abb  holonlm_cuda_sm89-0.3.0-cp312-cp312-manylinux_2_28_x86_64.whl
+987b9f688be701861c20ca37d0b3f27a9d52f19aa331b831b77870b2fea6cd3f  holonlm_plugins-0.3.0-py3-none-any.whl
+9a8f30674a4f0ae72b6a958df31e812011e8b8c26cd6786fcfc7302ef33ce695  holonlm_std-0.3.0-py3-none-any.whl

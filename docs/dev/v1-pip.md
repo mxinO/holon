@@ -990,3 +990,68 @@ subsection, "pip (from the first PyPI release)", holding the requirements, sizes
 **Native sources changed since the RC (rebuild before the next upload).** The prebuilt modules are per (plugin, SM)
 and keyed by their sources, so a wheel built before a change ships stale ones:
 - `kernels.expert_io` (v1-qwen4-35b's L14, `ebd57a0b`): rebuild for sm_86, sm_89 and sm_120.
+  Done for 0.3.0 (§19).
+
+## 19. The 0.3.0 release candidate (2026-12-10)
+
+**The build.** `wheels.yml` run 48531854921 on c4c320e5 (version 0.3.0: the serve fixes and their propagation round,
+31 locks byte-identical). Its check job passed: the SASS gate on all three SMs (the same function and data-section
+counts as the first RC), the wheel privacy scan, and the CPU check (31 lock histories current, no drift, every module
+shipped). On the downloaded artifact the CPU check and the privacy scan with the full patterns passed again. Only
+`kernels.expert_io`'s prebuilt key moved since the first RC (L14); the other four extensions ship the same keys. Sizes
+are unchanged: 39.8, 52.3 and 60.9 MB for the add-ons, 2 MB or less for the rest. The `sha256sum *.whl` record is
+`docs/dev/evidence/pip_acceptance_2026-12-10.sha256`, the file publish.yml's `record` input names; the acceptance
+record (`pip_acceptance_2026-12-10.txt`) holds the same lines, but publish.yml's `sha256sum --strict -c` and its
+file-list check need a file of those lines alone.
+
+**D12 on that artifact,** as §18 ran it, with the image built from these wheels (≈ 7.0 GB):
+
+| check | RTX 3090 | RTX 4090 | RTX 5080 | RTX 5090 |
+|---|---|---|---|---|
+| no toolkit; origins (1,112 files); this card's locks current; modules load from `prebuilt/` | ok, 13 modules | ok, 19 | ok, 19 | ok, 19 |
+| smoke: the 8B Q4_K_M lock serves, empty diff, "391" | ok | ok | ok | ok |
+| traces from the pip install (`propagate --verify`) | 5/5 identical | 9/9 | 10/10 | 7/7 |
+| speed, median ratio (8B Q4_K_M; the RTX 5080's offload lock) | 1.0006 | 1.0001 | 0.9998; 1.0013 | 0.9996 |
+| cold start: compiled (both installs) | Triton 23 | 23 | 23 | 25 |
+| warm start, serving after (pip / repository) | 17 / 36 s | 17 / 37 s | 23 / 45 s | 24 / 26 s |
+| Qwen4-35B-A3B start from pip, serving after (cold / warm) | 123 / 46 s | 122 / 45 s | 113 / 45 s | 195 / 30 s |
+| `pip install` / `uv pip install` (fresh venv, empty cache) | 89 / 13 s | 88 / 13 s | 69 / 11 s | 71 / 11 s |
+
+- **Traces.** 31 of 31 byte-identical, Qwen4-35B-A3B's four locks and the Flash-Next MTP and GLM locks included. The
+  RTX 3090 ran on the desktop of its last lock rounds, the RTX 4090 on the serve fixes' round's; the RTX 5080 and
+  RTX 5090 on other desktops of their class, as in §18.
+- **Speed.** Every clock screen was steady; all five medians are within 0.13% of 1.
+- **Starts.** A pip cold start compiles as many Triton kernels as the repository install's (23; 25 on the RTX 5090)
+  and nothing else: no FlashInfer, `prebuilt/` or Holon cache entry. The warm start is faster than the repository's
+  on every class.
+- **Qwen4-35B-A3B from pip.** The class's lock with the round's `--host-memory`, offloaded on the RTX 3090, 4090 and
+  5080, which page-lock 31.4 GiB of pools (≈ 34 GiB engine RSS): 113–123 s to serving cold, of which compiling 141
+  Triton kernels is most, and 45–46 s warm. These hosts gave huge pages cheaply: no compaction stall and no direct
+  reclaim during the starts, and huge-page faults matching the pools' size, so `host_memory`'s fallback to 4 KiB
+  pages was not exercised here (v1-serve-fixes.md measured it on a fragmented host). The RTX 5090's lock keeps the
+  experts in VRAM (11 GiB pinned): 195 s cold, 30 s warm.
+- **Install.** `pip install` 69–89 s, `uv pip install` 11–13 s; the first answer comes ≈ 2–2.5 minutes after the
+  install starts, against 14–23 minutes for a clone, `uv sync --frozen` and `holon prebuild` (the prebuild alone
+  667–1,115 s).
+- **Negative and read-only runs (RTX 5080).** Without `python3.12-dev`, `holon serve` fails with D-H's message in 9.2 s
+  (8B Q4_K_M) and 7.0 s (FP8), the lock's configuration and then the defaults each starting once ("trying
+  configuration 1 of 2", counted from 1 since v1-qwen4-35b's round). As a non-root user with the image read-only, it
+  serves and site-packages is unchanged.
+- **The MTP pack's pip-install form** (the README's Qwen3.8-Flash-Next recipe): Strata's `mtp_pack.py` at `296b59d`,
+  run in a fresh venv with only `numpy==2.5.4` and gguf-py at llama.cpp `27c7a769`, writes the pack with the locks'
+  sha256 (`a22206a4d74eafbf…`).
+- **Deviations.** As §18: both speed arms in the devel container on uv's Python. The repository install's `uv sync`
+  wrote onto the network filesystem. The upgrade test waits for a published release.
+
+**The README for the upload** (this release candidate's branch, its last commit, merged only after the upload succeeds):
+the Install section leads with `pip install holonlm` and its add-ons, then Docker from PyPI, then the source install;
+the Quickstart, Offload, GLM and Flash-Next commands drop `uv run`; the MTP pack's recipe gets the pip-install form
+above; "First start", `--plans`' default and the editable-install note are worded for both installs (§18, C P2).
+
+**Left before publishing (the owner's):** the trusted publishers on TestPyPI and PyPI and the `testpypi` / `pypi`
+GitHub environments with the owner as required reviewer; publish.yml dispatched with `run-id` 48531854921 and
+`record` `docs/dev/evidence/pip_acceptance_2026-12-10.sha256` (from a commit that has it), TestPyPI first; then the
+README commit and the `v0.3.0` tag. Tagged after the README merge, the tag's source carries the pip-first README; a
+tag on c4c320e5 instead keeps the source-first one, which says v0.2.0 is the last release. The README merge changes no
+code, so the tested wheels stay the tag's (a `v*` tag push also runs wheels.yml; that rebuild is not what publishes).
+There are no release notes for 0.3.0 yet (`docs/releases/` holds them up to v0.2.0).
