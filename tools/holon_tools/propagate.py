@@ -35,7 +35,7 @@ import pathlib
 from typing import Any, Protocol
 
 import torch
-from holon.api import Binding, Lock, Plan, UnitPin, canonical_hash
+from holon.api import Binding, Fingerprint, Lock, Plan, UnitPin, canonical_hash
 from holon.core import plans
 from holon.core.engine import Engine, EngineConfig
 from holon.core.plugins import Installed, discover
@@ -83,11 +83,11 @@ def trace_hash(snap: Snapshot) -> str:
     return canonical_hash({"streams": snap.streams, "steps": snap.steps})
 
 
-def decide(current: Lock | None, checks: Checks, sm: int, previous: Snapshot | None = None, runs: int = 2
-           ) -> Outcome:
+def decide(current: Lock | None, checks: Checks, fp: Fingerprint, previous: Snapshot | None = None,
+           runs: int = 2) -> Outcome:
     """The outcome for a model whose newest lock is `current` (None: a new model; its first lock always needs an
-    approval), the snapshot trace run `runs` times. `previous` is `current`'s stored snapshot, used only to locate a
-    divergence."""
+    approval), the snapshot trace run `runs` times on a card of `fp` (its SM and VRAM go into the lock). `previous`
+    is `current`'s stored snapshot, used only to locate a divergence."""
     plan = checks.plan()
     changes = plans.diff(current.plan, plan) if current else {}
     if current is not None and changes.keys() <= {"commit"}:
@@ -96,7 +96,7 @@ def decide(current: Lock | None, checks: Checks, sm: int, previous: Snapshot | N
     racy = locks.uncovered(plan)
     if (unstable := next(filter(None, (snapshot.diff(first, s) for s in again)), None)) and not racy:
         return Outcome("fail", changes, [f"snapshot trace is not run-identical: {unstable}"])
-    lock = Lock(plan, None if unstable else trace_hash(first), racy, sm)
+    lock = Lock(plan, None if unstable else trace_hash(first), racy, fp.sm, fp.vram_gib)
     covered = (f"trace covered step widths {_widths(first.meta)}, prefix tokens saved "
                f"{first.meta.get('tokens_saved', '-')}")
     if unstable:

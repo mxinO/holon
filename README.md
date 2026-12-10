@@ -91,13 +91,14 @@ works the same way: `holon serve` sizes an offload lock's expert cache from the 
 reserve (1 GiB on a card that drives a display or that other processes use, 256 MiB otherwise) and keeps today's 10%
 margin elsewhere; `--memory-fraction F` sets a fixed share.
 
-**Borrowed, unverified.** Locks are found by the checkpoint's build hash, so a file downloaded anywhere, under any
-name, finds its lock. Without a lock for this card, `holon serve` borrows the nearest class's: the same GPU on another
-toolchain, then the same SM, then the same toolchain. A borrowed lock's settings apply as they are and its kernel pins
-become preferences (a provider that cannot run here falls back to the default choice, logged). It was not verified on
-this card. If it does not start with a plugin or memory error, the server falls back to defaults at once. A borrowed
-lock pins the host RAM of the lock it borrows (Host RAM above): on an RTX 4090, for example, the Qwen3.8-27B UD-IQ3_S
-borrows the RTX 5080's lock and its KV tier.
+**Borrowed, unverified.** Locks are found by the checkpoint's build hash, so a file downloaded anywhere, under any name,
+finds its lock. Without a lock for this card, `holon serve` borrows the nearest class's: the same GPU on another
+toolchain; then the same SM; then a class whose VRAM fits in this card's, the nearest VRAM first (an RTX PRO 6000,
+96 GB, borrows the RTX 5090's lock with every expert resident, not the RTX 5080's offload); then the same toolchain. A
+borrowed lock's settings apply as they are and its kernel pins become preferences (a provider that cannot run here falls
+back to the default choice, logged). It was not verified on this card. If it does not start with a plugin or memory
+error, the server falls back to defaults at once. A borrowed lock pins the host RAM of the lock it borrows (Host RAM
+above): on an RTX 4090, for example, the Qwen3.8-27B UD-IQ3_S borrows the RTX 5080's lock and its KV tier.
 
 **Served without a lock** (defaults, logged): every other checkpoint of these architectures, for example
 Qwen3.5 4B / 9B and the bf16 Qwen3.8-27B and Qwen3-30B-A3B (large-memory paths). Defaults serve at most 8 sequences
@@ -291,6 +292,10 @@ The server also answers `/v1/completions`, `/v1/responses`, `/v1/messages/count_
   `usage.prompt_tokens_details.cached_tokens` (chat and text completions), `usage.input_tokens_details.cached_tokens`
   (Responses), and Anthropic's `cache_read_input_tokens`, with `input_tokens` the rest of the prompt (Anthropic's
   convention: a client adds the two).
+- **Reasoning tokens:** chat's usage counts the completion tokens generated while the model reasons,
+  `usage.completion_tokens_details.reasoning_tokens`, and Responses' `usage.output_tokens_details.reasoning_tokens`
+  (the reasoning's markers included; an engine step that opens or closes the reasoning counts whole). Anthropic's usage
+  has no such field.
 
 ### Claude Code
 

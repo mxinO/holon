@@ -1,6 +1,6 @@
 [project]
 name = "holonlm-core"
-version = "0.2.0"
+version = "0.3.0"
 license = "Apache-2.0"
 license-files = ["LICENSE", "NOTICE", "THIRD_PARTY_NOTICES.md"]   # symlinks to the root's
 requires-python = ">=3.12,<3.13"

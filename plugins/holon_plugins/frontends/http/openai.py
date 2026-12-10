@@ -1,6 +1,7 @@
 """OpenAI chat and text completions (`/v1/chat/completions`, `/v1/completions`; bodies in `schemas.py`): choices and
 stream chunks — chat with reasoning and tool calls, streamed as `tool_calls` deltas — logprobs, usage (with the
-prompt tokens the prefix cache served, `prompt_tokens_details.cached_tokens`)."""
+prompt tokens the prefix cache served, `prompt_tokens_details.cached_tokens`, and chat's tokens generated while
+reasoning, `completion_tokens_details.reasoning_tokens`)."""
 from __future__ import annotations
 
 import itertools
@@ -81,7 +82,9 @@ def router(client: EngineClient, bundle: FrontendBundle, model_id: str, efforts:
                    for i, p in enumerate(merged)]
         n_completion = sum(len(p.token_ids) for pieces in results for p in pieces)
         n_cached = sum(cached(pieces) for pieces in results)
-        return JSONResponse({**envelope, "choices": choices, "usage": usage(n_prompt, n_completion, n_cached)})
+        n_reasoning = sum(p.reasoning_tokens for pieces in results for p in pieces) if fmt.reasons else None
+        return JSONResponse({**envelope, "choices": choices,
+                             "usage": usage(n_prompt, n_completion, n_cached, n_reasoning)})
 
     return r
 
@@ -93,7 +96,7 @@ async def _events(fmt: ChatCompletion | Completion, envelope: dict[str, Any], fi
     choice still running with "error"."""
     seen: set[int] = set()
     finished: set[int] = set()
-    n_completion = n_cached = 0
+    n_completion = n_cached = n_reasoning = 0
     async with aclosing(gen):
         p: Piece | None = first
         while p is not None:
@@ -102,6 +105,7 @@ async def _events(fmt: ChatCompletion | Completion, envelope: dict[str, Any], fi
                     yield _event({**envelope, "choices": [fmt.failed(k)]})
                 break
             n_completion += len(p.token_ids)
+            n_reasoning += p.reasoning_tokens
             n_cached = cached([p]) or n_cached
             if p.finish_reason:
                 finished.add(p.index)
@@ -112,7 +116,8 @@ async def _events(fmt: ChatCompletion | Completion, envelope: dict[str, Any], fi
                                                                 else {})]})
             p = await anext(gen, None)
     if n_prompt is not None:
-        yield _event({**envelope, "choices": [], "usage": usage(n_prompt, n_completion, n_cached)})
+        yield _event({**envelope, "choices": [],
+                      "usage": usage(n_prompt, n_completion, n_cached, n_reasoning if fmt.reasons else None)})
     yield "data: [DONE]\n\n"
 
 
@@ -132,11 +137,14 @@ def merge(pieces: list[Piece], index: int, failed: bool) -> Piece:
         events=[e for p in pieces for e in p.events])
 
 
-def usage(prompt_tokens: int, completion_tokens: int, cached_tokens: int) -> dict[str, Any]:
-    """OpenAI's usage; `cached_tokens`: prompt tokens the prefix cache served (the engine's count)."""
+def usage(prompt_tokens: int, completion_tokens: int, cached_tokens: int, reasoning_tokens: int | None = None
+          ) -> dict[str, Any]:
+    """OpenAI's usage; `cached_tokens`: prompt tokens the prefix cache served (the engine's count); `reasoning_tokens`
+    (chat's): completion tokens generated while reasoning (`pipeline.pieces`)."""
+    details = {} if reasoning_tokens is None else {"completion_tokens_details": {"reasoning_tokens": reasoning_tokens}}
     return {"prompt_tokens": prompt_tokens, "completion_tokens": completion_tokens,
             "total_tokens": prompt_tokens + completion_tokens,
-            "prompt_tokens_details": {"cached_tokens": cached_tokens}}
+            "prompt_tokens_details": {"cached_tokens": cached_tokens}} | details
 
 
 def _rows(tok: Tokenizer, ids: list[int], lp: Logprobs) -> list[Row]:
@@ -159,6 +167,7 @@ class ChatCompletion:
     "tool_calls"); streamed as deltas of each, a call as its name then its arguments' pieces."""
 
     object, chunk_object = "chat.completion", "chat.completion.chunk"
+    reasons = True                          # its usage reports reasoning tokens
 
     def __init__(self, tok: Tokenizer) -> None:
         self.tok = tok
@@ -216,6 +225,7 @@ class Completion:
     """Text completions. With `echo`, a choice's first text (and logprobs) starts with its prompt's."""
 
     object = chunk_object = "text_completion"
+    reasons = False
 
     def __init__(self, tok: Tokenizer, prompts: list[tuple[str, list[int]]], n: int, echo: bool) -> None:
         self.tok, self.prompts, self.n, self.echo = tok, prompts, n, echo

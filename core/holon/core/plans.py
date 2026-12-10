@@ -271,7 +271,7 @@ def loads(text: str) -> Lock:
                 sources=d.get("sources", {}))
     if plan.plan_id != d["plan_id"]:
         raise ValueError(f"plan_id {d['plan_id']} does not match the plan ({plan.plan_id})")
-    return Lock(plan, d["snapshot"].get("trace"), tuple(d["snapshot"]["uncovered"]), d["sm"])
+    return Lock(plan, d["snapshot"].get("trace"), tuple(d["snapshot"]["uncovered"]), d["sm"], d.get("vram_gib", 0))
 
 
 def read(path: str | pathlib.Path) -> Lock:
@@ -326,9 +326,9 @@ def nearest_class(plans: str | pathlib.Path, model_id: str, fp: Fingerprint,
                   current: Mapping[str, str] | None = None) -> tuple[Lock, bool, pathlib.Path] | None:
     """The lock to start from, whether it is `unverified` (borrowed from another class), and its file: this class
     first — the CPU's tier's (`lock_class`) before the one without a tier, both verified —, then the same GPU and
-    toolchain on another tier, the same GPU on another toolchain, the same SM, the same toolchain. With `current` (unit
-    -> src installed now) a lock pinning other code is outdated and treated as missing (design §4.4). None: no usable
-    lock."""
+    toolchain on another tier, the same GPU on another toolchain; then another GPU's: the same SM first, then one whose
+    VRAM fits in this card's, the nearest VRAM, the same toolchain. With `current` (unit -> src installed now) a
+    lock pinning other code is outdated and treated as missing (design §4.4). None: no usable lock."""
     def usable(lock: Lock) -> bool:
         return current is None or all(current.get(name) == pin.src for name, pin in lock.plan.units.items())
 
@@ -341,8 +341,8 @@ def nearest_class(plans: str | pathlib.Path, model_id: str, fp: Fingerprint,
         gpu, _, toolchain = cls.partition("/")
         gpu, _, tier = gpu.partition("+")
         own = gpu == fp.gpu and toolchain == fp.toolchain
-        rank = (own and tier in ("", fp.cpu_isa), gpu == fp.gpu, lock.sm == fp.sm, toolchain == fp.toolchain,
-                tier == fp.cpu_isa)
+        rank = (own and tier in ("", fp.cpu_isa), gpu == fp.gpu, lock.sm == fp.sm, lock.vram_gib <= fp.vram_gib,
+                -abs(lock.vram_gib - fp.vram_gib), toolchain == fp.toolchain, tier == fp.cpu_isa)
         if best is None or rank > best[0]:
             best = (rank, lock, path)
     return None if best is None else (best[1], not best[0][0], best[2])

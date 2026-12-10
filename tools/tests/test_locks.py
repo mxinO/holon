@@ -21,11 +21,11 @@ def _plan(cls="rtx-a5000/cu130-torch2.11", decode="kernels.fast", src="aaaa", co
 
 
 def test_lock_round_trip_is_exact():
-    lock = Lock(_plan(), "sha256:snap", ("std.ops.rmsnorm[dim=64]/rmsnorm@1",), sm=86)
+    lock = Lock(_plan(), "sha256:snap", ("std.ops.rmsnorm[dim=64]/rmsnorm@1",), sm=86, vram_gib=24)
     text = locks.dumps(lock)
     back = plans.loads(text)
     assert back.plan.plan_id == lock.plan.plan_id and locks.dumps(back) == text
-    assert (back.snapshot, back.uncovered, back.sm) == (lock.snapshot, lock.uncovered, 86)
+    assert (back.snapshot, back.uncovered, back.sm, back.vram_gib) == (lock.snapshot, lock.uncovered, 86, 24)
     assert plans.loads(locks.dumps(Lock(_plan()))).snapshot is None
 
 
@@ -88,6 +88,20 @@ def test_nearest_class_prefers_own_then_same_gpu_then_same_sm(tmp_path):
     locks.append(tmp_path, Lock(_plan(cls=fp.cls), sm=86))
     lock, unverified, _ = plans.nearest_class(tmp_path, MODEL, fp)
     assert lock.plan.fingerprint_class == fp.cls and not unverified
+
+
+@pytest.mark.parametrize("sm, vram, lender", [
+    (120, 96, "rtx-5090"),     # both SM 120 locks fit: the nearer VRAM (an RTX PRO 6000 serves the resident one)
+    (120, 24, "rtx-5080"),     # the RTX 5090's does not fit
+    (89, 16, "rtx-4090"),      # the same SM comes before fitting
+    (86, 24, "rtx-4090"),      # no SM 86 lock: of those that fit, the nearer VRAM
+])
+def test_nearest_class_borrows_the_class_that_fits_nearest(tmp_path, sm, vram, lender):
+    for cls, lock_sm, lock_vram in (("rtx-5080", 120, 16), ("rtx-5090", 120, 32), ("rtx-4090", 89, 24)):
+        locks.append(tmp_path, Lock(_plan(cls=f"{cls}/cu130-torch2.11"), sm=lock_sm, vram_gib=lock_vram))
+    fp = Fingerprint(gpu="other", sm=sm, vram_gib=vram, toolchain="cu130-torch2.11")
+    lock, unverified, _ = plans.nearest_class(tmp_path, MODEL, fp)
+    assert lock.plan.fingerprint_class == f"{lender}/cu130-torch2.11" and lock.vram_gib and unverified
 
 
 def test_nearest_class_prefers_the_cpu_tier_then_no_tier_then_another_tier(tmp_path):

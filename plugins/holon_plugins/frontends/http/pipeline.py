@@ -170,6 +170,11 @@ class Parse:
         self.kind: type | None = None         # the current run's event type
         self.started, self.space = False, ""  # whether the run has text yet; its held-back trailing whitespace
 
+    @property
+    def reasoning_open(self) -> bool:
+        """Whether text fed next is reasoning (so far as it is known: the model may still open it)."""
+        return self.reasoning is not None and self.reasoning.channel() == "reasoning"
+
     def feed(self, text: str, final: bool = False) -> list[ParseEvent]:
         events = self.reasoning.feed(text, final) if self.reasoning else [Text(text)]
         if self.tools:
@@ -194,12 +199,18 @@ class Parse:
 
 async def pieces(client: EngineClient, bundle: FrontendBundle, chat: Chat, params: SamplingParams, rid: str,
                  stop: list[str]) -> AsyncIterator[Piece]:
-    """A chat's pieces (`stream.generate`), each with the parse events of its text."""
+    """A chat's pieces (`stream.generate`), each with the parse events of its text and its reasoning tokens: all of
+    its tokens when the reasoning was open as it began or as it ended — the reasoning's tokens and its markers count;
+    an engine step of several drafted tokens that opens or closes the reasoning counts whole, as does the tool-call
+    opener that ends it, and stop strings' hold-back moves the boundary by their length at most."""
     parsers = [chat.parser() for _ in range(params.n)]
     async with aclosing(generate(client, bundle.tokenizer, chat.ids, params, rid, stop)) as gen:
         async for p in gen:
             if p.finish_reason != "error":
-                p.events = parsers[p.index].feed(p.text, final=p.finish_reason is not None)
+                parser = parsers[p.index]
+                began = parser.reasoning_open
+                p.events = parser.feed(p.text, final=p.finish_reason is not None)
+                p.reasoning_tokens = len(p.token_ids) if began or parser.reasoning_open else 0
             yield p
 
 

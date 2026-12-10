@@ -90,7 +90,8 @@ def router(client: EngineClient, bundle: FrontendBundle, model_id: str, efforts:
         blocks = Blocks(_call_id)
         blocks.push([e for p in ps for e in p.events])
         return JSONResponse(_response(head, blocks, ps[-1].finish_reason, len(chat.ids),
-                                      sum(len(p.token_ids) for p in ps), cached(ps)))
+                                      sum(len(p.token_ids) for p in ps), cached(ps),
+                                      sum(p.reasoning_tokens for p in ps)))
 
     return r
 
@@ -161,13 +162,14 @@ def _part(text: str) -> dict[str, Any]:
 
 
 def _response(head: dict[str, Any], blocks: Blocks, reason: str | None, n_prompt: int, n_output: int,
-              n_cached: int) -> dict[str, Any]:
+              n_cached: int, n_reasoning: int) -> dict[str, Any]:
     incomplete = reason == "length"
     return {**head, "status": "incomplete" if incomplete else "completed",
             "incomplete_details": {"reason": "max_output_tokens"} if incomplete else None,
             "output": [_item(b, i) for i, b in enumerate(blocks.blocks)],
             "usage": {"input_tokens": n_prompt, "output_tokens": n_output, "total_tokens": n_prompt + n_output,
-                      "input_tokens_details": {"cached_tokens": n_cached}}}
+                      "input_tokens_details": {"cached_tokens": n_cached},
+                      "output_tokens_details": {"reasoning_tokens": n_reasoning}}}
 
 
 async def _events(head: dict[str, Any], n_prompt: int, first: Piece, gen: AsyncIterator[Piece]) -> AsyncIterator[str]:
@@ -182,7 +184,7 @@ async def _events(head: dict[str, Any], n_prompt: int, first: Piece, gen: AsyncI
     created = {**head, "status": "in_progress", "output": []}
     yield sse("response.created", response=created)
     yield sse("response.in_progress", response=created)
-    blocks, n_output, reason = Blocks(_call_id), 0, None
+    blocks, n_output, n_reasoning, reason = Blocks(_call_id), 0, 0, None
     async with aclosing(gen):
         p: Piece | None = first
         while p is not None:
@@ -191,6 +193,7 @@ async def _events(head: dict[str, Any], n_prompt: int, first: Piece, gen: AsyncI
                 yield sse("response.failed", response={**created, "status": "failed", "error": error})
                 return
             n_output, reason = n_output + len(p.token_ids), p.finish_reason
+            n_reasoning += p.reasoning_tokens
             for step, i, text in blocks.push(p.events) + (blocks.close() if reason else []):
                 b, at = blocks.blocks[i], {"output_index": i}
                 ids = at | {"item_id": _item(b, i)["id"]} | ({"content_index": 0} if b.kind != "tool" else {})
@@ -211,5 +214,5 @@ async def _events(head: dict[str, Any], n_prompt: int, first: Piece, gen: AsyncI
                         yield sse("response.content_part.done", **ids, part=_part(b.text))
                     yield sse("response.output_item.done", **at, item=_item(b, i))
             p = await anext(gen, None)
-    final = _response(head, blocks, reason, n_prompt, n_output, cached([first]))
+    final = _response(head, blocks, reason, n_prompt, n_output, cached([first]), n_reasoning)
     yield sse(f"response.{final['status']}", response=final)

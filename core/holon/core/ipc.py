@@ -16,6 +16,7 @@ from __future__ import annotations
 import asyncio
 import collections
 import contextlib
+import ctypes
 import dataclasses
 import gc
 import multiprocessing
@@ -45,6 +46,7 @@ _DECODE = {b"submit": msgspec.msgpack.Decoder(EngineRequest), b"abort": msgspec.
            b"stats": msgspec.msgpack.Decoder(dict[str, Any]), b"ready": msgspec.msgpack.Decoder(dict[str, Any]),
            b"failed": msgspec.msgpack.Decoder(tuple[str, str])}
 _POLL_MS = 1000
+_PR_SET_PDEATHSIG = 1      # prctl(2)
 # Kinds of `failed` messages, the first type that matches: "plugin" and "memory" fail every start of that configuration
 # alike (the resolver's errors — no provider, another plugin ABI, an unknown slot — and state that does not fit);
 # "host" every start on this host (a plugin's `HostError`: a missing C compiler, a torch build its binaries do not
@@ -87,7 +89,13 @@ class Endpoints:
 def serve(engine_factory: Callable[[], Any], endpoints: Endpoints,
           report: Callable[[Any], dict[str, Any]] = lambda engine: {}) -> None:
     """The engine process: build the engine, report it ready (`report(engine)`), then step while there is work and
-    serve messages in between."""
+    serve messages in between. Until it is ready it dies with its launcher (a launcher killed while it starts sends no
+    shutdown, and nothing would read the ready report); once serving it notices the launcher gone and shuts down."""
+    parent = multiprocessing.parent_process()
+    launcher = os.getppid() if parent is None else parent.pid
+    _on_launcher_exit(signal.SIGKILL)
+    if os.getppid() != launcher:                  # it exited before that: nothing would tell us
+        raise SystemExit(1)
     ctx = zmq.Context()
     inbox, outbox = ctx.socket(zmq.PULL), ctx.socket(zmq.PUSH)
     inbox.bind(endpoints.requests)
@@ -103,15 +111,20 @@ def serve(engine_factory: Callable[[], Any], endpoints: Endpoints,
             raise SystemExit(1) from None         # prints, without a traceback (an unexpected error keeps its own)
         raise
     outbox.send_multipart([b"ready", _encode(ready)])
+    _on_launcher_exit(0)
     try:
-        _serve(engine, inbox, outbox)
+        _serve(engine, inbox, outbox, launcher)
     finally:                                      # shut down, failed or orphaned: the helpers stop (`ShutsDown`)
         engine.close()
 
 
-def _serve(engine: Any, inbox: Any, outbox: Any) -> None:
-    parent = os.getppid()
-    while os.getppid() == parent:                 # the launcher died without shutting us down: free the GPU
+def _on_launcher_exit(sig: int) -> None:
+    """Have the kernel send this process `sig` when its launcher (the thread that started it) exits; 0: nothing."""
+    ctypes.CDLL(None, use_errno=True).prctl(_PR_SET_PDEATHSIG, sig)
+
+
+def _serve(engine: Any, inbox: Any, outbox: Any, launcher: int) -> None:
+    while os.getppid() == launcher:               # the launcher died without shutting us down: free the GPU
         deltas: list[TokenDelta] = []
         idle = engine.idle_for()                  # 0 while work can run; a short poll while it waits on a plugin
         timeout = _POLL_MS if idle is None else round(idle * 1000)
@@ -270,7 +283,8 @@ def engine_main(config: Any, endpoints: Endpoints, lock: str | None = None) -> N
 def launch(config: Any, target: Callable[..., None] = engine_main, lock: str | None = None
            ) -> tuple[multiprocessing.process.BaseProcess, Endpoints]:
     """Start an engine process for `config` (an EngineConfig, from `lock` if one); connect a `Client` to the returned
-    endpoints."""
+    endpoints. Until it is ready the engine dies with the thread that called this (`serve`'s PR_SET_PDEATHSIG), so the
+    caller's thread must outlive the start: the event loop's, today."""
     endpoints = Endpoints.local()
     proc = multiprocessing.get_context("spawn").Process(target=target, args=(config, endpoints, lock), daemon=True)
     proc.start()

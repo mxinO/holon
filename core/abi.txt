@@ -1,4 +1,4 @@
-abi 1.9
+abi 1.10
 
 ## The version rule (scripts/ci/check_abi.py): a removal or change, a member added to a required Protocol
 ## plugins implement, or a dataclass field without a default is major; any other addition minor — a
@@ -162,6 +162,7 @@ dataclass Lock frozen
   #1 snapshot: str | None = None
   #2 uncovered: tuple[str, ...] = ()
   #3 sm: int = 0
+  #4 vram_gib: int = 0
 protocol LogitsProcessor() required, implemented by plugins
   open(self, rid: 'str', params: 'SamplingParams', prompt: 'list[int]') -> 'bool'
   ready(self, rid: 'str') -> 'bool'
