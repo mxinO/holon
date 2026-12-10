@@ -3,7 +3,9 @@ import asyncio
 import contextlib
 import dataclasses
 import multiprocessing
+import os
 import pathlib
+import signal
 import time
 
 import pytest
@@ -136,6 +138,50 @@ def test_a_killed_engine_ends_open_streams(tiny_checkpoint, tiny_case):  # noqa:
     stats, rest = asyncio.run(asyncio.wait_for(run(), timeout=60))
     assert len(stats) == 3 and rest[-1].finish_reason == "error" and "exited" in rest[-1].error
 
+
+
+def _slow_starting_engine(config, endpoints, lock=None):
+    """Engine-process target that records its pid (in the file `config` names), then takes forever to start."""
+    from holon.core.ipc import serve
+
+    def factory():
+        pathlib.Path(config).write_text(str(os.getpid()))
+        time.sleep(600)
+    serve(factory, endpoints)
+
+
+def _launcher(config):
+    asyncio.run(EngineProcess.start(config, _slow_starting_engine))
+
+
+@pytest.mark.slow
+def test_an_engine_dies_with_a_launcher_killed_while_it_starts(tmp_path, monkeypatch):
+    """A launcher killed while its engine starts (SIGKILL: no cleanup can run) takes the engine with it: nothing else
+    would free its GPU and pinned memory, and its ready report would block with no one to read it."""
+    record = tmp_path / "engine.pid"
+    launcher = multiprocessing.get_context("spawn").Process(target=_launcher, args=(str(record),))
+    monkeypatch.setenv("TMPDIR", str(tmp_path))         # the socket directory the killed launcher leaves
+    launcher.start()
+    deadline = time.monotonic() + 60
+    while not record.exists() or not record.read_text():
+        assert time.monotonic() < deadline and launcher.is_alive()
+        time.sleep(0.1)
+    engine = int(record.read_text())
+    try:
+        launcher.kill()
+        launcher.join()
+
+        def gone():
+            with contextlib.suppress(FileNotFoundError):
+                return pathlib.Path(f"/proc/{engine}/stat").read_text().rpartition(")")[2].split()[0] == "Z"
+            return True
+        deadline = time.monotonic() + 10
+        while not gone() and time.monotonic() < deadline:
+            time.sleep(0.1)
+        assert gone()
+    finally:
+        with contextlib.suppress(ProcessLookupError):
+            os.kill(engine, signal.SIGKILL)
 
 
 def _killed_engine(config, endpoints, lock=None):

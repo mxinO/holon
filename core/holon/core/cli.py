@@ -22,6 +22,7 @@ import inspect
 import os
 import pathlib
 import re
+import signal
 import subprocess
 import sys
 import textwrap
@@ -509,6 +510,10 @@ def _main(argv: list[str] | None) -> None:
     frontend = plugins.load(name)
 
     async def run() -> None:
+        # A stop (kill, systemd, docker) as Ctrl-C: asyncio's handler cancels `run`, whose `finally`s stop the engine
+        # (with SIGINT ignored, as in a background job, KeyboardInterrupt does it).
+        sigint = signal.getsignal(signal.SIGINT)
+        signal.signal(signal.SIGTERM, sigint if callable(sigint) else signal.default_int_handler)
         if not args.supervised:
             try:
                 async with engine_process(config, lock=lock) as client:
@@ -540,4 +545,8 @@ def _main(argv: list[str] | None) -> None:
         finally:
             await supervisor.close()
 
-    asyncio.run(run())
+    stop = signal.getsignal(signal.SIGTERM)
+    try:
+        asyncio.run(run())
+    finally:
+        signal.signal(signal.SIGTERM, stop)
