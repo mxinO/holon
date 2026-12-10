@@ -3,7 +3,7 @@ import dataclasses
 
 import pytest
 import torch
-from holon.api import Binding, Lock, Plan, UnitPin
+from holon.api import Binding, Fingerprint, Lock, Plan, UnitPin
 from holon.core import plans
 from holon.core.engine import EngineConfig
 from holon.core.memory import Ledger
@@ -13,6 +13,7 @@ from holon_tools import locks, propagate
 from holon_tools.__main__ import main
 
 SITE = "kv/attention.paged_decode@1"
+FP = Fingerprint("rtx-a5000", 86, 24, "cu130-torch2.11")
 
 
 def _plan(src="aaaa", commit="c1", props=("deterministic",)) -> Plan:
@@ -58,13 +59,13 @@ def current():
 
 def test_unchanged_closure_writes_nothing(current):
     checks = Scripted(_plan(commit="c2"), [])
-    out = propagate.decide(current, checks, 86)
+    out = propagate.decide(current, checks, FP)
     assert out.verdict == "unchanged" and out.lock is None and checks.calls == ["plan"]
 
 
 def test_identical_snapshot_advances_without_l2(current):
     checks = Scripted(_plan(src="bbbb", commit="c2"), [_snap(), _snap()])
-    out = propagate.decide(current, checks, 86)
+    out = propagate.decide(current, checks, FP)
     assert out.verdict == "advance" and checks.calls == ["plan", "snapshot", "snapshot"]
     assert out.lock.snapshot == current.snapshot and out.lock.plan.units["kern"].src == "bbbb"
     assert list(out.changes) == ["commit", "unit:kern"]
@@ -74,7 +75,7 @@ def test_identical_snapshot_with_a_settings_change_needs_approval_without_l2(cur
     # e.g. a longer max_model_len: the trace cannot show the pools' margin at it
     plan = dataclasses.replace(_plan(src="bbbb"), engine={"max_model_len": 49152})
     checks = Scripted(plan, [_snap(), _snap()])
-    out = propagate.decide(current, checks, 86)
+    out = propagate.decide(current, checks, FP)
     assert out.verdict == "approve" and "l2" not in checks.calls and out.lock.snapshot == current.snapshot
     assert out.evidence[0].endswith("not only code changed: ['engine:max_model_len'] (an approval; no L2)")
 
@@ -92,21 +93,21 @@ def test_verify_checks_the_lock_and_writes_nothing(current, plan, snaps, ok, say
 
 
 def test_bounded_change_needs_approval(current):
-    out = propagate.decide(current, Scripted(_plan(src="bbbb"), [_snap(9), _snap(9)]), 86, previous=_snap())
+    out = propagate.decide(current, Scripted(_plan(src="bbbb"), [_snap(9), _snap(9)]), FP, previous=_snap())
     assert out.verdict == "approve" and out.lock.snapshot == propagate.trace_hash(_snap(9))
     assert out.evidence == ["snapshot trace differs from the lock's: step 1: deltas differ for (request, sequence) "
                             "[(0, 0)]", "trace covered step widths -, prefix tokens saved -", "L2 PASS"]
 
 
 def test_l2_failure_fails(current):
-    out = propagate.decide(current, Scripted(_plan(src="bbbb"), [_snap(9), _snap(9)], l2_passed=False), 86)
+    out = propagate.decide(current, Scripted(_plan(src="bbbb"), [_snap(9), _snap(9)], l2_passed=False), FP)
     assert out.verdict == "fail" and out.lock is None and out.evidence[-1] == "L2 FAIL"
 
 
 @pytest.mark.parametrize("runs", [2, 3])
 def test_a_snapshot_that_is_not_run_identical_fails(current, runs):
     checks = Scripted(_plan(src="bbbb"), [_snap(9)] * (runs - 1) + [_snap(10)])     # the opt-in third run decides
-    out = propagate.decide(current, checks, 86, runs=runs)
+    out = propagate.decide(current, checks, FP, runs=runs)
     assert out.verdict == "fail" and "not run-identical" in out.evidence[0] and "l2" not in checks.calls
     assert checks.calls.count("snapshot") == runs
 
@@ -114,17 +115,17 @@ def test_a_snapshot_that_is_not_run_identical_fails(current, runs):
 def test_changed_uncovered_site_never_advances():
     racy = _plan(props=())
     current = Lock(racy, propagate.trace_hash(_snap()), locks.uncovered(racy), sm=86)
-    out = propagate.decide(current, Scripted(_plan(src="bbbb", props=()), [_snap(), _snap()]), 86)
+    out = propagate.decide(current, Scripted(_plan(src="bbbb", props=()), [_snap(), _snap()]), FP)
     assert out.verdict == "approve" and "uncovered sites changed" in out.evidence[0]
 
 
 def test_newly_nondeterministic_site_never_advances(current):
-    out = propagate.decide(current, Scripted(_plan(props=()), [_snap(), _snap()]), 86)
+    out = propagate.decide(current, Scripted(_plan(props=()), [_snap(), _snap()]), FP)
     assert out.verdict == "approve" and out.evidence[0].endswith(f"uncovered sites changed: ['{SITE}']")
 
 
 def test_unstable_snapshot_with_uncovered_sites_goes_to_l2(current, tmp_path):
-    out = propagate.decide(current, Scripted(_plan(props=()), [_snap(9), _snap(10)]), 86)
+    out = propagate.decide(current, Scripted(_plan(props=()), [_snap(9), _snap(10)]), FP)
     assert out.verdict == "approve" and out.lock.snapshot is None and out.snapshot is None
     assert "not run-identical" in out.evidence[0] and SITE in out.evidence[0]
     propagate.write(tmp_path, out)
@@ -134,17 +135,17 @@ def test_unstable_snapshot_with_uncovered_sites_goes_to_l2(current, tmp_path):
 def test_a_changed_trace_is_named(current):
     new = dataclasses.replace(_snap(9), meta={"trace": "b"})
     previous = dataclasses.replace(_snap(), meta={"trace": "a"})
-    out = propagate.decide(current, Scripted(_plan(src="bbbb"), [new, new]), 86, previous=previous)
+    out = propagate.decide(current, Scripted(_plan(src="bbbb"), [new, new]), FP, previous=previous)
     assert "the trace's requests changed" in out.evidence[0]
 
 
 def test_new_model_always_needs_approval():
-    out = propagate.decide(None, Scripted(_plan(), [_snap(), _snap()]), 86)
+    out = propagate.decide(None, Scripted(_plan(), [_snap(), _snap()]), FP)
     assert out.verdict == "approve" and out.evidence[0] == "new model: first lock" and out.evidence[-1] == "L2 PASS"
 
 
 def test_write_stores_lock_and_snapshot(tmp_path, current):
-    out = propagate.decide(None, Scripted(_plan(), [_snap(), _snap()]), 86)
+    out = propagate.decide(None, Scripted(_plan(), [_snap(), _snap()]), FP)
     path = propagate.write(tmp_path, out)
     assert path.name == "1.lock" and plans.read(path).plan.plan_id == out.lock.plan.plan_id
     stored = Snapshot.load(propagate.snapshot_path(tmp_path, out.lock.plan, out.lock.snapshot))
@@ -155,7 +156,7 @@ def test_write_stores_lock_and_snapshot(tmp_path, current):
     # whatever its verdict, written only with the explicit override.
     plan = _plan()
     approx = dataclasses.replace(plan, units=plan.units | {"transforms.tail_skip": UnitPin("1.0.0", "bbbb")})
-    out = propagate.decide(None, Scripted(approx, [_snap(), _snap()]), 86)
+    out = propagate.decide(None, Scripted(approx, [_snap(), _snap()]), FP)
     assert out.verdict == "approve" and propagate.approx(approx) == ["transforms.tail_skip"]
     with pytest.raises(ValueError, match=r"binds approx plugins \['transforms.tail_skip'\]"):
         propagate.write(tmp_path, out)
@@ -165,16 +166,16 @@ def test_write_stores_lock_and_snapshot(tmp_path, current):
 def test_a_lock_records_how_it_was_judged_and_an_advance_inherits_it(tmp_path, current):
     """D15a (B-M1): the L2 that judged a lock is its `[judged]` table, beside `holon.api.Lock` (unchanged); a lock
     advanced without L2 carries its predecessor's byte for byte, its digest still checking; none passes none on."""
-    first = propagate.write(tmp_path, propagate.decide(None, Scripted(_plan(), [_snap(), _snap()]), 86))
+    first = propagate.write(tmp_path, propagate.decide(None, Scripted(_plan(), [_snap(), _snap()]), FP))
     judged = locks.judged_of(first)
     assert judged == Scripted(_plan(), []).judged() and plans.read(first).plan.plan_id == _plan().plan_id
-    advanced = propagate.decide(plans.read(first), Scripted(_plan(src="bbbb", commit="c2"), [_snap(), _snap()]), 86)
+    advanced = propagate.decide(plans.read(first), Scripted(_plan(src="bbbb", commit="c2"), [_snap(), _snap()]), FP)
     assert advanced.verdict == "advance" and advanced.judged is None
     second = propagate.write(tmp_path, advanced, inherited=locks.judged_of(first))
     table = lambda p: p.read_text().partition("[judged]")[2].partition("\n\n")[0]       # noqa: E731
     assert table(second) == table(first) != "" and plans.read(second).plan.units["kern"].src == "bbbb"
     bare = propagate.write(tmp_path, propagate.decide(plans.read(second), Scripted(
-        _plan(src="cccc", commit="c3"), [_snap(), _snap()]), 86))
+        _plan(src="cccc", commit="c3"), [_snap(), _snap()]), FP))
     assert locks.judged_of(bare) is None and plans.read(bare).plan.units["kern"].src == "cccc"
 
 

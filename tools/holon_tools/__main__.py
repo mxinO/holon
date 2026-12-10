@@ -117,8 +117,7 @@ def _run(a: argparse.Namespace, start: Lock | None, config: EngineConfig, model_
         ok, lines = propagate.verify(start, checks, a.snapshot_runs)
         print("\n".join(lines))
         return 0 if ok else 1
-    sm = fp.sm
-    outcome = propagate.decide(start, checks, sm, previous, a.snapshot_runs)
+    outcome = propagate.decide(start, checks, fp, previous, a.snapshot_runs)
     print(propagate.report(outcome))
     if outcome.verdict == "advance" or (outcome.verdict == "approve" and a.approve):
         found = start and plans.history(a.plans, start.plan.model_id, start.plan.fingerprint_class)

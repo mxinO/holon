@@ -39,7 +39,8 @@ def dumps(lock: Lock, judged: dict | None = None) -> str:
         raise ValueError(f"installed packages differ from uv.lock ({drift}): sync the environment (uv sync --frozen) "
                          "before writing a lock")
     doc: dict[str, Any] = {"plan_id": p.plan_id, "model_id": p.model_id, "fingerprint_class": p.fingerprint_class,
-                           "sm": lock.sm, "recipe": p.recipe, "deploy": {"commit": p.commit, "uv_lock": p.uv_lock},
+                           "sm": lock.sm, "vram_gib": lock.vram_gib, "recipe": p.recipe,
+                           "deploy": {"commit": p.commit, "uv_lock": p.uv_lock},
                            "engine": dict(sorted(p.engine.items())),
                            "snapshot": {"trace": lock.snapshot, "uncovered": list(lock.uncovered)}}
     if lock.snapshot is None:

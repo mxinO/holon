@@ -53,3 +53,4 @@ class Lock:
     snapshot: str | None = None        # bit hash of the snapshot trace (design §7.10); None: not run-identical
     uncovered: tuple[str, ...] = ()    # sites whose production kernel is not run-to-run deterministic
     sm: int = 0                        # SM of the class (implied by its SKU), for the nearest-class fallback
+    vram_gib: int = 0                  # the class's VRAM (implied by its SKU), for the same; 0: not recorded
