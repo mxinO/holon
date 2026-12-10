@@ -1,0 +1,83 @@
+# NeMo Evaluator Launcher (0.2.6) config: Qwen4-35B-A3B in thinking mode on public reasoning benchmarks, against an
+# OpenAI-compatible endpoint already serving (deployment: none): LiveCodeBench v6 and AIME 2026 from nemo-skills,
+# graded in the eval container (docs/dev/v1-qwen4-evals.md). One file for every engine compared: only the endpoint
+# URL, the output directory and the container's mounts and limits differ per run (-o at launch). The sampling is the
+# model card's thinking mode (temperature 1.0, top_p 0.95, top_k 20, min_p 0, presence_penalty 0) with
+# enable_thinking and the template's highest effort; another model takes a copy with its card's values.
+#
+#   nel run --config judge/nel/qwen4-thinking.yaml -t ns_livecodebench \
+#     -o execution.output_dir=<dir> -o target.api_endpoint.url=http://<host>:<port>/v1/chat/completions \
+#     -o 'execution.extra_docker_args=<network, mounts, limits>'
+defaults:
+  - execution: local
+  - deployment: none
+  - _self_
+execution:
+  output_dir: ???
+  # the grader runs model-written code: the container is the sandbox (no internet, CPU/memory/pid limits); the
+  # network that reaches the endpoint, the read-only data mount (/data) and the run's datasets cache (/hfds) are
+  # given here at launch
+  extra_docker_args: ???
+target:
+  api_endpoint:
+    model_id: model-under-test
+    url: ???
+    api_key_name: DUMMY_API_KEY
+evaluation:
+  env_vars:
+    DUMMY_API_KEY: lit:dummy
+    HF_HOME: lit:/data/hf
+    HF_DATASETS_CACHE: lit:/hfds               # a per-run writable copy of the prepared (pinned) datasets
+    HF_MODULES_CACHE: lit:/tmp/hf_modules
+    HF_HUB_OFFLINE: lit:1
+    HF_DATASETS_OFFLINE: lit:1
+    GIT_CONFIG_GLOBAL: lit:/data/gitconfig   # github.com/wasiahmad/livecodebench -> the mirror at the pinned commit
+    PIP_NO_INDEX: lit:1
+    PIP_FIND_LINKS: lit:/data/wheels
+    OPENBLAS_NUM_THREADS: lit:1   # N repeat clients each start a BLAS pool sized to the host: under the pid limit at N = 64
+  nemo_evaluator_config:
+    config:
+      params:
+        # nemo-skills runs N repeats as N clients of max(parallelism / N, 1) requests each; its own client limits apply
+        # (14,400 s a call, 3 retries): its command template uses neither request_timeout nor max_retries
+        parallelism: 8
+        max_new_tokens: 65536
+        temperature: 1.0
+        top_p: 0.95
+    target:
+      api_endpoint:
+        adapter_config:
+          use_caching: true
+          use_request_logging: true
+          max_logged_requests: 2
+          use_response_logging: true
+          max_logged_responses: 2
+          use_reasoning: true          # the reasoning is parsed off (reasoning_content) before scoring
+          log_failed_requests: true
+          params_to_add:
+            top_k: 20
+            min_p: 0.0
+            presence_penalty: 0.0
+            chat_template_kwargs:
+              enable_thinking: true
+              reasoning_effort: xhigh
+  tasks:
+    - name: ns_livecodebench
+      container: nvcr.io/nvidia/eval-factory/nemo-skills:26.03
+      # the binary-stdio judge fix (wasiahmad/livecodebench#1), pinned and checked
+      pre_cmd: |-
+        python -m pip install --quiet --no-cache-dir --no-deps --force-reinstall "git+https://github.com/wasiahmad/livecodebench.git@7b16053825437528ce2e00a58213f0ae4f6e5f92" &&
+        python -c "import json, importlib.metadata as m; c = json.loads(m.distribution('livecodebench').read_text('direct_url.json'))['vcs_info']['commit_id']; assert c == '7b16053825437528ce2e00a58213f0ae4f6e5f92', c"
+      nemo_evaluator_config:
+        config:
+          params:
+            extra:
+              num_repeats: 8
+              dataset_split: test_v6_2408_2505
+    - name: ns_aime2026
+      container: nvcr.io/nvidia/eval-factory/nemo-skills:26.03
+      nemo_evaluator_config:
+        config:
+          params:
+            extra:
+              num_repeats: 64

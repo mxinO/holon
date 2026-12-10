@@ -462,6 +462,13 @@ processor (`docs/dev/v1-qwen4-35b.md` §12).
   lock ran (D15a); on the same file, Holon's logits against llama.cpp's (KL mean 0.033, top-1 95%; llama.cpp's own
   batch-size floor 0.030–0.034) and its GPU self-consistency (decode against prefill, chunked against one-shot, MTP
   against plain) sit inside bars fixed before measuring (`docs/dev/v1-qwen4-35b.md` §4, §12).
+- **Benchmarks against Strata** (thinking on at the highest effort, the card's sampling, 65,536 tokens; NeMo Evaluator
+  Launcher's nemo-skills on both OpenAI endpoints, one RTX PRO 6000 each; `docs/dev/v1-qwen4-evals.md`): AIME 2026
+  (30 × 64) 90.62 against 90.10, Holon − Strata +0.52 [95% CI −0.31, +1.56], equivalent within ± 5 points;
+  LiveCodeBench v6 2408–2505 (454 × 8) 71.67 for Holon; Strata's run was stopped part way: on the first 371 problems
+  by contest date, all it finished (the easier part: Holon 72.71 there, 67.02 on the other 83), 72.71 against 71.90,
+  +0.81 [−0.77, +2.43], equivalent within ± 3 (partial). Length-capped replies count as wrong (7% on AIME, 15% on
+  LiveCodeBench, alike on both engines): provisional, as the length-cap gate fails on both; externally unverified.
 - **A host short of RAM** reads the PLE table from the model file instead (byte-identical output), as
   Qwen3.8-Flash-Next does.
 - **Not served:** the vision tower (`mmproj-*.gguf`); other quantizations borrow the class's lock, unverified.
