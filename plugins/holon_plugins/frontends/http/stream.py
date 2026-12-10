@@ -26,6 +26,7 @@ class Piece:
     kind: str | None = None            # the error's kind (TokenDelta.kind)
     events: list[ParseEvent] = dataclasses.field(default_factory=list)
     cached_tokens: int | None = None   # on a choice's first piece: its prompt tokens the prefix cache served
+    reasoning_tokens: int = 0          # of `token_ids`, those generated while reasoning (chat, `pipeline.pieces`)
 
 
 class Choice:

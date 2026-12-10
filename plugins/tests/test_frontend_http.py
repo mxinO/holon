@@ -341,12 +341,21 @@ def test_reasoning_effort_reaches_the_template(bundle_type):
     assert r.status_code == 200 and bundle.rendered[-1][2] == ({"reasoning_effort": "low"} if levels else {})
 
 
+@pytest.mark.parametrize("opened", [True, False])
 @pytest.mark.parametrize("stream", [False, True])
-def test_usage_reports_the_prompt_tokens_the_cache_served(stream):
+def test_usage_reports_the_prompt_tokens_the_cache_served_and_the_reasoning_tokens(stream, opened):
     """The engine's prefix hit (each sequence's first delta) in every dialect's usage, streamed or not: OpenAI's
     `prompt_tokens_details.cached_tokens` (the first sequence's; a batch's prompts summed), Responses'
-    `input_tokens_details.cached_tokens`, Anthropic's `cache_read_input_tokens` with `input_tokens` the rest."""
-    http = TestClient(build_app(FakeEngine(max_prompt=4096, cached=4), Bundle()))
+    `input_tokens_details.cached_tokens`, Anthropic's `cache_read_input_tokens` with `input_tokens` the rest. The tokens
+    generated while reasoning (its closing marker included) in OpenAI's `completion_tokens_details.reasoning_tokens`
+    (every sequence's; text completions parse nothing and report none) and Responses'
+    `output_tokens_details.reasoning_tokens`. The reasoning opened by the prompt, or by the model (whose `<think>`
+    bytes but the last leave the parser undecided, so uncounted: a real tokenizer's marker is one token)."""
+    tail, thought, answer = ("<think>\n", "", "\n\nHello") if opened else ("", "<think>", "\n\nHello")
+    thought += "Let me see.</think>"
+    n_thought = len(thought) - (0 if opened else len("<think"))
+    http = TestClient(build_app(FakeEngine(max_prompt=4096, cached=4, outputs=[thought + answer]),
+                                Bundle(reasoning_format="think@1", tail=tail)))
     user, opts = [{"role": "user", "content": "Hi"}], {"stream": stream} | (
         {"stream_options": {"include_usage": True}} if stream else {})
 
@@ -355,13 +364,17 @@ def test_usage_reports_the_prompt_tokens_the_cache_served(stream):
         return _events(r)[-1] if stream else r.json()
     usage = body(http.post("/v1/chat/completions", json={"messages": user, "n": 2} | opts))["usage"]
     assert usage["prompt_tokens_details"] == {"cached_tokens": 4}
+    assert usage["completion_tokens_details"] == {"reasoning_tokens": 2 * n_thought}
+    assert usage["completion_tokens"] == 2 * (len(thought + answer) + 1)
     if not stream:                                                 # a batch: one count per prompt
         usage = http.post("/v1/completions", json={"prompt": ["Hi", "Ho"], "max_tokens": 5}).json()["usage"]
         assert usage["prompt_tokens_details"] == {"cached_tokens": 8}
+        assert "completion_tokens_details" not in usage
     r = http.post("/v1/responses", json={"input": "Hi", "stream": stream})
     usage = (_sse(r)[-1][1]["response"] if stream else r.json())["usage"]
     assert usage["input_tokens_details"] == {"cached_tokens": 4}
-    n_prompt = len("<user>Hi<assistant>")
+    assert usage["output_tokens_details"] == {"reasoning_tokens": n_thought}
+    n_prompt = len("<user>Hi<assistant>" + tail)
     r = http.post("/v1/messages", json={"messages": user, "max_tokens": 8, "stream": stream})
     usage = _sse(r)[0][1]["message"]["usage"] if stream else r.json()["usage"]
     assert (usage["input_tokens"], usage["cache_read_input_tokens"]) == (n_prompt - 4, 4)
@@ -710,15 +723,21 @@ def _without_ids(value):
 def test_chat_tool_calls_streamed_as_whole():
     http, engine, _ = _app([REASONED_CALL])
     body = {"messages": [{"role": "user", "content": "Weather in Paris?"}], "tools": [WEATHER]}
-    choice = http.post("/v1/chat/completions", json=body).json()["choices"][0]
+    answer = http.post("/v1/chat/completions", json=body).json()
+    choice = answer["choices"][0]
     (call,) = choice["message"]["tool_calls"]
+    reasoned = len("Checking.\n<tool_call>")              # the opener that ends the reasoning counts with it
     assert call["id"].startswith("call_") and choice["finish_reason"] == "tool_calls"
     assert choice["message"] == {"role": "assistant", "content": None, "reasoning_content": "Checking.",
                                  "tool_calls": [call]}
     assert json.loads(call["function"]["arguments"]) == {"city": "Paris", "days": 3}
     assert engine.requests[0][1].ext == {}                                  # auto: unconstrained (D8)
 
-    chunks = [e["choices"][0] for e in _events(http.post("/v1/chat/completions", json=body | {"stream": True}))]
+    assert answer["usage"]["completion_tokens_details"] == {"reasoning_tokens": reasoned}
+    events = _events(http.post("/v1/chat/completions", json=body | {
+        "stream": True, "stream_options": {"include_usage": True}}))
+    assert events.pop()["usage"]["completion_tokens_details"] == {"reasoning_tokens": reasoned}
+    chunks = [e["choices"][0] for e in events]
     message = {"role": "assistant", "content": None, "reasoning_content": "", "tool_calls": []}
     for d in (c["delta"] for c in chunks):
         message["reasoning_content"] += d.get("reasoning_content", "")
