@@ -28,7 +28,7 @@ ENV NVIDIA_VISIBLE_DEVICES=all \
 
 # Without wheels in the context: this tree's version from PyPI (scripts/bump_version.py sets it, check_version.py
 # checks it).
-ARG HOLON=holonlm==0.2.0
+ARG HOLON=holonlm==0.3.0
 COPY . /opt/holon/wheels/
 RUN python3.12 -m venv /opt/holon/venv \
     && wheels=$(ls /opt/holon/wheels/*.whl 2> /dev/null || true) \

@@ -1,3 +1,3 @@
 """Holon: a microkernel LLM inference engine where models and features are plugins."""
 
-__version__ = "0.2.0"
+__version__ = "0.3.0"
