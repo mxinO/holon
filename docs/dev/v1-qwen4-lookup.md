@@ -603,6 +603,18 @@ arm. A card within noise of a bar, or below one, goes back to the owner as a bor
 waived; on a card that fails, its lock stays MTP and the hybrid is opt-in there. The graph estimate's double count
 (§9) is its own milestone after this one.
 
+**Final review** (the panel on `9c0d9025..f46dd1a2`: the locks, the record, the README). A: nothing remaining (each
+card's cost recomputed from the recorded steps; the RTX 5090 lock's diff against 8.lock the intended one; the README's
+opt-in flags layer on the MTP locks as written). B: m1 the held arm's ratio unnamed → named (hybrid / held); m3
+`spec.cost` optional on the opt-in line → said, with its default; m2 alternating the widths text by text in `tune
+--spec-cost` → not taken here (the median of 7 already absorbs the drift; a tune change after the locks would move their
+recorded cost), noted for the tune's next change. C: M1 width 13 passes acceptance 4 too, and width 7 has the one RTX
+5090 decode ratio under 0.98 → the verdict says D7 picks 13 and gives 13's thinner acceptance 3 margins as the reason
+the lock waits at 7 for the owner (§11); M2 S11's set b, held out, keeps the gain without narrow take-overs → reported,
+the cause paragraph rewritten (neither confirmed nor ruled out); m1 the prefill pass's 1K offset is on one arm per card,
+named; m2 a fixed ≈ 1% step cost beside the narrow take-overs → recorded; m3–m8 wording, brackets, ranges and the
+README's numbers → fixed.
+
 ## 11. Record
 
 Every run on the card of its class (the RTX 3090 on the desktop of the earlier rounds), at the class's lock propagated
@@ -612,23 +624,24 @@ runs, memory, agent rounds) and `local/evidence/`.
 
 **Step 2, `spec.cost`** (`tune --spec-cost` after the code gate, the median of 7 texts; in brackets the ratio of the
 edit trace's own wide and narrow steps, set a, the hybrid lock): RTX 3090 1.40 (1.44), RTX 4090 1.19 (1.25), RTX 5080
-1.31 (1.36), RTX 5090 1.22 (1.26) at width 7 and 1.69 (1.80) at 13. The tuned cost sits 3–6% under the trace's ratio on
-every card, so the policy goes wide a little more than it would at the trace's cost; acceptance 2 measures the result.
-The RTX 5080's ratio is not the outlier §9 feared (1.31, between the 24 GB cards').
+1.31 (1.36), RTX 5090 1.22 (1.26) at width 7 and 1.69 (1.80) at 13. The tuned cost sits 2.8–5.9% under the trace's ratio
+on every card, so the policy goes wide a little more than it would at the trace's cost; acceptance 2 measures the
+result. The RTX 5080's ratio is not the outlier §9 feared (1.31, between the 24 GB cards').
 
 **Acceptance 2, edit trace** (3 ABBA rounds; the hybrid lock / the MTP lock; kinds rewrite / edit / short / quote,
 pooled; in brackets the share of a kind's reply tokens judged where it is under 1):
 
 | card | set a mean | set a kinds | set b mean | set b kinds | verdict |
 |---|---|---|---|---|---|
-| RTX 3090 | 1.203–1.204 | 1.69 / 1.03 (0.36) / 1.10 / 1.09 (0.75) | 1.261–1.263 | 1.69 / 1.19 (0.15) / 1.14 / 1.11 (0.79) | pass; edit judged < 0.5: escalated |
-| RTX 4090 | 1.317 | 1.94 / 1.19 (0.69) / 1.13 (0.29) / 1.15 (0.75) | 1.363–1.365 | 1.94 / 1.32 / 1.16–1.17 / 1.17 (0.81) | pass; short (a) judged < 0.5: escalated |
-| RTX 5080 | 1.226–1.231 | 1.78–1.79 / 1.06 (0.55) / 1.10 / 1.09 (0.55) | 1.280–1.282 | 1.81 / 1.23 (0.91) / 1.09–1.10 / 1.10 (0.79) | pass |
-| RTX 5090, width 7 | 1.336–1.337 | 1.94–1.95 / 1.24 (0.59) / 1.17 (0.96) / 1.13 (0.63) | 1.367–1.369 | 1.94 / 1.32 (0.79) / 1.18 / 1.15 (0.78) | pass |
-| RTX 5090, width 13 | 1.397–1.400 | 2.48–2.49 / 1.25 (0.59) / 1.12 (0.89) / 1.10 (0.75) | 1.453–1.454 | 2.48–2.49 / 1.37 (0.77) / 1.16 / 1.13 (0.76) | pass |
+| RTX 3090 | 1.203–1.204 | 1.69 / 1.03 (0.36) / 1.10 (0.957) / 1.09 (0.75) | 1.261–1.263 | 1.69 / 1.19 (0.15) / 1.14 / 1.11 (0.79) | pass; edit judged < 0.5: escalated |
+| RTX 4090 | 1.317 | 1.94 / 1.19 (0.69) / 1.13 (0.29) / 1.15 (0.75) | 1.363–1.365 | 1.94 / 1.32 (0.955) / 1.16–1.17 / 1.17 (0.81) | pass; short (a) judged < 0.5: escalated |
+| RTX 5080 | 1.226–1.231 | 1.78–1.79 / 1.06 (0.55) / 1.10 / 1.09 (0.55) | 1.280–1.282 | 1.81 / 1.23–1.24 (0.91) / 1.09–1.10 / 1.10 (0.79) | pass |
+| RTX 5090, width 7 | 1.336–1.337 | 1.94–1.95 / 1.24 (0.59) / 1.17–1.18 (0.96) / 1.13 (0.63) | 1.367–1.369 | 1.94 / 1.32–1.33 (0.79) / 1.18–1.19 / 1.15–1.16 (0.78) | pass |
+| RTX 5090, width 13 | 1.397–1.400 | 2.48–2.49 / 1.25 (0.59) / 1.12 (0.89) / 1.10 (0.75) | 1.453–1.454 | 2.48–2.49 / 1.37 (0.77) / 1.16–1.17 / 1.13 (0.76) | pass |
 
 The edits judged least part where the reply's greedy path moves (an `edit_file` call's `new` text parts at 38–757
-tokens); the whole-reply gains (acceptance 5's) agree in sign and size: 1.18–1.35 on edits.
+tokens); the whole-reply gains (acceptance 5's) agree in sign but are larger, 1.18–1.33 on set a's edits against the
+judged windows' 1.03–1.24.
 
 **Acceptance 3, prose, batch 1** (3 ABBA rounds, spans 0–5; decode the capped pool, range over rounds, with the uncapped
 pool, the cells judged and the lowest cell; prefill (ii) hybrid / MTP from the prefill-only pass, the median of six
@@ -643,26 +656,35 @@ spans):
 | RTX 5090, width 13 | 0.992–0.996 (0.99; 5/6) | 0.983–0.986 (1.08; 6/6) | 0.983–0.985 (0.99; 4/6) | 4096/2 0.953–0.964 | 0.989–1.027 / 1.00 / 1.01–1.02 | pass |
 
 Every context has at least half its cells judged (3 of 6 at the least: the RTX 3090's 4K and 32K, the 4090's and 5080's
-32K). The MTP lock held to the hybrid's cache (the RTX 5090 is resident: no cache to hold) measures as the MTP lock does
-— RTX 3090 32K 0.965, 4090 1K 0.977–0.978, 5080 4K 0.959–0.960 and 32K 0.963 — so **the loss is the drafter's, not the
-memory's**. Prefill (i), hybrid / held, by the pass: RTX 3090 1.11 / 1.00 / 1.00, 4090 1.01 / 1.00 / 1.00, 5080
-**0.87–0.89** / 0.99 / 0.99; at 1K by the run timer (below): 0.995–0.999, 0.980–0.996, **0.922–0.943** — the RTX 5080
-fails (i) at 1K by both timers (its held arm prefilling a 1K prompt faster than the MTP lock itself, ≈ 1.05, with a
-smaller cache: not explained).
+32K). Hybrid / the MTP lock held to the hybrid's cache (the RTX 5090 is resident: no cache to hold) measures about as
+hybrid / MTP does — RTX 3090 32K 0.965, 4090 1K 0.977–0.978, 5080 4K 0.959–0.960 and 32K 0.963 — so **the loss is the
+drafter's, not the memory's** (on the RTX 5080 the held arm runs 1–1.5 points faster than its own MTP lock, in decode
+and at 4K and 32K prefill too, so its hybrid / held reads lower than hybrid / MTP; the verdict fails either way).
+Prefill (i), hybrid / held, by the pass: RTX 3090 1.11 / 1.00 / 1.00, 4090 1.01 / 1.00 / 1.00, 5080 **0.87–0.89** / 0.99
+/ 0.99; at 1K by the run timer (below): 0.995–0.999, 0.980–0.996, **0.922–0.943** — the RTX 5080 fails (i) at 1K by both
+timers, and rests on a held arm faster than its own MTP lock (≈ 1.05 at 1K by the run timer, with a smaller cache: not
+explained).
 
-*The cause* (probed on the losing cells, then spike S11 on the RTX A5000: rev 5 against a hybrid that takes a row over
-only at `WIDE` agreement): on the losing cells the hybrid never goes wide (no third draft accepted); what changes is its
-**narrow take-overs** — an agreement of 3–8 tokens replaces MTP's second draft with the lookup's, accepted less often
-there (0.54 against MTP's 0.63 on the cells probed). Without them the edit trace gives back most of its small-edit gain
-(set a 1.22–1.25 → 1.17; edit 1.18–1.20 → 1.08, short 1.08–1.11 → 1.02–1.03), and the prose losses do not clearly go
-away (4096/3 at 0.968 in both rounds of both arms; the A5000's rounds spread to 6% on one cell). So the narrow take-over
-carries much of the edit gain and is the likely source of the prose loss, not confirmed by S11; a rule that keeps the
-one without the other is not found here (deferred).
+*The cause* (probed on the losing cells): there the hybrid never goes wide (no third draft accepted); what changes is
+its **narrow take-overs** — an agreement of 3–8 tokens replaces MTP's second draft with the lookup's, accepted less
+often there (0.54–0.57 against MTP's 0.63–0.68: RTX 3090 32768/5, 4090 1024/1, 5080 32768/5). Beside it, a fixed cost of
+≈ 1% a step: on cells where both arms emit the same tokens with the same acceptance the hybrid decodes at 0.986–0.996 on
+every card (the lookup kernel is ≈ 0.25% of a step; the rest is not traced), so a hybrid without narrow take-overs would
+recover to ≈ 0.99, not 1.00. Spike S11 (the RTX A5000, rev 5 against a hybrid that takes a row over only at `WIDE`
+agreement, 2 rounds) neither confirms nor rules out the narrow take-over as the prose loss: on the edit trace's set a
+the variant gives back most of the small-edit gain (mean 1.22–1.25 → 1.17; edit 1.18–1.20 → 1.08, short 1.08–1.11 →
+1.02–1.03), but on the held-out set b it keeps it (mean 1.22–1.25 → 1.22–1.23; edit 1.17–1.21 → 1.20–1.22, short
+1.07–1.11 → 1.05–1.07, quote 1.07–1.10 → 1.06–1.07); on prose rev 5's cells spread 8–10% between the A5000's rounds
+(1024/5 1.053 and 0.955, 4096/5 1.122 and 1.035; its pool 1.064, 1.010 against the variant's 1.020, 1.017), so no cell
+separates the two. A rule without narrow take-overs may cost less of the edit gain than set a suggests; measuring it on
+the four cards is deferred (the owner's choice).
 
-*The prefill pass's 1K bias.* On the RTX 3090 and 4090 the prefill-only pass measured the hybrid's 1K prompts 20–40 ms
-faster than the MTP lock's (1.09–1.13), flat across spans, which the decode runs' own first-token prefills
-(`prefill_tps`, an independent timer) do not show: there 1K hybrid / MTP, the median of six spans, is RTX 3090
-0.992–0.997, 4090 0.946–0.966; on the RTX 5080 the two agree (pass 0.97–0.99, runs 0.971–1.003); 4K and 32K agree
+*The prefill pass's 1K bias.* In the prefill-only pass one arm per offload card reads a 1K prompt 19–32 ms apart from
+the others, constant over rounds and spans (± 1–3 ms), and the arm differs by card: on the RTX 3090 the hybrid is fast
+(207–209 ms against the MTP lock's 226–227 and held 231–232), on the 4090 the MTP lock is slow (285.6 against the
+hybrid's 253.5 and held 256, though held runs MTP's drafter), on the 5080 the held arm is fast (272–274 against 302–305
+and 307–312). The decode runs' own first-token prefills (`prefill_tps`, an independent timer) do not show it: there 1K
+hybrid / MTP, the median of six spans, is RTX 3090 0.992–0.997, 4090 0.946–0.966, 5080 0.971–1.003; 4K and 32K agree
 everywhere (≈ 1.00). The cause is not found. On the RTX 5090 the two timers agree (pass 0.975–1.012, runs 0.975–1.022 at
 width 7), so its verdict does not depend on it; on the other three the decode verdict fails regardless. **Stalls per
 arm:** none flagged on any card (no run's first-token prefill 40 ms or more over the pass's median for its prompt).
@@ -684,18 +706,18 @@ releasing) and was re-run after the other arms, so round 0's pair is not interle
 **Acceptance 5, Strata** (`209be8e61`, lookup on / off, the same card and trace; the gains as medians of 3 rounds,
 Holon's the hybrid lock / the MTP lock): on the rewrites Holon's gain is 0.99–1.07 of Strata's at width 7 (the RTX
 5080's set a 1.79 against 1.80) and 1.33–1.37 at the RTX 5090's width 13; on edits, short edits and quotes it is
-0.86–0.97 of Strata's (short edits lowest: 0.86–0.89 on the 4090, 5080 and 5090). Both gate on the lookup's first token
-agreeing with MTP's; Strata then prices every lookup width by its match length's q (§3), so it can draft past MTP's k on
-agreements shorter than Holon's `WIDE` 9 (D3), where Holon's narrow take-over drafts k — the likely reason, not measured
-apart. In absolute rates (which mix in the two engines' offload designs) Holon's hybrid is ahead on the rewrites
-(1.01–1.10) and behind on short edits on every card (0.79–0.95). Predicted "within ± 10% elsewhere": short edits are
-outside it on three cards.
+0.86–0.97 of Strata's at width 7 (0.85–0.95 at 13; short edits lowest: 0.86–0.89 on the 4090, 5080 and 5090). Both gate
+on the lookup's first token agreeing with MTP's; Strata then prices every lookup width by its match length's q (§3), so
+it can draft past MTP's k on agreements shorter than Holon's `WIDE` 9 (D3), where Holon's narrow take-over drafts k —
+the likely reason, not measured apart. In absolute rates (which mix in the two engines' offload designs) Holon's hybrid
+is ahead on the rewrites (1.01–1.10) and behind on short edits on every card (0.79–0.95). Predicted "within ± 10%
+elsewhere": short edits are outside it on three cards, quotes on the RTX 5080's and 5090's set a (0.89, 0.90).
 
-**Acceptance 6, memory** (each start's `layout`; every start of an arm the same): expert cache lost RTX 3090 160 MiB (of
-it staging 58; pools 19.47 → 19.37 GiB), 4090 167 (54; 17.86 → 17.75), 5080 93 (62; 11.71 → 11.68–11.69), 5090 none
-(experts resident; pools 5.15 → 5.12 GiB at width 7, 5.09 at 13). Host RAM: the RAM store holds every expert in both
-arms (the same slots); the hybrid adds no host-side buffer (its lookup history is on the device); process RSS not
-recorded. The held arms' layouts matched the hybrid's within 2 slots a class. Pass on every card.
+**Acceptance 6, memory** (each start's `layout`; an arm's starts within 3 slots a class of each other): expert cache
+lost RTX 3090 160 MiB (of it staging 58; pools 19.47 → 19.37 GiB), 4090 167 (54; 17.86 → 17.75), 5080 93 (62; 11.71 →
+11.68–11.69), 5090 none (experts resident; pools 5.15 → 5.12 GiB at width 7, 5.09 at 13). Host RAM: the RAM store holds
+every expert in both arms (the same slots); the hybrid adds no host-side buffer (its lookup history is on the device);
+process RSS not recorded. The held arms' layouts matched the hybrid's within 2 slots a class. Pass on every card.
 
 **Acceptance 1b.** `holon_judge bounded --spec-vs-plain` on an RTX A5000 at the RTX 3090 lock's table with the hybrid
 (16 sessions): pass on every row (the baseline, speculation with the prefix cache at depth 1, at depth 0).
@@ -710,24 +732,26 @@ measured on that engine, not re-measured inside the lock run): the snapshot trac
 unclamped (the lock's 33,792), answers a JSON-schema request through xgrammar with valid JSON, and adds no swap. The RTX
 3090, 4090 and 5080 keep their MTP locks (ruling above); the hybrid is opt-in there (README).
 
-**Verdicts.** RTX 5090: pass at width 7, its lock the hybrid one. Width 13 passes acceptance 2, 3 and 6 and is faster on
-the trace (set a 1.40 against 1.34), which by D7's rule (the faster that passes acceptance 2 and 3) would pick it, but
-its acceptance 4 concurrent decode lands at 0.983, within noise of 0.98: written at 7 and width 13 escalated as
-borderline. RTX 3090, 4090, 5080: **fail** on acceptance 3's decode (the drafter's narrow take-overs, above; the RTX
-5080 also on prefill (i) at 1K), escalated with the evidence; MTP locks, the hybrid opt-in. Also escalated: the judged
-shares under 0.5 (acceptance 2: the RTX 3090's edits, the 4090's short edits in set a), the 4090's acceptance 4 TTFT
-(borderline) and the 5080's (3 more rounds owed, not run: the card fails acceptance 3), and the prefill pass's 1K bias.
+**Verdicts.** RTX 5090: pass at width 7, its lock the hybrid one. Width 13 also passes acceptance 2, 3, 4 and 6 and is
+faster on the trace (set a 1.40 against 1.34), so D7's rule (the faster that passes acceptance 2 and 3) picks it. The
+lock is written at 7 pending the owner's choice, on 13's thinner acceptance 3 margins: 4K capped 0.983–0.986 against
+0.992–0.995, its lowest cell 4096/2 at 0.953–0.964 (0.3 points over the 0.95 floor) against 0.968–0.971; side-phase
+decode 0.987–0.992 against 0.996–0.999. Width 7's own acceptance 4 has the one RTX 5090 decode ratio under 0.98
+(concurrent, round 0: 0.961; median 0.997). RTX 3090, 4090, 5080: **fail** on acceptance 3's decode (above; the RTX 5080
+also on prefill (i) at 1K), escalated with the evidence; MTP locks, the hybrid opt-in. Also escalated: the judged shares
+under 0.5 (acceptance 2: the RTX 3090's edits, the 4090's short edits in set a), the 4090's acceptance 4 TTFT (median
+0.954, within noise of 0.95) and the 5080's (3 more rounds owed, not run: the card fails acceptance 3), and the prefill
+pass's 1K bias.
 
 **Predictions against results.** Acceptance 2: predicted pass on the 24 and 32 GB cards and a likely fail or 3 more
 rounds on the RTX 5080 → pass on all four (the 5080's tuned cost 1.31, not above 1.6). Acceptance 3 decode: predicted
 capped 0.99–1.00 → 0.96–0.99 on the offload cards (the per-cell losses S10 put at 0.98 and above reach 0.93 on another
 card's numerics), 0.98–1.00 on the RTX 5090: the miss that decides three cards. Prefill (ii): predicted 0.93–0.95 at 1K
-→ 0.95–1.00 by the run timer (the pass reads 0.97–1.13, above). Acceptance 4: predicted decode 0.99–1.02 and TTFT
+→ 0.95–1.02 by the run timer (the pass reads 0.97–1.13, above). Acceptance 4: predicted decode 0.99–1.02 and TTFT
 0.95–0.99 → decode 0.96–1.04, TTFT 0.90–1.07 (the concurrent phase spreads most). Acceptance 6: predicted 150–230 MiB →
-93–167 (the RTX 5080's 93: a smaller cache loses fewer slots for the same staging). Acceptance 8: byte-identical, as
-predicted.
+93–167. Acceptance 8: byte-identical, as predicted.
 
 **Drifts.** The locks are written through `propagate --approve` at step 2's tuned cost rather than by `tune --spec-cost
 --approve` (the same measurement; one fewer GPU hour a card). Step 3's RTX 3090 and 4090 rounds restarted after the code
 gate changed `tune --spec-cost` (the old method's costs: 1.39 and 1.15; the rounds use the new ones). The RTX 5090's
-width rule (D7) gave way to acceptance 4's borderline (above).
+lock is at width 7 where D7's rule picks 13 (above), pending the owner.
