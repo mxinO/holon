@@ -151,33 +151,36 @@ def step_times(config: EngineConfig, chunks: tuple[int, ...] = (256, 512, 1024, 
     return out
 
 
-def spec_cost(config: EngineConfig, prompts: list[list[int]], tokens: int = 96, repeats: int = 3) -> dict[int, float]:
+def spec_cost(config: EngineConfig, prompts: list[list[int]], text: int = 512, tokens: int = 256,
+              repeats: int = 7) -> dict[int, list[float]]:
     """Seconds per verify step of one running request at each width (1 + k) the draft policy declares (`ks()`): the
-    policy held at that k (its `k` replaced on the instance) while a prompt that repeats a text (the first 256 tokens
-    of one of `prompts`, its second copy cut short, so a lookup drafts the rest; text, not random ids, routes a MoE's
-    experts as text does) decodes `tokens` more than one, over the verify steps that took; medians of `repeats` after a
-    warm-up. Each prompt is used once, so nothing hits the prefix cache."""
-    texts = iter(p[:256] for p in prompts if len(p) >= 256)
+    policy held at that k (its `k` replaced on the instance) while a prompt that repeats a text (the first `text`
+    tokens of one of `prompts`, its second copy cut short, so a lookup drafts the rest; text, not random ids, routes a
+    MoE's experts as text does) decodes `tokens`; timed from the step that emits the first token to the last, over
+    the steps between (no prefill in the window, so prompts that route unlike each other do not enter the step time:
+    panel C's code-gate M1). `repeats` runs a width, sorted, after a warm-up; each prompt is used once, so nothing hits
+    the prefix cache."""
+    texts = iter(p[:text] for p in prompts if len(p) >= text)
     gc.collect()
     engine = Engine(config)
 
-    def timed(k: int, n: int) -> tuple[float, int]:
-        engine.policy.k = lambda seqs: k
-        if (text := next(texts, None)) is None:
-            raise SystemExit(f"--spec-cost: {len(prompts)} prompts of 256 tokens or more are too few")
-        steps = engine.stats().get("spec_verify_steps", 0)
-        t0 = time.perf_counter()
-        engine.generate([text + text[:64]], SamplingParams(temperature=0.0, max_tokens=n, ignore_eos=True))
-        return time.perf_counter() - t0, engine.stats().get("spec_verify_steps", 0) - steps
-
     def step(k: int) -> float:
-        (long, steps), (short, few) = timed(k, 1 + tokens), timed(k, 1)
-        return (long - short) / max(steps - few, 1)
+        engine.policy.k = lambda seqs: k
+        if (ids := next(texts, None)) is None:
+            raise SystemExit(f"--spec-cost: {len(prompts)} prompts of {text} tokens or more are too few")
+        rid = engine.add(ids + ids[:64], SamplingParams(temperature=0.0, max_tokens=tokens, ignore_eos=True))
+        stamps, done = [], False
+        while not done:
+            for d in engine.step():
+                if d.rid == rid and d.token_ids:
+                    stamps.append(time.perf_counter())       # one per step that emitted the row's tokens
+                    done = d.finish_reason is not None
+        return (stamps[-1] - stamps[0]) / (len(stamps) - 1)
     ks = sorted(engine.policy.ks()) if hasattr(engine.policy, "ks") else []
     if len(ks) < 2:
         raise SystemExit("--spec-cost: the draft policy must declare a narrow and a wide k (ks(): std.spec.cost_k)")
     step(ks[0])
-    out = {1 + k: statistics.median(step(k) for _ in range(repeats)) for k in ks}
+    out = {1 + k: sorted(step(k) for _ in range(repeats)) for k in ks}
     engine.close()
     return out
 

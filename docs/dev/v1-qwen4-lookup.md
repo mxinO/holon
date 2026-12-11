@@ -345,9 +345,14 @@ over its verify steps, the median of 3 after a warm-up; written into the lock's 
 B m9, C): the text is the first 256 tokens of one of `tune`'s own prompts (`--prompts`: `judge/prompts/v1-qwen3_5.jsonl`
 for Qwen4, whose tokenizer it is in — the default `v1.jsonl` is Qwen3's; panel B rev 3 m1), not random ids, which route
 a MoE's experts unlike text and so misprice an offload card's wide step, whose cost follows its misses; and the RTX
-5080's step 2 checks the tuned ratio against the wide and narrow steps timed on the edit trace itself. One number for
-every context (Strata's default too): S1's 1K and 4K ratios agree within 3%. Without it the policy prices the wide step
-at 1 + 0.1 a token past the narrow width (S1's slope on the A5000), which goes wide only on long copies (panel A m6:
+5080's step 2 checks the tuned ratio against the wide and narrow steps timed on the edit trace itself. **Code gate**
+(panel C M1): the step time was the difference of two runs over two prompts, so it carried their prefills' difference
+(an offload card's prefill follows its text's misses: ± 5–8% of the ratio); it is now timed from the step that emits the
+first token to the last (no prefill in the window), over a 512-token text and 256 tokens (30+ wide steps), the median of
+7 texts a width (3 measured a wide step's spread across texts at 15% on the RTX 4090), each run recorded; every card's
+ratio is checked against its own steps on the edit trace (panel C m2), not the RTX 5080's alone. One number for every
+context (Strata's default too): S1's 1K and 4K ratios agree within 3%. Without it the policy prices the wide step at 1 +
+0.1 a token past the narrow width (S1's slope on the A5000), which goes wide only on long copies (panel A m6:
 conservative). Like Strata's fixed table it cannot track a card that throttles; the clock screen before every recorded
 round stays.
 

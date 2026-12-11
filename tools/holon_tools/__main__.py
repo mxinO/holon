@@ -28,6 +28,7 @@ import argparse
 import dataclasses
 import json
 import pathlib
+import statistics
 import sys
 
 import torch
@@ -184,12 +185,13 @@ def _tune(a: argparse.Namespace) -> int:
         base = dataclasses.replace(base, plugin_options=base.plugin_options | {"state_tier.step_cost": cost})
 
     if a.spec_cost:                                  # the draft policy's wide step, on the settings the lock will run
-        steps = tune.spec_cost(base, [p.ids for p in PromptSet.load(a.prompts).prompts])
+        runs = tune.spec_cost(base, [p.ids for p in PromptSet.load(a.prompts).prompts])
+        steps = {w: statistics.median(t) for w, t in runs.items()}
         narrow, wide = min(steps), max(steps)
         cost = f"{steps[wide] / steps[narrow]:.3g}"
-        record["spec_cost"] = {"step_seconds": steps, "spec_cost": cost}
-        print("spec cost: " + ", ".join(f"width {w} {t * 1e3:.2f} ms" for w, t in steps.items())
-              + f"; spec.cost {cost}")
+        record["spec_cost"] = {"step_seconds": runs, "spec_cost": cost}
+        print("spec cost: " + ", ".join(f"width {w} {t * 1e3:.2f} ms ({min(runs[w]) * 1e3:.2f}–"
+                                        f"{max(runs[w]) * 1e3:.2f})" for w, t in steps.items()) + f"; spec.cost {cost}")
         base = dataclasses.replace(base, plugin_options=base.plugin_options | {"spec.cost": cost})
 
     def rate(trial: dict[str, str]) -> float:
