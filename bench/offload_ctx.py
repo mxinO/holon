@@ -592,8 +592,10 @@ def compare(rows: list[dict], base: str, arm: str, least: int = 128) -> dict:
     tokens share a stamp: a cut inside one would time it whole and count part of its tokens), and prefill tok/s;
     ratios arm / base; with a prefill pass (`--prompt-repeats`), `prompt` is the ratio of its medians (base / arm). A
     request is judged where the two emitted `least` tokens alike, or all of its reply; the others are reported. Per
-    round and kind (the key before its '/'): the ratio of the judged requests pooled (each arm's tokens over its time)
-    and the share of the kind's reply tokens judged; overall, the geometric mean of the kinds'."""
+    round and kind (the key before its '/'): the ratio of the judged requests pooled (each arm's tokens over its time),
+    the same with each request's ratio capped at 1 (`capped`: base time over the time at min(1, ratio), so no request's
+    gain pays for another's loss) and the share of the kind's reply tokens judged; overall, the geometric mean of the
+    kinds' pooled ratios."""
     def window(m: dict, d: int) -> tuple[int, float]:    # tokens after the first, and their seconds
         s, e = m["stamps"], d - 1
         while e + 1 < len(s) and s[e + 1] == s[e]:
@@ -609,17 +611,21 @@ def compare(rows: list[dict], base: str, arm: str, least: int = 128) -> dict:
             cell = {"parted": d if d < n else None, "prefill": round(x["prefill_tps"] / b["prefill_tps"], 4)}
             if "prompt_ms" in b and "prompt_ms" in x:
                 cell["prompt"] = round(statistics.median(b["prompt_ms"]) / statistics.median(x["prompt_ms"]), 4)
-            kind = kinds.setdefault(key.split("/")[0], {"tokens": 0, "judged": 0, base: [0, 0.0], arm: [0, 0.0]})
+            kind = kinds.setdefault(key.split("/")[0], {"tokens": 0, "judged": 0, base: [0, 0.0], arm: [0, 0.0],
+                                                        "capped": [0.0, 0.0]})
             kind["tokens"] += n
             (eb, tb), (ex, tx) = (window(b, d), window(x, d)) if d > 1 else ((0, 0.0), (0, 0.0))
             if (d >= least or d == n) and min(tb, tx) > 0:          # (a reply of a step or two: not timed)
                 cell["decode"] = round(ex / tx / (eb / tb), 4)
                 kind["judged"] += d
+                kind["capped"][0] += tb
+                kind["capped"][1] += tb / min(1.0, ex / tx / (eb / tb))
                 for who, e, t in ((base, eb, tb), (arm, ex, tx)):
                     kind[who][0] += e
                     kind[who][1] += t
             cells[key] = cell
         ratios = {k: {"decode": round(v[arm][0] / v[arm][1] / (v[base][0] / v[base][1]), 4) if v["judged"] else None,
+                      "capped": round(v["capped"][0] / v["capped"][1], 4) if v["judged"] else None,
                       "judged": round(v["judged"] / v["tokens"], 3)} for k, v in kinds.items()}
         judged = [v["decode"] for v in ratios.values() if v["decode"] is not None]
         out[rnd] = {"decode": round(statistics.geometric_mean(judged), 4) if judged else None, "kinds": ratios,

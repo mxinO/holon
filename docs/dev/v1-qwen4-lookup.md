@@ -1,6 +1,6 @@
 # v1 — MTP with prompt lookup: Qwen4-35B-A3B's locks for agent and coding work
 
-Status: **design rev 4** (2026-12-11), to the challenge panel (A correctness against the code, B generality and
+Status: **design rev 5** (2026-12-11), to the challenge panel (A correctness against the code, B generality and
 simplicity, C performance, numerics and testability). The owner approved the milestone on 2026-12-11 ("we need also
 support this, let's do it"). §1–§9 are the design and its predictions, fixed before the bars are measured on the four
 cards (rev 3's from spikes S1–S10 on an RTX A5000, §6, a development card none of the bars is judged on); §10 the
@@ -48,30 +48,32 @@ not a pass (S10: kinds 0.70–1.00 judged, contexts 4–6 of 6 cells).
    `spec.cost` ≤ 1.6, 3 more rounds likely at 1.6–1.75, fail above — the 24 GB and 32 GB cards near the A5000's
    (1.39: S10 1.20–1.21 on set a, 1.24–1.25 on set b; kinds 1.04–1.67), the RTX 5080 likely 3 more rounds or a fail
    (its wide step fetches more experts over PCIe; §9).
-3. **No regression elsewhere, batch 1** (the D11 cells of `v1-qwen4-35b.md` §8: `offload_ctx --corpus qwen4`, 1K /
-   4K / 32K, spans 0–5 (3–5 held out, as set b), 3 ABBA rounds, same session; three arms: the MTP lock, the hybrid
-   lock, and **the MTP lock held to the hybrid's expert cache** (`--state-memory` at the hybrid's pools less its added
-   staging, §7; its `layout` line checked to match the hybrid's cache slots within 4 a class before it is judged), so
-   the drafter's cost and the memory's price fail on their own). **Decode** (hybrid / MTP), per context: the judged
-   cells pooled (each arm's tokens over its time, as the kinds are) regress below 0.98 in the median round, and any
-   judged cell regresses below 0.95 in every round (a cell's greedy path repeats, so rounds resample only timing, ≈ 2.5%
-   a run: a per-cell 0.98 bar would fail on chance across four cards and ≈ 15 cells each, while the floor still catches
-   the losses S10's ablations measured, 0.944–0.967; panel C rev 3 M2). **Prefill** from a prefill-only pass after the
-   decode runs (`--prompt-repeats 3`: each prompt alone at one token, in the same order in every arm, three times; the
-   median per prompt), per context the median over its six spans (the decode runs' prompt times carry a 60–120 ms stall
-   in some 1K cells, the same cells in most runs of an arm but not all — the MTP lock stalled in one of its two S10
-   rounds and not the other — so they are reported, as each arm's stalled cells per run, and not judged; §6, §9):
-   **(i) the drafter's cost**, hybrid / MTP held, regresses below 0.98 in every round; **(ii) the memory's price**,
-   hybrid / MTP, regresses below **0.92 at 1K, 0.97 at 4K, 0.98 at 32K** in every round (rev 2's relaxed bars,
-   escalated to the owner and pending: §10). **Pass: nothing regresses on any card.** (ii) is the price of §7's memory:
-   a 1K prompt streams the experts the cache misses, so its time grows with the cache lost (the MTP lock held to the
-   hybrid's pools took the hybrid's +20 ms on a 1K prompt: S9 control); a 32K prompt is compute-bound. Predicted (S10 on
-   the A5000): decode pooled 0.99–1.10 per context (1K/2, the span that repeats itself, at 1.5–1.7), every judged cell
-   ≥ 0.98 there; on another card a cell or two within a round's noise of 0.98 is likely (S10: 32768/5 at 0.982, 0.987),
-   which the floor leaves be; the cells that part, where S10's did — 4096/0 at 197 tokens (0.997, 1.014), 4096/3 at
-   218 (0.982, 1.001), 32768/1 at 163 (1.09, 1.14), and before 128 tokens (reported) 4096/2, 4096/4, 32768/2, 32768/3
-   —, other cells on another card (its own numerics); prefill (i) 0.98–1.01 everywhere, (ii) 0.93–0.95 at 1K (S10's
-   stall-free 1K cells: 0.945), 0.99–1.00 at 4K and 32K.
+3. **No regression elsewhere, batch 1** (the D11 cells of `v1-qwen4-35b.md` §8: `offload_ctx --corpus qwen4`, 1K / 4K /
+   32K, spans 0–5 (3–5 held out, as set b), 3 ABBA rounds, same session; three arms: the MTP lock, the hybrid lock, and
+   **the MTP lock held to the hybrid's expert cache** (`--state-memory` at the hybrid's pools less its added staging,
+   §7; its `layout` line checked to match the hybrid's cache slots within 4 a class before it is judged), so the
+   drafter's cost and the memory's price fail on their own). **Decode** (hybrid / MTP), per context: the judged cells
+   pooled with each cell's ratio capped at 1 (`compare`'s `capped`: the MTP lock's time over the time at min(1, ratio),
+   so a copying cell's gain pays for no other cell's loss; panel C rev 4 M1) regress below 0.98 in the median round, and
+   any judged cell regresses below 0.95 in every round (a cell's greedy path repeats, so rounds resample only timing, ≈
+   2.5% a run: a per-cell 0.98 bar would fail on chance across four cards and ≈ 15 cells each, while the floor still
+   catches the losses S10's ablations measured, 0.944–0.967; panel C rev 3 M2). **Prefill** from a prefill-only pass
+   after the decode runs (`--prompt-repeats 3`: each prompt alone at one token, in the same order in every arm, three
+   times; the median per prompt), per context the median over its six spans (the decode runs' prompt times carry a
+   60–120 ms stall in some 1K cells, the same cells in most runs of an arm but not all — the MTP lock stalled in one of
+   its two S10 rounds and not the other — so they are reported, as each arm's stalled cells per run, and not judged; §6,
+   §9): **(i) the drafter's cost**, hybrid / MTP held, regresses below 0.98 in every round; **(ii) the memory's price**,
+   hybrid / MTP, regresses below **0.92 at 1K, 0.97 at 4K, 0.98 at 32K** in every round (rev 2's relaxed bars, escalated
+   to the owner and pending: §10). **Pass: nothing regresses on any card.** (ii) is the price of §7's memory: a 1K
+   prompt streams the experts the cache misses, so its time grows with the cache lost (the MTP lock held to the hybrid's
+   pools took the hybrid's +20 ms on a 1K prompt: S9 control); a 32K prompt is compute-bound. Predicted (S10 on the
+   A5000): decode capped 0.99–1.00 per context (S10: 0.993–1.000; a 3% loss on every cell that gains nothing would give
+   0.964–0.971), reported beside the uncapped pool, 1.01–1.08 (1K/2, the span that repeats itself, at 1.5–1.7), and the
+   gaining cells; every judged cell ≥ 0.98 there; on another card a cell or two within a round's noise of 0.98 is likely
+   (S10: 32768/5 at 0.982, 0.987), which the floor leaves be; the cells that part, where S10's did — 4096/0 at 197
+   tokens (0.997, 1.014), 4096/3 at 218 (0.982, 1.001), 32768/1 at 163 (1.09, 1.14), and before 128 tokens (reported)
+   4096/2, 4096/4, 32768/2, 32768/3 —, other cells on another card (its own numerics); prefill (i) 0.98–1.01 everywhere,
+   (ii) 0.93–0.95 at 1K (S10's stall-free 1K cells: 0.945), 0.99–1.00 at 4K and 32K.
 4. **Agent bench not worse** (`bench/agent_bench.py`, the agents milestone's trace and protocol, 3 ABBA rounds,
    `holon serve` at the hybrid lock against the MTP lock): per phase (alternate, concurrent, side), the round's
    paired ratios of decode tok/s (hybrid / MTP) and of the TTFT sum (MTP / hybrid). Replies end at EOS, and a width
@@ -568,4 +570,10 @@ keep-decisions worded as keeping rev 2's rules; m1 the held arm's cache slots ch
 tested (`tools/tests/test_offload_compare.py`: a cut inside a step, a request parted under `least`, a short reply
 judged whole, kinds pooled).
 
-**Rev 4 → panel:** ⟨pending⟩.
+**Rev 4 → panel.** A: nothing remaining. B: nothing remaining. C: M1 the decode pool lets a copying cell's gain
+(1K/2 at 1.6, 4096/5 and 32768/1 at 1.07–1.14) pay for a broad loss — on S10's data a 3% loss on every other cell
+still passed (pooled 0.99–1.07) and the floor never fired → each cell's ratio capped at 1 before pooling (acceptance
+3; `compare`'s `capped`, tested): S10 0.993–1.000, the 3% counterfactual 0.964–0.971; the uncapped pool and the
+gaining cells reported beside it.
+
+**Rev 5 → panel:** ⟨pending⟩.
