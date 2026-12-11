@@ -153,8 +153,10 @@ re-reading 0.66–1.0M tokens. With the tier the better width is 2 on the 16 and
 lookup drafter (`srec1n`) changes 0–2%.
 
 **Own replies** (RTX 5090, phase a only, the history carrying each engine's own replies, 2 rounds): `h1` 79 s, `h1t`
-51 s, `srec1` 52 s, re-reading 536K, 73K and 75K tokens: with the `answer:1` checkpoint the tier also resumes past the
-reply, as Strata's parking does.
+51 s, `srec1` 52 s, re-reading 536K, 73K and 75K tokens: the tier keeps every conversation's prompt-end checkpoint, so a
+turn resumes there and re-reads only the reply and the new message, as Strata's parking does. (Corrected by
+`docs/dev/v1-qwen4-agents.md` §4 D4: an earlier version credited `answer:1`, which publishes nothing on a drafting
+engine — every decode row is a verify row, and `StateManager.step_ops` publishes no in-step checkpoint on one.)
 
 **Follow-ups** (after review; same RTX 5090 desktop as its core rounds, 3 rounds; another RTX 5080 desktop, 2
 rounds with its own `h1t`/`h2t`; `c8` = 8 recurrent checkpoint units in VRAM with `prompt_end,branch`, no tier):
@@ -248,7 +250,8 @@ tier: there it must be smaller (the plugin's default is 8 GiB, unmeasured here) 
 
 **Recommendation: give the Qwen4 locks the host tier, at `max_seqs` 2 on the 16 and 24 GB cards (the RTX 3090 by
 the RTX 4090's numbers; not measured here) and 4 on the RTX 5090**, as the 27B agent locks have it (`slots.tier =
-std.state_tier`, `prompt_end,branch,answer:1`, `recurrent.checkpoints` = `max_seqs` + 1), with `host.bytes` per card:
+std.state_tier`, `prompt_end,branch,answer:1`, `recurrent.checkpoints` = `max_seqs` + 1; built with `prompt_end,branch`:
+`answer:1` publishes nothing on a drafting engine, `docs/dev/v1-qwen4-agents.md` D4), with `host.bytes` per card:
 on the RTX 5090 the checkpoints alone (a few GiB), on the offload cards also the paged KV (8 GiB is likely enough for
 this shape; to be measured in the lock round), never more than the host's free RAM allows. Expected on an agent of this
 shape: 41–46% less wall time than today's locks, 10–13% less than Strata's best arm, a conversation switch's TTFT at
@@ -261,7 +264,8 @@ Follow-ups, independent of it:
 - Trace the no-tier checkpoint loss (`c8` above: payload release on prefix drops, eviction before a publish, `branch`
   payloads displacing `prompt_end` ones) before making the tier the only route on the RTX 5090: if it is a bug, the
   RTX 5090 lock might reach `h1t`/`h4t` with device checkpoints alone, without 16 GiB of pinned host RAM. The
-  recommendation stands as today's measured best.
+  recommendation stands as today's measured best. (Traced in `docs/dev/v1-qwen4-agents.md` D1: VRAM payloads were
+  evicted by their entries' matches, not their own use; fixed in core.)
 - Profile the waiting-queue decode slowdown (−12% to −31% per stream in phase b at the locks' 4,096-token steps);
   likely a scheduler fix.
 - The single-stream gap has three levers, each ≈ 5 points on the RTX 5090: a shorter or adaptive draft length (k = 2

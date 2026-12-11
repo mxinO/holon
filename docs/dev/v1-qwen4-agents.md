@@ -1,8 +1,14 @@
 # v1 — Qwen4-35B-A3B's locks for an agent with subagents
 
-Status: **design rev 5** (2026-12-10), clean with the panel (A correctness against the code, B generality and
-simplicity, C performance, numerics and testability); the D7 and D9 core diffs go to the owner. §1–§8 are the design and its predictions, fixed before the lock rounds
-measure them; §9 records the rounds; §10 the review log.
+Status: **measured, locks written** (2026-12-11). Acceptance 1–3 and 5–8 met (5's 64 GB start derived, not capped);
+acceptance 4 met on the RTX 5080, 4090 and 5090 and, on the RTX 3090, missed by its rule on four prefill cells against
+a throttled record while the old and new locks measure equal on the same day (§9). The D7 and D9 core diffs await the
+owner's ruling, not applied. Design rev 5 (2026-12-10) was cleared by the panel (A correctness against the code, B
+generality and simplicity, C performance, numerics and testability), as was the code (D1) and the locks. §1–§8 are
+the design and its predictions, fixed before the lock rounds measured them; §9 records the rounds; §10 the review log.
+Evidence: `docs/dev/evidence/qwen4_agents_rtx-{5080,4090,3090,5090}_2026-12-11.json` (the screening, D6's rows, each
+lock's tune, the agent bench and D11 at the locks, the RTX 3090's A/B and 64 GB start) and
+`qwen4_agents_bounded_policies_2026-12-11.json` (`bounded --policies`, D9 on the branch's code).
 
 **Scope.** The agent bench (`docs/dev/v1-agent-bench.md`) found Qwen4-35B-A3B's shipped locks (`max_seqs` 1, one
 recurrent checkpoint, no host tier) 51–66% slower than Strata on an agent that runs several subagents, all of it from
@@ -315,8 +321,178 @@ D9: the RTX 3090 lock with the tier and a 20 GiB host budget: the lock's start f
 fail with `fit`'s refusal, the defaults run out of VRAM — no server. The same start without the tier slot (the
 tier's options kept, D9's spill entry): the lock fails for memory, the spill entry serves.
 
-**Locks propagated at D1** (`holon_tools propagate`, 3 runs): the Qwen4 RTX 5090 and 5080 locks advance byte-identical
-(5.lock each).
+**Locks propagated at D1** (`holon_tools propagate`, 3 runs): the Qwen4 locks of all four classes advance
+byte-identical (RTX 5080, 5090, 3090: 5.lock; RTX 4090: 3.lock).
+
+**Step 3, screening** (the agent bench's trace, `bench/agent_bench.py`, one round each; Holon arms at the class's
+lock plus the arm's settings, `prompt_end,branch`; wall over the three phases, s; re-read = prompt tokens not served
+from the cache, K over phases a / b / c; "main" = the tokens main's final phase-b read re-read; drop = host RAM drop
+from idle, GiB). Arm names: `h<max_seqs>`, `t<GiB>` the tier (`p<share>` its pages, default 0.25), `c<units>` VRAM
+checkpoints without a tier, `k2` MTP k = 2, `s<KiB>` the prefill step, `w512` `chunk_with_decode` 512, `n` / `d` the
+worktree's code under `--no-lock` without / with D7's diff.
+
+| card | arm | wall s | re-read K | main | decode tok/s a / b / c | drop |
+|---|---|---|---|---|---|---|
+| RTX 5090 | `h4t16` (the bench's `h4t` without `answer:1`) | 95.2 | 73 / 78 / 40 | 2,423 | 351 / 174 / 338 | 31.1 |
+| | `h4t8` / `h4t4` (two sessions) | 95.8 / 96.3, 95.4 | same | 2,423 | 352 / 163–167 / 339 | 23.0 / 19.0 |
+| | `h4c8` / `h4c12` (VRAM only) | 98.4 / 95.8 | 73 / 124 / 41, 73 / 87 / 41 | 9,463 | 352 / 145, 167 / 361 | 14.9 |
+| | `h1c8` | 104.8 | 73 / 73 / 41 | 9,463 | 353 / 321 / 362 | 14.8 |
+| | `h4t8n` / `h4t8d` | 95.9 / 96.2 | same as `h4t8` | 2,423 | 352 / 168, 161 / 339 | 23.1 |
+| | `h4t8k2` | **89.5** | same | 2,423 | 373 / 175 / 362 | 23.0 |
+| | `h4t4w512` / `h4t4s4` | 97.4 / 94.5 | same | 2,423 | 352 / 154, 165 / 339 | 19.0 |
+| RTX 5080 | `h2t16` / `h2t8` / `h2t8p50` / `h2t8p75` | 159.5 / 160.8 / 159.0 / 162.4 | 73 / 69 / 40 (p75: 72 / 41) | 2,423 (p75: 3,447) | 205 / 134–141 / 202 | 51.8 / 43.7 |
+| | `h2t8n` / `h2t8p50d` | 159.3 / 159.3 | same | 2,423 | 205 / 134 / 202 | 43.7 |
+| | `h2t8k2` | **149.9** | same | 2,423 | 222 / 149 / 218 | 43.7 |
+| | `h2t8p50w512` / `h2t8p50s2` | 179.7 / 166.3 | same | 2,423 | 205 / 110, 132 / 202, 199 | 43.7 |
+| RTX 4090 | `h2t16` / `h2t8` / `h2t8p50` / `h2t8p75` | 150.0 / 150.0 / 151.7 / 152.6 | 73 / 69 / 40 (p75: 72 / 41) | 2,423 (p75: 3,447) | 211 / 146–150 / 211 | 51.6 / 43.7 |
+| | `h2t8p50n` | 150.3 | same | 2,423 | 211 / 148 / 211 | 43.7 |
+| | `h2t8p50k2` | **142.9** | same | 2,423 | 223 / 157 / 224 | 43.5 |
+| | `h2t8p50w512` / `h2t8p50s2` | 180.5 / 151.4 | same | 2,423 | 211 / 107, 151 / 211, 213 | 43.5 |
+| RTX 3090 | `h2t8p50` / `h4t8p50` | 188.3 / 204.4 | 73 / 69 / 40, 73 / 142 / 40 | 2,423 | 183 / 113, 65 / 181 | 43.5 |
+| | `h2t16` / `h2t8` / `h2t8p75` | 189.6 / 187.9 / 191.2 | as `h2t8p50` (p75: 72 / 41) | 2,423 (p75: 3,447) | 182 / 110–113 / 180 | 51.7 / 43.5 |
+| | `h2t8p50k2` | **175.6** | same | 2,423 | 202 / 127 / 198 | 43.6 |
+| | `h2t8p50w512` / `h2t8p50s2` | 209.5 / 186.1 | same | 2,423 | 182 / 94, 109 / 180, 175 | 43.6 |
+
+Read against the design:
+- **Acceptance 1 (retention):** after D1 both VRAM-only arms resume all 34 of phase a's returning requests (the
+  bench's `c8` resumed none past the first turn), re-reading what the tier arms re-read there (73K); phase b at 8
+  units re-reads 124K against the tier's 78K, at 12 units 87K, and main's final read misses at both (9,463) — as
+  predicted.
+- **D3:** the RTX 3090 at `max_seqs` 4 is 8.6% slower than at 2 (its phase b re-reads 142K: the second pair of
+  sequences evicts the first's pages from a VRAM pool of about one context).
+- **D5:** at every size the trace re-reads the same, except 0.75, which misses main's final phase-b read (3,447
+  tokens re-read against 2,423) on every offload card, as predicted; 8 GiB at 0.5 is within 1% of 16 GiB and takes
+  8.0–8.1 GiB less host RAM. On the RTX 5090, 4 GiB is within 1% of 16 GiB (19.0 against 31.1 GiB).
+- **D7:** `n` matches the lock arm within 0.3%, and `d` matches `n` (5090: 96.2 / 95.9; 5080: 159.3 / 159.3): null at
+  `max_seqs` ≥ 2, as predicted (the first `d` arms did not start: `--no-lock` with a core copy found no lock for its
+  size check, rerun with `--no-size-check`).
+- **D8:** the smaller step is within noise or slower (5080: +4.6%; 3090: −1.2% wall but 6% fewer completion tokens
+  and slower decode); the step sizes stay. `w512` is 2–19% slower everywhere (phase b's decode falls 7–29%: a decode
+  row waits for each capped chunk and the chunks run longer in total) — not taken.
+- **D6, the trace guard:** k = 2 is 5.8–7.0% faster on the trace on every card, its per-phase decode 4–11% faster.
+
+**Step 4, D6's single-request rows** (`bench/offload_ctx.py`, the MTP requests at 1K / 4K / 32K, 8 spans, 3 ABBA
+rounds; both arms the lock's in-file head at the new `max_seqs`, without the tier: `offload_ctx` runs with the prefix
+cache off, which a tier requires; decode tok/s k = 2 / k = 3, per-round medians):
+
+| card | 1K | 4K | 32K | tokens per pass k = 3 → 2 (1K / 4K / 32K) |
+|---|---|---|---|---|
+| RTX 5080 | 1.081–1.082 | 1.073–1.075 | 1.064–1.065 | 2.29 → 2.13 / 2.35 → 2.25 / 2.45 → 2.25 |
+| RTX 4090 | 1.061–1.063 | 1.050–1.051 | 1.058 | 2.24 → 2.12 / 2.49 → 2.33 / 2.34 → 2.18 |
+| RTX 3090 | 1.037–1.038 | 1.150–1.151 | 1.105–1.108 | 2.40 → 2.07 / 2.53 → 2.37 / 2.46 → 2.36 |
+| RTX 5090 | 1.056–1.071 | 1.038–1.042 | 1.045–1.055 | 2.24 → 2.14 / 2.49 → 2.32 / 2.30 → 2.16 |
+
+k = 2 wins every context on every card (prefill unchanged, 0.99–1.02): **k = 2 on all four locks**. The prediction
+(k = 2 only on the RTX 5090) was wrong: the third draft token is accepted rarely enough (≈ 0.1–0.3 tokens a pass)
+that its verify width costs more than it returns, on the offload cards too.
+
+**Decisions taken:** `max_seqs` 2 / 2 / 2 / 4; k = 2; the tier at 8 GiB with pages 0.5 on the RTX 5080, 4090 and
+3090, at 4 GiB (default share) on the RTX 5090; `prompt_end,branch`, `max_seqs` + 1 checkpoints; step sizes and
+`chunk_with_decode` 0 as the locks had.
+
+**Step 6, the locks** (`holon_tools tune --clock --approve` over the class's lock with the decisions above, L2 in
+the reference form on both prompt sets, the snapshot trace 3 runs; `fae19abd`): every class approved, its trace
+run-identical over three runs and moved from the lock before (the new width and k: "deltas differ" at step 1, at step 0 on the RTX
+5090), covering step widths 1–2 and 4 (1–4 on the RTX 5090), 2,048 prefix tokens saved. The tier's step cost fitted by
+`--clock` (s per step, per token, per row; a row term below 0 is clamped to 0, the RTX 5080's 2-row step measured
+faster than its 1-row one):
+
+| class | lock | step cost | v1-qwen3_5 top-1 / KL p50 / p99 / ΔPPL | v1-long top-1 / KL p50 / p99 / ΔPPL |
+|---|---|---|---|---|
+| RTX 5080 | 6 | 0.00729, 0.000207, 0 | 91.29% / 0.0036 / 1.76 / −0.59% | 86.42% / 0.0188 / 2.61 / −0.01% |
+| RTX 4090 | 4 | 0.00413, 0.000214, 0.00123 | 91.64% / 0.0036 / 1.74 / −0.30% | 86.60% / 0.0189 / 2.52 / +1.61% |
+| RTX 3090 | 6 | 0.00364, 0.000225, 0.00230 | 91.62% / 0.0036 / 1.72 / −0.03% | 86.58% / 0.0186 / 2.64 / −0.18% |
+| RTX 5090 | 6 | 0.00330, 0.0000753, 0.00033 | 91.45% / 0.0037 / 1.84 / +0.36% | 86.34% / 0.0194 / 2.60 / +1.94% |
+
+Budgets (the D15a reference form): v1-qwen3_5 top-1 ≥ 87.68%, KL p50 ≤ 0.0104, p99 ≤ 2.96, ΔPPL ≤ +2.12%; v1-long
+≥ 77.47%, ≤ 0.0432, ≤ 5.15, ≤ +2.91% — within the earlier locks' margins, as predicted (§5). The four locks the D1 round
+advanced byte-identical are committed first (`8e2787c9`).
+
+**Step 7, the agent bench at the locks** (acceptance 3; `bench/agent_bench.py` on the agent bench's trace, 3 rounds
+ABA, `holon serve <model>` with no flag: each start log names the new lock and serves 33,792 tokens with MTP and the
+grammar processor; Strata's arms as the bench ran them, the RTX 3090's on its own SM 86 build; clock screens steady
+before and after, the RTX 3090 at its power cap as in every earlier 3090 round). Wall s, medians and range; the ratio
+is per round, Holon over Strata's fastest arm in that round; "adjusted" removes the completion difference per phase at
+Holon's aggregate decode rate:
+
+| card | Holon lock | Strata `srec1` | Strata `srec4` | ratio, raw | ratio, adjusted | host RAM drop GiB, Holon / Strata |
+|---|---|---|---|---|---|---|
+| RTX 5080 | 149.6 (149.6–151.3) | 175.6 (174.0–176.3) | — | 0.852–0.860 | 0.846–0.884 | 43.8 / 38.2 |
+| RTX 4090 | 143.6 (142.9–144.7) | 169.5 (168.2–171.9) | 169.9 (169.0–170.8) | 0.846–0.854 | 0.838–0.862 | 43.7 / 37.7 |
+| RTX 3090 | 174.9 (174.7–176.0) | 198.9 (197.5–201.7) | — | 0.867–0.885 | 0.870–0.882 | 43.6 / 37.5 |
+| RTX 5090 | 91.1 (91.0–91.1) | 111.3 (111.2–112.0) | 110.1 (110.1–110.2) | 0.826–0.827 | 0.804–0.835 | 19.0 / 37.6 |
+
+Every worst round ≤ 0.885: **acceptance 3 passes on all four cards** (bar 0.95). The locks match the screening's
+`k2` arms within 2% (the tuned tier clock changes when loads are gated, not the wall). Re-read 182K tokens per run
+(191K on the RTX 5090) against Strata's 211K; every phase-a return resumes (34 of 34), main's final phase-b read
+re-reads 2,423 tokens on both engines; TTFT p50 phase b 2.0–3.1 s against `srec1`'s 5.5–6.6 s (0.24 s on the RTX
+5090, 4 sequences). No request errors. Against the earlier one-sequence locks (the bench's `h1`): −49% / −44% / −45%
+on the RTX 5080 / 4090 / 5090.
+
+**Acceptance 4, D11 at the locks** (the §8 protocol of `v1-qwen4-35b.md`, 3 ABBA rounds against S-rec; Holon's arms
+the lock's `[engine]` without the tier and its options, as `offload_ctx` turns the prefix cache off; the MTP-matched
+row at k = 3 with the sidecar as the protocol fixes; the RTX 5080 against Strata's SM 120 build of the RTX 5090, no
+RTX 5080 build being kept). Holon / S-rec round-median ranges, the README's record in brackets:
+
+| card | row | decode 1K / 4K / 32K | prefill 1K / 4K / 32K |
+|---|---|---|---|
+| RTX 5080 | off | 1.091–1.105 / 1.040–1.060 / 1.017–1.065 (1.076–1.093 / 1.039–1.051 / 1.016–1.050) | 0.930–0.959 / 1.284–1.298 / 1.147–1.148 (0.954–0.961 / 1.190–1.294 / 1.071–1.145) |
+| | MTP | 1.016–1.063 / 1.022–1.104 / 1.088–1.170 (1.052–1.064 / 1.038–1.055 / 1.125–1.179) | 0.976–1.009 / 1.267–1.285 / 1.138–1.139 (0.982–0.999 / 1.263–1.264 / 1.135–1.137) |
+| RTX 4090 | off | 0.980–0.994 / 0.951–0.964 / 0.932–0.934 (0.989–0.997 / 0.958–0.965 / 0.932–0.938) | 1.247–1.414 / 1.374–1.399 / 1.201–1.224 (1.269–1.280 / 1.395–1.398 / 1.208–1.236) |
+| | MTP | 0.943–0.959 / 0.998–1.028 / 0.903–0.927 (0.929–0.974 / 0.999–1.027 / 0.908–0.963) | 1.022–1.036 / 1.499–1.560 / 1.377–1.389 (1.027–1.051 / 1.484–1.553 / 1.372–1.387) |
+| RTX 5090 | off | 0.998–1.059 / 1.072–1.074 / 1.049–1.064 (1.038–1.040 / 1.034–1.035 / 1.035–1.036) | 1.531–1.635 / 1.353–1.357 / 1.144–1.145 (1.425–1.445 / 1.299–1.302 / 1.084–1.086) |
+| | MTP | 0.979–1.006 / 0.971–0.985 / 1.023–1.052 (0.958–0.959 / 0.924–0.925 / 1.011–1.013) | 1.562–1.664 / 1.323–1.335 / 1.138–1.155 (1.401–1.409 / 1.275–1.282 / 1.056–1.068) |
+
+No range lies wholly below its record's by more than 2%: **acceptance 4 passes on the RTX 5080, 4090 and 5090**
+(Holon's own rates within 1% of the record on the RTX 4090: 161.9 against 162.0 tok/s at 1K off, 11,717 at 4K
+prefill). The RTX 5090's MTP decode at 1K / 4K, the earlier recorded gap, is now 0.987 / 0.971 pooled.
+
+RTX 3090 (pooled medians against the record's, `95fc31dd`'s "tip" run): decode off 0.912 / 0.903 / 0.893 (0.899 /
+0.864 / 0.871), MTP 0.964 / 0.936 / 0.980 (0.918 / 0.893 / 0.948), all above; prefill off 1.494 / 1.235 / 1.101
+(1.547 / 1.357 / 1.132), MTP 1.531 / 1.225 / 1.098 (1.394 / 1.340 / 1.117): four prefill cells more than 2% below.
+Holon's own prefill rose in every cell (off 4,252 → 5,161, 5,219 → 5,925, 4,858 → 5,497 tok/s) and S-rec's rose more
+(2,978 → 3,454, 3,798 → 4,798, 4,289 → 4,992): the record's run was on 3090s in thermal slowdown (1,560–1,635 MHz),
+today's at the power cap, and the ratio does not cancel a different clock regime. So the criterion as written **misses on
+the RTX 3090's four prefill cells**. To tell the lock from the day, the old lock (5.lock, `max_seqs` 1) and the new
+one (6.lock) ran against each other on the same desktop right after (3 ABBA rounds, both rows, the same harness): new
+/ old round medians 0.998–1.003 in every cell, decode and prefill, off and MTP (pooled 0.999–1.000). The lock change
+costs nothing at batch 1; the miss is S-rec's faster day. Recorded as a shortfall of acceptance 4's RTX 3090 rule
+(the rule is not changed here; the owner's call), with the same-day A/B as the evidence that nothing regressed.
+
+**`bounded --policies` at the new tables** (§5; 16 sessions and 8 late ones, 4 turns, the prefix-off baseline): the
+RTX 3090's and 4090's table (identical, sm_86 kernels) on an RTX A5000 at `max_seqs` 2, k = 2, `host.bytes` 1 GiB at
+pages 0.5, 3 checkpoint units: baseline top-1 94.17%, `branch` + tier 95.31% (KL p50 0.0020, p99 1.22, 109,440 tokens
+saved), `answer:1` + tier 94.45%, all PASS. The RTX 5090's table on the RTX 5090 at `max_seqs` 4, `host.bytes` 1 GiB,
+5 units: baseline 95.01%, `branch` + tier 94.00% (p50 0.0022, p99 1.15, 97,344 saved), `answer:1` + tier 94.30%, all
+PASS. The RTX 5080's table shares the RTX 4090's numerics and its k and step (§5): not run there. As predicted.
+
+**Acceptance 5, host RAM.** The drops above (43.5–43.8 GiB on the offload cards, 18.7–19.0 on the RTX 5090; the
+earlier locks 35.7–35.9 and 15.0) are within 0.5 GiB of §6's predictions (≈ 44, ≈ 19). A container cannot cap its
+RAM here (the job's memory limit sets no cgroup `memory.max`, and the cgroup tree is read-only), so the 64 GB start
+is derived, a drift from §2's cap: `holon serve` with no lock
+flag under `--host-memory` 51 GiB (a 64 GB host's ≈ 57 GiB available at idle, less the 6 GiB kept free) picks 6.lock,
+starts with the tier at its full 8 GiB (no "host level … →" line) and serves an 8K request; the drop 43.5 GiB leaves
+≈ 13 GiB of the 57 available. **D9 on the branch's code** (D9 not applied; the borrowed RTX 3090 lock on an RTX
+A5000, a 20 GiB budget): `holon serve <model>` alone does not start (the lock fails for memory, both spill entries
+refuse `moe.ram=fit` beside the tier, the defaults run out of VRAM); with `--slots tier=` the spill entry without the
+drafter serves (26% of the experts in RAM, the rest from the file). The README names the flag.
+
+**Read against the panel's close notes (C):**
+- **v1-long's ΔPPL is one sequence's:** its `agent` subset is one 25K-token sequence (SE undefined, "± nan"), 20% of
+  the set's positions, and it carries the set's whole ΔPPL (RTX 5090: +12.0% there, +1.94% overall against ≤ +2.91%;
+  about −0.5% without it). Earlier equivalent Qwen4 locks gave −3.7% to +11.2% on it. A correct change could fail L2
+  on that sequence alone; the judge-side cure (gating ΔPPL per sequence or without single-sequence domination) is
+  outside this milestone, for the owner.
+- **§5's v1-long top-1 band (86.4–86.6%) missed by a hair on the RTX 5090** (86.34%; its engine moved: `max_seqs` 4,
+  k = 2, the tier). A missed prediction, not a failure.
+- **The `--clock` fit on the offload cards** is linear in tokens while their prefill steps cost a nearly flat 250–340
+  ms from 512 to 2,048 tokens (expert fetches): extrapolated to the locks' 4,096-token step it overestimates about
+  2×, so the tier's clock runs ahead on long prefills and a load can wait on its device fence (speed only; the fences
+  keep order). Step 7 shows no cost: the locks match the screening's `k2` arms (default clock) within 2%. Deferred:
+  `tune --clock` sampling the lock's own step size.
+- **D6's prediction missed** (k = 2 won every context on every card, not only the RTX 5090); the trace guard holds
+  (the screening's `k2` arms decode 4–11% faster per phase). The RTX 3090 sat at its power cap in every clock sample,
+  which may inflate its +15% at 4K.
 
 ## 10. Review log
 

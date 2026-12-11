@@ -1,0 +1,501 @@
+{
+ "date": "2026-12-11",
+ "what": "docs/dev/v1-qwen4-agents.md \u00a79: holon_judge bounded --policies at the new engine tables; D9 on the branch code",
+ "rtx-a5000_offload_table": {
+  "sessions": 24,
+  "turns": 4,
+  "system_len": 1024,
+  "max_tokens": 128,
+  "results": {
+   "baseline": {
+    "config": {
+     "cuda_graphs": true,
+     "prefix_cache": false,
+     "overlap": false
+    },
+    "top1": {
+     "value": 0.941650390625,
+     "se": 0.006118217122199641,
+     "n": 12288
+    },
+    "confident": {
+     "value": 0.9512276045122761,
+     "se": 0.00586775787887789,
+     "n": 12056
+    },
+    "regret": {
+     "value": 0.07256469904677942,
+     "se": 0.011932316523128567,
+     "n": 12288
+    },
+    "kl": {
+     "kl": {
+      "value": 0.06276222488589316,
+      "se": 0.008544052029343345,
+      "n": 12288
+     },
+     "p50": 0.0018571276999113854,
+     "p99": 1.12707149465126,
+     "p50_se": 0.0003821879385146637,
+     "p99_se": 0.17615227049299043,
+     "by_wave": {
+      "first": {
+       "n": 8192,
+       "p50": 0.0021456102778601212,
+       "p99": 1.1395759054042347
+      },
+      "late": {
+       "n": 4096,
+       "p50": 0.001342036336527514,
+       "p99": 1.1205107369046408
+      }
+     }
+    },
+    "tokens_saved": 0,
+    "mixed_steps": 0,
+    "margins": {
+     "top1": 0.02163116407939505,
+     "confident": 0.020745656932576743,
+     "kl_p50": 0.0018571276999113854,
+     "kl_p99": 1.12707149465126
+    },
+    "failures": [],
+    "passed": true
+   },
+   "branch, tier": {
+    "config": {
+     "cuda_graphs": true,
+     "prefix_cache": true,
+     "overlap": true,
+     "slots": {
+      "draft_policy": "std.spec.fixed_k",
+      "drafter": "drafters.mtp",
+      "verifier": "std.spec.greedy",
+      "tier": "std.state_tier"
+     },
+     "plugin_options": {
+      "expert_io.fetch_ctas": "4",
+      "ggml_cuda.pass_rows": "4096",
+      "hc.prefill": "bf16x3",
+      "kv.format": "q8_0",
+      "moe.cache": "aux.*=1.0",
+      "moe.pipeline": "8",
+      "moe.placement.profile": "Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.profile.json",
+      "moe.ring_copy": "dma",
+      "moe.ring_lend": "tail",
+      "moe.router_dtype": "bfloat16",
+      "moe.split": "on",
+      "moe.store": "std.moe.offload@1",
+      "moe.stream_tokens": "512",
+      "qsa.topk_tail": "on",
+      "rows.place": "ple:host,token_embd:host",
+      "spec.k": "2",
+      "state_tier.host.bytes": "1GiB",
+      "state_tier.host.pages": "0.5",
+      "recurrent.checkpoints": "3",
+      "recurrent.policy": "prompt_end,branch"
+     }
+    },
+    "top1": {
+     "value": 0.953125,
+     "se": 0.0044379553669257115,
+     "n": 12288
+    },
+    "confident": {
+     "value": 0.9602616110605182,
+     "se": 0.00419142858605375,
+     "n": 12079
+    },
+    "regret": {
+     "value": 0.06061720857784773,
+     "se": 0.012344546304385999,
+     "n": 12288
+    },
+    "kl": {
+     "kl": {
+      "value": 0.06913367388166398,
+      "se": 0.010369010303427963,
+      "n": 12288
+     },
+     "p50": 0.002003499769251687,
+     "p99": 1.224369049319579,
+     "p50_se": 0.0004172686285503454,
+     "p99_se": 0.20761145968582545,
+     "by_wave": {
+      "first": {
+       "n": 8192,
+       "p50": 0.0019382401383839511,
+       "p99": 1.1512824633536374
+      },
+      "late": {
+       "n": 4096,
+       "p50": 0.00217931812382124,
+       "p99": 1.4222059601695642
+      }
+     }
+    },
+    "tokens_saved": 109440,
+    "mixed_steps": 0,
+    "margins": {
+     "top1": 0.02163116407939505,
+     "confident": 0.020745656932576743,
+     "kl_p50": 0.0018571276999113854,
+     "kl_p99": 1.12707149465126
+    },
+    "failures": [],
+    "passed": true
+   },
+   "answer:1, tier": {
+    "config": {
+     "cuda_graphs": true,
+     "prefix_cache": true,
+     "overlap": true,
+     "slots": {
+      "draft_policy": "std.spec.fixed_k",
+      "drafter": "drafters.mtp",
+      "verifier": "std.spec.greedy",
+      "tier": "std.state_tier"
+     },
+     "plugin_options": {
+      "expert_io.fetch_ctas": "4",
+      "ggml_cuda.pass_rows": "4096",
+      "hc.prefill": "bf16x3",
+      "kv.format": "q8_0",
+      "moe.cache": "aux.*=1.0",
+      "moe.pipeline": "8",
+      "moe.placement.profile": "Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.profile.json",
+      "moe.ring_copy": "dma",
+      "moe.ring_lend": "tail",
+      "moe.router_dtype": "bfloat16",
+      "moe.split": "on",
+      "moe.store": "std.moe.offload@1",
+      "moe.stream_tokens": "512",
+      "qsa.topk_tail": "on",
+      "rows.place": "ple:host,token_embd:host",
+      "spec.k": "2",
+      "state_tier.host.bytes": "1GiB",
+      "state_tier.host.pages": "0.5",
+      "recurrent.checkpoints": "3",
+      "recurrent.policy": "prompt_end,answer:1"
+     }
+    },
+    "top1": {
+     "value": 0.9444986979166666,
+     "se": 0.005159341128222963,
+     "n": 12288
+    },
+    "confident": {
+     "value": 0.9538334024036469,
+     "se": 0.004780291935348717,
+     "n": 12065
+    },
+    "regret": {
+     "value": 0.0691819576410732,
+     "se": 0.011038092710491387,
+     "n": 12288
+    },
+    "kl": {
+     "kl": {
+      "value": 0.06253783321553069,
+      "se": 0.00912690505108841,
+      "n": 12288
+     },
+     "p50": 0.001726667653732289,
+     "p99": 1.0964286819109237,
+     "p50_se": 0.0004789901161559382,
+     "p99_se": 0.1857685029529963,
+     "by_wave": {
+      "first": {
+       "n": 8192,
+       "p50": 0.0020571087594099587,
+       "p99": 1.1659505623095803
+      },
+      "late": {
+       "n": 4096,
+       "p50": 0.001164516213172402,
+       "p99": 0.8092232069319648
+      }
+     }
+    },
+    "tokens_saved": 5504,
+    "mixed_steps": 0,
+    "margins": {
+     "top1": 0.02163116407939505,
+     "confident": 0.020745656932576743,
+     "kl_p50": 0.0018571276999113854,
+     "kl_p99": 1.12707149465126
+    },
+    "failures": [],
+    "passed": true
+   }
+  },
+  "passed": true,
+  "model": "unsloth/Qwen4-35B-A3B-GGUF/Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002",
+  "dtype": "bfloat16",
+  "graphs_vs_eager": false,
+  "spec_vs_plain": false,
+  "mixed": null,
+  "policies": true,
+  "late": 8,
+  "engine_args": "--chunk-with-decode 0 --cuda-graphs --max-draft-tokens 2 --max-seqs 2 --max-step-tokens 4096 --overlap --page-size 16 --host-memory 80000000000 --plugin-options expert_io.fetch_ctas=4 ggml_cuda.pass_rows=4096 hc.prefill=bf16x3 kv.format=q8_0 moe.cache=aux.*=1.0 moe.pipeline=8 moe.placement.profile=Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.profile.json moe.ring_copy=dma moe.ring_lend=tail moe.router_dtype=bfloat16 moe.split=on moe.store=std.moe.offload@1 moe.stream_tokens=512 qsa.topk_tail=on rows.place=ple:host,token_embd:host spec.k=2 state_tier.host.bytes=1GiB state_tier.host.pages=0.5 recurrent.checkpoints=3 --slots draft_policy=std.spec.fixed_k drafter=drafters.mtp verifier=std.spec.greedy --source gguf",
+  "hardware": "NVIDIA RTX A5000",
+  "torch": "2.11.0+cu130",
+  "plant": null,
+  "fired": null,
+  "engine_args_note": "the RTX 3090 / 4090 agent locks' engine table (identical, sm_86 kernels), borrowed by the A5000; state_tier.host.bytes 1 GiB to force evictions; bounded sets the tier slot and the policy per arm"
+ },
+ "rtx-5090": {
+  "sessions": 24,
+  "turns": 4,
+  "system_len": 1024,
+  "max_tokens": 128,
+  "results": {
+   "baseline": {
+    "config": {
+     "cuda_graphs": true,
+     "prefix_cache": false,
+     "overlap": false
+    },
+    "top1": {
+     "value": 0.9501139322916666,
+     "se": 0.004742053986236074,
+     "n": 12288
+    },
+    "confident": {
+     "value": 0.9579609400860642,
+     "se": 0.004516941337279813,
+     "n": 12084
+    },
+    "regret": {
+     "value": 0.0650786009064177,
+     "se": 0.012610110159898906,
+     "n": 12288
+    },
+    "kl": {
+     "kl": {
+      "value": 0.05948390199235178,
+      "se": 0.008726066008446795,
+      "n": 12288
+     },
+     "p50": 0.0017131988016082403,
+     "p99": 1.00048677674101,
+     "p50_se": 0.0003872945638360788,
+     "p99_se": 0.14094394622851175,
+     "by_wave": {
+      "first": {
+       "n": 8192,
+       "p50": 0.001713009364126384,
+       "p99": 1.1795610911271626
+      },
+      "late": {
+       "n": 4096,
+       "p50": 0.0017152090045656726,
+       "p99": 0.7577500331041856
+      }
+     }
+    },
+    "tokens_saved": 0,
+    "mixed_steps": 0,
+    "margins": {
+     "top1": 0.016765692652101136,
+     "confident": 0.01596979924906194,
+     "kl_p50": 0.0017131988016082403,
+     "kl_p99": 1.00048677674101
+    },
+    "failures": [],
+    "passed": true
+   },
+   "branch, tier": {
+    "config": {
+     "cuda_graphs": true,
+     "prefix_cache": true,
+     "overlap": true,
+     "slots": {
+      "draft_policy": "std.spec.fixed_k",
+      "drafter": "drafters.mtp",
+      "verifier": "std.spec.greedy",
+      "tier": "std.state_tier"
+     },
+     "plugin_options": {
+      "ffn.shared_gate": "fused",
+      "ggml_cuda.pass_rows": "4096",
+      "hc.prefill": "bf16x3",
+      "hc.verify": "tc",
+      "kv.format": "q8_0",
+      "moe.router_dtype": "bfloat16",
+      "qsa.topk_tail": "on",
+      "recurrent.checkpoints": "5",
+      "rows.place": "ple:host,token_embd:host",
+      "spec.k": "2",
+      "state_tier.host.bytes": "1GiB",
+      "recurrent.policy": "prompt_end,branch"
+     }
+    },
+    "top1": {
+     "value": 0.9400227864583334,
+     "se": 0.004783407254787526,
+     "n": 12288
+    },
+    "confident": {
+     "value": 0.9497470768720457,
+     "se": 0.004381932296647688,
+     "n": 12059
+    },
+    "regret": {
+     "value": 0.0761862798826769,
+     "se": 0.012044164480139341,
+     "n": 12288
+    },
+    "kl": {
+     "kl": {
+      "value": 0.06733465856560954,
+      "se": 0.010354700584377851,
+      "n": 12288
+     },
+     "p50": 0.0022124589048654053,
+     "p99": 1.14571682299219,
+     "p50_se": 0.000430397739431928,
+     "p99_se": 0.19416138153716506,
+     "by_wave": {
+      "first": {
+       "n": 8192,
+       "p50": 0.0026356223381880316,
+       "p99": 1.3062095327808276
+      },
+      "late": {
+       "n": 4096,
+       "p50": 0.001567464757272833,
+       "p99": 0.9328766531079188
+      }
+     }
+    },
+    "tokens_saved": 97344,
+    "mixed_steps": 0,
+    "margins": {
+     "top1": 0.016765692652101136,
+     "confident": 0.01596979924906194,
+     "kl_p50": 0.0017131988016082403,
+     "kl_p99": 1.00048677674101
+    },
+    "failures": [],
+    "passed": true
+   },
+   "answer:1, tier": {
+    "config": {
+     "cuda_graphs": true,
+     "prefix_cache": true,
+     "overlap": true,
+     "slots": {
+      "draft_policy": "std.spec.fixed_k",
+      "drafter": "drafters.mtp",
+      "verifier": "std.spec.greedy",
+      "tier": "std.state_tier"
+     },
+     "plugin_options": {
+      "ffn.shared_gate": "fused",
+      "ggml_cuda.pass_rows": "4096",
+      "hc.prefill": "bf16x3",
+      "hc.verify": "tc",
+      "kv.format": "q8_0",
+      "moe.router_dtype": "bfloat16",
+      "qsa.topk_tail": "on",
+      "recurrent.checkpoints": "5",
+      "rows.place": "ple:host,token_embd:host",
+      "spec.k": "2",
+      "state_tier.host.bytes": "1GiB",
+      "recurrent.policy": "prompt_end,answer:1"
+     }
+    },
+    "top1": {
+     "value": 0.9429524739583334,
+     "se": 0.005465133661251804,
+     "n": 12288
+    },
+    "confident": {
+     "value": 0.9507829977628636,
+     "se": 0.005007459503250057,
+     "n": 12069
+    },
+    "regret": {
+     "value": 0.09802681227059414,
+     "se": 0.02303002792421865,
+     "n": 12288
+    },
+    "kl": {
+     "kl": {
+      "value": 0.08443149144525895,
+      "se": 0.019700547757097165,
+      "n": 12288
+     },
+     "p50": 0.001788294231548371,
+     "p99": 1.7719864206041949,
+     "p50_se": 0.0005067522175432463,
+     "p99_se": 0.5488023250181802,
+     "by_wave": {
+      "first": {
+       "n": 8192,
+       "p50": 0.0018379040453414903,
+       "p99": 1.7281961679587556
+      },
+      "late": {
+       "n": 4096,
+       "p50": 0.0016730261885119979,
+       "p99": 1.806670105622906
+      }
+     }
+    },
+    "tokens_saved": 37376,
+    "mixed_steps": 0,
+    "margins": {
+     "top1": 0.016765692652101136,
+     "confident": 0.01596979924906194,
+     "kl_p50": 0.0017131988016082403,
+     "kl_p99": 1.00048677674101
+    },
+    "failures": [],
+    "passed": true
+   }
+  },
+  "passed": true,
+  "model": "unsloth/Qwen4-35B-A3B-GGUF/Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002",
+  "dtype": "bfloat16",
+  "graphs_vs_eager": false,
+  "spec_vs_plain": false,
+  "mixed": null,
+  "policies": true,
+  "late": 8,
+  "engine_args": "--chunk-with-decode 0 --cuda-graphs --max-draft-tokens 2 --max-seqs 4 --max-step-tokens 8192 --overlap --page-size 16 --host-memory 40000000000 --plugin-options ffn.shared_gate=fused ggml_cuda.pass_rows=4096 hc.prefill=bf16x3 hc.verify=tc kv.format=q8_0 moe.router_dtype=bfloat16 qsa.topk_tail=on recurrent.checkpoints=5 rows.place=ple:host,token_embd:host spec.k=2 state_tier.host.bytes=1GiB --slots draft_policy=std.spec.fixed_k drafter=drafters.mtp verifier=std.spec.greedy --source gguf",
+  "hardware": "NVIDIA GeForce RTX 5090",
+  "torch": "2.11.0+cu130",
+  "plant": null,
+  "fired": null,
+  "engine_args_note": "the RTX 5090 agent lock's engine table on the RTX 5090; state_tier.host.bytes 1 GiB to force evictions"
+ },
+ "d9_ram_short_start_rtx-a5000": {
+  "how": "holon serve <model> (the borrowed RTX 3090 6.lock) under --host-memory 20 GiB, with --slots tier= (notier) and without (tier)",
+  "log": [
+   "notier: holon: starting from <6.lock> (unverified: rtx-3090/cu130-torch2.11's)",
+   "notier: holon: host memory: --host-memory budget 20.0 GiB",
+   "notier: holon: start failed (memory): engine failed to start: OutOfUnits: host memory 20.000 GiB too small: plugin.tiered.pinned.down.q6_k.2048x512 needs 645120 units (4.922 GiB), 3.505 GiB left",
+   "notier: holon: rolled back to configuration 3 of 4 after a memory failure (spilled: moe.tiers=std.tiered.pinned@1,std.tiered.gguf_direct@1 moe.ram=fit the experts this host's RAM holds pinned, the rest read from the checkpoint's file (keep it on a local NVMe drive), byte-identical",
+   "notier: holon: start failed (memory): engine failed to start: OutOfUnits: moe: moe.ram=fit: the host holds a share of the experts only (exclusive tiers), which take no auxiliary model's experts (a drafter's head: docs<v1-glm-ram.md> m8): `holon serve` serves without speculation next (--max-draft-tokens 0), ",
+   "notier: holon: rolled back to configuration 2 of 4 after a memory failure (spilled: moe.tiers=std.tiered.pinned@1,std.tiered.gguf_direct@1 moe.ram=fit the experts this host's RAM holds pinned, the rest read from the checkpoint's file (keep it on a local NVMe drive), byte-identical",
+   "notier: holon: moe: moe.ram=fit: 0.2617 of the experts in RAM (5.21 GiB of 8.80 GiB left), the rest read from the checkpoint's file",
+   "notier: holon: serving Qwen4-35B-A3B-UD-Q4_K_XL at http:<127.0.0.1:18733> (OpenAI: /v1",
+   "tier: holon: starting from <6.lock> (unverified: rtx-3090/cu130-torch2.11's)",
+   "tier: holon: host memory: --host-memory budget 20.0 GiB",
+   "tier: holon: start failed (memory): engine failed to start: OutOfUnits: host memory 20.000 GiB too small: plugin.tiered.pinned.down.q6_k.2048x512 needs 645120 units (4.922 GiB), 3.505 GiB left",
+   "tier: holon: rolled back to configuration 3 of 4 after a memory failure (spilled: moe.tiers=std.tiered.pinned@1,std.tiered.gguf_direct@1 moe.ram=fit the experts this host's RAM holds pinned, the rest read from the checkpoint's file (keep it on a local NVMe drive), byte-identical",
+   "tier: holon: start failed (error): engine failed to start: ValueError: moe: moe.ram=fit sizes the RAM tier to the host memory left, which the state tier (std.state_tier) would take too: give moe.ram a share, or drop the tier",
+   "tier: holon: start failed (error): engine failed to start: ValueError: moe: moe.ram=fit sizes the RAM tier to the host memory left, which the state tier (std.state_tier) would take too: give moe.ram a share, or drop the tier",
+   "tier: holon: start failed (error): engine failed to start: ValueError: moe: moe.ram=fit sizes the RAM tier to the host memory left, which the state tier (std.state_tier) would take too: give moe.ram a share, or drop the tier",
+   "tier: holon: start failed (error): engine failed to start: ValueError: moe: moe.ram=fit sizes the RAM tier to the host memory left, which the state tier (std.state_tier) would take too: give moe.ram a share, or drop the tier",
+   "tier: holon: rolled back to configuration 1 of 4 after a error failure",
+   "tier: holon: start failed (error): engine failed to start: OutOfMemoryError: CUDA out of memory. Tried to allocate 10.73 GiB. GPU 0 has a total capacity of 23.55 GiB of which 528.75 MiB is free. Including non-PyTorch memory, this process has 23.02 GiB memory in use. Of the allocated memory 22.67 GiB is al",
+   "tier: holon: start failed (error): engine failed to start: OutOfMemoryError: CUDA out of memory. Tried to allocate 10.73 GiB. GPU 0 has a total capacity of 23.55 GiB of which 528.75 MiB is free. Including non-PyTorch memory, this process has 23.02 GiB memory in use. Of the allocated memory 22.67 GiB is al",
+   "tier: holon: start failed (error): engine failed to start: OutOfMemoryError: CUDA out of memory. Tried to allocate 10.73 GiB. GPU 0 has a total capacity of 23.55 GiB of which 528.75 MiB is free. Including non-PyTorch memory, this process has 23.02 GiB memory in use. Of the allocated memory 22.67 GiB is al",
+   "tier: holon: start failed (error): engine failed to start: OutOfMemoryError: CUDA out of memory. Tried to allocate 10.73 GiB. GPU 0 has a total capacity of 23.55 GiB of which 528.75 MiB is free. Including non-PyTorch memory, this process has 23.02 GiB memory in use. Of the allocated memory 22.67 GiB is al",
+   "tier: holon: the engine fails to start on every configuration in its history (last: engine failed to start: OutOfMemoryError: CUDA out of memory. Tried to allocate 10.73 GiB. GPU 0 has a total capacity of 23.55 GiB of which 528.75 MiB is free. Including non-PyTorch memory, this process has 23.02 GiB memor"
+  ]
+ }
+}

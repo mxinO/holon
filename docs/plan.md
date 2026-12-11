@@ -755,6 +755,17 @@ with an HTTP error while four desktops listed it within minutes. Next: step 11 o
   | 4 | Core: C1 (`gc.freeze()` in the engine process, `ipc.serve`) and C2 (the step prologue's launches 113 → 63 per MTP pass, bitwise), both approved by the owner; 5,342 / 6,000; one new contract (`op.sigmoid_gate@1`) |
   | 5 | Locks: `rtx-5080`, `rtx-5090`, `rtx-3090` (`tune --new-model --reference`, the grammar processor, MTP), `rtx-4090` (tuned from the RTX 3090's lock, L2 in the reference form); every other lock of those classes propagated byte-identical at the final code; the RTX 3090's Qwen4 trace differs between two desktops (as the 27B's), the lock carries the rounds' desktop's |
   | 6 | Open: the RTX 3090 cross-desktop trace (not the build, not the drafter; `docs/dev/v1-qwen4-35b.md` §11), the follow-ups listed there |
+  **Qwen4-35B-A3B agent locks status (2026-12-11): locks written; the D7 and D9 core diffs await the owner.** Design
+  and record: `docs/dev/v1-qwen4-agents.md` (§9).
+
+  | # | Result |
+  |---|---|
+  | 1 | Retention bug traced and fixed in core (D1, `89770232`): VRAM payloads were evicted in their entries' match order, not by their own use; +8 lines, a toy-kind test that fails on the old order; 5,381 / 6,000 |
+  | 2 | Locks for the RTX 5080, 4090, 3090 (offload) and 5090 (resident): `max_seqs` 2 / 2 / 2 / 4, MTP k = 2 (measured against 3 on every card), the host state tier (8 GiB, half pages; 4 GiB on the RTX 5090), `prompt_end,branch` checkpoints, step sizes kept; each tuned with `--clock`, run-identical ×3, L2 in the reference form on both sets; `bounded --policies` passes at the new tables |
+  | 3 | Agent bench at the locks (3 rounds): Holon / Strata's fastest arm 0.852–0.860 (RTX 5080), 0.846–0.854 (4090), 0.867–0.885 (3090), 0.826–0.827 (5090); 44–49% less wall than the one-sequence locks on the RTX 5080, 4090 and 5090 |
+  | 4 | D11 at the locks: no cell below its record on the RTX 5080, 4090 and 5090 (the RTX 5090's MTP decode at 1K / 4K now 0.987 / 0.971); the RTX 3090's rule misses on four prefill cells against a throttled record, while the old and new locks measure 0.998–1.003 of each other on the same day |
+  | 5 | Host RAM: 43.5–43.8 GiB on the offload cards (from ≈ 36), 19.0 on the RTX 5090 (from 15.0); the RTX 3090 lock starts under a 51 GiB budget (a 64 GB host's) with its full tier |
+  | 6 | Open: the owner's rulings on D7 (a reply's end waits one prefill step at `max_seqs` 1 or when constrained) and D9 (the spill beside a tier); `tune --clock` sampling the lock's own step; v1-long's single-sequence ΔPPL in L2 |
 - **Required staging units and a short card** (panel, K's close): when the staging units are in a pool's minimum
   (a state tier's, `max_seqs` + 1), a shortfall should come out of the context instead of refusing the start. Checked
   at the close review: a served start already does (`clamp_context`: `rtx-5080/12.lock` at a 2.79 GiB state budget
