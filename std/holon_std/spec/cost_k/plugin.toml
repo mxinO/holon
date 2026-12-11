@@ -4,7 +4,7 @@ version = "1.0.0"
 entry = "plugin:Plugin"
 slot = "draft_policy"
 license = "Apache-2.0"
-core_abi = ">=1.0,<2.0"
+core_abi = ">=1.11,<2.0"
 
 [resources]
 provides = ["draft_policy.cost_k@1"]
@@ -13,6 +13,5 @@ provides = ["draft_policy.cost_k@1"]
 numerics = "exact"
 
 [options]   # the EngineConfig.plugin_options keys this plugin reads
-"spec.k" = { help = "the narrow step's drafts (a base drafter's k; drafters.hybrid's hybrid.k)", default = "2" }
-"spec.cost" = { help = "each wide width's step cost relative to the narrow one's, by running requests: <rows>:<width>=<ratio>[/<width>=<ratio>],… (default: the widest, priced by a linear shape)" }
-"spec.margin" = { help = "a wide step must promise this much more per cost than the narrow one", default = "0.03" }
+"spec.k" = { help = "the narrow step's drafts (the base drafter's k: drafters.hybrid reads the same key); the wide step's are max_draft_tokens", default = "2" }
+"spec.cost" = { help = "the wide verify step's time over the narrow one's, with one running request (holon_tools tune --spec-cost measures it; default: 1 + 0.1 a token past the narrow width)" }

@@ -150,7 +150,8 @@ class _Reads:
         if extent is None or extent.nbytes != blocks.numel() * blocks.element_size():
             raise ValueError(f"std.tiered.rows@1 {rows.name}: the SSD tier reads one file extent (none for this table)")
         o = ctx.options
-        tokens = max(o.get("max_step_tokens", 1), o.get("max_seqs", 1) * (1 + o.get("max_draft_tokens", 0)))
+        verify = o.get("max_verify_tokens", o.get("max_seqs", 1) * (1 + o.get("max_draft_tokens", 0)))
+        tokens = max(o.get("max_step_tokens", 1), verify)
         self.width, self.row = rows.per_token * tokens, extent.nbytes // rows.vocab
         self.base, self.shape, self.dtype = extent.offset, (-1, *blocks.shape[1:]), blocks.dtype
         self.threads = int(o.get("plugins", {}).get("rows.ssd_threads", 16))

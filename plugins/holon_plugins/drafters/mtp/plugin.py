@@ -32,32 +32,29 @@ NAMESPACE = "mtp"
 HOW = ("pass --plugin-options mtp.path=<file> (`holon serve` names the file a lock needs), or --max-draft-tokens 0")
 
 
-def build(ctx, target):
-    spec = target.draft_head(NAMESPACE)
-    if spec is None:
-        raise ValueError("drafters.mtp: the target's checkpoint declares no MTP draft head")
-    path = ctx.options.get("plugins", {}).get("mtp.path")
-    if path and not os.path.isfile(path):
-        raise FileNotFoundError(f"drafters.mtp: no MTP pack {path} (mtp.path): {HOW}")
-    tensors = ctx.weight_source(path).tensors() if path else target.tensors()
-    try:
-        head = ctx.aux_model(NAMESPACE, spec, tensors)
-    except Exception as e:              # the same type: its failure kind (a resolver's: no start would serve)
-        if path:                        # (any cause: binding the head's state and building it fail here too)
-            raise type(e)(f"drafters.mtp: the MTP head did not load from {path} ({e}); a head file must match "
-                          f"the model's own form; {HOW}") from e
-        raise type(e)(f"drafters.mtp: the MTP head did not load from the model's files ({e}), and no pack of its "
-                      f"own is named (mtp.path): a lock drafting from one records it under its [sources] as "
-                      f"`mtp.path` (the lock `holon serve` named at start); {HOW}") from e
-    return MTPDrafter(ctx, target, head)
-
-
 class Plugin:
     def register(self, regs) -> None:
         host.require_c_toolchain()            # Triton's launchers need a C compiler (docs/dev/v1-pip.md D-H)
-        regs.units.add("drafters.mtp", build)     # (for a drafter that composes this one: drafters.hybrid)
+        regs.units.add("drafters.mtp", self.build)       # (a drafter composing this one's: drafters.hybrid)
 
-    build = staticmethod(build)
+    def build(self, ctx, target):
+        spec = target.draft_head(NAMESPACE)
+        if spec is None:
+            raise ValueError("drafters.mtp: the target's checkpoint declares no MTP draft head")
+        path = ctx.options.get("plugins", {}).get("mtp.path")
+        if path and not os.path.isfile(path):
+            raise FileNotFoundError(f"drafters.mtp: no MTP pack {path} (mtp.path): {HOW}")
+        tensors = ctx.weight_source(path).tensors() if path else target.tensors()
+        try:
+            head = ctx.aux_model(NAMESPACE, spec, tensors)
+        except Exception as e:              # the same type: its failure kind (a resolver's: no start would serve)
+            if path:                        # (any cause: binding the head's state and building it fail here too)
+                raise type(e)(f"drafters.mtp: the MTP head did not load from {path} ({e}); a head file must match "
+                              f"the model's own form; {HOW}") from e
+            raise type(e)(f"drafters.mtp: the MTP head did not load from the model's files ({e}), and no pack of its "
+                          f"own is named (mtp.path): a lock drafting from one records it under its [sources] as "
+                          f"`mtp.path` (the lock `holon serve` named at start); {HOW}") from e
+        return MTPDrafter(ctx, target, head)
 
 
 class MTPDrafter:

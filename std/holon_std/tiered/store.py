@@ -269,8 +269,9 @@ class TieredStore:
         self.residency: ResidencyMap | None = None              # the device tables, made at `before_materialize`
         self.resolvers: list[DeviceResolver] = []
         self._watched: list[torch.Tensor] = []                  # kernels' error words watched before the tables
-        tokens = max(ctx.options.get("max_step_tokens", 1),
-                     ctx.options.get("max_seqs", 1) * (1 + ctx.options.get("max_draft_tokens", 0)))
+        o = ctx.options
+        verify = o.get("max_verify_tokens", o.get("max_seqs", 1) * (1 + o.get("max_draft_tokens", 0)))
+        tokens = max(o.get("max_step_tokens", 1), verify)
         self._kinds, self._written = np.zeros(tokens, dtype=np.uint8), 0     # host side; the prefix not PADDING
         self.kinds = ctx.static(f"{name}.kinds", (tokens,), torch.uint8)
         self._decode = ctx.static(f"{name}.decode_kinds", (tokens,), torch.uint8)    # DECODE throughout (sub-steps)

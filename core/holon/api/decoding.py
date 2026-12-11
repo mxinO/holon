@@ -195,7 +195,8 @@ class DrafterPlugin(Protocol):
 
 class DraftPolicy(Protocol):
     """The `draft_policy` slot's plugin object, or what its optional `build(ctx: BuildCtx)` returns (for policies
-    configured by the deployment's options; `holon.api.hooks.BuildsPolicy`). Optional: DeclaresKs."""
+    configured by the deployment's options; `holon.api.hooks.BuildsPolicy`). Optional: DeclaresKs,
+    DeclaresVerifyTokens."""
 
     def k(self, seqs: list[Seq]) -> int:
         """Drafts per row for the next step of `seqs` (the running requests), from a finite declared set; 0: a plain
@@ -203,4 +204,5 @@ class DraftPolicy(Protocol):
 
     def observe(self, seq: Seq, k: int, n_draft: int, n_accept: int) -> None:
         """After a commit: the step's k, the drafts written for the request's next step, and the drafts it accepted
-        (results reach the host one step late at overlap depth 1)."""
+        (results reach the host one step late at overlap depth 1). `seq.n_draft` is still the drafts this step
+        verified (the host copy takes `n_draft` after this call; 0 after a preemption)."""

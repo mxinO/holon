@@ -1,22 +1,27 @@
 """An edit-heavy decode workload: requests whose replies copy text from their own prompt, as a coding agent's file
-rewrites, edit turns and quoted tool output do (docs/dev/v1-qwen4-lookup.md §5). It writes a request plan in
+rewrites, edit turns and quoted tool output do (docs/dev/v1-qwen4-lookup.md D8). It writes a request plan in
 `offload_ctx.py`'s `requests.json` form, so `offload_ctx.py run --requests <plan>` times it on every engine there
-(Holon in process, Strata's `--serve` with raw ids, llama-server), batch 1, greedy, each request generating its
-`--output` tokens.
+(Holon in process, Strata's `--serve` with raw ids, llama-server), batch 1, greedy.
 
-Material is public only: Python files of this repository (Apache-2.0) read at a pinned commit (`git show`), so the
-plan is the same wherever it is built. The prompts are rendered by the model's own chat template (its Holon bundle,
-thinking off), the ids every engine reads. Three kinds, each over its own files:
+Material is public only: Python files of this repository (Apache-2.0) read at a pinned commit (`git show`: run it in a
+clone that has the commit), so the plan is the same wherever it is built. The prompts are rendered by the model's own
+chat template (its Holon bundle, thinking off), the ids every engine reads. Four kinds, three requests each, each over
+its own files:
 - `rewrite`: a file in a code block and an instruction to rename one of its functions everywhere and reply with the
   whole file (the reply copies the file with a few changed lines);
 - `edit`: an agent's turn: its instructions, three files read through a `read_file` tool (line-numbered, as agent
   tools return them), then a request to change one function, answered through an `edit_file` call whose `old` is the
   function's current text and whose `new` its changed text (two copies, the second with edits);
+- `short`: the same agent, one file read, and a one-line change answered by an `edit_file` call over the line and its
+  neighbours (a few copied lines: the common agent edit);
 - `quote`: a tool's output (a line-numbered file) and a request to quote one function exactly, then explain it.
-Every reply is longer than `--output` (a request's target text is at least `--output` tokens), so a fixed-length,
-ignore-EOS run times copying, not the text after the reply.
+A request generates its whole reply: `write` caps each one's tokens (`output`); `trim` then sets each to the length of
+the reply a reference run produced (the ids an `offload_ctx.py` Holon arm records, up to its first end-of-turn token),
+so every arm and engine times the same reply, run past EOS for none (ignore-EOS at that length).
 
-    python bench/edit_trace.py --model <model id or path> --out requests.json [--commit <sha>] [--output 256]
+    python bench/edit_trace.py write --model <model file or id> --out plan.json [--commit <sha>]
+    python bench/edit_trace.py trim --model <model> --plan plan.json --raw <run>/raw.jsonl --arm <arm> \\
+        --out trimmed.json
 """
 from __future__ import annotations
 
@@ -28,15 +33,17 @@ import pathlib
 import subprocess
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
-COMMIT = "b88c6ad4"                                  # public main when the tool was written
-# (kind, target file, the files an edit turn reads before it): each a public file of this repository
-FILES = {
+COMMIT = "b88c6ad4185c962154221a7127d60963e9307423"      # public main when the tool was written
+FILES = {   # each kind's target files: public files of this repository
     "rewrite": ["std/holon_std/spec/rejection/verifier.py", "bench/clock_check.py", "std/holon_std/tiered/fit.py"],
     "edit": ["plugins/holon_plugins/drafters/mtp/plugin.py", "std/holon_std/sampling/sampler.py",
              "std/holon_std/weights/hf/source.py"],
+    "short": ["std/holon_std/spec/greedy/verifier.py", "plugins/holon_plugins/drafters/ngram/plugin.py",
+              "std/holon_std/moe/units.py"],
     "quote": ["judge/holon_judge/snapshot.py", "std/holon_std/weights/gguf/hub.py", "plugins/holon_plugins/host.py"],
 }
-WARMUP = "std/holon_std/spec/fixed_k/plugin.py"
+WARMUP = "core/holon/api/batch.py"      # 2.3K tokens: its copy's steps reach past 2,051 tokens (Qwen4's dense
+                                       # attention limit), so no timed step meets a graph captured on first use
 AGENT = ("You are a coding agent working in a Python repository. Read files with `read_file`; change them with "
          "`edit_file`, whose `old` must be the exact current text (copied character for character, indentation "
          "included) and `new` its replacement. Make one call per turn and no other text.")
@@ -72,75 +79,108 @@ def call(name: str, args: dict, i: int) -> dict:
                             "function": {"name": name, "arguments": json.dumps(args)}}]}
 
 
-def requests(commit: str, output: int, render, count) -> tuple[dict, list[dict]]:
+def read(path: str, text: str, i: int) -> list[dict]:
+    return [call("read_file", {"path": path}, i),
+            {"role": "tool", "tool_call_id": f"call_{i}", "content": numbered(text)}]
+
+
+def requests(commit: str, render, count) -> tuple[dict, list[dict]]:
+    """The warm-up and the timed requests, each with its token cap (`output`: the reply's text and some to spare)."""
     out = []
     for path in FILES["rewrite"]:
         text = show(commit, path)
-        name = next(n for n, _ in functions(text) if text.count(n) >= 2 and not n.startswith("__"))
+        tree = ast.parse(text)
+        names = {n.id for n in ast.walk(tree) if isinstance(n, ast.Name)} | {
+            n.attr for n in ast.walk(tree) if isinstance(n, ast.Attribute)}
+        name = next(n for n, _ in functions(text) if n in names and not n.startswith("__"))   # one it calls too
         msgs = [{"role": "user", "content": f"Here is `{path}`:\n\n```python\n{text}```\n\nRename `{name}` to "
                  f"`{name}_v2` everywhere in this file. Reply with the whole updated file in one code block and "
                  f"nothing else."}]
-        out.append(("rewrite", path, msgs, count(text)))
-    for i, path in enumerate(FILES["edit"]):
-        reads = [p for p in FILES["edit"] if p != path] + [path]       # the target read last, two others before it
+        out.append(("rewrite", path, msgs, count(text) + 256))
+    for path in FILES["edit"]:
         msgs = [{"role": "system", "content": AGENT}, {"role": "user", "content": f"Add input validation to the "
                  f"longest function in `{path}`; first read the files it works with."}]
-        for j, p in enumerate(reads):
-            msgs += [call("read_file", {"path": p}, j),
-                     {"role": "tool", "tool_call_id": f"call_{j}", "content": numbered(show(commit, p))}]
-        name, body = next(f for f in functions(show(commit, path)) if count(f[1]) >= output)
+        for j, p in enumerate([p for p in FILES["edit"] if p != path] + [path]):   # the target last, two before it
+            msgs += read(p, show(commit, p), j)
+        name, body = functions(show(commit, path))[0]
         msgs.append({"role": "user", "content": f"Now edit `{name}` in `{path}`: at its start, raise ValueError "
                      f"on an invalid argument. `old` is the whole current function."})
-        out.append(("edit", path, msgs, count(body)))
+        out.append(("edit", path, msgs, 2 * count(body) + 384))
+    for path in FILES["short"]:
+        text = show(commit, path)
+        lines = text.splitlines()
+        body = functions(text)[0][1].splitlines()
+        line = next(x for x in body[len(body) // 2:] if x.strip() and not x.strip().startswith("#")
+                    and lines.count(x) == 1)
+        msgs = [{"role": "system", "content": AGENT},
+                {"role": "user", "content": f"Mark the line `{line.strip()}` in `{path}` as checked."}]
+        msgs += read(path, text, 0)
+        msgs.append({"role": "user", "content": "Add the comment `# checked` at the end of that line. `old` is the "
+                     "line with the line before and after it."})
+        out.append(("short", path, msgs, 384))
     for path in FILES["quote"]:
         text = show(commit, path)
-        name, body = next(f for f in functions(text) if count(f[1]) >= output)
-        msgs = [call("read_file", {"path": path}, 0),
-                {"role": "tool", "tool_call_id": "call_0", "content": numbered(text)},
+        name, body = functions(text)[0]
+        msgs = [{"role": "user", "content": f"Show me how `{path}` works."}, *read(path, text, 0),
                 {"role": "user", "content": f"Quote the function `{name}` from that output exactly, without the line "
                  f"numbers, in one code block; then explain what it does in one paragraph."}]
-        msgs.insert(0, {"role": "user", "content": f"Show me how `{path}` works."})
-        out.append(("quote", path, msgs, count(body)))
+        out.append(("quote", path, msgs, count(body) + 512))
     reqs = []
-    for kind, path, msgs, target in out:
-        if target < output:
-            raise SystemExit(f"{kind} {path}: the reply's target text is {target} tokens, under --output {output}")
+    for kind, path, msgs, cap in out:
         ids = render(msgs)
-        reqs.append({"key": f"{kind}/{pathlib.Path(path).stem}", "context": len(ids), "path": path,
-                     "target_tokens": target, "ids": ids})
-    text = show(commit, WARMUP)
-    warm = render([{"role": "user", "content": f"```python\n{text}```\n\nReply with this file unchanged."}])
+        reqs.append({"key": f"{kind}/{pathlib.Path(path).stem}", "context": len(ids), "path": path, "output": cap,
+                     "ids": ids})
+    warm = render([{"role": "user", "content": f"```python\n{show(commit, WARMUP)}```\n\nReply with this file "
+                    f"unchanged."}])
     return {"ids": warm, "output": 64}, reqs
+
+
+def bundle(model: str):
+    from holon.core.assembly import resolve_model
+    from holon.core.engine import EngineConfig
+    from holon.core.plugins import PluginSet, discover
+    source, plugin = resolve_model(PluginSet(discover()), EngineConfig(model))
+    return source, plugin.bundle(source)
 
 
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--model", required=True, help="the model whose bundle renders the prompts (a Holon model id)")
-    ap.add_argument("--out", required=True)
-    ap.add_argument("--commit", default=COMMIT, help="the commit the files are read at")
-    ap.add_argument("--output", type=int, default=256, help="the tokens each request will generate (offload_ctx's)")
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    w = sub.add_parser("write", help="build the plan, each reply capped")
+    w.add_argument("--model", required=True, help="the model whose bundle renders the prompts (its file or id)")
+    w.add_argument("--out", required=True)
+    w.add_argument("--commit", default=COMMIT, help="the commit the files are read at")
+    t = sub.add_parser("trim", help="set each request's tokens to a reference run's reply")
+    t.add_argument("--model", required=True, help="the model (its end-of-turn ids)")
+    t.add_argument("--plan", required=True)
+    t.add_argument("--raw", required=True, help="an offload_ctx.py run's raw.jsonl with a Holon arm's ids")
+    t.add_argument("--arm", required=True)
+    t.add_argument("--out", required=True)
     a = ap.parse_args()
-    from holon.core.assembly import resolve_model
-    from holon.core.engine import EngineConfig
-    from holon.core.plugins import PluginSet, discover
-    source, plugin = resolve_model(PluginSet(discover()), EngineConfig(a.model))
-    bundle = plugin.bundle(source)
+    source, b = bundle(a.model)
+    if a.cmd == "trim":
+        plan = json.loads(pathlib.Path(a.plan).read_text())
+        ref = next(json.loads(x) for x in pathlib.Path(a.raw).read_text().splitlines() if json.loads(x)["arm"] == a.arm)
+        stop = set(source.eos_token_ids)
+        for r in plan["requests"]:
+            ids = ref["results"][r["key"]]["ids"]
+            r["output"] = next((i for i, x in enumerate(ids) if x in stop), len(ids))
+            print(f"{r['key']:28} context {r['context']:6}  reply {r['output']:5}")
+        pathlib.Path(a.out).write_text(json.dumps(plan))
+        return
 
     def render(msgs: list[dict]) -> list[int]:
-        return list(bundle.render_chat(msgs, tools=TOOLS if any("tool_calls" in m for m in msgs) else None,
-                                       enable_thinking=False))
+        return list(b.render_chat(msgs, tools=TOOLS if any("tool_calls" in m for m in msgs) else None,
+                                  enable_thinking=False))
 
-    def count(text: str) -> int:
-        return len(bundle.tokenizer.encode(text))
-
-    warm, reqs = requests(a.commit, a.output, render, count)
+    warm, reqs = requests(a.commit, render, lambda text: len(b.tokenizer.encode(text)))
     corpus = [r["ids"] for r in reqs]
     plan = {"corpus": f"edit@{a.commit}", "corpus_tokens": sum(map(len, corpus)),
             "corpus_sha256": hashlib.sha256(json.dumps(corpus).encode()).hexdigest(), "warmup": warm,
             "requests": reqs}
     pathlib.Path(a.out).write_text(json.dumps(plan))
     for r in reqs:
-        print(f"{r['key']:28} context {r['context']:6}  target {r['target_tokens']:5}")
+        print(f"{r['key']:28} context {r['context']:6}  cap {r['output']:5}")
 
 
 if __name__ == "__main__":

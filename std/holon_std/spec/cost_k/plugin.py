@@ -1,41 +1,34 @@
 """Drafts per step by expected tokens per cost (docs/dev/v1-qwen4-lookup.md D4), for a drafter whose rows draft either
-a narrow k (a base drafter's) or, where a lookup took them over, more (`drafters.hybrid`: n_draft > k exactly then).
+a narrow k (a base drafter's) or, where a lookup took them over on a long agreement, more (`drafters.hybrid`: n_draft
+> k exactly then).
 
-Each step picks a verify width among the narrow one (1 + `spec.k`) and the wide ones `spec.cost` prices, maximizing
-Σ_rows E_row(width) / cost(width, rows); a wide width must beat the narrow one by `spec.margin`. A row's E is the tokens
-it is expected to emit (its accepted drafts and one of its own), from its latest `n_draft` (known one step late):
-- a narrow row (n_draft ≤ k): the running mean of what narrow rows emitted (an EMA, prior 1 + 0.6·k);
-- a lookup row (n_draft = n > k): 1 + q + … + q^min(width − 1, n), q the per-token continuation rate of lookup rows
-  in n's bucket (< 6, < 12, else), from decayed counts of accepted drafts and of rows that stopped short, with a prior
-  (Strata's rule, `engine/src/spec/draft_policy.cpp`: a geometric run's estimate).
-Costs are relative to the narrow step at the same number of rows (`spec.cost`, measured per card for a lock; without
-it, the widest width at a linear shape in the step's tokens). Everything is learned from committed outcomes only, so
-the widths a run picks, and its trace, repeat run to run; and no width depends on the draws it is verified against.
+A step verifies the narrow width (1 + `spec.k`) or, with one running request that no logits processor constrains, the
+wide one (1 + `max_draft_tokens`): wide when the request is copying — its last verified row drafted past k and
+accepted every draft it verified, and its latest drafts (`n_draft`, n) are past k too — and they promise more tokens
+per cost than narrow by 3%. (One such row is often a phrase that recurs, not a copy: at overlap depth 1 a wide step
+after it finds the copy over about as often as not.) The tokens a width is expected to emit (accepted drafts and one
+of the row's own):
+- narrow: 1 + q + … + q^k, q the per-token continuation rate of lookup rows in n's bucket (< 6, < 12, else), from
+  decayed counts of accepted drafts and of rows that stopped short, with a prior (Strata's rule,
+  `engine/src/spec/draft_policy.cpp`: a geometric run's estimate);
+- wide: p · (1 + q + … + q^min(wide − 1, n)) + (1 − p) · the narrow rows' running mean; p, the share of wide steps
+  whose row still had the lookup's drafts when verified. The policy reads `n_draft` one step late at overlap depth 1
+  (a copy may have ended there), and p charges that to the wide width; at depth 0 it stays 1.
+`spec.cost` is the wide step's time over the narrow one's, with one running request (measured per card for a lock:
+`holon_tools tune --spec-cost`; default 1 + 0.1 a token past the narrow width). Everything is learned from committed
+outcomes only, so the widths a run picks, and its trace, repeat run to run (given its requests in order: what the
+policy learns carries across them); and no width depends on the draws it is verified against. A verify step's tokens
+are at most max_seqs narrow rows or one wide row (`verify_tokens`): the engine sizes what holds them by that.
 """
 from __future__ import annotations
 
 PRIOR_Q, PRIOR_N, DECAY = (0.75, 0.88, 0.93), 4.0, 0.97         # per bucket of n: < 6, < 12, else
-EMA = 0.05
+PRIOR_P = 0.8                                                    # wide steps whose row still copied (weight PRIOR_N)
+EMA, MARGIN = 0.05, 0.03
 
 
 def _bucket(n: int) -> int:
     return 0 if n < 6 else 1 if n < 12 else 2
-
-
-def _costs(spec: str, narrow: int, widest: int, seqs: int) -> list[tuple[int, dict[int, float]]]:
-    """`spec.cost` as [(from rows, {width: ratio})] in rows order; the default prices the widest width by a linear
-    shape of the step's tokens (1 + 0.35 a token past the first)."""
-    if not spec:
-        shape = lambda t: 1 + 0.35 * (t - 1)                                             # noqa: E731
-        return [(rows, {widest: shape(widest * rows) / shape(narrow * rows)}) for rows in range(1, seqs + 1)]
-    table = []
-    for item in spec.split(","):
-        rows, _, ws = item.partition(":")
-        table.append((int(rows), {int(w): float(c) for w, c in (x.split("=") for x in ws.split("/"))}))
-    table.sort()
-    if table[0][0] != 1 or any(w <= narrow or c <= 0 for _, ws in table for w, c in ws.items()):
-        raise ValueError(f"spec.cost {spec!r}: a table from 1 running request on, widths past 1 + spec.k, ratios > 0")
-    return table
 
 
 class Plugin:
@@ -44,60 +37,67 @@ class Plugin:
 
     def build(self, ctx):
         opts = ctx.options.get("plugins", {})
-        k = int(opts.get("spec.k", 2))
-        widest = 1 + ctx.options["max_draft_tokens"]
-        costs = _costs(str(opts.get("spec.cost", "")), 1 + k, widest, ctx.options["max_seqs"])
-        return CostK(k, costs, float(opts.get("spec.margin", 0.03)), widest)
+        try:
+            k = int(opts.get("spec.k", 2))
+        except ValueError:
+            raise ValueError(f"std.spec.cost_k: spec.k {opts['spec.k']!r} is one k (the narrow step's), not a table "
+                             "(std.spec.fixed_k's)") from None
+        drafts = ctx.options["max_draft_tokens"]
+        k, wide = min(k, drafts), 1 + drafts if drafts > k else 0
+        cost = float(opts.get("spec.cost") or (1 + 0.1 * (wide - 1 - k) if wide else 1))
+        if k < 1 or cost <= 0:
+            raise ValueError(f"std.spec.cost_k: spec.k {k} >= 1, spec.cost {cost} > 0")
+        return CostK(k, wide, cost, ctx.options["max_seqs"])
 
 
 class CostK:
-    def __init__(self, k: int, costs: list[tuple[int, dict[int, float]]], margin: float, widest: int) -> None:
-        if k < 1 or any(w > widest for _, ws in costs for w in ws):
-            raise ValueError(f"spec.k {k} >= 1 and spec.cost's widths at most 1 + max_draft_tokens ({widest})")
-        self.narrow, self.costs, self.margin = k, costs, margin
+    def __init__(self, k: int, wide: int, cost: float, max_seqs: int) -> None:
+        self.narrow, self.wide, self.cost, self.max_seqs = k, wide, cost, max_seqs
         self.ok, self.bad = [0.0] * 3, [0.0] * 3     # per bucket: decayed accepted drafts, rows that stopped short
+        self.hit = self.miss = 0.0                     # decayed wide steps whose row had / no longer had lookup drafts
         self.narrow_tokens = 1 + 0.6 * k               # what a narrow row emits, running mean
-        self.counts = {"wide_rows": 0, "lookup_rows": 0}
+        self.copying = None                            # the sequence whose last verified row was a whole lookup copy
+        self.counts = {"wide_rows": 0, "wide_misses": 0, "lookup_rows": 0}
 
     def q(self, n: int) -> float:
         b = _bucket(n)
         return (self.ok[b] + PRIOR_N * PRIOR_Q[b]) / (self.ok[b] + self.bad[b] + PRIOR_N)
 
-    def expected(self, n: int, width: int) -> float:
-        if n <= self.narrow:
-            return self.narrow_tokens
+    def run(self, n: int, width: int) -> float:
         q = self.q(n)
         return sum(q ** i for i in range(min(width - 1, n) + 1))
 
     def k(self, seqs) -> int:
-        lookups = [s.n_draft for s in seqs if s.n_draft > self.narrow]
-        if not lookups:
+        if (not self.wide or len(seqs) != 1 or seqs[0].constrained or (n := seqs[0].n_draft) <= self.narrow
+                or self.copying is not seqs[0]):
             return self.narrow
-        rows = len(seqs)
-        ratios = next(ws for at, ws in reversed(self.costs) if rows >= at)
-        others = (len(seqs) - len(lookups)) * self.narrow_tokens
-        best, k = (others + sum(self.expected(n, 1 + self.narrow) for n in lookups)) * (1 + self.margin), self.narrow
-        for width, cost in sorted(ratios.items()):
-            score = (others + sum(self.expected(n, width) for n in lookups)) / cost
-            if score > best:
-                best, k = score, width - 1
-        return k
+        p = (self.hit + PRIOR_N * PRIOR_P) / (self.hit + self.miss + PRIOR_N)
+        wide = p * self.run(n, self.wide) + (1 - p) * self.narrow_tokens
+        return self.wide - 1 if wide / self.cost > self.run(n, 1 + self.narrow) * (1 + MARGIN) else self.narrow
 
     def ks(self) -> set[int]:
         """The k values this policy may answer (the engine captures a graph per verify width)."""
-        return {self.narrow} | {w - 1 for _, ws in self.costs for w in ws}
+        return {self.narrow} | ({self.wide - 1} if self.wide else set())
+
+    def verify_tokens(self) -> int:
+        """A verify step's most tokens: every slot's narrow row, or one wide row."""
+        return max(self.max_seqs * (1 + self.narrow), self.wide)
 
     def observe(self, seq, k: int, n_draft: int, n_accept: int) -> None:
-        tested = min(k, seq.n_draft)          # the drafts this step verified (`seq.n_draft` is still theirs)
-        if not tested:
+        n = seq.n_draft                                # the drafts this step verified (the host copy is still theirs)
+        self.copying = seq if n > self.narrow and n_accept >= min(k, n) else None
+        if not min(k, n):
             return
-        self.counts["wide_rows"] += k > self.narrow
-        if seq.n_draft <= self.narrow:
+        if k > self.narrow:
+            self.hit, self.miss = DECAY * self.hit + (n > self.narrow), DECAY * self.miss + (n <= self.narrow)
+            self.counts["wide_rows"] += 1
+            self.counts["wide_misses"] += n <= self.narrow
+        if n <= self.narrow:
             self.narrow_tokens += EMA * (n_accept + 1 - self.narrow_tokens)
             return
-        b = _bucket(seq.n_draft)
+        b = _bucket(n)
         self.ok[b] = DECAY * self.ok[b] + n_accept
-        self.bad[b] = DECAY * self.bad[b] + (n_accept < tested)
+        self.bad[b] = DECAY * self.bad[b] + (n_accept < min(k, n))
         self.counts["lookup_rows"] += 1
 
     def stats(self) -> dict[str, int]:

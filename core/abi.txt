@@ -1,4 +1,4 @@
-abi 1.10
+abi 1.11
 
 ## The version rule (scripts/ci/check_abi.py): a removal or change, a member added to a required Protocol
 ## plugins implement, or a dataclass field without a default is major; any other addition minor — a
@@ -542,6 +542,8 @@ protocol DeclaresKs() optional, implemented by plugins
   ks(self) -> 'set[int]'
 protocol DeclaresState() optional, implemented by plugins
   classmethod state_specs(cls, params: 'Mapping[str, Any]', layers: 'tuple[int, ...]', ctx: 'BuildCtx') -> 'list[StateSpec]'
+protocol DeclaresVerifyTokens() optional, implemented by plugins
+  verify_tokens(self) -> 'int'
 protocol DraftsInSubsteps() optional, implemented by plugins
   substeps(self, k: 'int') -> 'list[int]'
 protocol EditsBeforeLaunch() optional, implemented by plugins

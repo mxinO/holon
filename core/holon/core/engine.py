@@ -165,6 +165,18 @@ class Engine:
                    "chunk_with_decode": mixing, "slots": cfg.slots,
                    "kernels": cfg.kernels, "kernel_preferences": cfg.kernel_preferences, "plugins": cfg.plugin_options}
         self.ctx = BuildContext(p, self.device, cfg.dtype, options, ledger=self.ledger)
+        # Speculative decoding (design §7.6): a draft policy picks k per step, one drafter proposes, the verifier
+        # checks; all three are plugins, used only when drafts are enabled and a policy is installed. The policy is
+        # built first: what holds a verify step's tokens is sized by the most it asks for (`max_verify_tokens`).
+        pick = lambda slot: p.load(p.single(slot, cfg.slots.get(slot)))        # noqa: E731
+        self.policy = None
+        if drafting:
+            policy = pick("draft_policy")
+            self.policy = policy.build(self.ctx) if hasattr(policy, "build") else policy
+        widest = cfg.max_seqs * (1 + options["max_draft_tokens"])
+        declared = getattr(self.policy, "verify_tokens", None)
+        options["max_verify_tokens"] = self.verify_tokens = max(cfg.max_seqs, min(widest, declared())) \
+            if declared is not None else widest
         bound, planners = bind_state(self.spec, self.ctx, p, self.ledger, cfg)
         if mixing and (still := [g for g, planner in planners.items() if not getattr(planner, "mixes_row_kinds", 0)]):
             raise PluginError(f"chunk_with_decode > 0: the planners of {still} cannot run decode rows and prefill "
@@ -174,18 +186,14 @@ class Engine:
 
         # One extra slot (max_seqs) is the padding slot of graph-captured steps.
         sampler = p.load(p.single("sampler", cfg.slots.get("sampler"))).sampler(cfg.max_seqs + 1, self.device)
-        # Speculative decoding (design §7.6): a draft policy picks k per step, one drafter proposes, the verifier
-        # checks; all three are plugins, used only when drafts are enabled and a policy is installed.
-        self.policy = drafter = verifier = aux = None
+        drafter = verifier = aux = None
         # Speculation counters (stats()): verify steps (graphed, launched at depth 1), real drafts verified, and
         # verify rows by (k, drafts accepted).
         self.spec_counts = collections.Counter()
         self.mixed_steps = 0                       # steps that carried decode rows and prefill chunks (stats())
         substeps, sub_planners = (0, 0), {}
         if drafting:
-            pick = lambda slot: p.load(p.single(slot, cfg.slots.get(slot)))        # noqa: E731
-            policy, verifier = pick("draft_policy"), pick("verifier")
-            self.policy = policy.build(self.ctx) if hasattr(policy, "build") else policy
+            verifier = pick("verifier")
             self.ctx.aux = aux = AuxModels(self.ctx, p, self.ledger, cfg)
             drafter = pick("drafter").build(self.ctx, _Target(self.spec, model, source, model_plugin))
             if bad := sorted(set(self.ctx.taps) - set(range(len(self.spec.layers)))):
@@ -251,7 +259,8 @@ class Engine:
                                  verifier, drafter, pools=self.ledger.pools, rewinders=rewinders,
                                  sub_planners=sub_planners, substeps=substeps,
                                  namespaces=[ns for ns, _ in aux.modules] if aux is not None else [],
-                                 verify_widths=self._verify_widths(), processor=self.processor,
+                                 verify_widths=self._verify_widths(), verify_tokens=self.verify_tokens,
+                                 processor=self.processor,
                                  shared=self.shared + [self.tier] * (self.tier is not None))   # its step hooks
         self.ledger.materialize(cfg.state_memory if cfg.state_memory is not None
                                 else self.executor.state_memory(self.ledger, cfg.memory_fraction))
@@ -325,8 +334,13 @@ class Engine:
 
     def _draft_k(self, seqs: list[Seq]) -> int:
         """Drafts per row the policy wants for the next step of `seqs` (the verifier serves every request: greedy,
-        sampled, with logprobs)."""
-        return max(0, min(self.policy.k(seqs), self.cfg.max_draft_tokens))
+        sampled, with logprobs); one the policy's `verify_tokens` would not hold at the step's rows (as captured: a
+        bucket) verifies the widest declared k that it holds."""
+        k = max(0, min(self.policy.k(seqs), self.cfg.max_draft_tokens))
+        rows = next((b for b in self.executor.buckets if b >= len(seqs)), len(seqs))
+        if rows * (1 + k) <= self.verify_tokens:
+            return k
+        return max(w - 1 for w in (1, *self.executor.verify_widths) if w <= 1 + k and rows * w <= self.verify_tokens)
 
     # -- requests -------------------------------------------------------------------------------------------------
     def add(self, token_ids: list[int], params: SamplingParams | None = None, rid: str | None = None,

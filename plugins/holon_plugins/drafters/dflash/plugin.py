@@ -132,7 +132,7 @@ class DFlashDrafter:
         self.embed, self.lm_head = target.shared("embed"), target.shared("lm_head")
         self.block_size, self.top_k, self.q_support = cfg["block"], cfg["top_k"], cfg["top_k"]
         o = ctx.options
-        tokens = max(o["max_step_tokens"], o["max_seqs"] * (1 + o["max_draft_tokens"]))
+        tokens = max(o["max_step_tokens"], o.get("max_verify_tokens", o["max_seqs"] * (1 + o["max_draft_tokens"])))
         hidden = cfg["hidden"]
         self.features = ctx.static("drafter.dflash.features", (tokens, len(taps) * hidden), ctx.dtype)
         for n, layer in enumerate(taps):

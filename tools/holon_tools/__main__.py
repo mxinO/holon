@@ -183,6 +183,15 @@ def _tune(a: argparse.Namespace) -> int:
               + f"; step_cost {cost}")
         base = dataclasses.replace(base, plugin_options=base.plugin_options | {"state_tier.step_cost": cost})
 
+    if a.spec_cost:                                  # the draft policy's wide step, on the settings the lock will run
+        steps = tune.spec_cost(base)
+        narrow, wide = min(steps), max(steps)
+        cost = f"{steps[wide] / steps[narrow]:.3g}"
+        record["spec_cost"] = {"step_seconds": steps, "spec_cost": cost}
+        print("spec cost: " + ", ".join(f"width {w} {t * 1e3:.2f} ms" for w, t in steps.items())
+              + f"; spec.cost {cost}")
+        base = dataclasses.replace(base, plugin_options=base.plugin_options | {"spec.cost": cost})
+
     def rate(trial: dict[str, str]) -> float:
         return tune.decode_rate(dataclasses.replace(base, kernels=trial), a.batch, tokens=a.tokens)
 
@@ -255,6 +264,9 @@ def main(argv: list[str] | None = None) -> int:
             p.add_argument("--cpu-split", action="store_true", help="decide F5b (an offloaded MoE's CPU share) first")
             p.add_argument("--clock", action="store_true",
                            help="fit a tier's state_tier.step_cost to this engine's timed steps first")
+            p.add_argument("--spec-cost", action="store_true",
+                           help="measure the draft policy's wide verify step against its narrow one first (its "
+                                "spec.cost: std.spec.cost_k)")
             p.add_argument("--ssd-rates", metavar="DIR",
                            help="measure the SSD level's rates on the drive under DIR (taken into the lock when the "
                                 "engine flags bind the level, state_tier.levels=ssd)")

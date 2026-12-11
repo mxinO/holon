@@ -2,7 +2,8 @@
 
 - Lossless: speculative greedy decoding with `drafters.mtp` emits what plain greedy decoding does (depth 0 and 1,
   prefix hits); so does `drafters.hybrid` over it, with prompt lookup taking rows over and wide verify steps
-  (`std.spec.cost_k` at a cheap wide width; the agreement gate off, which a random head would never pass).
+  (`std.spec.cost_k` at a cheap wide width, one running request; the agreement gate off, which a random head would
+  never pass, and the long agreement a wide row needs cut to its loops' few tokens).
 - L0-drafter: the drafter's draft logits after a prefill — the first from the new token and the target's final-norm
   hidden of the position before it, the next ones chained on the head's own output — equal those of transformers' own
   Qwen3.5 decoder layer loaded with the MTP block's weights (llama.cpp's pairing: the head's row at position p takes
@@ -14,11 +15,12 @@ import pytest
 import torch
 from holon.api import SamplingParams
 from holon.core.engine import Engine, EngineConfig
+from holon_plugins.drafters.hybrid import plugin as hybrid
 from holon_testing.qwen3_5_files import can_convert, convert, save, tiny_hf
 from safetensors.torch import load_file, save_file
 from transformers.models.qwen3_5 import modeling_qwen3_5 as hf
 
-GREEDY = SamplingParams(temperature=0.0, max_tokens=16, ignore_eos=True)
+GREEDY = SamplingParams(temperature=0.0, max_tokens=32, ignore_eos=True)
 
 
 @pytest.fixture(scope="module")
@@ -39,15 +41,16 @@ def _engine(path, **kw) -> Engine:
     return Engine(EngineConfig(**cfg))
 
 
-HYBRID = dict(max_draft_tokens=6, slots={"drafter": "drafters.hybrid", "draft_policy": "std.spec.cost_k",
-                                        "verifier": "std.spec.greedy"},
-              plugin_options={"spec.k": "2", "hybrid.k": "2", "hybrid.agree": "off", "spec.cost": "1:7=1.05"})
+HYBRID = dict(max_seqs=1, max_draft_tokens=6, slots={"drafter": "drafters.hybrid", "draft_policy": "std.spec.cost_k",
+                                                    "verifier": "std.spec.greedy"},
+              plugin_options={"spec.k": "2", "hybrid.agree": "off", "spec.cost": "0.5", "recurrent.checkpoints": "4"})
 
 
 @pytest.mark.parametrize("drafter", ["mtp", "hybrid"])
 @pytest.mark.parametrize("overlap", [False, True], ids=["depth0", "depth1"])
-def test_mtp_speculation_is_plain_greedy(tiny, overlap, drafter):
+def test_mtp_speculation_is_plain_greedy(tiny, overlap, drafter, monkeypatch):
     _, path, prompts, plain = tiny
+    monkeypatch.setattr(hybrid, "WIDE", 3)
     engine = _engine(path, overlap=overlap, **(HYBRID if drafter == "hybrid" else {}))
     assert "mtp.kv" in engine.executor.planners
     assert engine.generate(prompts, GREEDY) == plain

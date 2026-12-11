@@ -199,7 +199,7 @@ class Scheduler:
 
     def _preempt(self, seq: Seq) -> None:
         self.state.release(seq)
-        seq.num_computed = 0
+        seq.num_computed = seq.n_draft = 0     # (its drafts went with its state)
         self.preemptions += 1
         if seq.status is Status.RUNNING:  # back to the head of the queue, ahead of requests never run
             self.running.remove(seq)

@@ -14,6 +14,9 @@ least `GAIN` over F5a, with the CPU tier it was measured on.
 timed
 steps of this lock's engine: prefill steps of one row at several chunk sizes and decode steps at every row count.
 
+`spec_cost` measures a draft policy's wide verify step against its narrow one (docs/dev/v1-qwen4-lookup.md D5:
+`std.spec.cost_k`'s `spec.cost`) on this lock's engine, one running request.
+
 `ssd_rates` measures the SSD level's clock rates on this host's drive (D4: `ssd.read`, `ssd.write`, `ssd.mixed`,
 `ssd.read_beside`) through the tier's own I/O threads and level, as K-M4 and step 3 did.
 """
@@ -144,6 +147,35 @@ def step_times(config: EngineConfig, chunks: tuple[int, ...] = (256, 512, 1024, 
         step = statistics.median((timed([prompt(32) for _ in range(rows)], decode + 1)
                                   - timed([prompt(32) for _ in range(rows)], 1)) / decode for _ in range(repeats))
         out.append((rows, rows, step))
+    engine.close()
+    return out
+
+
+def spec_cost(config: EngineConfig, tokens: int = 96, repeats: int = 3) -> dict[int, float]:
+    """Seconds per verify step of one running request at each width (1 + k) the draft policy declares (`ks()`): the
+    policy held at that k while a prompt that repeats random text (its second copy cut short, so a lookup drafts the
+    rest, and the drafts are real tokens) decodes `tokens` more than one, over the verify steps that took; medians of
+    `repeats` after a warm-up. Prompts are fresh, so nothing hits the prefix cache."""
+    gc.collect()
+    engine = Engine(config)
+    gen = random.Random(0)
+
+    def timed(k: int, n: int) -> tuple[float, int]:
+        engine.policy.k = lambda seqs: k
+        text = [gen.randrange(engine.spec.vocab) for _ in range(256)]
+        steps = engine.stats().get("spec_verify_steps", 0)
+        t0 = time.perf_counter()
+        engine.generate([text + text[:64]], SamplingParams(temperature=0.0, max_tokens=n, ignore_eos=True))
+        return time.perf_counter() - t0, engine.stats().get("spec_verify_steps", 0) - steps
+
+    def step(k: int) -> float:
+        (long, steps), (short, few) = timed(k, 1 + tokens), timed(k, 1)
+        return (long - short) / max(steps - few, 1)
+    ks = sorted(engine.policy.ks()) if hasattr(engine.policy, "ks") else []
+    if len(ks) < 2:
+        raise SystemExit("--spec-cost: the draft policy must declare a narrow and a wide k (ks(): std.spec.cost_k)")
+    step(ks[0])
+    out = {1 + k: statistics.median(step(k) for _ in range(repeats)) for k in ks}
     engine.close()
     return out
 
