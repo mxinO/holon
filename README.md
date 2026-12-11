@@ -334,6 +334,10 @@ setting), every plugin option the installed plugins read, and the plugins `--slo
 declares is warned about; a flag's value outside an option's choices is refused before anything is downloaded, and a
 lock's is warned about and that lock not used.
 
+- **Prompt lookup with MTP on Qwen4-35B-A3B** (the RTX 5090's lock has it; on the RTX 5080, 4090 and 3090, Performance):
+  `holon serve unsloth/Qwen4-35B-A3B-GGUF --max-draft-tokens 6 --slots drafter=drafters.hybrid
+  draft_policy=std.spec.cost_k --plugin-options spec.cost=C` with the card's C (RTX 5080 1.31, RTX 4090 1.19, RTX 3090
+  1.40; `holon_tools tune --spec-cost` measures it); `--max-draft-tokens 2` returns MTP alone.
 - **Speculation (MTP) on the Qwen3.8-27B**, off in its locks (Known limitations): `holon serve <model>
   --max-draft-tokens 3 --slots drafter=drafters.mtp draft_policy=std.spec.fixed_k verifier=std.spec.greedy
   --plugin-options spec.k=1:3,3:2`; `--max-draft-tokens 0` turns speculation off.
@@ -461,9 +465,15 @@ MTP head, and the PLE table), text only. `holon serve unsloth/Qwen4-35B-A3B-GGUF
 on the RTX 5080, RTX 4090 and RTX 3090 the experts are offloaded and the most used cached in VRAM, on the RTX 5090 they
 are all resident; every lock keeps the PLE table and the token embeddings in pinned host RAM, serves 33,792 tokens of
 context to two sequences at once (four on the RTX 5090), drafts two tokens a step with the head in the file (no
-separate pack), selects the grammar processor and keeps a host state tier ([KV tiers](#kv-tiers)), so that an agent's
+separate pack; on the RTX 5090 a lookup into the request's own context takes over, up to six tokens, where a reply
+copies it), selects the grammar processor and keeps a host state tier ([KV tiers](#kv-tiers)), so that an agent's
 conversations resume where they left off instead of re-reading their prompts (`docs/dev/v1-qwen4-35b.md` §12,
-`docs/dev/v1-qwen4-agents.md`).
+`docs/dev/v1-qwen4-agents.md`, `docs/dev/v1-qwen4-lookup.md`).
+
+- **Replies that copy their context** (a file rewritten, an agent's edit call, quoted tool output; `bench/edit_trace.py`):
+  the RTX 5090's lock decodes them 1.34–1.37× as fast as MTP alone (rewrites 1.95×); on the RTX 5080, 4090 and 3090
+  the same drafter gains 1.20–1.36× there but costs some ordinary text up to 7%, so it is opt-in (Options,
+  Performance).
 
 - **An agent with subagents** (a main conversation, 2–4 subagent conversations and short side requests, 96 requests
   and 1.18M prompt tokens; `bench/agent_bench.py`, 3 rounds): the trace takes 150 s on the RTX 5080, 144 s on the RTX
@@ -793,6 +803,30 @@ main conversation's turn after phase b does too. Strata decodes faster per strea
 the subagents one at a time, so its phase-b TTFT is 5–7 s on the offload cards (3.3 s on the RTX 5090). With 4 slots
 it decodes 4 streams at about 70 tok/s each on the RTX 4090 (112 on the RTX 5090). Holon decodes 2 streams at 126–159
 tok/s each on the offload cards, and 4 at 183 on the RTX 5090.
+
+### Qwen4-35B-A3B on replies that copy their context
+
+Measured in the lookup milestone (`docs/dev/v1-qwen4-lookup.md` §11) on one RTX 5080, RTX 4090, RTX 3090 and RTX
+5090: `drafters.hybrid` drafts with the MTP head and lets a lookup into the request's own context take a row over
+where the reply copies earlier text, drafting up to 6 tokens a step at one running request where the copy pays
+(`std.spec.cost_k`, its cost measured per card by `holon_tools tune --spec-cost`). `bench/edit_trace.py` builds the
+trace from this repository's own files: a file rewritten with a rename, an agent's `edit_file` call over a function or
+a few lines, a function quoted and explained; 24 requests in two sets, batch 1, greedy, 3 rounds. Decode tok/s, the
+hybrid over the MTP lock, set a / set b:
+
+| card | trace mean | rewrite | edit | short edit | quote |
+|---|---|---|---|---|---|
+| RTX 5080 | 1.23 / 1.28 | 1.79 / 1.81 | 1.06 / 1.23 | 1.10 / 1.09 | 1.09 / 1.10 |
+| RTX 4090 | 1.32 / 1.36 | 1.94 / 1.94 | 1.19 / 1.32 | 1.13 / 1.16 | 1.15 / 1.17 |
+| RTX 3090 | 1.20 / 1.26 | 1.69 / 1.69 | 1.03 / 1.19 | 1.10 / 1.14 | 1.09 / 1.11 |
+| RTX 5090 | 1.34 / 1.37 | 1.95 / 1.94 | 1.24 / 1.32 | 1.17 / 1.18 | 1.13 / 1.15 |
+
+On the RTX 5090 a rewrite decodes at 907 tok/s against MTP's 466 (Strata with its lookup on: 845). On ordinary text
+(1K / 4K / 32K prompts, 6 spans) the RTX 5090 decodes at 0.98–1.00 of the MTP lock, and the agent bench takes 0.4–2.4%
+less wall time, so **the RTX 5090's lock drafts with the hybrid**. On the RTX 5080, 4090 and 3090 some ordinary-text
+cells decode 6–7% slower (likely where a lookup that agrees with MTP for a few tokens replaces MTP's second draft and
+is accepted less often), so their locks keep MTP and the hybrid is opt-in (Options). Strata's lookup gains more than Holon's on
+short edits and quotes (Holon's gain is 0.86–0.97 of Strata's there) and less on rewrites (0.99–1.07).
 
 ### GLM-5.3-Flash against Project Maya
 
