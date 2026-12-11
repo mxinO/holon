@@ -370,7 +370,7 @@ Read against the design:
   and slower decode); the step sizes stay. `w512` is 2–19% slower everywhere (phase b's decode falls 7–29%: a decode
   row waits for each capped chunk and the chunks run longer in total) — not taken. A drift from D8: its 3-round
   confirmation of a screen within 3% was not run. Adjusted for completion tokens (as in acceptance 3), the smaller step
-  is no faster on those cards: the RTX 4090 −0.2% raw, +1.4% adjusted; the RTX 3090 −1.2% raw, +3.9% adjusted
+  is no faster beyond noise on those cards: the RTX 4090 −0.2% raw, +1.4% adjusted; the RTX 3090 −1.2% raw, +3.9% adjusted
   (24,895 completion tokens against 26,626); the RTX 5090's `s4` −0.9% raw against its session's lock arm, −0.3%
   adjusted. A smaller step would also lower the batch-1 prefill that acceptance 4 holds to the record.
 - **D6, the trace guard:** k = 2 is 5.8–7.0% faster on the trace on every card, its per-phase decode 4–11% faster.
@@ -484,7 +484,7 @@ drafter serves (26% of the experts in RAM, the rest from the file). The README n
 
 **Acceptance 7, propagation** (`holon_tools propagate`, 3 runs, no `--approve`; one round per class, the RTX 3090's
 on the desktop of its earlier rounds): all 27 other locks D1 outdated advanced, each snapshot trace byte-identical, so
-none needed L2: RTX 5080 9 (`30c93508`), RTX 4090 8 (`c5e16a11`), RTX 3090 4 (`98b9d1d6`), RTX 5090 6 (`b8150584`),
+none needed L2: RTX 5080 9 (`30c93508`), RTX 4090 8 (`21dfa376`), RTX 3090 4 (`98b9d1d6`), RTX 5090 6 (`b8150584`),
 after the four Qwen4 locks (`8e2787c9`). `scripts/ci/check_locks.py --release` passes on the branch. D7 is not
 applied, so no second round.
 
