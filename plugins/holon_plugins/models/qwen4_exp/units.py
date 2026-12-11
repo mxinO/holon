@@ -157,8 +157,9 @@ class PLE(nn.Module):
         self._state = None if history is None else (history[1], conv[1])
         self._wide: torch.Tensor | None = None       # a wider verify step's C (`rewind` reads it)
         if self._state is not None:
-            rows_max = ctx.options["max_seqs"] + 1
-            verify = rows_max * (1 + ctx.options["max_draft_tokens"])       # a verify step's rows (graphed)
+            rows_max, o = ctx.options["max_seqs"] + 1, ctx.options
+            width_max = 1 + o["max_draft_tokens"]                            # a verify step's rows (graphed)
+            verify = o.get("max_verify_tokens", (rows_max - 1) * width_max) + width_max
             tokens = max(ctx.options["max_step_tokens"], verify)
             # C of a verify step's tokens, kept for `rewind`: static for the verify rows alone (n·H float32 a token);
             # a step that also carries prompt rows takes a buffer of its own (`_wide`)

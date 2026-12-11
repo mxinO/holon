@@ -182,7 +182,7 @@ def host_headroom(total: int) -> int:
     return max(6 << 30, total // 20)
 
 
-def reserved_growth(device: torch.device, fn: Callable[[], object], copies: int = 1) -> int:
+def reserved_growth(device: torch.device, fn: Callable[[], object], copies: float = 1) -> int:
     """Bytes the allocator still reserves after `fn()` beyond before it (e.g. a CUDA-graph pool `fn` creates), and
     `copies` times what the device keeps for it outside the allocator (e.g. its graphs' instantiated execs)."""
     _cuda(device, "reserved memory")
@@ -193,7 +193,7 @@ def reserved_growth(device: torch.device, fn: Callable[[], object], copies: int 
     synchronize(device)
     torch.cuda.empty_cache()                 # only what `fn` keeps (live graph pools are not released)
     reserved = torch.cuda.memory_reserved(device) - before
-    return reserved + copies * max(free - torch.cuda.mem_get_info(device)[0] - reserved, 0)
+    return reserved + int(copies * max(free - torch.cuda.mem_get_info(device)[0] - reserved, 0))
 
 
 def release_cache(device: torch.device) -> None:

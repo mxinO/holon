@@ -13,6 +13,7 @@ from holon.core import engine as engine_module
 from holon.core.engine import Engine, EngineConfig
 from holon.core.memory import OutOfUnits
 from holon.core.plugins import PluginError, PluginSet, discover
+from holon_std.spec.fixed_k.plugin import FixedK
 from holon_tools import locks
 
 
@@ -187,7 +188,9 @@ def test_mixed_steps_need_room_mixing_planners_and_no_drafter(tiny, monkeypatch)
     """docs/dev/m07-perf.md §3.1, at build: `chunk_with_decode` > 0 needs `max_step_tokens` >= max_seqs + the chunk and
     planners that mix; drafts without an installed draft policy build no drafter, so steps mix (units see
     `max_draft_tokens` 0) — with one, they alternate, nothing is checked, and units see `chunk_with_decode` 0 (the
-    engine's effective value)."""
+    engine's effective value). A policy declaring a verify step's most tokens (`verify_tokens`, here 1 row of 1 + 3)
+    sizes the units' (`max_verify_tokens`); a step that would pass it verifies the widest declared k that fits (0 at
+    2 rows; counted), and the output is plain decoding's."""
     cfg = EngineConfig(str(tiny), device="cpu", dtype=torch.float32, page_size=4, max_seqs=2, max_step_tokens=8,
                        max_model_len=64, state_memory=1 << 20, chunk_with_decode=7)
     with pytest.raises(ValueError, match=r"must hold max_seqs decode rows and the chunk \(2 \+ 7\), not 8"):
@@ -207,10 +210,15 @@ def test_mixed_steps_need_room_mixing_planners_and_no_drafter(tiny, monkeypatch)
     assert engine.ctx.options["chunk_with_decode"] == 6
     out = engine.generate([list(range(5)), list(range(30))], SamplingParams(temperature=0.0, max_tokens=8))
     assert [len(o) for o in out] == [8, 8] and engine.stats()["mixed_steps"] > 0
+    monkeypatch.setattr(FixedK, "verify_tokens", lambda self: 5, raising=False)
     drafting = Engine(dataclasses.replace(cfg, max_step_tokens=4, max_draft_tokens=3, slots={
         "drafter": "drafters.ngram", "draft_policy": "std.spec.fixed_k", "verifier": "std.spec.greedy"}))
     assert drafting.policy is not None and drafting.sched.chunk_with_decode == 6
     assert drafting.ctx.options["chunk_with_decode"] == 0 and drafting.ctx.options["max_draft_tokens"] == 3
+    assert drafting.ctx.options["max_verify_tokens"] == 5 and drafting.executor._graph_variants(2)[-1][1] == 1
+    assert drafting._draft_k([object()]) == 3 and drafting._draft_k([object(), object()]) == 0
+    assert drafting.stats()["spec_clamps"] == 1                  # (the policy's broken promise, counted)
+    assert drafting.generate([list(range(5)), list(range(30))], SamplingParams(temperature=0.0, max_tokens=8)) == out
 
 
 UV_LOCK = """

@@ -28,6 +28,7 @@ import argparse
 import dataclasses
 import json
 import pathlib
+import statistics
 import sys
 
 import torch
@@ -144,7 +145,7 @@ def _tune(a: argparse.Namespace) -> int:
     resolved = _pins(Lock(locks.plan_of(engine)))  # every tuned op starts pinned to what the base resolves to
     ops = tune.candidates(engine, tuple(a.ops))
     store = engine.ctx.shared_objects.get("std.moe.offload")
-    misses = store and store.top_k * base.max_seqs * (1 + base.max_draft_tokens)   # a graphed pass's most
+    misses = store and store.top_k * engine.verify_tokens            # a graphed pass's most
     isa = engine.ctx.fingerprint.cpu_isa
     page_unit = max((p.unit_bytes for p in engine.ledger.pools.values() if p.tokens_per_unit and not p.host),
                     default=0)                       # the SSD level's I/O unit: a page, unit-major (D10)
@@ -182,6 +183,16 @@ def _tune(a: argparse.Namespace) -> int:
         print("clock: " + ", ".join(f"{t} tok × {r} rows {s * 1e3:.1f} ms" for t, r, s in samples)
               + f"; step_cost {cost}")
         base = dataclasses.replace(base, plugin_options=base.plugin_options | {"state_tier.step_cost": cost})
+
+    if a.spec_cost:                                  # the draft policy's wide step, on the settings the lock will run
+        runs = tune.spec_cost(base, [p.ids for p in PromptSet.load(a.prompts).prompts])
+        steps = {w: statistics.median(t) for w, t in runs.items()}
+        narrow, wide = min(steps), max(steps)
+        cost = f"{steps[wide] / steps[narrow]:.3g}"
+        record["spec_cost"] = {"step_seconds": runs, "spec_cost": cost}
+        print("spec cost: " + ", ".join(f"width {w} {t * 1e3:.2f} ms ({min(runs[w]) * 1e3:.2f}–"
+                                        f"{max(runs[w]) * 1e3:.2f})" for w, t in steps.items()) + f"; spec.cost {cost}")
+        base = dataclasses.replace(base, plugin_options=base.plugin_options | {"spec.cost": cost})
 
     def rate(trial: dict[str, str]) -> float:
         return tune.decode_rate(dataclasses.replace(base, kernels=trial), a.batch, tokens=a.tokens)
@@ -255,6 +266,9 @@ def main(argv: list[str] | None = None) -> int:
             p.add_argument("--cpu-split", action="store_true", help="decide F5b (an offloaded MoE's CPU share) first")
             p.add_argument("--clock", action="store_true",
                            help="fit a tier's state_tier.step_cost to this engine's timed steps first")
+            p.add_argument("--spec-cost", action="store_true",
+                           help="measure the draft policy's wide verify step against its narrow one first (its "
+                                "spec.cost: std.spec.cost_k)")
             p.add_argument("--ssd-rates", metavar="DIR",
                            help="measure the SSD level's rates on the drive under DIR (taken into the lock when the "
                                 "engine flags bind the level, state_tier.levels=ssd)")

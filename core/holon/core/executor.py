@@ -144,13 +144,15 @@ class Executor:
                  planners: dict[str, Any], verifier: Any = None, drafter: Any = None,
                  pools: dict[str, Any] | None = None, rewinders: list[Any] = (),
                  sub_planners: dict[str, list[Any]] | None = None, substeps: tuple[int, int] = (0, 0),
-                 namespaces: list[str] = (), verify_widths: tuple[int, ...] = (), processor: Any = None,
-                 shared: list[Any] = ()) -> None:
+                 namespaces: list[str] = (), verify_widths: tuple[int, ...] = (), verify_tokens: int = 0,
+                 processor: Any = None, shared: list[Any] = ()) -> None:
         """`cfg`: the EngineConfig (sizes, graphs on or off); `pools`: every ledger pool, by name (for MemOps);
         `rewinders`: what rolls back past rejected drafts after each verify (`rewind(ctx)` callables);
         `sub_planners`: per auxiliary state group, one planner per drafter sub-step; `substeps`: how many sub-steps a
         step may have and their widest row (the drafter's declarations); `namespaces`: the auxiliary models';
-        `verify_widths`: the verify-row widths (1 + k) the draft policy may ask for, captured as graphs; `processor`:
+        `verify_widths`: the verify-row widths (1 + k) the draft policy may ask for, captured as graphs for the buckets
+        whose rows of that width `verify_tokens` holds (a verify step's most tokens; 0: every slot's widest row,
+        `hooks.DeclaresVerifyTokens`); `processor`:
         the logits processor, if one is selected; `shared`: the engine's shared objects, whose step hooks run around
         each launch."""
         self.cfg, self.device, self.model, self.vocab, self.state = cfg, device, model, vocab, state
@@ -162,9 +164,10 @@ class Executor:
         self.namespaces = sorted(namespaces, key=len, reverse=True)       # the longest prefix names a group's
         self.verify_widths = tuple(verify_widths)
         seqs = cfg.max_seqs
-        tokens = max(cfg.max_step_tokens, seqs * (1 + cfg.max_draft_tokens))     # a verify step: 1 + k per row
-        # A step's logits rows are at most a verify row's 1 + k per sequence; masks are staged for constrained ones.
-        logits_rows = seqs * (1 + cfg.max_draft_tokens)
+        self.verify_tokens = verify_tokens or seqs * (1 + cfg.max_draft_tokens)
+        tokens = max(cfg.max_step_tokens, self.verify_tokens)
+        # A step's logits rows are at most a verify step's tokens; masks are staged for constrained ones.
+        logits_rows = self.verify_tokens
         masks = {"mask": (logits_rows * processor.mask_width, torch.int32),
                  "mask_rows": (logits_rows, torch.int64)} if processor is not None else {}
         fields = lambda tokens: masks | state.upload_fields(seqs, tokens) | {    # noqa: E731
@@ -242,16 +245,19 @@ class Executor:
         with torch.no_grad():
             peak = platform.peak_memory(self.device, lambda: self._worst_step(self._profile_plan()))
             lends = min((t for o in self._lenders if (t := o.lend_activations(peak))), default=0)
-            small = max(lends - 1, self.cfg.max_seqs * (1 + self.cfg.max_draft_tokens))   # (eager decode rows too)
+            small = max(lends - 1, self.verify_tokens)                    # (eager decode rows too)
             if lends and small < self.cfg.max_step_tokens:
                 peak = platform.peak_memory(self.device, lambda: self._worst_step(self._profile_plan(small)))
             if self.graphs is not None:
-                # Captured largest bucket first, the smaller ones reuse its blocks, so the pool is what the largest
-                # bucket's variants leave reserved; every bucket's execs take the device memory the largest's do.
+                # Captured largest bucket first, the smaller ones reuse its blocks, so the pool is what each variant's
+                # largest bucket leaves reserved; each bucket's execs of a variant take the device memory the largest's
+                # do (the variants a bucket captures: `verify_tokens`).
                 graphs, self.graphs = self.graphs, platform.Graphs(self.device)
+                largest = lambda width: max(b for b in self.buckets if b * width <= self.verify_tokens)  # noqa: E731
+                every = self._graph_variants(1)
                 peak += platform.reserved_growth(self.device, lambda: [
-                    self._graph_step(self.buckets[-1], *variant) for variant in self._graph_variants()],
-                    len(self.buckets))
+                    self._graph_step(largest(width), params, width) for params, width in every],
+                    sum(map(len, map(self._graph_variants, self.buckets))) / len(every))
                 self.graphs = graphs                     # the profile's graphs go before the free memory is read
         ledger.free()
         free = platform.free_memory(self.device)
@@ -284,9 +290,9 @@ class Executor:
     def _worst_step(self, plan: BatchPlan) -> None:
         """The largest prefill, a prompt-logprob chunk, a filtered sampling step over every slot with logprobs,
         (with mixed steps) every slot but one decoding beside a full chunk, sampled with the chunk's activations alive,
-        (when drafting) a verify step over every slot's 1 + k rows, then its rewind and the drafter's run with its
-        sub-steps (eager: logprob steps are never graphed), and the logits processor's masks on every one of those
-        rows."""
+        (when drafting) verify steps of every slot's widest row and of the widest row at the most slots
+        `verify_tokens` holds, each with its rewind and the drafter's run with its sub-steps (eager: logprob steps are
+        never graphed), and the logits processor's masks on `verify_tokens` rows."""
         ctx = self._context(plan)
         self._prepare(ctx)
         h = self.model.trunk(ctx)
@@ -317,27 +323,32 @@ class Executor:
             h = self.model.trunk(ctx)
             self.sampler.sample(self._logits(ctx, h), ctx)
             del h
-        if self.drafter is not None:                 # the verifier's own buffers (filtered, with logprobs)
-            width = np.full(n, 1 + self.cfg.max_draft_tokens, dtype=np.int32)
-            verify = host_plan(0, np.arange(n, dtype=np.int32), np.zeros(n, dtype=np.int32), width, width,
-                               np.zeros(int(width.sum()), dtype=np.int64))
-            verify.draft_k = self.cfg.max_draft_tokens
+        # (when drafting) the verifier's own buffers (filtered, with logprobs): every slot's row at the widest width
+        # `verify_tokens` holds there, and the widest row at the most slots that hold it
+        wide, most = 1 + self.cfg.max_draft_tokens, self.verify_tokens
+        for rows, w in sorted({(n, min(wide, most // n)), (max(1, min(n, most // wide)), min(wide, most))}
+                              if self.drafter is not None else ()):
+            width = np.full(rows, w, dtype=np.int32)
+            verify = host_plan(0, np.arange(rows, dtype=np.int32), np.zeros(rows, dtype=np.int32), width, width,
+                               np.zeros(rows * w, dtype=np.int64))
+            verify.draft_k = w - 1
             ctx = self._context(verify)
             self._prepare(ctx)
-            self.verifier.verify(torch.zeros(int(width.sum()), self.vocab, device=self.device), ctx)
+            self.verifier.verify(torch.zeros(rows * w, self.vocab, device=self.device), ctx)
             for rewind in self.rewinders:
                 rewind(ctx)
-            self._run_drafter(ctx, torch.zeros(int(width.sum()), self.model.residual[0], dtype=self.model.residual[1],
+            self._run_drafter(ctx, torch.zeros(rows * w, self.model.residual[0], dtype=self.model.residual[1],
                                                device=self.device))
         if self.processor is not None:
-            r = n * (1 + self.cfg.max_draft_tokens)
+            r = self.verify_tokens
             self.processor.apply(torch.zeros(r, self.vocab, device=self.device), self.uploader.dev["mask"].view(r, -1),
                                  torch.arange(r, device=self.device))
 
-    def _graph_variants(self) -> list[tuple[SamplingParams, int]]:
-        """(sampler params, row width) of every graph per bucket: decode rows and verify rows of each width the policy
-        may ask for, for each sampler variant."""
-        return [(params, width) for width in (1, *self.verify_widths) for params in _VARIANTS]
+    def _graph_variants(self, rows: int) -> list[tuple[SamplingParams, int]]:
+        """(sampler params, row width) of every graph of a bucket: decode rows and verify rows of each width the policy
+        may ask for that the bucket's rows hold (`verify_tokens`), for each sampler variant."""
+        return [(params, width) for width in (1, *self.verify_widths) if rows * width <= self.verify_tokens
+                for params in _VARIANTS]
 
     def capture_graphs(self) -> None:
         """Capture every bucket's decode and verify graphs (after the pools' final materialize: graphs bake in their
@@ -345,7 +356,7 @@ class Executor:
         if self.graphs is None:
             return
         for rows in reversed(self.buckets):          # largest first: smaller graphs reuse its pool blocks
-            for variant in self._graph_variants():
+            for variant in self._graph_variants(rows):
                 if not self._graph_step(rows, *variant):
                     self.graphs = None              # some planner's kernel cannot be captured: stay eager
                     return

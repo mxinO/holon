@@ -35,6 +35,7 @@ HOW = ("pass --plugin-options mtp.path=<file> (`holon serve` names the file a lo
 class Plugin:
     def register(self, regs) -> None:
         host.require_c_toolchain()            # Triton's launchers need a C compiler (docs/dev/v1-pip.md D-H)
+        regs.units.add("drafters.mtp", self.build)       # (a drafter composing this one's: drafters.hybrid)
 
     def build(self, ctx, target):
         spec = target.draft_head(NAMESPACE)

@@ -84,7 +84,8 @@ def _taper(value) -> tuple[int, int] | None:
 
 def _rows(ctx) -> int:
     """The most decode and verify tokens of a step."""
-    return ctx.options.get("max_seqs", 1) * (1 + ctx.options.get("max_draft_tokens", 0))
+    o = ctx.options
+    return o.get("max_verify_tokens", o.get("max_seqs", 1) * (1 + o.get("max_draft_tokens", 0)))
 
 
 class Offload(nn.Module):

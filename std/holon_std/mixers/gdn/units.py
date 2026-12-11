@@ -217,7 +217,8 @@ class GDN(nn.Module):
         self._rule = self._replay = None
         if conv_bound is not None and ctx.options.get("max_draft_tokens"):     # verify rows: what `rewind` reruns
             rows, n = ctx.options["max_seqs"], len(conv_bound[0].layers)
-            tokens = rows * (1 + ctx.options["max_draft_tokens"])
+            o = ctx.options                     # a verify step's most tokens
+            tokens = o.get("max_verify_tokens", o.get("max_seqs", 1) * (1 + o.get("max_draft_tokens", 0)))
             self._shared = (ctx.static("gdn.replay.x", (n, tokens, self.channels), ctx.dtype),     # every layer's
                             ctx.static("gdn.replay.a", (n, tokens, heads_v), ctx.dtype),
                             ctx.static("gdn.replay.b", (n, tokens, heads_v), ctx.dtype),

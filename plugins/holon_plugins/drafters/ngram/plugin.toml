@@ -7,7 +7,7 @@ license = "Apache-2.0"
 core_abi = ">=1.0,<2.0"
 
 [resources]
-provides = ["drafter.ngram@1"]
+provides = ["drafter.ngram@1", "unit.drafters.ngram@1"]
 
 [options]   # the EngineConfig.plugin_options keys this plugin reads
 "ngram.max" = { help = "longest suffix looked up in the request's own history", default = "3" }

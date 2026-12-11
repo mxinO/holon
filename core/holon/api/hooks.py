@@ -135,12 +135,21 @@ class SamplesDrafts(Protocol):
 
 class BuildsPolicy(Protocol):
     def build(self, ctx: BuildCtx) -> DraftPolicy:
-        """On the `draft_policy` plugin object: the policy, configured by the deployment's options."""
+        """On the `draft_policy` plugin object: the policy, configured by the deployment's options (built before the
+        model: options only, no state or taps)."""
 
 
 class DeclaresKs(Protocol):
     def ks(self) -> set[int]:
         """On a draft policy: the k values `k` may return (the engine captures verify graphs for those)."""
+
+
+class DeclaresVerifyTokens(Protocol):
+    def verify_tokens(self) -> int:
+        """On a draft policy: the most tokens of a verify step it asks for (rows × (1 + k), rows as captured: a
+        bucket); the engine sizes what holds a verify step's tokens by it (units: option `max_verify_tokens`),
+        captures a width's graphs only for the buckets it fits, and drops a step that would not fit to the widest
+        declared k that does. Absent: max_seqs · (1 + max_draft_tokens)."""
 
 
 # -- slot objects -----------------------------------------------------------------------------------------------------

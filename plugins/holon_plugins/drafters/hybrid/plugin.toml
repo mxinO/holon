@@ -1,0 +1,15 @@
+[plugin]
+name = "drafters.hybrid"
+version = "1.0.0"
+entry = "plugin:Plugin"
+slot = "drafter"
+license = "Apache-2.0"
+core_abi = ">=1.5,<2.0"
+
+[resources]
+provides = ["drafter.hybrid@1"]
+
+[options]   # the EngineConfig.plugin_options keys this plugin reads
+"spec.k" = { help = "the base drafter's drafts at most (the draft policy's narrow k, std.spec.cost_k's); a lookup takes a row over only past it", default = "2" }
+"hybrid.base" = { help = "the drafter that drafts by default, by its unit", default = "drafters.mtp@1" }
+"hybrid.agree" = { help = "a lookup takes a row over only where its first token is the base's first draft (off: tests)", default = "on", choices = ["on", "off"] }

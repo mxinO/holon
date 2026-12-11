@@ -123,7 +123,8 @@ class BuildCtx(Protocol):
     def static(self, name: str, shape: tuple[int, ...], dtype: torch.dtype) -> torch.Tensor:
         """A static device buffer, stable across graph replays (design §7.4). Allocate it while building, never while
         running (a step may be a graph capture); a per-token buffer holds a step's most tokens, max(max_step_tokens,
-        max_seqs · (1 + max_draft_tokens))."""
+        max_verify_tokens) (options; max_verify_tokens: a verify step's most, at most max_seqs · (1 +
+        max_draft_tokens), `hooks.DeclaresVerifyTokens`)."""
 
     def workspace(self, name: str, nbytes: int) -> torch.Tensor:
         """Kernel scratch memory, accounted by the ledger (design §5.6 rule 1)."""

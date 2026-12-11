@@ -14,6 +14,9 @@ least `GAIN` over F5a, with the CPU tier it was measured on.
 timed
 steps of this lock's engine: prefill steps of one row at several chunk sizes and decode steps at every row count.
 
+`spec_cost` measures a draft policy's wide verify step against its narrow one (docs/dev/v1-qwen4-lookup.md D5:
+`std.spec.cost_k`'s `spec.cost`) on this lock's engine, one running request.
+
 `ssd_rates` measures the SSD level's clock rates on this host's drive (D4: `ssd.read`, `ssd.write`, `ssd.mixed`,
 `ssd.read_beside`) through the tier's own I/O threads and level, as K-M4 and step 3 did.
 """
@@ -144,6 +147,40 @@ def step_times(config: EngineConfig, chunks: tuple[int, ...] = (256, 512, 1024, 
         step = statistics.median((timed([prompt(32) for _ in range(rows)], decode + 1)
                                   - timed([prompt(32) for _ in range(rows)], 1)) / decode for _ in range(repeats))
         out.append((rows, rows, step))
+    engine.close()
+    return out
+
+
+def spec_cost(config: EngineConfig, prompts: list[list[int]], text: int = 512, tokens: int = 256,
+              repeats: int = 7) -> dict[int, list[float]]:
+    """Seconds per verify step of one running request at each width (1 + k) the draft policy declares (`ks()`): the
+    policy held at that k (its `k` replaced on the instance) while a prompt that repeats a text (the first `text`
+    tokens of one of `prompts`, its second copy cut short, so a lookup drafts the rest; text, not random ids, routes a
+    MoE's experts as text does) decodes `tokens`; timed from the step that emits the first token to the last, over
+    the steps between (no prefill in the window, so prompts that route unlike each other do not enter the step time:
+    panel C's code-gate M1). `repeats` runs a width, sorted, after a warm-up; each prompt is used once, so nothing hits
+    the prefix cache."""
+    texts = iter(p[:text] for p in prompts if len(p) >= text)
+    gc.collect()
+    engine = Engine(config)
+
+    def step(k: int) -> float:
+        engine.policy.k = lambda seqs: k
+        if (ids := next(texts, None)) is None:
+            raise SystemExit(f"--spec-cost: {len(prompts)} prompts of {text} tokens or more are too few")
+        rid = engine.add(ids + ids[:64], SamplingParams(temperature=0.0, max_tokens=tokens, ignore_eos=True))
+        stamps, done = [], False
+        while not done:
+            for d in engine.step():
+                if d.rid == rid and d.token_ids:
+                    stamps.append(time.perf_counter())       # one per step that emitted the row's tokens
+                    done = d.finish_reason is not None
+        return (stamps[-1] - stamps[0]) / (len(stamps) - 1)
+    ks = sorted(engine.policy.ks()) if hasattr(engine.policy, "ks") else []
+    if len(ks) < 2:
+        raise SystemExit("--spec-cost: the draft policy must declare a narrow and a wide k (ks(): std.spec.cost_k)")
+    step(ks[0])
+    out = {1 + k: sorted(step(k) for _ in range(repeats)) for k in ks}
     engine.close()
     return out
 

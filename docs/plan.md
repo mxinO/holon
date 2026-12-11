@@ -766,6 +766,18 @@ with an HTTP error while four desktops listed it within minutes. Next: step 11 o
   | 4 | D11 at the locks: no cell below its record on the RTX 5080, 4090 and 5090 (the RTX 5090's MTP decode at 1K / 4K now 0.987 / 0.971); the RTX 3090's rule misses on four prefill cells against a throttled record, while the old and new locks measure 0.998–1.003 of each other on the same day: accepted by the owner, the rule and record kept |
   | 5 | Host RAM: 43.5–43.8 GiB on the offload cards (from ≈ 36), 19.0 on the RTX 5090 (from 15.0); the RTX 3090 lock starts under a 51 GiB budget (a 64 GB host's) with its full tier |
   | 6 | The owner's rulings: D7 deferred (a reply's end waits one prefill step at `max_seqs` 1 or when constrained; a README limitation); D9 applied (`a4e9de13`: the spill entry serves without the tier, so a RAM-short host starts with no flag) and every lock propagated again. Open: `tune --clock` sampling the lock's own step; v1-long's single-sequence ΔPPL in L2 |
+  **Qwen4-35B-A3B prompt lookup status (2026-12-11): built; the RTX 5090's lock drafts with it, the RTX 5080, 4090 and
+  3090 fail acceptance 3's decode (escalated; MTP locks, the hybrid opt-in).** Design and record:
+  `docs/dev/v1-qwen4-lookup.md` (§11).
+
+  | # | Result |
+  |---|---|
+  | 1 | `drafters.hybrid` (MTP, with the device lookup taking a row over where it agrees with MTP's first draft, wide past k on 9+ tokens of agreement), `std.spec.cost_k` (wide at one running request where a copy pays, at the lock's measured `spec.cost`), `tune --spec-cost`; one core seam (`DeclaresVerifyTokens`, a verify step's most tokens; ABI 1.11); `bench/edit_trace.py`, `offload_ctx.py compare` |
+  | 2 | Edit trace, hybrid / MTP (two sets): RTX 5080 1.23 / 1.28, 4090 1.32 / 1.36, 3090 1.20 / 1.26, 5090 1.34 / 1.37 (width 13: 1.40 / 1.45); rewrites 1.69–1.95 |
+  | 3 | Ordinary text (1K / 4K / 32K, capped pool): RTX 5090 0.984–0.997, pass; RTX 3090 32K 0.960–0.962, 4090 1K 0.976–0.977, 5080 4K / 32K 0.972–0.974, lowest cells 0.93–0.94 (likely the narrow take-overs; S11 inconclusive): fail |
+  | 4 | Agent bench: RTX 5090 pass (wall 0.4–2.4% less); the RTX 4090's TTFT borderline, the 5080's below 0.95 in two rounds of three; expert cache lost 93–167 MiB on the offload cards (bar 256) |
+  | 5 | Locks: all 31 heads propagated byte-identical ×3 at the core seam; the RTX 5090's hybrid lock (width 7, `spec.cost` 1.22); width 13 passes too and D7 picks it, escalated (thinner acceptance 3 margins: lowest cell 0.953) |
+  | 6 | Open: a rule without narrow take-overs (S11: it keeps the held-out set's edit gain, loses set a's; the prose loss unconfirmed); the prefill-only pass's 1K bias on the offload cards; the graph estimate's double count (its own milestone) |
 - **Required staging units and a short card** (panel, K's close): when the staging units are in a pool's minimum
   (a state tier's, `max_seqs` + 1), a shortfall should come out of the context instead of refusing the start. Checked
   at the close review: a served start already does (`clamp_context`: `rtx-5080/12.lock` at a 2.79 GiB state budget
