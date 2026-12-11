@@ -188,7 +188,7 @@ class Engine:
         sampler = p.load(p.single("sampler", cfg.slots.get("sampler"))).sampler(cfg.max_seqs + 1, self.device)
         drafter = verifier = aux = None
         # Speculation counters (stats()): verify steps (graphed, launched at depth 1), real drafts verified, verify
-        # rows by (k, drafts accepted), and steps `_draft_k` narrowed to `verify_tokens`.
+        # rows by (k, drafts accepted), and the times `_draft_k` narrowed a k to `verify_tokens`.
         self.spec_counts = collections.Counter()
         self.mixed_steps = 0                       # steps that carried decode rows and prefill chunks (stats())
         substeps, sub_planners = (0, 0), {}
@@ -340,7 +340,7 @@ class Engine:
         rows = next((b for b in self.executor.buckets if b >= len(seqs)), len(seqs))
         if rows * (1 + k) <= self.verify_tokens:
             return k
-        self.spec_counts["clamped_steps"] += 1        # a policy's broken promise, visible in stats()
+        self.spec_counts["clamps"] += 1               # a policy's broken promise, visible in stats() (per call)
         return max(w - 1 for w in (1, *self.executor.verify_widths) if w <= 1 + k and rows * w <= self.verify_tokens)
 
     # -- requests -------------------------------------------------------------------------------------------------

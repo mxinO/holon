@@ -507,6 +507,12 @@ def holon_worker(a: argparse.Namespace, corpus: list[int] | None) -> dict:
     results = {r["key"]: {k: round(v, 4) if isinstance(v, float) else v
                           for k, v in request(r["ids"], r.get("output", OUTPUT)).items()}
                for r in reqs}
+    for _ in range(a.prompt_repeats):        # the prefill pass: each prompt alone, one token, in order, repeated
+        for r in reqs:
+            torch.cuda.synchronize()
+            t0 = time.perf_counter()
+            engine.generate([r["ids"]], SamplingParams(temperature=0.0, max_tokens=1, ignore_eos=True))
+            results[r["key"]].setdefault("prompt_ms", []).append(round(1e3 * (time.perf_counter() - t0), 2))
     engine.close()
     return {"results": results}
 
@@ -548,7 +554,8 @@ def run_arm(arm: dict, a: argparse.Namespace, log: pathlib.Path) -> dict:
         raise SystemExit(f"GPU {a.gpu} stayed busy: {busy}")
     py = arm.get("python") or {"freetoken": a.python, "holon": a.holon_python}.get(arm["engine"], sys.executable)
     cmd = [py, str(pathlib.Path(__file__)), "worker", "--engine", arm["engine"], "--model", a.model, "--ctx",
-           str(a.ctx), "--seqs", str(a.seqs), f"--flags={arm['flags']}",      # (the flags: one '-'-led value)
+           str(a.ctx), "--seqs", str(a.seqs), "--prompt-repeats", str(a.prompt_repeats),
+           f"--flags={arm['flags']}",      # (the flags: one '-'-led value)
            "--requests", str(log.parent / "requests.json")]
     if arm["engine"] in ("llama", "strata", "maya"):
         cmd += ["--server", {"llama": a.server, "strata": a.strata, "maya": a.maya}[arm["engine"]],
@@ -583,9 +590,10 @@ def compare(rows: list[dict], base: str, arm: str, least: int = 128) -> dict:
     tokens both emitted alike — to the first token where two greedy outputs part (a verify width's last bits can move
     an argmax), all of them if none —, each arm's window ending with the step that emitted the last of them (a step's
     tokens share a stamp: a cut inside one would time it whole and count part of its tokens), and prefill tok/s;
-    ratios arm / base. A request is judged where the two emitted `least` tokens alike, or all of its reply; the others
-    are reported. Per round and kind (the key before its '/'): the ratio of the judged requests pooled (each arm's
-    tokens over its time) and the share of the kind's reply tokens judged; overall, the geometric mean of the kinds'."""
+    ratios arm / base; with a prefill pass (`--prompt-repeats`), `prompt` is the ratio of its medians (base / arm). A
+    request is judged where the two emitted `least` tokens alike, or all of its reply; the others are reported. Per
+    round and kind (the key before its '/'): the ratio of the judged requests pooled (each arm's tokens over its time)
+    and the share of the kind's reply tokens judged; overall, the geometric mean of the kinds'."""
     def window(m: dict, d: int) -> tuple[int, float]:    # tokens after the first, and their seconds
         s, e = m["stamps"], d - 1
         while e + 1 < len(s) and s[e + 1] == s[e]:
@@ -599,10 +607,12 @@ def compare(rows: list[dict], base: str, arm: str, least: int = 128) -> dict:
             x, n = got[arm][key], len(b["ids"])
             d = next((i for i, (u, v) in enumerate(zip(b["ids"], x["ids"], strict=True)) if u != v), n)
             cell = {"parted": d if d < n else None, "prefill": round(x["prefill_tps"] / b["prefill_tps"], 4)}
+            if "prompt_ms" in b and "prompt_ms" in x:
+                cell["prompt"] = round(statistics.median(b["prompt_ms"]) / statistics.median(x["prompt_ms"]), 4)
             kind = kinds.setdefault(key.split("/")[0], {"tokens": 0, "judged": 0, base: [0, 0.0], arm: [0, 0.0]})
             kind["tokens"] += n
-            if (d >= least or d == n) and d > 1:
-                (eb, tb), (ex, tx) = window(b, d), window(x, d)
+            (eb, tb), (ex, tx) = (window(b, d), window(x, d)) if d > 1 else ((0, 0.0), (0, 0.0))
+            if (d >= least or d == n) and min(tb, tx) > 0:          # (a reply of a step or two: not timed)
                 cell["decode"] = round(ex / tx / (eb / tb), 4)
                 kind["judged"] += d
                 for who, e, t in ((base, eb, tb), (arm, ex, tx)):
@@ -712,6 +722,8 @@ def main() -> None:
         if p is w:
             p.add_argument("--contexts", type=int, nargs="+", default=[1024, 4096, 32768])
         p.add_argument("--ctx", type=int, default=33792, help="context each engine allocates (KV) for every run")
+        p.add_argument("--prompt-repeats", type=int, default=0, help="Holon: after the timed requests, each prompt "
+                       "this many more times alone at one token (`prompt_ms`; `compare` takes their median)")
         p.add_argument("--seqs", type=int, default=1, help="Holon: the engine's max_seqs (a lock's own keeps its "
                        "verify envelope, hence its expert cache: docs/dev/v1-qwen4-lookup.md D5)")
         if p is w:
