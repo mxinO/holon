@@ -32,6 +32,7 @@ dependencies = ["holonlm-core", "safetensors>=0.5", "huggingface-hub>=1.0",  # w
 "std.spec.rejection" = "holon_std.spec.rejection"
 "std.spec.mtp_head" = "holon_std.spec.mtp_head"
 "std.spec.fixed_k" = "holon_std.spec.fixed_k"
+"std.spec.cost_k" = "holon_std.spec.cost_k"
 
 [project.urls]
 Repository = "https://github.com/mxinO/holon"

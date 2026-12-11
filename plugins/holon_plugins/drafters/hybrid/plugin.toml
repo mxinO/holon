@@ -1,0 +1,17 @@
+[plugin]
+name = "drafters.hybrid"
+version = "1.0.0"
+entry = "plugin:Plugin"
+slot = "drafter"
+license = "Apache-2.0"
+core_abi = ">=1.0,<2.0"
+
+[resources]
+provides = ["drafter.hybrid@1"]
+
+[options]   # the EngineConfig.plugin_options keys this plugin reads (and those of the drafters it builds)
+"hybrid.base" = { help = "the drafter that drafts by default, by its unit", default = "drafters.mtp@1" }
+"hybrid.lookup" = { help = "the prompt-lookup drafter, by its unit (it proposes, the hybrid writes)", default = "drafters.ngram@1" }
+"hybrid.k" = { help = "the base drafter's drafts at most; a lookup takes a row over only past it", default = "2" }
+"hybrid.alpha" = { help = "a lookup drafts at most alpha times its match length", default = "1" }
+"hybrid.agree" = { help = "a lookup takes a row over only where its first token is the base's first draft: on or off", default = "on" }

@@ -30,18 +30,20 @@ def test_lookup_takes_the_latest_longest_match():
             [7, 8, 9, 7, 8]]                               # (7 8) at 0, followed by 9 7 8: drafts 9 7 8
     for r, toks in enumerate(rows):
         hist[r, : len(toks)] = torch.tensor(toks)
-    drafts, n = d._lookup(hist, torch.tensor([len(t) for t in rows]))
-    assert n.tolist() == [3, 3, 0, 3]
+    drafts, n, match = d._lookup(hist, torch.tensor([len(t) for t in rows]))
+    assert n.tolist() == [3, 3, 0, 3] and match.tolist() == [3, 2, 0, 2]     # (5 6 7); (3 4); -; (7 8)
     assert drafts[0].tolist() == [1, 2, 5] and drafts[1].tolist() == [9, 9, 3] and drafts[3].tolist() == [9, 7, 8]
 
 
 def test_lookup_stops_at_the_current_length():
     d = _drafter(k=4)
-    hist = torch.full((1, 32), -1)
+    hist = torch.full((2, 32), -1)
     hist[0, :6] = torch.tensor([3, 4, 5, 6, 3, 4])                 # (3 4) at 0, then 5 6 3 4: only 4 known tokens
     hist[0, 6:9] = torch.tensor([7, 7, 7])                         # stale tokens past the length: never drafted
-    drafts, n = d._lookup(hist, torch.tensor([6]))
-    assert n.tolist() == [4] and drafts[0].tolist() == [5, 6, 3, 4]
+    hist[1, :11] = torch.tensor([1, 2, 3, 4, 5, 9, 1, 2, 3, 4, 5])  # the copy agrees 5 tokens back: capped at k
+    drafts, n, match = d._lookup(hist, torch.tensor([6, 11]))
+    assert n.tolist() == [4, 4] and drafts[0].tolist() == [5, 6, 3, 4] and drafts[1].tolist() == [9, 1, 2, 3]
+    assert match.tolist() == [2, 4]
 
 
 def test_ngram_speculation_is_plain_greedy(tiny_checkpoint, tiny_case):  # noqa: F811

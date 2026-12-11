@@ -1,7 +1,8 @@
 """The MTP drafter (docs/dev/m04-spec.md D2, D3) on a tiny Qwen3.5 with an MTP block, on CPU; and its CUDA glue.
 
 - Lossless: speculative greedy decoding with `drafters.mtp` emits what plain greedy decoding does (depth 0 and 1,
-  prefix hits).
+  prefix hits); so does `drafters.hybrid` over it, with prompt lookup taking rows over and wide verify steps
+  (`std.spec.cost_k` at a cheap wide width; the agreement gate off, which a random head would never pass).
 - L0-drafter: the drafter's draft logits after a prefill — the first from the new token and the target's final-norm
   hidden of the position before it, the next ones chained on the head's own output — equal those of transformers' own
   Qwen3.5 decoder layer loaded with the MTP block's weights (llama.cpp's pairing: the head's row at position p takes
@@ -38,16 +39,25 @@ def _engine(path, **kw) -> Engine:
     return Engine(EngineConfig(**cfg))
 
 
+HYBRID = dict(max_draft_tokens=6, slots={"drafter": "drafters.hybrid", "draft_policy": "std.spec.cost_k",
+                                        "verifier": "std.spec.greedy"},
+              plugin_options={"spec.k": "2", "hybrid.k": "2", "hybrid.agree": "off", "spec.cost": "1:7=1.05"})
+
+
+@pytest.mark.parametrize("drafter", ["mtp", "hybrid"])
 @pytest.mark.parametrize("overlap", [False, True], ids=["depth0", "depth1"])
-def test_mtp_speculation_is_plain_greedy(tiny, overlap):
+def test_mtp_speculation_is_plain_greedy(tiny, overlap, drafter):
     _, path, prompts, plain = tiny
-    engine = _engine(path, overlap=overlap)
+    engine = _engine(path, overlap=overlap, **(HYBRID if drafter == "hybrid" else {}))
     assert "mtp.kv" in engine.executor.planners
     assert engine.generate(prompts, GREEDY) == plain
     assert engine.generate(prompts, GREEDY) == plain and engine.state.tokens_saved > 0
     stats = engine.stats()                       # every verify row counted once, by k and the drafts it accepted
-    rows = sum(n for key, n in stats.items() if key.startswith("spec_rows_k3_accepting_"))
-    assert 0 < rows and stats["spec_drafted"] == 3 * rows      # MTP drafts every row at the maximum k
+    if drafter == "hybrid":                      # rows the lookup took over, verified at the wide width too
+        assert stats["std.spec.cost_k.lookup_rows"] > 0 and stats["std.spec.cost_k.wide_rows"] > 0
+    else:
+        rows = sum(n for key, n in stats.items() if key.startswith("spec_rows_k3_accepting_"))
+        assert 0 < rows and stats["spec_drafted"] == 3 * rows      # MTP drafts every row at the maximum k
     steps, overlapped = stats["spec_verify_steps"], stats["spec_verify_steps_overlapped"]
     assert 0 < overlapped <= steps if overlap else overlapped == 0      # a step after a forced commit is at depth 0
 
