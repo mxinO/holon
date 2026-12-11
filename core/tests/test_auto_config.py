@@ -167,9 +167,10 @@ def test_the_lock_is_fitted_with_its_files_a_spill_and_manual_notes(tmp_path, mo
                                 spill=spill, keep_defaults=False)
     assert [(c.plugin_options, c.max_draft_tokens, c.host_memory, c.memory_fraction) for c, _ in history] == [
         (spill, 0, 7, 0.0), ({"rows.place": "t:host"}, 0, 7, 0.0)]
+    slots = found[0].plan.engine["slots"] = {"tier": "std.state_tier", "drafter": "d"}
     history = cli.serve_history("m", {}, found, 64, spill=spill, keep_defaults=False)          # (drafting)
-    assert [(c.plugin_options, c.max_draft_tokens) for c, _ in history] == [
-        (spill, 0), (spill, 3), ({"rows.place": "t:host"}, 3)]
+    assert [(c.plugin_options, c.max_draft_tokens, c.slots) for c, _ in history] == [   # a spill has no state tier
+        (spill, 0, {"drafter": "d"}), (spill, 3, {"drafter": "d"}), ({"rows.place": "t:host"}, 3, slots)]
 
 
 def test_a_refusal_says_what_to_do_and_a_restart_is_admitted_against_its_own_entry(tmp_path, monkeypatch):
