@@ -61,7 +61,8 @@ over three runs), in the release environment (`docs/dev/release.md` §16, §19) 
 `docs/dev/v1-flash-next.md` §22.7, `docs/dev/v1-glm.md` §13). GLM-5.3-Flash's locks are judged by L2 in its
 reference form (bf16 references recorded on an RTX PRO 6000, with budgets fixed before their runs; `docs/dev/v1-glm.md`
 D15a), as are Qwen4-35B-A3B's (`docs/dev/v1-qwen4-35b.md` §12, `docs/dev/v1-qwen4-agents.md` §9). Every lock
-but Qwen3.8-Flash-Next's selects the grammar processor. The Qwen3.8-27B locks serve a context of 49,152 tokens (40,960 on the RTX 5080) without speculation (Known limitations).
+but Qwen3.8-Flash-Next's selects the grammar processor. The Qwen3.8-27B locks serve a context of 49,152 tokens
+(40,960 on the RTX 5080) without speculation (Known limitations).
 
 **Host RAM.** Start every lock with `holon serve <model>` alone: what a lock keeps in pinned host RAM is pinned from
 what the host has, never from a number you set ([docs/dev/v1-auto-config.md](docs/dev/v1-auto-config.md)). At its
@@ -78,7 +79,7 @@ measured; "other use" counts Holon's own processes, ≈ 3 GiB, est.):
 | Qwen3.8-Flash-Next IQ3_S, RTX 5090 | the same, ≈ 74.5 GiB | 96 GB, ≤ ≈ 10 GiB other use | the same |
 | GLM-5.3-Flash, RTX 5090 | the experts and the token embeddings, ≈ 81 GiB | 88 GiB (measured: the lock starts under an 88 GiB cap) | mode (ii): the share of the experts the host fits in RAM, the rest read from the model file on the SSD ([GLM-5.3-Flash](#glm-53-flash)); refused below 60 GiB of RAM |
 | GLM-5.3-Flash, RTX 5080 | the same | ≈ 88 GiB (est., as the RTX 5090) | std's generic spill, as the Qwen3-30B-A3B row; refused below 60 GiB of RAM |
-| Qwen4-35B-A3B, RTX 5080, RTX 4090 and RTX 3090 | the experts, the PLE table and the token embeddings, 31.4 GiB (measured on the RTX 5080), and an 8 GiB state tier ([KV tiers](#kv-tiers)); the host's RAM dropped 43.5–43.8 GiB serving an agent | 64 GB (derived: the RTX 3090 lock starts with its full tier under a 51 GiB budget, a 64 GB host's at idle, and leaves ≈ 13 GiB available) | the tier takes what is left, down to its floor; a host without RAM for the experts beside that floor does not start: `--slots tier=` serves through std's generic spill, without the drafter (the PLE table read from the model file on the SSD, byte-identical) |
+| Qwen4-35B-A3B, RTX 5080, RTX 4090 and RTX 3090 | the experts, the PLE table and the token embeddings, 31.4 GiB (measured on the RTX 5080), and an 8 GiB state tier ([KV tiers](#kv-tiers)); the host's RAM dropped 43.5–43.8 GiB serving an agent | 64 GB (derived: the RTX 3090 lock starts with its full tier under a 51 GiB budget, a 64 GB host's at idle, and leaves ≈ 13 GiB available) | the tier takes what is left, down to its floor; a host without RAM for the experts beside that floor does not start: `--slots tier=` serves through std's generic spill (without the drafter at a 20 GiB budget; the PLE table read from the model file on the SSD, byte-identical) |
 | Qwen4-35B-A3B, RTX 5090 | the PLE table and the token embeddings, 11.0 GiB (measured; the experts in VRAM), and a 4 GiB state tier; the host's RAM dropped 18.7–19.0 GiB serving an agent | 32 GB (est.) | the tier takes what is left, down to its floor; the PLE table read from the model file on the SSD (byte-identical) |
 
 On every offload lock the RAM-short retry is std's generic spill (`moe.ram=fit`: the RAM tier sized from the host
@@ -588,7 +589,8 @@ start. A file outside the HF cache is hashed once to find its lock; the hash is 
   `tool_choice`, `parallel_tool_calls: false`) ends on any lock, and a waiting request takes the freed slot, the reply's
   last chunk is sent after that request's first prompt step has run (0.68–0.74 s on an RTX A5000 at the RTX 3090's
   Qwen4-35B-A3B settings; `docs/dev/v1-qwen4-agents.md` D7). A reply ending at its end-of-sequence token
-  unconstrained, or at `max_tokens` on a lock with two or more sequences, is not delayed.
+  unconstrained, or at `max_tokens` on a lock with two or more sequences, is not delayed by this path (like any
+  token, its last chunk can still wait behind another request's prompt step that starts while it runs).
 - **Context.** The Qwen3.8-27B locks serve 49,152 tokens (40,960 on the RTX 5080); Qwen3.8-Flash-Next's,
   Qwen4-35B-A3B's, the RTX 5080's Qwen3-30B-A3B offload lock and GLM-5.3-Flash's 33,792; the other 8B and 30B locks
   8,192 or 16,384 (`holon models` and the lock files show each); without a lock, min(the model's trained context,
@@ -742,7 +744,9 @@ round medians, above 1 when Holon is faster; the bars, set before measuring, are
 The agent locks (two sequences, four on the RTX 5090, with the state tier) were re-measured the same way on
 2026-12-11 (`docs/dev/v1-qwen4-agents.md` §9): on the RTX 5080, 4090 and 5090 no cell's range lies wholly more than
 2% below this table's; on the RTX 5090 MTP decode at 1K / 4K rose to 0.979–1.006 / 0.971–0.985 and every
-prefill cell rose. On the RTX 3090 the old and new locks ran at 0.998–1.003 of each other on the same day.
+prefill cell rose. On the RTX 3090 four prefill cells fall more than 2% below this table's, which was measured at a
+different clock regime (thermal slowdown, today's runs at the power cap); the old and new locks ran at 0.998–1.003
+of each other on the same day.
 
 Caveats:
 - **The RTX 5090's MTP decode at 1K and 4K misses its bar** (a recorded gap): a verify pass takes 5–6% longer than
@@ -777,18 +781,18 @@ Strata `209be8e61` runs its recommended settings with one slot (`srec1`) and wit
 | RTX 3090 | Holon | **174.9** | 0.44 / 3.10 / 0.37 | 182K | 43.6 |
 | | Strata `srec1` | 198.9 | 0.67 / 6.60 / 0.55 | 211K | 37.5 |
 | RTX 5090 | Holon | **91.1** | 0.18 / 0.24 / 0.15 | 191K | 19.0 |
-| | Strata `srec1` / `srec4` | 111.3 / 110.1 | 0.35 / 3.27 / 0.27, 0.35 / 0.29 / 0.28 | 211K / 218K | 37.6 |
+| | Strata `srec1` / `srec4` | 111.3 / 110.1 | 0.35 / 3.27 / 0.27, 0.35 / 0.29 / 0.28 | 211K / 218K | 37.8 / 37.6 |
 
 Per round, Holon's wall over Strata's fastest arm's was 0.852–0.860 on the RTX 5080, 0.846–0.854 on the RTX 4090,
 0.867–0.885 on the RTX 3090 and 0.826–0.827 on the RTX 5090. Adjusted for the tokens each engine generated, the
-ranges are 0.846–0.884, 0.838–0.862, 0.870–0.882 and 0.804–0.835. The earlier one-sequence locks took 294 / 256 / 165
+ranges are 0.856–0.871, 0.840–0.860, 0.872–0.881 and 0.822–0.833. The earlier one-sequence locks took 294 / 256 / 165
 s on the RTX 5080 / 4090 / 5090 (`docs/dev/v1-agent-bench.md`).
 
 Holon wins by recomputing less. Each conversation resumes at its last prompt's end, from VRAM or the tier, and the
 main conversation's turn after phase b does too. Strata decodes faster per stream in phase b. With one slot it serves
-the subagents one at a time, so its phase-b TTFT is 5–7 s. With 4 slots it decodes 4 streams at about 70 tok/s each
-on the RTX 4090 (112 on the RTX 5090). Holon decodes 2 streams at 126–159 tok/s each on the offload cards, and 4 at
-183 on the RTX 5090.
+the subagents one at a time, so its phase-b TTFT is 5–7 s on the offload cards (3.3 s on the RTX 5090). With 4 slots
+it decodes 4 streams at about 70 tok/s each on the RTX 4090 (112 on the RTX 5090). Holon decodes 2 streams at 126–159
+tok/s each on the offload cards, and 4 at 183 on the RTX 5090.
 
 ### GLM-5.3-Flash against Project Maya
 

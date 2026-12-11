@@ -1950,9 +1950,9 @@
    }
   },
   "ratios": [
-   "final_4090 lock/srec1: raw 0.854 0.843 0.842 (worst 0.854); adjusted 0.852 0.853 0.859 (worst 0.859)",
-   "final_4090 lock/srec4: raw 0.845 0.846 0.847 (worst 0.847); adjusted 0.855 0.838 0.862 (worst 0.862)",
-   "final_4090 lock/fastest per round: raw 0.854 0.846 0.847; adjusted 0.852 0.838 0.862"
+   "final_4090 lock/srec1: raw 0.854 0.843 0.842 (worst 0.854); adjusted 0.852 0.843 0.853 (worst 0.853)",
+   "final_4090 lock/srec4: raw 0.845 0.846 0.847 (worst 0.847); adjusted 0.853 0.840 0.860 (worst 0.860)",
+   "final_4090 lock/fastest per round: raw 0.854 0.846 0.847 (worst 0.854); adjusted 0.852 0.840 0.860 (worst 0.860)"
   ],
   "per_run": [
    "## final_4090",
@@ -2023,5 +2023,9 @@
     "prefill_tps   32768 rounds 1.377 1.389 1.378 range 1.377\u20131.389 pooled 1.385 holon 10898.2 tok/s tpp 2.39"
    ]
   }
+ },
+ "strata_sha256": {
+  "agent bench and D11": "3ffe830b89ad80101da0817c43f7f3e2734c96bdd464904c5cb0e108d0513f03",
+  "build": "Strata 209be8e61, q4_lite, the RTX 4090 class build"
  }
 }

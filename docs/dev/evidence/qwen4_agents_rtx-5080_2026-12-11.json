@@ -2110,7 +2110,7 @@
    }
   },
   "ratios": [
-   "final_5080 lock/srec1: raw 0.858 0.860 0.852 (worst 0.860); adjusted 0.846 0.884 0.867 (worst 0.884)"
+   "final_5080 lock/srec1: raw 0.858 0.860 0.852 (worst 0.860); adjusted 0.858 0.871 0.856 (worst 0.871)"
   ],
   "per_run": [
    "## final_5080",
@@ -2178,5 +2178,10 @@
     "prefill_tps   32768 rounds 1.138 1.139 1.139 range 1.138\u20131.139 pooled 1.139 holon 8328.5 tok/s tpp 2.47"
    ]
   }
+ },
+ "strata_sha256": {
+  "agent bench and D11": "897819888b83ae40fecb235b82aa215ccde590b85e1284779db38af1bc0e0598",
+  "build": "Strata 209be8e61, q4_lite, the RTX 5090 class build",
+  "the README record's RTX 5080 build (not kept)": "06a296965c2d91ae240ccb09a0eee26c47810b87a38c2a479869f8d593e64872"
  }
 }

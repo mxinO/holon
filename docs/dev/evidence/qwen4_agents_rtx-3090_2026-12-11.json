@@ -1670,7 +1670,7 @@
    }
   },
   "ratios": [
-   "final_3090 lock/srec1: raw 0.884 0.867 0.885 (worst 0.885); adjusted 0.882 0.878 0.870 (worst 0.882)"
+   "final_3090 lock/srec1: raw 0.884 0.867 0.885 (worst 0.885); adjusted 0.881 0.875 0.872 (worst 0.881)"
   ],
   "per_run": [
    "## final_3090",
@@ -1804,5 +1804,9 @@
    "holon: host memory: --host-memory budget 51.0 GiB",
    "holon: GPU memory: state pools 19.50 GiB = free 20.54 \u2212 peak 0.79 \u2212 slack 0.25 GiB (reserve 0.25, headless)"
   ]
+ },
+ "strata_sha256": {
+  "agent bench and D11": "9226173c20c320ebb9c9713ecaf1fc457f2e40a4ef4c0890f871312d8d334afe",
+  "build": "Strata 209be8e61, q4_lite, the RTX 3090 class build"
  }
 }

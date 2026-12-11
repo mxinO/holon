@@ -2494,9 +2494,9 @@
    }
   },
   "ratios": [
-   "final_5090 lock/srec1: raw 0.819 0.813 0.818 (worst 0.819); adjusted 0.803 0.787 0.803 (worst 0.803)",
-   "final_5090 lock/srec4: raw 0.827 0.827 0.826 (worst 0.827); adjusted 0.835 0.804 0.834 (worst 0.835)",
-   "final_5090 lock/fastest per round: raw 0.827 0.827 0.826; adjusted 0.835 0.804 0.834"
+   "final_5090 lock/srec1: raw 0.819 0.813 0.818 (worst 0.819); adjusted 0.809 0.800 0.809 (worst 0.809)",
+   "final_5090 lock/srec4: raw 0.827 0.827 0.826 (worst 0.827); adjusted 0.833 0.822 0.832 (worst 0.833)",
+   "final_5090 lock/fastest per round: raw 0.827 0.827 0.826 (worst 0.827); adjusted 0.833 0.822 0.832 (worst 0.833)"
   ],
   "per_run": [
    "## final_5090",
@@ -2567,5 +2567,9 @@
     "prefill_tps   32768 rounds 1.140 1.155 1.138 range 1.138\u20131.155 pooled 1.141 holon 15215.3 tok/s tpp 2.36"
    ]
   }
+ },
+ "strata_sha256": {
+  "agent bench and D11": "897819888b83ae40fecb235b82aa215ccde590b85e1284779db38af1bc0e0598",
+  "build": "Strata 209be8e61, q4_lite, the RTX 5090 class build"
  }
 }

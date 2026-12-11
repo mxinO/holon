@@ -75,7 +75,7 @@ needs a tree walk per publish and misreads the generated tails a trace of others
    best round's > 0.95, else 3 more rounds and the median of 6 decides. On the RTX 5080, 4090 and 5090; the RTX 3090
    reported against the RTX 4090's Strata build on its desktop (one Strata arm, `srec1`). Each engine's completion
    totals and the ratio adjusted for them (Holon's wall less, per phase, Δcompletion / its aggregate decode rate:
-   Σcompletion / Σ decode wall) are reported beside the raw ratio.
+   Σcompletion over the union of the phase's decode intervals) are reported beside the raw ratio.
 4. **Batch-1 speed** (the D11 protocol, `v1-qwen4-35b.md` §8, at each final lock against S-rec): no cell more than
    noise below the closing record (`v1-qwen4-35b.md` §12 and the README's Qwen4 rows): a cell regresses if its
    round-median range lies wholly below the earlier one's by more than 2%; on the RTX 3090, whose record is pooled
@@ -361,14 +361,18 @@ Read against the design:
 - **D3:** the RTX 3090 at `max_seqs` 4 is 8.6% slower than at 2 (its phase b re-reads 142K: the second pair of
   sequences evicts the first's pages from a VRAM pool of about one context).
 - **D5:** at every size the trace re-reads the same, except 0.75, which misses main's final phase-b read (3,447
-  tokens re-read against 2,423) on every offload card, as predicted; 8 GiB at 0.5 is within 1% of 16 GiB and takes
-  8.0–8.1 GiB less host RAM. On the RTX 5090, 4 GiB is within 1% of 16 GiB (19.0 against 31.1 GiB).
+  tokens re-read against 2,423) on every offload card, as predicted; 8 GiB at 0.5 is within 1.2% of 16 GiB and takes
+  8.0–8.1 GiB less host RAM. On the RTX 5090, 4 GiB is within 1.2% of 16 GiB (19.0 against 31.1 GiB).
 - **D7:** `n` matches the lock arm within 0.3%, and `d` matches `n` (5090: 96.2 / 95.9; 5080: 159.3 / 159.3): null at
   `max_seqs` ≥ 2, as predicted (the first `d` arms did not start: `--no-lock` with a core copy found no lock for its
   size check, rerun with `--no-size-check`).
 - **D8:** the smaller step is within noise or slower (5080: +4.6%; 3090: −1.2% wall but 6% fewer completion tokens
   and slower decode); the step sizes stay. `w512` is 2–19% slower everywhere (phase b's decode falls 7–29%: a decode
-  row waits for each capped chunk and the chunks run longer in total) — not taken.
+  row waits for each capped chunk and the chunks run longer in total) — not taken. A drift from D8: its 3-round
+  confirmation of a screen within 3% was not run. Adjusted for completion tokens (as in acceptance 3), the smaller step
+  is no faster on those cards: the RTX 4090 −0.2% raw, +1.4% adjusted; the RTX 3090 −1.2% raw, +3.9% adjusted
+  (24,895 completion tokens against 26,626); the RTX 5090's `s4` −0.9% raw against its session's lock arm, −0.3%
+  adjusted. A smaller step would also lower the batch-1 prefill that acceptance 4 holds to the record.
 - **D6, the trace guard:** k = 2 is 5.8–7.0% faster on the trace on every card, its per-phase decode 4–11% faster.
 
 **Step 4, D6's single-request rows** (`bench/offload_ctx.py`, the MTP requests at 1K / 4K / 32K, 8 spans, 3 ABBA
@@ -413,26 +417,28 @@ ABA, `holon serve <model>` with no flag: each start log names the new lock and s
 grammar processor; Strata's arms as the bench ran them, the RTX 3090's on its own SM 86 build; clock screens steady
 before and after, the RTX 3090 at its power cap as in every earlier 3090 round). Wall s, medians and range; the ratio
 is per round, Holon over Strata's fastest arm in that round; "adjusted" removes the completion difference per phase at
-Holon's aggregate decode rate:
+Holon's aggregate decode rate (its completions over the union of the phase's decode intervals):
 
 | card | Holon lock | Strata `srec1` | Strata `srec4` | ratio, raw | ratio, adjusted | host RAM drop GiB, Holon / Strata |
 |---|---|---|---|---|---|---|
-| RTX 5080 | 149.6 (149.6–151.3) | 175.6 (174.0–176.3) | — | 0.852–0.860 | 0.846–0.884 | 43.8 / 38.2 |
-| RTX 4090 | 143.6 (142.9–144.7) | 169.5 (168.2–171.9) | 169.9 (169.0–170.8) | 0.846–0.854 | 0.838–0.862 | 43.7 / 37.7 |
-| RTX 3090 | 174.9 (174.7–176.0) | 198.9 (197.5–201.7) | — | 0.867–0.885 | 0.870–0.882 | 43.6 / 37.5 |
-| RTX 5090 | 91.1 (91.0–91.1) | 111.3 (111.2–112.0) | 110.1 (110.1–110.2) | 0.826–0.827 | 0.804–0.835 | 19.0 / 37.6 |
+| RTX 5080 | 149.6 (149.6–151.3) | 175.6 (174.0–176.3) | — | 0.852–0.860 | 0.856–0.871 | 43.8 / 38.2 |
+| RTX 4090 | 143.6 (142.9–144.7) | 169.5 (168.2–171.9) | 169.9 (169.0–170.8) | 0.846–0.854 | 0.840–0.860 | 43.7 / 37.7 |
+| RTX 3090 | 174.9 (174.7–176.0) | 198.9 (197.5–201.7) | — | 0.867–0.885 | 0.872–0.881 | 43.6 / 37.5 |
+| RTX 5090 | 91.1 (91.0–91.1) | 111.3 (111.2–112.0) | 110.1 (110.1–110.2) | 0.826–0.827 | 0.822–0.833 | 19.0 / 37.8, 37.6 |
 
-Every worst round ≤ 0.885: **acceptance 3 passes on all four cards** (bar 0.95). The locks match the screening's
-`k2` arms within 2% (the tuned tier clock changes when loads are gated, not the wall). Re-read 182K tokens per run
-(191K on the RTX 5090) against Strata's 211K; every phase-a return resumes (34 of 34), main's final phase-b read
-re-reads 2,423 tokens on both engines; TTFT p50 phase b 2.0–3.1 s against `srec1`'s 5.5–6.6 s (0.24 s on the RTX
-5090, 4 sequences). No request errors. Against the earlier one-sequence locks (the bench's `h1`): −49% / −44% / −45%
-on the RTX 5080 / 4090 / 5090.
+Every worst round ≤ 0.885: **acceptance 3 passes on all four cards** (bar 0.95). The locks match the screening's `k2`
+arms within 2% (the tuned tier clock changes when loads are gated, not the wall). Re-read 182K tokens per run (191K on
+the RTX 5090) against Strata's 211K; every phase-a return resumes (34 of 34), main's final phase-b read re-reads 2,423
+tokens on both engines; TTFT p50 phase b 2.0–3.1 s against `srec1`'s 5.5–6.6 s (on the RTX 5090 0.24 s, 4 sequences,
+against 3.3 s). No request errors. Against the earlier one-sequence locks (the bench's `h1`): −49% / −44% / −45% on
+the RTX 5080 / 4090 / 5090.
 
 **Acceptance 4, D11 at the locks** (the §8 protocol of `v1-qwen4-35b.md`, 3 ABBA rounds against S-rec; Holon's arms
 the lock's `[engine]` without the tier and its options, as `offload_ctx` turns the prefix cache off; the MTP-matched
-row at k = 3 with the sidecar as the protocol fixes; the RTX 5080 against Strata's SM 120 build of the RTX 5090, no
-RTX 5080 build being kept). Holon / S-rec round-median ranges, the README's record in brackets:
+row at k = 3 with the sidecar as the protocol fixes; the RTX 5080 against Strata's SM 120 build of the RTX 5090 class,
+as its agent bench ran: the record's own RTX 5080 build was not kept, and Strata builds for its build host's CPU,
+which S-rec's CPU experts use; both binaries' sha256 are in the evidence). Holon / S-rec round-median ranges, the
+README's record in brackets:
 
 | card | row | decode 1K / 4K / 32K | prefill 1K / 4K / 32K |
 |---|---|---|---|
@@ -467,15 +473,20 @@ saved), `answer:1` + tier 94.45%, all PASS. The RTX 5090's table on the RTX 5090
 PASS. The RTX 5080's table shares the RTX 4090's numerics and its k and step (§5): not run there. As predicted.
 
 **Acceptance 5, host RAM.** The drops above (43.5–43.8 GiB on the offload cards, 18.7–19.0 on the RTX 5090; the
-earlier locks 35.7–35.9 and 15.0) are within 0.5 GiB of §6's predictions (≈ 44, ≈ 19). A container cannot cap its
-RAM here (the job's memory limit sets no cgroup `memory.max`, and the cgroup tree is read-only), so the 64 GB start
-is derived, a drift from §2's cap: `holon serve` with no lock
+earlier locks 35.7–35.9 and 15.0) are within 0.5 GiB of §6's predictions (≈ 44, ≈ 19). The run's environment
+could not set a RAM cap, so the 64 GB start is derived, a drift from §2's cap: `holon serve` with no lock
 flag under `--host-memory` 51 GiB (a 64 GB host's ≈ 57 GiB available at idle, less the 6 GiB kept free) picks 6.lock,
 starts with the tier at its full 8 GiB (no "host level … →" line) and serves an 8K request; the drop 43.5 GiB leaves
 ≈ 13 GiB of the 57 available. **D9 on the branch's code** (D9 not applied; the borrowed RTX 3090 lock on an RTX
 A5000, a 20 GiB budget): `holon serve <model>` alone does not start (the lock fails for memory, both spill entries
 refuse `moe.ram=fit` beside the tier, the defaults run out of VRAM); with `--slots tier=` the spill entry without the
 drafter serves (26% of the experts in RAM, the rest from the file). The README names the flag.
+
+**Acceptance 7, propagation** (`holon_tools propagate`, 3 runs, no `--approve`; one round per class, the RTX 3090's
+on the desktop of its earlier rounds): all 27 other locks D1 outdated advanced, each snapshot trace byte-identical, so
+none needed L2: RTX 5080 9 (`30c93508`), RTX 4090 8 (`c5e16a11`), RTX 3090 4 (`98b9d1d6`), RTX 5090 6 (`b8150584`),
+after the four Qwen4 locks (`8e2787c9`). `scripts/ci/check_locks.py --release` passes on the branch. D7 is not
+applied, so no second round.
 
 **Read against the panel's close notes (C):**
 - **v1-long's ΔPPL is one sequence's:** its `agent` subset is one 25K-token sequence (SE undefined, "± nan"), 20% of
@@ -543,3 +554,14 @@ capacity → the default `publish` kept, the trade-off stated in D5 (which also 
 the evict path); D7's "who pays" at `max_seqs` ≥ 2 made exact (incidental waits behind a prefill chunk, `w512`'s
 case). C: acceptance 3's adjustment uses each phase's aggregate decode rate; the 5090's pages described as near-inert.
 Nothing remaining (A, B, C).
+
+**Close review of the record and the README.** A: the README gave Strata's one-slot phase-b TTFT as 5–7 s on every
+card (3.3 s on the RTX 5090) and the RTX 5090's Strata RAM as `srec4`'s alone → both stated per card and arm. A, B:
+the README's D7 limitation said a reply is "not delayed" where it can still wait behind a prompt step that starts
+while it runs → "not delayed by this path"; the README's D11 paragraph omitted the RTX 3090's four prefill cells →
+added. B: §9 described the run's environment → reworded; the `--slots tier=` row qualified by its 20 GiB budget. C:
+the adjusted ratios were computed at the per-stream decode rate, not the aggregate one acceptance 3 names → recomputed
+over the union of each phase's decode intervals (no verdict moves); D8's skipped 3-round confirmation stated as a drift
+with the completion-adjusted screen; "within 1%" → 1.2%; the Strata binaries' sha256 in the evidence (the RTX 5080's
+runs used the RTX 5090 class build). The raw ratios against Strata's faster arm per round were corrected before the
+review (the 4090's and 5090's ranges had mixed both arms).
