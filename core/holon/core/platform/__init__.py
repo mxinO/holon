@@ -96,7 +96,7 @@ def peak_memory(device: torch.device, fn: Callable[[], object]) -> int:
     """Peak bytes `fn()` takes on `device` beyond what it held before: its allocations' peak, or what the caching
     allocator maps for them where that is more — its segments' rounding and the holes its blocks leave (allocations
     alone left an RTX 5090 at --memory-fraction 0.99 with 3 MiB free after 32K-token steps). It returns cached,
-    unused blocks to the driver first, as `reserved_growth` does, so the growth is measured from a clean cache."""
+    unused blocks to the driver first, as `held_memory` does, so the growth is measured from a clean cache."""
     _cuda(device, "peak memory")
     synchronize(device)
     torch.cuda.empty_cache()
@@ -182,18 +182,23 @@ def host_headroom(total: int) -> int:
     return max(6 << 30, total // 20)
 
 
-def reserved_growth(device: torch.device, fn: Callable[[], object], copies: float = 1) -> int:
-    """Bytes the allocator still reserves after `fn()` beyond before it (e.g. a CUDA-graph pool `fn` creates), and
-    `copies` times what the device keeps for it outside the allocator (e.g. its graphs' instantiated execs)."""
-    _cuda(device, "reserved memory")
+def held_memory(device: torch.device, fn: Callable[[], object]) -> int:
+    """Bytes `fn()`'s result holds on `device` that a free-memory read after it is dropped does not show: what dropping
+    it gives back, in the allocator (e.g. a CUDA-graph pool) and outside it (e.g. graph execs). What `fn` leaves in use
+    for good is not counted, as that read sees it: kernel code it loaded, workspaces, and the exec memory the driver
+    keeps after graphs are destroyed to serve the next ones (docs/dev/v1-graph-mem.md D1)."""
+    _cuda(device, "held memory")
     synchronize(device)
     torch.cuda.empty_cache()
-    before, free = torch.cuda.memory_reserved(device), torch.cuda.mem_get_info(device)[0]
-    fn()
+    held = fn()
     synchronize(device)
-    torch.cuda.empty_cache()                 # only what `fn` keeps (live graph pools are not released)
-    reserved = torch.cuda.memory_reserved(device) - before
-    return reserved + int(copies * max(free - torch.cuda.mem_get_info(device)[0] - reserved, 0))
+    torch.cuda.empty_cache()                 # only what `held` keeps (live graph pools are not released)
+    reserved, free = torch.cuda.memory_reserved(device), torch.cuda.mem_get_info(device)[0]
+    del held
+    synchronize(device)
+    torch.cuda.empty_cache()
+    pool = reserved - torch.cuda.memory_reserved(device)
+    return pool + max(torch.cuda.mem_get_info(device)[0] - free - pool, 0)
 
 
 def release_cache(device: torch.device) -> None:

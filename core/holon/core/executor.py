@@ -237,9 +237,9 @@ class Executor:
     def state_memory(self, ledger: Ledger, fraction: float) -> int:
         """Bytes for the state pools: `fraction` of the free memory, minus the activation peak of a worst-case step
         (`max_step_tokens` prompt tokens in rows of at most `max_model_len`, each sampled) run on minimum-size pools,
-        and minus the graphs' private pool. Where a shared object lends the steps from some size their activations
-        (`lend_activations`, told the worst step's peak), the worst step below that size (at least an eager step of
-        every slot's decode or verify rows) is the one reserved. `fraction` 0: `slack`'s rule."""
+        and minus what the start's graphs hold (their pool and execs). Where a shared object lends the steps from some
+        size their activations (`lend_activations`, told the worst step's peak), the worst step below that size (at
+        least an eager step of every slot's decode or verify rows) is the one reserved. `fraction` 0: `slack`'s rule."""
         ledger.materialize(None)
         self.state.reset_padding()
         with torch.no_grad():
@@ -248,17 +248,8 @@ class Executor:
             small = max(lends - 1, self.verify_tokens)                    # (eager decode rows too)
             if lends and small < self.cfg.max_step_tokens:
                 peak = platform.peak_memory(self.device, lambda: self._worst_step(self._profile_plan(small)))
-            if self.graphs is not None:
-                # Captured largest bucket first, the smaller ones reuse its blocks, so the pool is what each variant's
-                # largest bucket leaves reserved; each bucket's execs of a variant take the device memory the largest's
-                # do (the variants a bucket captures: `verify_tokens`).
-                graphs, self.graphs = self.graphs, platform.Graphs(self.device)
-                largest = lambda width: max(b for b in self.buckets if b * width <= self.verify_tokens)  # noqa: E731
-                every = self._graph_variants(1)
-                peak += platform.reserved_growth(self.device, lambda: [
-                    self._graph_step(largest(width), params, width) for params, width in every],
-                    sum(map(len, map(self._graph_variants, self.buckets))) / len(every))
-                self.graphs = graphs                     # the profile's graphs go before the free memory is read
+            if self.graphs is not None:        # every graph the start captures, priced at what dropping them gives back
+                peak += platform.held_memory(self.device, self._profile_graphs)
         ledger.free()
         free = platform.free_memory(self.device)
         if fraction:
@@ -350,17 +341,27 @@ class Executor:
         return [(params, width) for width in (1, *self.verify_widths) if rows * width <= self.verify_tokens
                 for params in _VARIANTS]
 
+    def _profile_graphs(self) -> platform.Graphs | None:
+        """The graphs `capture_graphs` captures, on the profile's pools (`state_memory` drops them after measuring)."""
+        graphs, self.graphs = self.graphs, platform.Graphs(self.device)
+        try:
+            return self.graphs if self._capture() else None
+        finally:
+            self.graphs = graphs
+
     def capture_graphs(self) -> None:
         """Capture every bucket's decode and verify graphs (after the pools' final materialize: graphs bake in their
         addresses), so serving never stops to capture."""
-        if self.graphs is None:
-            return
+        if self.graphs is not None and not self._capture():
+            self.graphs = None                      # some planner's kernel cannot be captured: stay eager
+
+    def _capture(self) -> bool:
         for rows in reversed(self.buckets):          # largest first: smaller graphs reuse its pool blocks
             for variant in self._graph_variants(rows):
                 if not self._graph_step(rows, *variant):
-                    self.graphs = None              # some planner's kernel cannot be captured: stay eager
-                    return
+                    return False
         self.sampler.admit(self.state.padding_slot, _VARIANTS[0])
+        return True
 
     @torch.no_grad()
     def _graph_step(self, rows: int, params: SamplingParams, width: int = 1) -> bool:

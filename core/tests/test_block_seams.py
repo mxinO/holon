@@ -11,6 +11,9 @@ model uses them:
   at 192 in-step; a second request with that prefix hits at 192 and adopts the payload; speculative verify steps
   (prompt lookup) rewind it to their accepted tokens. Greedy output equals a model-only build's (the sum moves the
   logits, so a wrong state shows); the GPU run captures its decode and verify graphs.
+- **The graphs' price** (docs/dev/v1-graph-mem.md D1): the startup profile prices the graphs the start then captures
+  at what they hold beyond the free-memory read after it, so the capture grows device use by that much (to the 2 MiB
+  the driver reports in): exec memory the driver keeps from the profile's graphs is not counted twice.
 - The planner rule: on the block's path a Slot group without a planner is refused; a mixer's group without one keeps
   today's default planner and says once that its steps run without CUDA graphs.
 """
@@ -21,9 +24,10 @@ import types
 import pytest
 import torch
 from holon.api import Paged, Ref, Residual, SamplingParams, StateSpec
-from holon.core import assembly
+from holon.core import assembly, platform
 from holon.core.build import BuildContext, StepContext, build_model, load_weights
 from holon.core.engine import Engine, EngineConfig
+from holon.core.executor import Executor
 from holon.core.plugins import PluginError
 from holon_testing.toy_streams import plugin as toy
 
@@ -194,7 +198,22 @@ def test_block_state_through_a_state_tier(tiny, streams):
 
 @CUDA
 def test_streams_and_block_state_from_cuda_graphs(tiny, streams, monkeypatch):
+    priced, grown = [], []
+    held, capture = platform.held_memory, Executor.capture_graphs
+
+    def free() -> int:
+        torch.cuda.synchronize()
+        torch.cuda.empty_cache()
+        return torch.cuda.mem_get_info()[0]
+
+    def captured(self):
+        before = free()
+        capture(self)
+        grown.append(before - free())
+    monkeypatch.setattr(platform, "held_memory", lambda device, fn: priced.append(held(device, fn)) or priced[-1])
+    monkeypatch.setattr(Executor, "capture_graphs", captured)
     engine, out, plans, seen = _run(tiny, "cuda", monkeypatch)
+    assert len(priced) == len(grown) == 1 and abs(priced[0] - grown[0]) <= 2 << 20, (priced, grown)
     stats = engine.stats()
     assert stats["graphs"] > 0 and 0 < stats["spec_verify_steps_graphed"] == stats["spec_verify_steps"]
     assert seen["hit"] == 192 and any(seen["accepted"]) and all(len(o) == GREEDY.max_tokens for o in out)
