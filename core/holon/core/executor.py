@@ -200,6 +200,7 @@ class Executor:
                                   draft_tokens=torch.zeros(rows, cols, dtype=torch.int64, device=device),
                                   n_draft=torch.zeros(rows, dtype=torch.int64, device=device), **laws)
         self.graphs = platform.Graphs(device) if cfg.cuda_graphs and device.type == "cuda" else None
+        self.graph_misses = 0                    # graphed steps whose key the start did not capture (run eagerly)
         self.buckets = sorted({min(b, seqs) for b in BUCKETS} | {seqs})
         width = 1 + cfg.max_draft_tokens
         self._out_tokens = [platform.pinned_empty(seqs * width, torch.int64, device) for _ in range(2)]
@@ -350,36 +351,40 @@ class Executor:
             self.graphs = graphs
 
     def capture_graphs(self) -> None:
-        """Capture every bucket's decode and verify graphs (after the pools' final materialize: graphs bake in their
-        addresses), so serving never stops to capture."""
+        """Capture every graph a decode or verify step may replay (after the pools' final materialize: graphs bake in
+        their addresses): each bucket's variants with their rows at the context's start and at its end, as a planner
+        may key by how far its rows reach (docs/dev/v1-graph-mem.md D2). Serving never captures: a step whose key the
+        start did not capture runs eagerly (`launch`), within the memory the profile reserved."""
         if self.graphs is not None and not self._capture():
             self.graphs = None                      # some planner's kernel cannot be captured: stay eager
 
     def _capture(self) -> bool:
         for rows in reversed(self.buckets):          # largest first: smaller graphs reuse its pool blocks
-            for variant in self._graph_variants(rows):
-                if not self._graph_step(rows, *variant):
-                    return False
+            for params, width in self._graph_variants(rows):
+                for start in (0, self.cfg.max_model_len - width):
+                    if not self._graph_step(rows, params, width, start):
+                        return False
         self.sampler.admit(self.state.padding_slot, _VARIANTS[0])
         return True
 
     @torch.no_grad()
-    def _graph_step(self, rows: int, params: SamplingParams, width: int = 1) -> bool:
-        """Warm up and capture one graph with every row on the padding slot (null unit, `params`): decode rows, or
-        verify rows of `width` tokens with their drafter sub-steps; with a logits processor, its `apply` (over padding
-        rows only: every step applies, constrained rows or not)."""
+    def _graph_step(self, rows: int, params: SamplingParams, width: int, start: int) -> bool:
+        """Warm up and capture one graph with every row on the padding slot (null unit, `params`), planned as rows from
+        position `start`, unless its key is captured already: decode rows, or verify rows of `width` tokens with their
+        drafter sub-steps; with a logits processor, its `apply` (over padding rows only: every step applies,
+        constrained rows or not). False: some kernel cannot be captured."""
         self.sampler.admit(self.state.padding_slot, params)
         empty = np.zeros(0, dtype=np.int32)
         plan = host_plan(0, empty, empty, empty, empty, np.zeros(0, dtype=np.int64))
         plan.draft_k = width - 1
         plan = padded(plan, rows, self.state.padding_slot, width)
-        ctx = self._context(plan, masks=([], np.zeros(0, dtype=np.int64)) if self.processor is not None else None)
+        plan.start_upper[:] = start                 # what the planners key by; the rows run from 0, as padding does
+        ctx = self._context(plan, masks=([], np.zeros(0, dtype=np.int64)) if self.processor is not None else None,
+                            staged=0)
         key = self._graph_key(ctx, width)
-        if key is None:
-            return False
-        for _ in range(2):                          # warm-up, then capture
-            self.graphs.run(key, lambda: self._decode(ctx))
-        return True
+        if key is not None and key not in self.graphs:
+            self.graphs.capture(key, lambda: self._decode(ctx))
+        return key is not None
 
     def _graph_key(self, ctx: StepContext, width: int) -> tuple | None:
         """The graph a step replays: its size and width, the sampler's variant, every planner's and sub-step's key
@@ -413,6 +418,8 @@ class Executor:
             exact = np.concatenate([exact, np.ones(len(plan.slots) - rows, dtype=bool)])   # padding: start 0
         ctx = self._context(plan, exact, masks)
         key = self._graph_key(ctx, width) if graphed else None
+        if key is not None and key not in self.graphs:
+            self.graph_misses += 1
         out = sampled = accepts = drafts = None
         recorded: list[Logprobs] = []
         # Asynchronous MemOps go to the copy stream; this step waits for the copies landing by it, then the writes.
@@ -422,8 +429,8 @@ class Executor:
         self.writes.run(writes)
         # MemOps run eagerly in stream order around the forward, never inside a graph: their count varies per step.
         run_mem_ops(mem_ops, self.pools, "pre_forward")
-        if key is not None:
-            sampled, accepts = self.graphs.run(key, lambda: self._decode(ctx))   # verify, rewind, drafter included
+        if key is not None:                          # verify, rewind, drafter included
+            sampled, accepts = self.graphs.replay(key) if key in self.graphs else self._decode(ctx)
         else:
             loan = next((c for o in self._lenders if (c := o.activations(plan)) is not None), None)
             with loan or contextlib.nullcontext():          # its activations a shared object's loan (if any)
@@ -465,7 +472,8 @@ class Executor:
         done = platform.Event(self.device)
         done.record()
         self.copies.launched(step, done)
-        return Launched(tokens, accepts, drafts, lps, done, recorded, key is not None, draft_tokens, observed)
+        return Launched(tokens, accepts, drafts, lps, done, recorded, key in (self.graphs or ()), draft_tokens,
+                        observed)
 
     def _observe(self, step: int) -> list[tuple[Any, dict[str, torch.Tensor]]]:
         """Copy the shared objects' telemetry to this launch's pinned host buffers (two per buffer, alternating: a
@@ -533,16 +541,18 @@ class Executor:
         return tokens
 
     def _context(self, plan: BatchPlan, exact: np.ndarray | None = None,
-                 masks: tuple[list[MaskRow], np.ndarray] | None = None) -> StepContext:
+                 masks: tuple[list[MaskRow], np.ndarray] | None = None, staged: int | None = None) -> StepContext:
         """The host half of a step's inputs: index arrays, the starts the host knows exactly (`exact` rows; all by
         default) and the constrained rows' masks, staged into static device buffers with asynchronous copies, plus
         host-side planning. Positions, lengths and write indices are staged too when every start is the host's (no
-        drafter), else derived on the device by `_prepare`."""
+        drafter), else derived on the device by `_prepare`. `staged`: every row's start as staged, where it is not the
+        plan's (a graph captured for rows that reach far, run on the padding slot from a harmless start)."""
         n = plan.n_query
         rows, tokens = len(n), int(n.sum())
         qstart = np.concatenate([[0], np.cumsum(n)])
         offset = np.arange(tokens) - np.repeat(qstart[:-1], n)
-        start, logits_rows = plan.start_upper.astype(np.int64), np.repeat(np.arange(rows), plan.n_logits)
+        start = plan.start_upper.astype(np.int64) if staged is None else np.full(rows, staged, dtype=np.int64)
+        logits_rows = np.repeat(np.arange(rows), plan.n_logits)
         up = self.small_uploader if tokens <= self.small_tokens else self.uploader
         up.begin()
         batch = Batch(plan, DeviceBatch(

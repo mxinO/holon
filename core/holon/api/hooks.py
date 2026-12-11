@@ -66,7 +66,11 @@ class MixesRowKinds(Protocol):
 
 
 class GraphKeyed(Protocol):
-    graph_key: Any            # on planner metadata: steps whose keys differ get graphs of their own
+    """On planner metadata: steps whose keys differ get graphs of their own. The start captures each bucket with its
+    rows at the context's start and at its end, so a key may depend on how far rows reach in those two ways (e.g.
+    dense or sparse attention); a key the start did not capture runs eagerly (`graph_misses` counts such steps)."""
+
+    graph_key: Any
 
 
 # -- state kinds ------------------------------------------------------------------------------------------------------

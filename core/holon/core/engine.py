@@ -478,7 +478,8 @@ class Engine:
                "preemptions": self.sched.preemptions, "prefix_tokens_saved": self.state.tokens_saved,
                "mixed_steps": self.mixed_steps, "dropped_publishes": self.state.dropped_publishes,
                "cached_blocks": len(self.state.index.entries) if self.state.index is not None else 0,
-               "graphs": len(self.executor.graphs) if self.executor and self.executor.graphs is not None else 0}
+               "graphs": len(self.executor.graphs) if self.executor and self.executor.graphs is not None else 0,
+               "graph_misses": self.executor.graph_misses if self.executor else 0}
         if self.policy is not None:                  # the speculation counters (__init__)
             out |= {f"spec_{key}" if isinstance(key, str) else f"spec_rows_k{key[0]}_accepting_{key[1]}": n
                     for key, n in self.spec_counts.items()}
