@@ -7,6 +7,12 @@ Sampler for the step's verify rows. Rollback is the core's `rewind` fan-out to R
 A LogitsProcessor constrains requests (design §7.6): it follows each one on the host (`open`, `ready`, `commit`,
 `close`), writes its masks at launch (`fill`) and applies them on the device before the sampler or verifier (`apply`).
 
+CUDA graphs (docs/dev/v1-graph-mem.md D4): a decode or verify step replays a forward graph (inputs, trunk, head) and a
+tail graph — the processor's `apply`, the sampler or verifier, the rewinds, the drafter's `run` and all it reaches
+(auxiliary models' units, shared objects). The start traces a forward once and its tails after it, one per sampler
+variant, so everything a tail runs may read host state the forward left but never consume or advance it (finish a
+deferred action in the forward instead); device memory crosses freely. This is the tail rule.
+
 Any of these slot objects (sampler, verifier, drafter, draft policy, logits processor) may count what it does:
 `stats() -> dict[str, int]` (`holon.api.hooks.Reports`), reported in the engine's stats as `<plugin name>.<key>`.
 """
@@ -71,7 +77,7 @@ class MaskRow:
 class LogitsProcessor(Protocol):
     """Masks the logits of the requests it constrains (at most one processor per deployment, `EngineConfig.slots`).
     Its sequences run at overlap depth 0: a row is launched only once every token before it is committed, so `fill`
-    sees them on the host. Host hooks run on the engine thread; `apply` runs on the device, in the step's graph."""
+    sees them on the host. Host hooks run on the engine thread; `apply` runs on the device, in the step's tail graph."""
 
     mask_width: int                    # int32 words per mask row (the core stages the mask block, never reads it)
 
@@ -137,7 +143,8 @@ class Sampler(Protocol):
 
     def variant(self, slots: np.ndarray) -> Hashable:
         """The host-side choices `sample` makes for these slots — a step with the same variant runs the same device
-        work, so it may replay a captured graph."""
+        work, so it may replay a captured graph. The start captures the variants of greedy, sampled and top-p
+        parameters only (the executor's `_VARIANTS`): a step of another variant runs eagerly."""
 
 
 class SamplerPlugin(Protocol):
@@ -160,13 +167,13 @@ class Drafter(Protocol):
     AdmitsDrafts, DraftsInSubsteps, WritesAhead, SamplesDrafts."""
 
     def run(self, ctx: StepCtx, h: torch.Tensor) -> None:
-        """After every step's sample stage (prefill chunks too), inside the step's graph when captured. `h` [T, H] (or
-        `ModelSpec.residual`'s [T, width]) is the target trunk's output for every token of the step; for verify rows
-        the SeqTable already holds `n_accept` and the advanced `num_computed`. Writes the drafter's own state for the
-        step's tokens, then, for the rows that sampled, `seq_table.draft_tokens[slot, :n]` (positions
-        `num_computed[slot] + 1 + j`; with `q_support`, their laws `draft_q_ids` / `draft_q[slot, :n]` too) and
-        `n_draft[slot] = n`, n at most the step's `plan.draft_k` if the drafter writes state per draft, else at most the
-        engine's maximum.
+        """After every step's sample stage (prefill chunks too), inside the step's tail graph when captured (the tail
+        rule: this module's docstring). `h` [T, H] (or `ModelSpec.residual`'s [T, width]) is the target trunk's output
+        for every token of the step; for verify rows the SeqTable already holds `n_accept` and the advanced
+        `num_computed`. Writes the drafter's own state for the step's tokens, then, for the rows that sampled,
+        `seq_table.draft_tokens[slot, :n]` (positions `num_computed[slot] + 1 + j`; with `q_support`, their laws
+        `draft_q_ids` / `draft_q[slot, :n]` too) and `n_draft[slot] = n`, n at most the step's `plan.draft_k` if the
+        drafter writes state per draft, else at most the engine's maximum.
         An auxiliary model run here over a verify step's rows sees them after the verifier: the core's `rewind`
         fan-out (target modules, slot objects) has already run, so rolling the aux model back is the drafter's call
         (its modules' `rewind(ctx.view(namespace))` after their forward)."""

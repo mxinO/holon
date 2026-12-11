@@ -9,6 +9,8 @@ from __future__ import annotations
 
 import contextlib
 import dataclasses
+import functools
+import sys
 from typing import Any
 
 import numpy as np
@@ -313,7 +315,7 @@ class Executor:
             ctx = self._context(mixed)
             self._prepare(ctx)
             h = self.model.trunk(ctx)
-            self.sampler.sample(self._logits(ctx, h), ctx)
+            self.sampler.sample(self._head(ctx, h), ctx)
             del h
         # (when drafting) the verifier's own buffers (filtered, with logprobs): every slot's row at the widest width
         # `verify_tokens` holds there, and the widest row at the most slots that hold it
@@ -336,11 +338,10 @@ class Executor:
             self.processor.apply(torch.zeros(r, self.vocab, device=self.device), self.uploader.dev["mask"].view(r, -1),
                                  torch.arange(r, device=self.device))
 
-    def _graph_variants(self, rows: int) -> list[tuple[SamplingParams, int]]:
-        """(sampler params, row width) of every graph of a bucket: decode rows and verify rows of each width the policy
-        may ask for that the bucket's rows hold (`verify_tokens`), for each sampler variant."""
-        return [(params, width) for width in (1, *self.verify_widths) if rows * width <= self.verify_tokens
-                for params in _VARIANTS]
+    def _graph_widths(self, rows: int) -> list[int]:
+        """The row widths of a bucket's graphs: decode rows, and verify rows of each width the policy may ask for that
+        the bucket's rows hold (`verify_tokens`)."""
+        return [width for width in (1, *self.verify_widths) if rows * width <= self.verify_tokens]
 
     def _profile_graphs(self) -> platform.Graphs | None:
         """The graphs `capture_graphs` captures, on the profile's pools (`state_memory` drops them after measuring)."""
@@ -352,49 +353,86 @@ class Executor:
 
     def capture_graphs(self) -> None:
         """Capture every graph a decode or verify step may replay (after the pools' final materialize: graphs bake in
-        their addresses): each bucket's variants with their rows at the context's start and at its end, as a planner
-        may key by how far its rows reach (docs/dev/v1-graph-mem.md D2). Serving never captures: a step whose key the
-        start did not capture runs eagerly (`launch`), within the memory the profile reserved."""
+        their addresses): per bucket and width, a forward graph for each key its rows may take from the context's
+        start to its end, and after each, its tails — one per sampler variant (and drafter sub-steps' key)
+        (docs/dev/v1-graph-mem.md D2, D4). Serving never captures: a step whose keys the start did not capture runs
+        eagerly (`launch`), within the memory the profile reserved."""
         if self.graphs is not None and not self._capture():
             self.graphs = None                      # some planner's kernel cannot be captured: stay eager
 
     def _capture(self) -> bool:
+        self.sampler.admit(self.state.padding_slot, _VARIANTS[0])        # (a key `_reach` plans reads a variant)
         for rows in reversed(self.buckets):          # largest first: smaller graphs reuse its pool blocks
-            for params, width in self._graph_variants(rows):
-                for start in (0, self.cfg.max_model_len - width):
-                    if not self._graph_step(rows, params, width, start):
-                        return False
+            for width in self._graph_widths(rows):
+                if (reach := self._reach(rows, width)) is None:
+                    return False
+                for forward, starts in reach.items():
+                    self._forward_and_tails(rows, width, forward, starts)
         self.sampler.admit(self.state.padding_slot, _VARIANTS[0])
         return True
 
+    def _reach(self, rows: int, width: int) -> dict[tuple, list[int]] | None:
+        """Each forward key a bucket's rows of `width` may take, with a start for each of its tail keys (None: some
+        kernel cannot be captured at start 0; further out, those steps run eagerly): bisecting from the context's start
+        to its end wherever two starts' keys differ finds them all, as no key part returns to an earlier value as the
+        rows reach further (`GraphKeyed`)."""
+        keys: dict[int, tuple | None] = {}
+
+        def split(lo: int, hi: int) -> None:
+            for start in (lo, hi):
+                if start not in keys:
+                    keys[start] = self._graph_key(self._graph_plan(rows, width, start), width)
+            if hi - lo > 1 and keys[lo] != keys[hi]:
+                split(lo, (lo + hi) // 2)
+                split((lo + hi) // 2, hi)
+
+        split(0, self.cfg.max_model_len - width)
+        reach: dict[tuple, dict[tuple, int]] = {}
+        for start in sorted(s for s, k in keys.items() if k is not None):
+            reach.setdefault(keys[start][0], {}).setdefault(keys[start][1], start)
+        return None if keys[0] is None else {forward: list(tails.values()) for forward, tails in reach.items()}
+
     @torch.no_grad()
-    def _graph_step(self, rows: int, params: SamplingParams, width: int, start: int) -> bool:
-        """Warm up and capture one graph with every row on the padding slot (null unit, `params`), planned as rows from
-        position `start`, unless its key is captured already: decode rows, or verify rows of `width` tokens with their
-        drafter sub-steps; with a logits processor, its `apply` (over padding rows only: every step applies,
-        constrained rows or not). False: some kernel cannot be captured."""
-        self.sampler.admit(self.state.padding_slot, params)
+    def _forward_and_tails(self, rows: int, width: int, forward: tuple, starts: list[int]) -> None:
+        """A forward graph and right after it its tails, one per sampler variant for each of `starts` (its drafter
+        sub-steps' keys: they reach further than the step's rows), with the forward's step context and only its
+        sub-steps replaced (theirs are prepared in the tail). What the forward leaves them (its outputs, a planner's
+        `prepare_device` tensors, a module's state) stays referenced until the last is captured, so none allocates over
+        it; each tail's warm-up follows a replay of the forward (docs/dev/v1-graph-mem.md D4)."""
+        ctx = self._graph_plan(rows, width, starts[0])
+        out = self.graphs.capture(forward, functools.partial(self._forward, ctx), keep=False)
+        for start in starts:
+            step = ctx if start == starts[0] else dataclasses.replace(
+                ctx, substeps=self._graph_plan(rows, width, start).substeps)
+            for params in _VARIANTS:
+                self.sampler.admit(self.state.padding_slot, params)
+                if (tail := self._graph_key(step, width)[1]) not in self.graphs:
+                    self.graphs.replay(forward)
+                    self.graphs.capture(tail, functools.partial(self._tail, step, *out))
+
+    def _graph_plan(self, rows: int, width: int, start: int) -> StepContext:
+        """A graphed step's context with every row on the padding slot (null unit): decode rows, or verify rows of
+        `width` tokens with their drafter sub-steps, planned as rows from position `start` and run from 0, as padding
+        runs; with a logits processor, its masks (over padding rows only: every step applies, constrained rows or
+        not)."""
         empty = np.zeros(0, dtype=np.int32)
         plan = host_plan(0, empty, empty, empty, empty, np.zeros(0, dtype=np.int64))
         plan.draft_k = width - 1
         plan = padded(plan, rows, self.state.padding_slot, width)
-        plan.start_upper[:] = start                 # what the planners key by; the rows run from 0, as padding does
-        ctx = self._context(plan, masks=([], np.zeros(0, dtype=np.int64)) if self.processor is not None else None,
-                            staged=0)
-        key = self._graph_key(ctx, width)
-        if key is not None and key not in self.graphs:
-            self.graphs.capture(key, lambda: self._decode(ctx))
-        return key is not None
+        plan.start_upper[:] = start
+        return self._context(plan, masks=([], np.zeros(0, dtype=np.int64)) if self.processor is not None else None,
+                             run_from=0)
 
-    def _graph_key(self, ctx: StepContext, width: int) -> tuple | None:
-        """The graph a step replays: its size and width, the sampler's variant, every planner's and sub-step's key
-        (None: some kernel cannot be captured)."""
-        metas = list(ctx.metas.values()) + [m for sub in (ctx.substeps.subs if ctx.substeps else []) for m in
-                                            sub.metas.values()]
-        keys = [getattr(meta, "graph_key", None) for meta in metas]
-        if None in keys:
+    def _graph_key(self, ctx: StepContext, width: int) -> tuple[tuple, tuple] | None:
+        """The graphs a step replays: its forward (size, width, every planner's key) and its tail (the forward's key,
+        the sampler's variant, every sub-step's key); None: some kernel cannot be captured."""
+        keys = [getattr(meta, "graph_key", None) for meta in ctx.metas.values()]
+        subs = [getattr(meta, "graph_key", None) for sub in (ctx.substeps.subs if ctx.substeps else [])
+                for meta in sub.metas.values()]
+        if None in keys or None in subs:
             return None
-        return (len(ctx.batch.plan.slots), width, self.sampler.variant(ctx.batch.plan.slots), *keys)
+        forward = (len(ctx.batch.plan.slots), width, *keys)
+        return forward, (forward, self.sampler.variant(ctx.batch.plan.slots), *subs)
 
     # -- one step -------------------------------------------------------------------------------------------------
     def launch(self, plan: BatchPlan, exact: np.ndarray, logprobs: bool, prompt: list[PromptRows] | None = None,
@@ -417,9 +455,13 @@ class Executor:
             plan = padded(plan, next(b for b in self.buckets if b >= rows), self.state.padding_slot, width)
             exact = np.concatenate([exact, np.ones(len(plan.slots) - rows, dtype=bool)])   # padding: start 0
         ctx = self._context(plan, exact, masks)
-        key = self._graph_key(ctx, width) if graphed else None
-        if key is not None and key not in self.graphs:
+        keys = self._graph_key(ctx, width) if graphed else None
+        hit = keys is not None and all(k in self.graphs for k in keys)
+        if keys is not None and not hit:
             self.graph_misses += 1
+            if self.graph_misses == 1:
+                print("holon: a graphed step's key was not captured at the start: such steps run eagerly "
+                      "(stats: graph_misses)", file=sys.stderr, flush=True)
         out = sampled = accepts = drafts = None
         recorded: list[Logprobs] = []
         # Asynchronous MemOps go to the copy stream; this step waits for the copies landing by it, then the writes.
@@ -429,27 +471,21 @@ class Executor:
         self.writes.run(writes)
         # MemOps run eagerly in stream order around the forward, never inside a graph: their count varies per step.
         run_mem_ops(mem_ops, self.pools, "pre_forward")
-        if key is not None:                          # verify, rewind, drafter included
-            sampled, accepts = self.graphs.replay(key) if key in self.graphs else self._decode(ctx)
+        if hit:                                      # verify, rewind, drafter included
+            self.graphs.replay(keys[0])
+            out, sampled, accepts = self.graphs.replay(keys[1])
+        elif keys is not None:
+            out, sampled, accepts = self._decode(ctx)
         else:
             loan = next((c for o in self._lenders if (c := o.activations(plan)) is not None), None)
             with loan or contextlib.nullcontext():          # its activations a shared object's loan (if any)
                 self._prepare(ctx)
                 h = self.model.trunk(ctx)               # always: chunks without sampled rows still write their state
                 # The head only when a row samples: a step of mid-prompt chunks has no logits rows at all.
-                logits = self._logits(ctx, h) if n_sampled else None
+                logits = self._head(ctx, h) if n_sampled else None
                 if prompt is not None:
                     recorded = self._prompt_logprobs(h, plan, prompt)
-                if (plan.n_logits > 1).any():           # verify rows
-                    out, accepts = self.verifier.verify(logits, ctx)
-                    sampled = self._store(ctx, out.tokens, accepts)
-                    for rewind in self.rewinders:       # past the rejected drafts, before anything drafts from it
-                        rewind(ctx)
-                elif plan.n_logits.any():
-                    out = self.sampler.sample(logits, ctx)
-                    sampled = self._store(ctx, out.tokens)
-                if self.drafter is not None:
-                    self._run_drafter(ctx, h)           # its state for this step's tokens, then the next step's drafts
+                out, sampled, accepts = self._tail(ctx, h, logits)
         run_mem_ops(mem_ops, self.pools, "post_sample")
         draft_tokens = None
         if sampled is not None and self.drafter is not None:
@@ -472,8 +508,7 @@ class Executor:
         done = platform.Event(self.device)
         done.record()
         self.copies.launched(step, done)
-        return Launched(tokens, accepts, drafts, lps, done, recorded, key in (self.graphs or ()), draft_tokens,
-                        observed)
+        return Launched(tokens, accepts, drafts, lps, done, recorded, hit, draft_tokens, observed)
 
     def _observe(self, step: int) -> list[tuple[Any, dict[str, torch.Tensor]]]:
         """Copy the shared objects' telemetry to this launch's pinned host buffers (two per buffer, alternating: a
@@ -485,35 +520,45 @@ class Executor:
         return [(o.after_commit, {name: host[step % 2].copy_(t, non_blocking=True) for name, (t, host) in tel.items()})
                 for o, tel in zip(self._observers, self._telemetry, strict=True)]
 
-    def _decode(self, ctx: StepContext) -> tuple[torch.Tensor, torch.Tensor | None]:
+    def _decode(self, ctx: StepContext) -> tuple[Any, torch.Tensor, torch.Tensor | None]:
         """A decode or verify step's device work from inputs to tokens (and accepted drafts), the rewind and the
-        drafter's run — the part captured in a graph."""
+        drafter's run — the part captured in a forward graph and a tail graph."""
+        return self._tail(ctx, *self._forward(ctx))
+
+    def _forward(self, ctx: StepContext) -> tuple[torch.Tensor, torch.Tensor]:
+        """The inputs, the trunk and the head: what no sampler variant changes."""
         self._prepare(ctx)
         h = self.model.trunk(ctx)
-        logits = self._logits(ctx, h)
-        accepts = None
-        if (ctx.batch.plan.n_logits > 1).any():
+        return h, self._head(ctx, h)
+
+    def _tail(self, ctx: StepContext, h: torch.Tensor, logits: torch.Tensor | None
+              ) -> tuple[Any, torch.Tensor | None, torch.Tensor | None]:
+        """From the trunk's output and the logits (None: no row samples), on every path: the masks where the logits
+        processor constrains rows, sampling or verifying, the rewind and the drafter's run — the sample output, the
+        tokens and the accepted drafts."""
+        plan, out = ctx.batch.plan, None
+        if logits is not None and ctx.prep.mask is not None:
+            self.processor.apply(logits, ctx.prep.mask, ctx.prep.mask_rows)
+        tokens = accepts = None
+        if (plan.n_logits > 1).any():                # verify rows
             out, accepts = self.verifier.verify(logits, ctx)
             tokens = self._store(ctx, out.tokens, accepts)
-            for rewind in self.rewinders:
+            for rewind in self.rewinders:            # past the rejected drafts, before anything drafts from it
                 rewind(ctx)
-        else:
-            tokens = self._store(ctx, self.sampler.sample(logits, ctx).tokens)
+        elif plan.n_logits.any():
+            out = self.sampler.sample(logits, ctx)
+            tokens = self._store(ctx, out.tokens)
         if self.drafter is not None:
-            self._run_drafter(ctx, h)
-        return tokens, accepts
+            self._run_drafter(ctx, h)                # its state for this step's tokens, then the next step's drafts
+        return out, tokens, accepts
 
-    def _logits(self, ctx: StepContext, h: torch.Tensor) -> torch.Tensor:
-        """The step's logits rows (fp32), masked where the logits processor constrains them: every path that samples
-        or verifies runs this (prefill, decode and verify; graphed and eager)."""
+    def _head(self, ctx: StepContext, h: torch.Tensor) -> torch.Tensor:
+        """The step's logits rows, fp32 (the logits processor's masks: `_tail`)."""
         plan = ctx.batch.plan
         # Every token a logits row (decode and verify steps): the head reads the trunk's output itself, which it
         # returns new tensors from (a drafter reads `h` after it).
         rows = h if (plan.n_logits == plan.n_query).all() else h[ctx.batch.dev.logits_index]
-        logits = self.model.head(rows).float()
-        if ctx.prep.mask is not None:
-            self.processor.apply(logits, ctx.prep.mask, ctx.prep.mask_rows)
-        return logits
+        return self.model.head(rows).float()
 
     def _run_drafter(self, ctx: StepContext, h: torch.Tensor) -> None:
         if ctx.substeps is not None:
@@ -541,17 +586,17 @@ class Executor:
         return tokens
 
     def _context(self, plan: BatchPlan, exact: np.ndarray | None = None,
-                 masks: tuple[list[MaskRow], np.ndarray] | None = None, staged: int | None = None) -> StepContext:
+                 masks: tuple[list[MaskRow], np.ndarray] | None = None, run_from: int | None = None) -> StepContext:
         """The host half of a step's inputs: index arrays, the starts the host knows exactly (`exact` rows; all by
         default) and the constrained rows' masks, staged into static device buffers with asynchronous copies, plus
         host-side planning. Positions, lengths and write indices are staged too when every start is the host's (no
-        drafter), else derived on the device by `_prepare`. `staged`: every row's start as staged, where it is not the
+        drafter), else derived on the device by `_prepare`. `run_from`: every row's start as staged, where it is not the
         plan's (a graph captured for rows that reach far, run on the padding slot from a harmless start)."""
         n = plan.n_query
         rows, tokens = len(n), int(n.sum())
         qstart = np.concatenate([[0], np.cumsum(n)])
         offset = np.arange(tokens) - np.repeat(qstart[:-1], n)
-        start = plan.start_upper.astype(np.int64) if staged is None else np.full(rows, staged, dtype=np.int64)
+        start = plan.start_upper.astype(np.int64) if run_from is None else np.full(rows, run_from, dtype=np.int64)
         logits_rows = np.repeat(np.arange(rows), plan.n_logits)
         up = self.small_uploader if tokens <= self.small_tokens else self.uploader
         up.begin()

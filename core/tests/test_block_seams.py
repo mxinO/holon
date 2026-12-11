@@ -14,9 +14,12 @@ model uses them:
 - **The graphs' price** (docs/dev/v1-graph-mem.md D1): the startup profile prices the graphs the start then captures
   at what they hold beyond the free-memory read after it, so the capture grows device use by that much (to the 2 MiB
   the driver reports in): exec memory the driver keeps from the profile's graphs is not counted twice.
-- **Graphs keyed by reach** (D2): the block's sum planner keys its graphs by whether a row reaches past 128 tokens, as
-  QSA's dense or sparse attention does; the start captures both, so no step captures or runs eagerly while serving
-  past it.
+- **Graphs keyed by reach** (D2–D4): the block's sum planner keys its graphs by whether a row reaches past 64 and past
+  128 tokens, as QSA's dense or sparse attention does past its limit; the start finds and captures all three regimes,
+  each a forward graph and a tail graph per sampler variant, and serving captures nothing. A key part outside the
+  contract (true for rows that reach 205–208 tokens only, then false again) is never captured: exactly those steps run
+  eagerly, counted. The sum's rewind indexes through a tensor the forward's `prepare_device` allocates; greedy requests
+  (across 64, across 128, past 200) and a seeded top-p one decode the same from the graphs as eagerly.
 - The planner rule: on the block's path a Slot group without a planner is refused; a mixer's group without one keeps
   today's default planner and says once that its steps run without CUDA graphs.
 """
@@ -201,7 +204,7 @@ def test_block_state_through_a_state_tier(tiny, streams):
 
 @CUDA
 def test_streams_and_block_state_from_cuda_graphs(tiny, streams, monkeypatch):
-    priced, grown, captures = [], [], []
+    priced, grown, captures, band = [], [], [], set()
     held, capture = platform.held_memory, Executor.capture_graphs
 
     def free() -> int:
@@ -218,22 +221,34 @@ def test_streams_and_block_state_from_cuda_graphs(tiny, streams, monkeypatch):
     monkeypatch.setattr(Executor, "capture_graphs", captured)
     plan_bounds = toy.SumPlanner.plan_bounds
 
-    def reach(self, batch, pages):                            # a key with a row past 128 tokens: graphs of its own
+    def reach(self, batch, pages):                            # rows past 64, past 128 tokens: graphs of their own
         meta = plan_bounds(self, batch, pages)
         if meta.graph_key is not None:
-            meta.graph_key = (*meta.graph_key, bool((batch.plan.start_upper + batch.plan.n_query > 128).any()))
+            far = int((batch.plan.start_upper + batch.plan.n_query).max())
+            meta.graph_key = (*meta.graph_key, far > 64, far > 128, 204 < far <= 208)    # (the last: no contract)
+            if captures and 204 < far <= 208:                 # (serving) a step outside the contract
+                band.add(batch.plan.step)
         return meta
     monkeypatch.setattr(toy.SumPlanner, "plan_bounds", reach)
     engine, out, plans, seen = _run(tiny, "cuda", monkeypatch)
     assert len(priced) == len(grown) == 1 and abs(priced[0] - grown[0]) <= 2 << 20, (priced, grown)
     stats = engine.stats()
-    assert stats["graphs"] == captures[0] and stats["graph_misses"] == 0      # nothing captured or eager past 128
-    assert {k[-1] for key in engine.executor.graphs._graphs for k in key if isinstance(k, tuple) and k[0][:7] ==
-            "toy.sum"} == {False, True}
-    assert stats["graphs"] > 0 and 0 < stats["spec_verify_steps_graphed"] == stats["spec_verify_steps"]
+    assert stats["graphs"] == captures[0] and stats["graph_misses"] == len(band) > 0     # only the band eager
+    keys = engine.executor.graphs._graphs
+    forwards = [key for key in keys if isinstance(key[0], int)]
+    assert len(keys) == 4 * len(forwards)                     # each forward's tails: greedy, sampled, top-p
+    reached = {k[-3:] for key in forwards for k in key[2:] if k[0].startswith("toy.sum")}
+    assert reached == {(False, False, False), (True, False, False), (True, True, False)}
+    assert stats["spec_verify_steps"] - stats["spec_verify_steps_graphed"] <= len(band)
     assert seen["hit"] == 192 and any(seen["accepted"]) and all(len(o) == GREEDY.max_tokens for o in out)
     width = (2 * engine.spec.hidden,)
     assert engine.executor.drafter.seen == {("run", width, torch.float32), ("tap", width, torch.float32)}
+    a, b = _prompts()                     # and from the graphs as eagerly: rows across 64 and 128 tokens, top-p
+    top_p = SamplingParams(temperature=1.0, top_p=0.9, seed=7, max_tokens=12, ignore_eos=True)
+    graphed = [engine.generate([p], GREEDY)[0] for p in (a[:60], a[:120])] + engine.generate([a[:150]], top_p)
+    engine.executor.graphs = None
+    assert [engine.generate([p], GREEDY)[0] for p in (a, b)] == out
+    assert [engine.generate([p], GREEDY)[0] for p in (a[:60], a[:120])] + engine.generate([a[:150]], top_p) == graphed
     engine.close()
     streams.width = 3                                         # declared 3H, the trunk returns 2H: the profile says so
     with pytest.raises(ValueError, match=r"not the \[T, 192\] torch.float32 the model declares"):

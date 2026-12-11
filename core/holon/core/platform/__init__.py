@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import contextlib
+import gc
 import mmap
 import os
 import pathlib
@@ -195,6 +196,7 @@ def held_memory(device: torch.device, fn: Callable[[], object]) -> int:
     torch.cuda.empty_cache()                 # only what `held` keeps (live graph pools are not released)
     reserved, free = torch.cuda.memory_reserved(device), torch.cuda.mem_get_info(device)[0]
     del held
+    gc.collect()                             # (a cycle holding a capture-time tensor would hold its segment)
     synchronize(device)
     torch.cuda.empty_cache()
     pool = reserved - torch.cuda.memory_reserved(device)
@@ -366,12 +368,17 @@ class Graphs:
     def __contains__(self, key: object) -> bool:
         return key in self._graphs
 
-    def capture(self, key: object, fn: Callable[[], object]) -> None:
+    def capture(self, key: object, fn: Callable[[], object], keep: bool = True) -> object:
+        """Capture `fn` under `key`, replay it once (capturing runs nothing: its outputs then hold its values, and the
+        graph is uploaded now) and return its outputs; `keep` False: `replay` returns None, and their memory goes back
+        to the pool for later captures once the caller drops them."""
         fn()
         graph = torch.cuda.CUDAGraph()
         with torch.cuda.graph(graph, pool=self._pool):
             out = fn()
-        self._graphs[key] = (graph, out)
+        graph.replay()
+        self._graphs[key] = (graph, out if keep else None)
+        return out
 
     def replay(self, key: object) -> object:
         graph, out = self._graphs[key]

@@ -66,9 +66,11 @@ class MixesRowKinds(Protocol):
 
 
 class GraphKeyed(Protocol):
-    """On planner metadata: steps whose keys differ get graphs of their own. The start captures each bucket with its
-    rows at the context's start and at its end, so a key may depend on how far rows reach in those two ways (e.g.
-    dense or sparse attention); a key the start did not capture runs eagerly (`graph_misses` counts such steps)."""
+    """On planner metadata: steps whose keys differ get graphs of their own. A key may depend on how far the step's
+    rows reach (e.g. dense or sparse attention past a limit) only through its farthest row, and no key part may return
+    to an earlier value as that reach grows: the start then finds and captures every key between the context's start
+    and its end, planned with `start_upper` past the starts the rows run from. A key the start did not capture runs
+    eagerly (`graph_misses` counts such steps)."""
 
     graph_key: Any
 
@@ -164,7 +166,8 @@ class Rewindable(Protocol):
 
     def rewind(self, ctx: StepCtx) -> None:
         """Device-side, graph-capturable: after the verifier wrote `ctx.seq_table.n_accept` for the step's verify rows,
-        keep only what their accepted tokens produced."""
+        keep only what their accepted tokens produced. It runs in the step's tail graph (the tail rule,
+        `holon.api.decoding`)."""
 
 
 class StateTierPlugin(Protocol):
