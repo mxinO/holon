@@ -2,13 +2,14 @@
 
 Status: **measured, locks written** (2026-12-11). Acceptance 1–3 and 5–8 met (5's 64 GB start derived, not capped);
 acceptance 4 met on the RTX 5080, 4090 and 5090 and, on the RTX 3090, missed by its rule on four prefill cells against
-a throttled record while the old and new locks measure equal on the same day (§9). The D7 and D9 core diffs await the
-owner's ruling, not applied. Design rev 5 (2026-12-10) was cleared by the panel (A correctness against the code, B
-generality and simplicity, C performance, numerics and testability), as was the code (D1) and the locks. §1–§8 are
-the design and its predictions, fixed before the lock rounds measured them; §9 records the rounds; §10 the review log.
-Evidence: `docs/dev/evidence/qwen4_agents_rtx-{5080,4090,3090,5090}_2026-12-11.json` (the screening, D6's rows, each
-lock's tune, the agent bench and D11 at the locks, the RTX 3090's A/B and 64 GB start) and
-`qwen4_agents_bounded_policies_2026-12-11.json` (`bounded --policies`, D9 on the branch's code).
+a throttled record while the old and new locks measure equal on the same day (§9), a shortfall the owner accepted. The
+owner's rulings (2026-12-11): D7 deferred; D9 applied (`a4e9de13`) and every lock propagated again. Design rev 5
+(2026-12-10) was cleared by the panel (A correctness against the code, B generality and simplicity, C performance,
+numerics and testability), as was the code (D1) and the locks. §1–§8 are the design and its predictions, fixed before
+the lock rounds measured them; §9 records the rounds; §10 the review log. Evidence:
+`docs/dev/evidence/qwen4_agents_rtx-{5080,4090,3090,5090}_2026-12-11.json` (the screening, D6's rows, each lock's
+tune, the agent bench and D11 at the locks, the RTX 3090's A/B and 64 GB start) and
+`qwen4_agents_bounded_policies_2026-12-11.json` (`bounded --policies`, D9 before and after it was applied).
 
 **Scope.** The agent bench (`docs/dev/v1-agent-bench.md`) found Qwen4-35B-A3B's shipped locks (`max_seqs` 1, one
 recurrent checkpoint, no host tier) 51–66% slower than Strata on an agent that runs several subagents, all of it from
@@ -226,6 +227,10 @@ unchanged.
     it moves every `max_seqs` 1 lock's trace. The screening's `n` / `d` arms (the worktree's code without and with the
     diff, `--no-lock` with the lock's flags) at the new locks' `max_seqs` are predicted null on wall and decode
     (within the screen's noise). The README states the cost for `max_seqs` 1 and constrained replies.
+  - **The owner's ruling (2026-12-11): deferred.** Not applied; the README keeps the limitation. The gap it leaves,
+    as measured on the RTX A5000 (§9's probe): a length finish at `max_seqs` 1 with requests waiting reaches the client
+    0.73–0.74 s after the chunk before (0.017 s alone), a constrained finish 0.68 s, on any lock; at the new locks'
+    `max_seqs` ≥ 2 the length finish is not delayed (`n` and `d` within 0.3%).
 
 **D8 — the prefill step size: kept unless the trace says otherwise.** Screened at 2,048 against the lock's (4,096;
 8,192 on the RTX 5090), one round each, 3 rounds only if within 3%. **Predicted:** the current step sizes stay (a
@@ -249,7 +254,9 @@ after the experts are pinned, and would split scarce RAM in favour of a cache ov
 returning slots (a bigger seam for the same effect); a lock without the tier (loses D2); a documented `--slots tier=`
 alone (the server fails before the user reads it). Checked on the A5000: the 20 GiB start of exactly D9's spill entry
 (the lock's settings with the tier's options but no tier slot) — §9. **Sent to the owner with D7's diff**; if refused,
-the offload locks keep the tier and the README states that a host short of RAM serves with `--slots tier=`.
+the offload locks keep the tier and the README states that a host short of RAM serves with `--slots tier=`. **The
+owner's ruling (2026-12-11): applied** (`a4e9de13`, the line and its test); every lock propagated again and a RAM-short
+cold start with no flag checked (§9); the README's `--slots tier=` workaround is gone.
 
 **D10 — the 3090's desktop:** every 3090 run on the desktop of the earlier 3090 rounds (its traces differ by
 desktop, `v1-qwen4-35b.md` §12).
@@ -462,8 +469,9 @@ today's at the power cap, and the ratio does not cancel a different clock regime
 the RTX 3090's four prefill cells**. To tell the lock from the day, the old lock (5.lock, `max_seqs` 1) and the new
 one (6.lock) ran against each other on the same desktop right after (3 ABBA rounds, both rows, the same harness): new
 / old round medians 0.998–1.003 in every cell, decode and prefill, off and MTP (pooled 0.999–1.000). The lock change
-costs nothing at batch 1; the miss is S-rec's faster day. Recorded as a shortfall of acceptance 4's RTX 3090 rule
-(the rule is not changed here; the owner's call), with the same-day A/B as the evidence that nothing regressed.
+costs nothing at batch 1; the miss is S-rec's faster day. **The owner's ruling (2026-12-11): the shortfall is
+accepted**, the rule kept as written and the record not re-taken; the same-day A/B (new / old 0.998–1.003 in every
+cell) is the ruling's evidence that nothing regressed.
 
 **`bounded --policies` at the new tables** (§5; 16 sessions and 8 late ones, 4 turns, the prefix-off baseline): the
 RTX 3090's and 4090's table (identical, sm_86 kernels) on an RTX A5000 at `max_seqs` 2, k = 2, `host.bytes` 1 GiB at
@@ -480,7 +488,12 @@ starts with the tier at its full 8 GiB (no "host level … →" line) and serves
 ≈ 13 GiB of the 57 available. **D9 on the branch's code** (D9 not applied; the borrowed RTX 3090 lock on an RTX
 A5000, a 20 GiB budget): `holon serve <model>` alone does not start (the lock fails for memory, both spill entries
 refuse `moe.ram=fit` beside the tier, the defaults run out of VRAM); with `--slots tier=` the spill entry without the
-drafter serves (26% of the experts in RAM, the rest from the file). The README names the flag.
+drafter serves (26% of the experts in RAM, the rest from the file). **D9 applied** (`a4e9de13`; the RTX 5080's own
+propagated lock, 7.lock, on its desktop, a 20 GiB `--host-memory` budget, below the lock's 31.4 GiB pinned plus the
+tier's floor): `holon serve <model>` with no `--slots` flag fails the lock for memory, the spill entry with the drafter
+for the drafter's head, and serves from the spill entry without the drafter ("rolled back to configuration 2 of 4");
+its plan differs from the lock by `std.state_tier` and the drafter's units, 26% of the experts in RAM, the rest from
+the file; a chat request answers. No `moe.ram=fit … state tier` refusal remains.
 
 **Acceptance 7, propagation** (`holon_tools propagate`, 3 runs, no `--approve`; one round per class, the RTX 3090's
 on the desktop of its earlier rounds): all 27 other locks D1 outdated advanced, each snapshot trace byte-identical, so

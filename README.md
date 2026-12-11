@@ -79,7 +79,7 @@ measured; "other use" counts Holon's own processes, ≈ 3 GiB, est.):
 | Qwen3.8-Flash-Next IQ3_S, RTX 5090 | the same, ≈ 74.5 GiB | 96 GB, ≤ ≈ 10 GiB other use | the same |
 | GLM-5.3-Flash, RTX 5090 | the experts and the token embeddings, ≈ 81 GiB | 88 GiB (measured: the lock starts under an 88 GiB cap) | mode (ii): the share of the experts the host fits in RAM, the rest read from the model file on the SSD ([GLM-5.3-Flash](#glm-53-flash)); refused below 60 GiB of RAM |
 | GLM-5.3-Flash, RTX 5080 | the same | ≈ 88 GiB (est., as the RTX 5090) | std's generic spill, as the Qwen3-30B-A3B row; refused below 60 GiB of RAM |
-| Qwen4-35B-A3B, RTX 5080, RTX 4090 and RTX 3090 | the experts, the PLE table and the token embeddings, 31.4 GiB (measured on the RTX 5080), and an 8 GiB state tier ([KV tiers](#kv-tiers)); the host's RAM dropped 43.5–43.8 GiB serving an agent | 64 GB (derived: the RTX 3090 lock starts with its full tier under a 51 GiB budget, a 64 GB host's at idle, and leaves ≈ 13 GiB available) | the tier takes what is left, down to its floor; a host without RAM for the experts beside that floor does not start: `--slots tier=` serves through std's generic spill (without the drafter at a 20 GiB budget; the PLE table read from the model file on the SSD, byte-identical) |
+| Qwen4-35B-A3B, RTX 5080, RTX 4090 and RTX 3090 | the experts, the PLE table and the token embeddings, 31.4 GiB (measured on the RTX 5080), and an 8 GiB state tier ([KV tiers](#kv-tiers)); the host's RAM dropped 43.5–43.8 GiB serving an agent | 64 GB (derived: the RTX 3090 lock starts with its full tier under a 51 GiB budget, a 64 GB host's at idle, and leaves ≈ 13 GiB available) | the tier takes what is left, down to its floor; a host without RAM for the experts beside that floor serves through std's generic spill without the tier (and without the drafter at a 20 GiB budget; the PLE table read from the model file on the SSD, byte-identical) |
 | Qwen4-35B-A3B, RTX 5090 | the PLE table and the token embeddings, 11.0 GiB (measured; the experts in VRAM), and a 4 GiB state tier; the host's RAM dropped 18.7–19.0 GiB serving an agent | 32 GB (est.) | the tier takes what is left, down to its floor; the PLE table read from the model file on the SSD (byte-identical) |
 
 On every offload lock the RAM-short retry is std's generic spill (`moe.ram=fit`: the RAM tier sized from the host
@@ -483,8 +483,8 @@ conversations resume where they left off instead of re-reading their prompts (`d
   LiveCodeBench, alike on both engines): provisional, as the length-cap gate fails on both; externally unverified.
 - **A host short of RAM** reads the PLE table from the model file instead (byte-identical output), as
   Qwen3.8-Flash-Next does, and the state tier takes what is left, down to its floor. On the RTX 5080, 4090 and 3090 a
-  host without RAM for the experts beside the tier's floor does not start: pass `--slots tier=` to serve without the
-  tier, through the experts' spill and without the drafter (measured at a 20 GiB budget; Host RAM).
+  host without RAM for the experts beside the tier's floor serves without the tier, through the experts' spill and
+  without the drafter (measured at a 20 GiB budget; Host RAM).
 - **Not served:** the vision tower (`mmproj-*.gguf`); other quantizations borrow the class's lock, unverified.
 
 ## GLM-5.3-Flash
