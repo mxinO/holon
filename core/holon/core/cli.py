@@ -118,9 +118,10 @@ def serve_history(model: str, flags: dict[str, object], found: tuple | None, aut
                   spill: Mapping[str, str] | None = None, keep_defaults: bool = True
                   ) -> list[tuple[EngineConfig, str | None]]:
     """The supervisor's history, oldest first: defaults (`serve_defaults`) + flags unless not `keep_defaults`, then
-    the lock (`plans.find`'s result) + `lock_extra` + flags, preceded by the same with the `spill` options if any (the
-    supervisor's memory-only entry) — for a drafting lock, preceded by that without speculation (memory-only too: a
-    spill's start refused for memory may serve without the drafter's head). The requested
+    the lock (`plans.find`'s result) + `lock_extra` + flags, preceded by the same with the `spill` options and no state
+    tier if any (the supervisor's memory-only entry: the host RAM goes to the model's pools) — for a drafting lock,
+    preceded by that without speculation (memory-only too: a spill's start refused for memory may serve without the
+    drafter's head). The requested
     `max_model_len` is a flag's, else the lock's, else `auto`; every config clamps it to what fits and derives its GPU
     memory's slack unless `--memory-fraction` is given. The defaults serve at most SERVE_MAX_SEQS sequences unless
     `--max-seqs` says otherwise."""
@@ -135,7 +136,7 @@ def serve_history(model: str, flags: dict[str, object], found: tuple | None, aut
     history = [(config({"max_seqs": SERVE_MAX_SEQS} | dict(defaults or {})), None)] if keep_defaults else []
     if found is not None:
         lock = layered(plans.lock_overrides(found[0]), dict(lock_extra or {}))
-        for c in [config(layered(lock, {"plugin_options": dict(spill)}))] if spill else []:
+        for c in [config(layered(lock, {"plugin_options": dict(spill), "slots": {"tier": ""}}))] if spill else []:
             first = [dataclasses.replace(c, max_draft_tokens=0)] if c.max_draft_tokens else []    # (m8)
             history += [(x, str(found[2])) for x in first + [c]]
         history.append((config(lock), str(found[2])))

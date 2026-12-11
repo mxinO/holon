@@ -49,6 +49,7 @@ class Entry:
     lower: bool = False                        # the tier holds its pages
     copy: Fence | None = None                  # the last copy on its device units (a store reading, a load writing)
     loading: Load | None = None                # the load writing its device units, until a step reads it
+    used: int = 0                              # when a payload here was last published or adopted
 
 
 class PrefixIndex:
@@ -65,6 +66,7 @@ class PrefixIndex:
         self.freed: dict[int, Fence] = {}                  # copies on device units freed since the last launch
         self.loads: dict[int, list] = {}   # a load no step read, by identity -> [load, keys of its entries still
                                            # loading, whether the tier was told that no request waits for it]
+        self.uses = 0                      # payload publishes and adoptions so far (`Entry.used`)
 
     def keys(self, tokens: list[int], start: int, n_blocks: int, prev: int | None) -> list[int]:
         """Chain keys of blocks start … n_blocks-1 of `tokens`, continuing from the key of block start-1."""
@@ -218,9 +220,15 @@ class PrefixIndex:
             self.freed[id(fence)] = fence
             payload = Payload((), payload.pool, payload.tentative)
         e.payloads[spec] = payload
+        self.use(e)
         if self.tier is not None:
             self.poll()
         return True
+
+    def use(self, e: Entry) -> None:
+        """A payload of `e` was published or adopted (the order `evict_payloads` drops them in)."""
+        self.uses += 1
+        e.used = self.uses
 
     def settle(self, key: int, payload: Payload, spec: str, drop: bool) -> bool:
         """A request's tentative `payload`, entry `key`'s of `spec` if it still has it: dropped wherever it is
@@ -237,11 +245,13 @@ class PrefixIndex:
         return True
 
     def evict_payloads(self, pool: str, need: int) -> None:
-        """Drop least-recently-used payloads in `pool` that nobody else holds until it has `need` free units."""
+        """Drop the least recently used payloads in `pool` that nobody else holds until it has `need` free units, by
+        their own publish or adoption (`use`): a match walks a whole chain, so its entries' order would keep a chain's
+        superseded payloads over another chain's newest."""
         p = self.payload_pools[pool]
         if p.num_free >= need:
             return
-        for e in list(self.entries.values()):
+        for e in sorted((e for e in self.entries.values() if e.payloads), key=lambda e: e.used):
             if p.num_free >= need:
                 return
             for spec, payload in list(e.payloads.items()):

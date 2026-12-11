@@ -211,6 +211,32 @@ def test_payload_eviction_takes_interior_payloads_and_never_paged_units():
     assert len(state.index.entries) == 4                                       # the chain itself stays cached
 
 
+@pytest.mark.parametrize("units", [2, 3])
+def test_payload_eviction_follows_the_payloads_use_not_their_entries_matches(units):
+    """Payloads leave a full pool least recently published or adopted first. 3 units: a conversation's next turn
+    walks over its own older payloads, which by their entries' matches looked newer than another conversation's
+    newest (round-robin agents then resumed nothing, docs/dev/v1-qwen4-agents.md §1). 2 units: a shared prefix's
+    payload, adopted since, outlives a newer one nobody adopted."""
+    state, _, _ = _state(payload_units=units)
+
+    def turn(tokens):
+        seq = _seq(tokens)
+        assert state.admit(seq) and state.reserve(seq, len(tokens) - seq.num_computed)
+        hit = seq.num_computed
+        while seq.num_computed < len(tokens):
+            _step(state, [(seq, state.cut(seq, len(tokens) - seq.num_computed))], sample=False)
+        state.release(seq)
+        return hit
+
+    a, b, c = list(range(100, 125)), list(range(200, 209)), list(range(300, 309))
+    if units == 3:
+        assert [turn(a[:9]), turn(a[:17]), turn(b), turn(a)] == [0, 8, 0, 16]     # A at 8, 16, 24; B at 8
+        assert turn(b + a[:8]) == 8                                            # A's at 8 went, not B's newest
+    else:
+        assert [turn(a[:9]), turn(b), turn(a[:8] + [1]), turn(c)] == [0, 0, 8, 0]   # A at 8 adopted; C's evicts
+        assert turn(a[:8] + [2]) == 8                                          # B's, not A's
+
+
 def test_unit_copies_between_pools():
     ledger = Ledger(torch.device("cpu"))
     a = ledger.request("a", unit_bytes=8, segments=2, min_units=3, pref_units=3)
