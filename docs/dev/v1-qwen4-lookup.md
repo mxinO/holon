@@ -1,6 +1,6 @@
 # v1 — MTP with prompt lookup: Qwen4-35B-A3B's locks for agent and coding work
 
-Status: **design rev 5** (2026-12-11), to the challenge panel (A correctness against the code, B generality and
+Status: **design rev 5** (2026-12-11), passed by the challenge panel (A correctness against the code, B generality and
 simplicity, C performance, numerics and testability). The owner approved the milestone on 2026-12-11 ("we need also
 support this, let's do it"). §1–§9 are the design and its predictions, fixed before the bars are measured on the four
 cards (rev 3's from spikes S1–S10 on an RTX A5000, §6, a development card none of the bars is judged on); §10 the
@@ -576,4 +576,5 @@ still passed (pooled 0.99–1.07) and the floor never fired → each cell's rati
 3; `compare`'s `capped`, tested): S10 0.993–1.000, the 3% counterfactual 0.964–0.971; the uncapped pool and the
 gaining cells reported beside it.
 
-**Rev 5 → panel:** ⟨pending⟩.
+**Rev 5 → panel.** A: nothing remaining; nit taken — `compare` kept a kind's totals under the arms' names beside its
+fixed keys, so an arm named `judged` would collide → fixed keys. B: nothing remaining. C: nothing remaining.

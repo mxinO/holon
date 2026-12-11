@@ -611,7 +611,7 @@ def compare(rows: list[dict], base: str, arm: str, least: int = 128) -> dict:
             cell = {"parted": d if d < n else None, "prefill": round(x["prefill_tps"] / b["prefill_tps"], 4)}
             if "prompt_ms" in b and "prompt_ms" in x:
                 cell["prompt"] = round(statistics.median(b["prompt_ms"]) / statistics.median(x["prompt_ms"]), 4)
-            kind = kinds.setdefault(key.split("/")[0], {"tokens": 0, "judged": 0, base: [0, 0.0], arm: [0, 0.0],
+            kind = kinds.setdefault(key.split("/")[0], {"tokens": 0, "judged": 0, "b": [0, 0.0], "x": [0, 0.0],
                                                         "capped": [0.0, 0.0]})
             kind["tokens"] += n
             (eb, tb), (ex, tx) = (window(b, d), window(x, d)) if d > 1 else ((0, 0.0), (0, 0.0))
@@ -620,11 +620,11 @@ def compare(rows: list[dict], base: str, arm: str, least: int = 128) -> dict:
                 kind["judged"] += d
                 kind["capped"][0] += tb
                 kind["capped"][1] += tb / min(1.0, ex / tx / (eb / tb))
-                for who, e, t in ((base, eb, tb), (arm, ex, tx)):
+                for who, e, t in (("b", eb, tb), ("x", ex, tx)):
                     kind[who][0] += e
                     kind[who][1] += t
             cells[key] = cell
-        ratios = {k: {"decode": round(v[arm][0] / v[arm][1] / (v[base][0] / v[base][1]), 4) if v["judged"] else None,
+        ratios = {k: {"decode": round(v["x"][0] / v["x"][1] / (v["b"][0] / v["b"][1]), 4) if v["judged"] else None,
                       "capped": round(v["capped"][0] / v["capped"][1], 4) if v["judged"] else None,
                       "judged": round(v["judged"] / v["tokens"], 3)} for k, v in kinds.items()}
         judged = [v["decode"] for v in ratios.values() if v["decode"] is not None]
