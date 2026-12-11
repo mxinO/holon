@@ -493,13 +493,17 @@ propagated lock, 7.lock, on its desktop, a 20 GiB `--host-memory` budget, below 
 tier's floor): `holon serve <model>` with no `--slots` flag fails the lock for memory, the spill entry with the drafter
 for the drafter's head, and serves from the spill entry without the drafter ("rolled back to configuration 2 of 4");
 its plan differs from the lock by `std.state_tier` and the drafter's units, 26% of the experts in RAM, the rest from
-the file; a chat request answers. No `moe.ram=fit … state tier` refusal remains.
+the file; a chat request answers. No `moe.ram=fit … state tier` refusal remains. The check before D9 repeated on the
+RTX A5000 (the borrowed RTX 3090 7.lock, 20 GiB, no flag) starts and answers the same way.
 
 **Acceptance 7, propagation** (`holon_tools propagate`, 3 runs, no `--approve`; one round per class, the RTX 3090's
 on the desktop of its earlier rounds): all 27 other locks D1 outdated advanced, each snapshot trace byte-identical, so
 none needed L2: RTX 5080 9 (`30c93508`), RTX 4090 8 (`21dfa376`), RTX 3090 4 (`98b9d1d6`), RTX 5090 6 (`b8150584`),
-after the four Qwen4 locks (`8e2787c9`). `scripts/ci/check_locks.py --release` passes on the branch. D7 is not
-applied, so no second round.
+after the four Qwen4 locks (`8e2787c9`). D7 is not applied. **The second round, at D9** (`a4e9de13`, which outdated
+all 31 locks, Qwen4's agent locks included; the same recipe): every lock advanced, each snapshot trace byte-identical
+over three runs: RTX 5080 10 (`0275399c`), RTX 5090 7 (`37cd5343`), RTX 3090 5 (`9ec5a084`, on the desktop of its
+earlier rounds), RTX 4090 9 (`beb88926`, on another RTX 4090 desktop of the cluster, the earlier one being taken;
+its traces matched). `scripts/ci/check_locks.py --release` passes on the branch.
 
 **Read against the panel's close notes (C):**
 - **v1-long's ΔPPL is one sequence's:** its `agent` subset is one 25K-token sequence (SE undefined, "± nan"), 20% of
@@ -578,3 +582,7 @@ over the union of each phase's decode intervals (no verdict moves); D8's skipped
 with the completion-adjusted screen; "within 1%" → 1.2%; the Strata binaries' sha256 in the evidence (the RTX 5080's
 runs used the RTX 5090 class build). The raw ratios against Strata's faster arm per round were corrected before the
 review (the 4090's and 5090's ranges had mixed both arms).
+
+**The owner's rulings (2026-12-11).** D7 deferred (§4 D7 records the gap it leaves); D9 applied (`a4e9de13`), every
+lock propagated again and a RAM-short start with no flag checked on the RTX 5080 and an RTX A5000 (§9); the RTX
+3090's D11 shortfall accepted, the rule and record kept, the same-day A/B its evidence.
