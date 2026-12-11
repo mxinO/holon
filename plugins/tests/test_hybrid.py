@@ -36,7 +36,7 @@ class _Lookup:
     def propose(self, ctx):
         drafts = torch.tensor([[7, 8, 2, 3, 4, 5], [9, 8, 2, 3, 4, 5], [7, 8, 0, 0, 0, 0], [7, 8, 2, 3, 4, 5],
                                [7, 1, 2, 3, 4, 5]])
-        return torch.arange(5), drafts, torch.tensor([5, 5, 2, 6, 5]), torch.tensor([9, 9, 9, 2, 6])
+        return torch.arange(5), drafts, torch.tensor([5, 5, 2, 6, 5]), torch.tensor([9, 9, 9, 2, 8])
 
 
 def test_lookup_takes_rows_over_past_the_base_where_it_agrees():
@@ -45,6 +45,7 @@ def test_lookup_takes_rows_over_past_the_base_where_it_agrees():
                                   n_draft=torch.zeros(5, dtype=torch.int64))
     d.run(_Ctx(_Batch(_Plan(6)), table), None)
     assert base.k == 2                                   # a wide step: the base still drafts its own k
-    # taken; its first draft differs; not past k; match 2 caps n at 2; taken (only the first draft must agree), k of it
+    # taken (match WIDE); its first draft differs; not past k; match 2 caps n at 2; taken (only the first draft must
+    # agree), k of it (match WIDE - 1)
     assert table.n_draft.tolist() == [5, 2, 2, 2, 2]
     assert table.draft_tokens[:, :3].tolist() == [[7, 8, 2]] + [[7, 8, 0]] * 3 + [[7, 1, 2]]

@@ -8,9 +8,10 @@ accepted every draft it verified, and its latest drafts (`n_draft`, n) are past 
 per cost than narrow by 3%. (One such row is often a phrase that recurs, not a copy: at overlap depth 1 a wide step
 after it finds the copy over about as often as not.) The tokens a width is expected to emit (accepted drafts and one
 of the row's own):
-- narrow: 1 + q + … + q^k, q the per-token continuation rate of lookup rows in n's bucket (< 6, < 12, else), from
-  decayed counts of accepted drafts and of rows that stopped short, with a prior (Strata's rule,
-  `engine/src/spec/draft_policy.cpp`: a geometric run's estimate);
+- narrow: 1 + q + … + q^k, q the per-token continuation rate of lookup rows, from decayed counts of accepted drafts
+  and of rows that stopped short, with a prior (Strata's rule, `engine/src/spec/draft_policy.cpp`: a geometric run's
+  estimate; Strata keeps one per bucket of match length, but a wide row here drafts `max_draft_tokens` except near a
+  source's end: one q);
 - wide: p · (1 + q + … + q^min(wide − 1, n)) + (1 − p) · the narrow rows' running mean; p, the share of wide steps
   whose row still had the lookup's drafts when verified. The policy reads `n_draft` one step late at overlap depth 1
   (a copy may have ended there), and p charges that to the wide width; at depth 0 it stays 1.
@@ -22,13 +23,9 @@ are at most max_seqs narrow rows or one wide row (`verify_tokens`): the engine s
 """
 from __future__ import annotations
 
-PRIOR_Q, PRIOR_N, DECAY = (0.75, 0.88, 0.93), 4.0, 0.97         # per bucket of n: < 6, < 12, else
+PRIOR_Q, PRIOR_N, DECAY = 0.88, 4.0, 0.97
 PRIOR_P = 0.8                                                    # wide steps whose row still copied (weight PRIOR_N)
 EMA, MARGIN = 0.05, 0.03
-
-
-def _bucket(n: int) -> int:
-    return 0 if n < 6 else 1 if n < 12 else 2
 
 
 class Plugin:
@@ -53,18 +50,14 @@ class Plugin:
 class CostK:
     def __init__(self, k: int, wide: int, cost: float, max_seqs: int) -> None:
         self.narrow, self.wide, self.cost, self.max_seqs = k, wide, cost, max_seqs
-        self.ok, self.bad = [0.0] * 3, [0.0] * 3     # per bucket: decayed accepted drafts, rows that stopped short
+        self.ok = self.bad = 0.0                       # decayed accepted drafts of lookup rows, rows that stopped short
         self.hit = self.miss = 0.0                     # decayed wide steps whose row had / no longer had lookup drafts
         self.narrow_tokens = 1 + 0.6 * k               # what a narrow row emits, running mean
         self.copying = None                            # the sequence whose last verified row was a whole lookup copy
         self.counts = {"wide_rows": 0, "wide_misses": 0, "lookup_rows": 0}
 
-    def q(self, n: int) -> float:
-        b = _bucket(n)
-        return (self.ok[b] + PRIOR_N * PRIOR_Q[b]) / (self.ok[b] + self.bad[b] + PRIOR_N)
-
     def run(self, n: int, width: int) -> float:
-        q = self.q(n)
+        q = (self.ok + PRIOR_N * PRIOR_Q) / (self.ok + self.bad + PRIOR_N)
         return sum(q ** i for i in range(min(width - 1, n) + 1))
 
     def k(self, seqs) -> int:
@@ -85,7 +78,10 @@ class CostK:
 
     def observe(self, seq, k: int, n_draft: int, n_accept: int) -> None:
         n = seq.n_draft                                # the drafts this step verified (the host copy is still theirs)
-        self.copying = seq if n > self.narrow and n_accept >= min(k, n) else None
+        if n > self.narrow and n_accept >= min(k, n):
+            self.copying = seq
+        elif self.copying is seq:                      # (another row's commit leaves it be)
+            self.copying = None
         if not min(k, n):
             return
         if k > self.narrow:
@@ -95,9 +91,8 @@ class CostK:
         if n <= self.narrow:
             self.narrow_tokens += EMA * (n_accept + 1 - self.narrow_tokens)
             return
-        b = _bucket(n)
-        self.ok[b] = DECAY * self.ok[b] + n_accept
-        self.bad[b] = DECAY * self.bad[b] + (n_accept < min(k, n))
+        self.ok = DECAY * self.ok + n_accept
+        self.bad = DECAY * self.bad + (n_accept < min(k, n))
         self.counts["lookup_rows"] += 1
 
     def stats(self) -> dict[str, int]:

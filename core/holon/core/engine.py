@@ -187,8 +187,8 @@ class Engine:
         # One extra slot (max_seqs) is the padding slot of graph-captured steps.
         sampler = p.load(p.single("sampler", cfg.slots.get("sampler"))).sampler(cfg.max_seqs + 1, self.device)
         drafter = verifier = aux = None
-        # Speculation counters (stats()): verify steps (graphed, launched at depth 1), real drafts verified, and
-        # verify rows by (k, drafts accepted).
+        # Speculation counters (stats()): verify steps (graphed, launched at depth 1), real drafts verified, verify
+        # rows by (k, drafts accepted), and steps `_draft_k` narrowed to `verify_tokens`.
         self.spec_counts = collections.Counter()
         self.mixed_steps = 0                       # steps that carried decode rows and prefill chunks (stats())
         substeps, sub_planners = (0, 0), {}
@@ -340,6 +340,7 @@ class Engine:
         rows = next((b for b in self.executor.buckets if b >= len(seqs)), len(seqs))
         if rows * (1 + k) <= self.verify_tokens:
             return k
+        self.spec_counts["clamped_steps"] += 1        # a policy's broken promise, visible in stats()
         return max(w - 1 for w in (1, *self.executor.verify_widths) if w <= 1 + k and rows * w <= self.verify_tokens)
 
     # -- requests -------------------------------------------------------------------------------------------------
@@ -651,13 +652,14 @@ class Engine:
             if seq.status is finished:             # finished at an earlier commit; this row was extra
                 continue
             if drafts is not None:
-                self.policy.observe(seq, step.plan.draft_k, drafts[i], accepted)
+                n = drafts[i] if seq.status is Status.RUNNING else 0     # a preempted row's drafts went with its state
+                self.policy.observe(seq, step.plan.draft_k, n, accepted)
                 if m > 1:                            # this row verified what the last commit's drafts were
                     self.spec_counts["drafted"] += min(seq.n_draft, m - 1)
                     self.spec_counts[m - 1, accepted] += 1
-                seq.n_draft = drafts[i]
+                seq.n_draft = n
                 if seq.constrained:                  # for the masks of its next verify row
-                    seq.drafts = draft_tokens[i, : drafts[i]].tolist()
+                    seq.drafts = draft_tokens[i, :n].tolist()
             if m == 1:                               # the common case, without the per-token loop
                 out = [tokens[at]]
                 seq.tokens.append(out[0])

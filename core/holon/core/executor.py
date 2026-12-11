@@ -290,9 +290,9 @@ class Executor:
     def _worst_step(self, plan: BatchPlan) -> None:
         """The largest prefill, a prompt-logprob chunk, a filtered sampling step over every slot with logprobs,
         (with mixed steps) every slot but one decoding beside a full chunk, sampled with the chunk's activations alive,
-        (when drafting) a verify step over every slot's 1 + k rows, then its rewind and the drafter's run with its
-        sub-steps (eager: logprob steps are never graphed), and the logits processor's masks on every one of those
-        rows."""
+        (when drafting) verify steps of every slot's widest row and of the widest row at the most slots
+        `verify_tokens` holds, each with its rewind and the drafter's run with its sub-steps (eager: logprob steps are
+        never graphed), and the logits processor's masks on `verify_tokens` rows."""
         ctx = self._context(plan)
         self._prepare(ctx)
         h = self.model.trunk(ctx)
@@ -323,17 +323,21 @@ class Executor:
             h = self.model.trunk(ctx)
             self.sampler.sample(self._logits(ctx, h), ctx)
             del h
-        if self.drafter is not None:                 # the verifier's own buffers (filtered, with logprobs)
-            width = np.full(n, min(1 + self.cfg.max_draft_tokens, self.verify_tokens // n), dtype=np.int32)
-            verify = host_plan(0, np.arange(n, dtype=np.int32), np.zeros(n, dtype=np.int32), width, width,
-                               np.zeros(int(width.sum()), dtype=np.int64))
-            verify.draft_k = int(width[0]) - 1
+        # (when drafting) the verifier's own buffers (filtered, with logprobs): every slot's row at the widest width
+        # `verify_tokens` holds there, and the widest row at the most slots that hold it
+        wide, most = 1 + self.cfg.max_draft_tokens, self.verify_tokens
+        for rows, w in sorted({(n, min(wide, most // n)), (max(1, min(n, most // wide)), min(wide, most))}
+                              if self.drafter is not None else ()):
+            width = np.full(rows, w, dtype=np.int32)
+            verify = host_plan(0, np.arange(rows, dtype=np.int32), np.zeros(rows, dtype=np.int32), width, width,
+                               np.zeros(rows * w, dtype=np.int64))
+            verify.draft_k = w - 1
             ctx = self._context(verify)
             self._prepare(ctx)
-            self.verifier.verify(torch.zeros(int(width.sum()), self.vocab, device=self.device), ctx)
+            self.verifier.verify(torch.zeros(rows * w, self.vocab, device=self.device), ctx)
             for rewind in self.rewinders:
                 rewind(ctx)
-            self._run_drafter(ctx, torch.zeros(int(width.sum()), self.model.residual[0], dtype=self.model.residual[1],
+            self._run_drafter(ctx, torch.zeros(rows * w, self.model.residual[0], dtype=self.model.residual[1],
                                                device=self.device))
         if self.processor is not None:
             r = self.verify_tokens

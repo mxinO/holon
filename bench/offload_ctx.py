@@ -578,30 +578,42 @@ def run_arm(arm: dict, a: argparse.Namespace, log: pathlib.Path) -> dict:
     return out | {"peak_vram_mib": peak[0], "wall_s": round(time.monotonic() - t, 1)}
 
 
-def compare(rows: list[dict], base: str, arm: str, least: int = 64) -> dict:
+def compare(rows: list[dict], base: str, arm: str, least: int = 128) -> dict:
     """Per round and request, `arm` against `base` (Holon arms: their ids and per-token stamps): decode tok/s over the
     tokens both emitted alike — to the first token where two greedy outputs part (a verify width's last bits can move
-    an argmax), all of them if none — and prefill tok/s; ratios arm / base. A request parted before `least` tokens is
-    reported, not compared. Per round: the geometric means over the requests compared, and per kind (the key before
-    its '/')."""
-    def rate(m: dict, d: int) -> float:
-        return (d - 1) / (m["stamps"][d - 1] / 1e3)
+    an argmax), all of them if none —, each arm's window ending with the step that emitted the last of them (a step's
+    tokens share a stamp: a cut inside one would time it whole and count part of its tokens), and prefill tok/s;
+    ratios arm / base. A request is judged where the two emitted `least` tokens alike, or all of its reply; the others
+    are reported. Per round and kind (the key before its '/'): the ratio of the judged requests pooled (each arm's
+    tokens over its time) and the share of the kind's reply tokens judged; overall, the geometric mean of the kinds'."""
+    def window(m: dict, d: int) -> tuple[int, float]:    # tokens after the first, and their seconds
+        s, e = m["stamps"], d - 1
+        while e + 1 < len(s) and s[e + 1] == s[e]:
+            e += 1
+        return e, s[e] / 1e3
     out = {}
     for rnd in sorted({r["round"] for r in rows}):
         got = {r["arm"]: r.get("results", {}) for r in rows if r["round"] == rnd}
         cells, kinds = {}, {}
         for key, b in got[base].items():
-            x = got[arm][key]
-            d = next((i for i, (u, v) in enumerate(zip(b["ids"], x["ids"], strict=True)) if u != v), len(b["ids"]))
-            cell = {"parted": d if d < len(b["ids"]) else None,
-                    "prefill": round(x["prefill_tps"] / b["prefill_tps"], 4)}
-            if d >= least:
-                cell["decode"] = round(rate(x, d) / rate(b, d), 4)
-                kinds.setdefault(key.split("/")[0], []).append(cell["decode"])
+            x, n = got[arm][key], len(b["ids"])
+            d = next((i for i, (u, v) in enumerate(zip(b["ids"], x["ids"], strict=True)) if u != v), n)
+            cell = {"parted": d if d < n else None, "prefill": round(x["prefill_tps"] / b["prefill_tps"], 4)}
+            kind = kinds.setdefault(key.split("/")[0], {"tokens": 0, "judged": 0, base: [0, 0.0], arm: [0, 0.0]})
+            kind["tokens"] += n
+            if (d >= least or d == n) and d > 1:
+                (eb, tb), (ex, tx) = window(b, d), window(x, d)
+                cell["decode"] = round(ex / tx / (eb / tb), 4)
+                kind["judged"] += d
+                for who, e, t in ((base, eb, tb), (arm, ex, tx)):
+                    kind[who][0] += e
+                    kind[who][1] += t
             cells[key] = cell
-        geo = lambda v: round(statistics.geometric_mean(v), 4) if v else None   # noqa: E731
-        out[rnd] = {"decode": geo([v for k in kinds.values() for v in k]),
-                    "kinds": {k: geo(v) for k, v in kinds.items()}, "cells": cells}
+        ratios = {k: {"decode": round(v[arm][0] / v[arm][1] / (v[base][0] / v[base][1]), 4) if v["judged"] else None,
+                      "judged": round(v["judged"] / v["tokens"], 3)} for k, v in kinds.items()}
+        judged = [v["decode"] for v in ratios.values() if v["decode"] is not None]
+        out[rnd] = {"decode": round(statistics.geometric_mean(judged), 4) if judged else None, "kinds": ratios,
+                    "cells": cells}
     return out
 
 

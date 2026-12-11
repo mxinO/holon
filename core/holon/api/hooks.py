@@ -135,7 +135,8 @@ class SamplesDrafts(Protocol):
 
 class BuildsPolicy(Protocol):
     def build(self, ctx: BuildCtx) -> DraftPolicy:
-        """On the `draft_policy` plugin object: the policy, configured by the deployment's options."""
+        """On the `draft_policy` plugin object: the policy, configured by the deployment's options (built before the
+        model: options only, no state or taps)."""
 
 
 class DeclaresKs(Protocol):

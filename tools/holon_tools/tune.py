@@ -151,18 +151,20 @@ def step_times(config: EngineConfig, chunks: tuple[int, ...] = (256, 512, 1024, 
     return out
 
 
-def spec_cost(config: EngineConfig, tokens: int = 96, repeats: int = 3) -> dict[int, float]:
+def spec_cost(config: EngineConfig, prompts: list[list[int]], tokens: int = 96, repeats: int = 3) -> dict[int, float]:
     """Seconds per verify step of one running request at each width (1 + k) the draft policy declares (`ks()`): the
-    policy held at that k while a prompt that repeats random text (its second copy cut short, so a lookup drafts the
-    rest, and the drafts are real tokens) decodes `tokens` more than one, over the verify steps that took; medians of
-    `repeats` after a warm-up. Prompts are fresh, so nothing hits the prefix cache."""
+    policy held at that k (its `k` replaced on the instance) while a prompt that repeats a text (the first 256 tokens
+    of one of `prompts`, its second copy cut short, so a lookup drafts the rest; text, not random ids, routes a MoE's
+    experts as text does) decodes `tokens` more than one, over the verify steps that took; medians of `repeats` after a
+    warm-up. Each prompt is used once, so nothing hits the prefix cache."""
+    texts = iter(p[:256] for p in prompts if len(p) >= 256)
     gc.collect()
     engine = Engine(config)
-    gen = random.Random(0)
 
     def timed(k: int, n: int) -> tuple[float, int]:
         engine.policy.k = lambda seqs: k
-        text = [gen.randrange(engine.spec.vocab) for _ in range(256)]
+        if (text := next(texts, None)) is None:
+            raise SystemExit(f"--spec-cost: {len(prompts)} prompts of 256 tokens or more are too few")
         steps = engine.stats().get("spec_verify_steps", 0)
         t0 = time.perf_counter()
         engine.generate([text + text[:64]], SamplingParams(temperature=0.0, max_tokens=n, ignore_eos=True))

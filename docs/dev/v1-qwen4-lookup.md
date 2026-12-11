@@ -1,9 +1,10 @@
 # v1 — MTP with prompt lookup: Qwen4-35B-A3B's locks for agent and coding work
 
-Status: **design rev 2** (2026-12-11), to the challenge panel (A correctness against the code, B generality and
+Status: **design rev 3** (2026-12-11), to the challenge panel (A correctness against the code, B generality and
 simplicity, C performance, numerics and testability). The owner approved the milestone on 2026-12-11 ("we need also
-support this, let's do it"). §1–§9 are the design and its predictions, fixed before the bars are measured (rev 2's
-from spikes S1–S9 on an RTX A5000, §6); §10 the review log.
+support this, let's do it"). §1–§9 are the design and its predictions, fixed before the bars are measured on the four
+cards (rev 3's from spikes S1–S10 on an RTX A5000, §6, a development card none of the bars is judged on); §10 the
+review log.
 
 **Scope.** Qwen4-35B-A3B's locks draft with the checkpoint's MTP head at k = 2 (`docs/dev/v1-qwen4-agents.md` D6).
 When a reply copies text from its own context — a file rewritten with a few changes, an agent's `edit_file` call
@@ -19,9 +20,13 @@ drafter composes any deterministic base drafter with the device lookup.
 ## 1. Goal and acceptance (bars and predicted verdicts fixed here, before measuring)
 
 `offload_ctx.py` runs every Holon arm here at the lock's own `max_seqs` (`--seqs`, D8) and pairs two arms with
-`compare`: decode tok/s over the tokens both emitted alike (greedy outputs of two drafters part where a verify width's
-last bits move an argmax: S5 3 of 12 edit requests, S9 4 of 9 prose cells; a request parted before 64 tokens is
-reported, not judged).
+`compare` (D8): decode tok/s over the tokens both emitted alike (greedy outputs of two drafters part where a verify
+width's last bits move an argmax: S5 3 of 12 edit requests, S9 4 of 9 prose cells), each arm's window ending with the
+step that emitted the last of them; a request is judged where the two emitted at least 128 tokens alike (≥ 0.5 s on
+every card here) or the whole reply, else reported with where it parted; a kind's ratio pools its judged requests
+(each arm's tokens over its time) and reports the share of its reply tokens judged. **A kind judged on less than half
+its reply tokens in a round, or a context with fewer than half its cells judged, is an escalation with the evidence**,
+not a pass (S10: kinds 0.70–1.00 judged, contexts 4–6 of 6 cells).
 
 1. **Exact.** (a) CPU, tiny Qwen3.5 with an MTP head: greedy speculation with `drafters.hybrid` emits what plain
    greedy decoding does, at depth 0 and 1, with prefix hits, lookup take-overs and wide verify steps both counted (> 0)
@@ -32,47 +37,65 @@ reported, not judged).
    `tune`). (c) Sampled rows keep the target's law: the hybrid's drafts are deterministic functions of the committed
    tokens, which `std.spec.rejection` (one-hot q, m04 D5) and `std.spec.greedy` (the sampler's own counter-keyed draw)
    already verify exactly; no new verifier path. Predicted: pass.
-2. **Edit workload** (`bench/edit_trace.py`'s 12 requests, D8, each its reference reply's length, batch 1, greedy;
-   3 ABBA rounds; the hybrid lock against the MTP lock): per round, the geometric mean over the 12 requests of the
-   paired decode ratio (hybrid / MTP), and per kind (rewrite, edit, short, quote) over its 3. **Pass if every round's
-   12-request ratio ≥ 1.10 and every round's kind ratios ≥ 0.98, on every card; fail if every round's 12-request
-   ratio is < 1.10, or some kind's ratio is < 0.98 in every round, on any card; else 3 more rounds and the median
-   round of 6 decides both.** Predicted: 1.18–1.28 on the 24 GB and 32 GB cards (S9 on the A5000: 1.28 / 1.21; kinds
-   rewrite 1.6, edit 1.2, short 1.08, quote 1.02–1.05); 1.10–1.20 on the RTX 5080 (its wide step costs more, §9).
+2. **Edit workload** (`bench/edit_trace.py`, D8: set a, the 12 requests the design was tuned on, and set b, 12 more
+   over other files, held out from every spike's choices until S10 measured them once; each request its reference
+   reply's length, batch 1, greedy; 3 ABBA rounds; the hybrid lock against the MTP lock): per round and set, the
+   paired decode ratio (hybrid / MTP) of each kind (rewrite, edit, short, quote; pooled over its 3) and their
+   geometric mean. **Pass if, for both sets, every round's mean ≥ 1.10 and every round's kind ratios ≥ 0.98, on every
+   card; fail if every round's mean is < 1.10, or some kind's ratio is < 0.98 in every round, for a set on any card;
+   else 3 more rounds and the median round of 6 decides both.** Predicted from the card's tuned `spec.cost` (step 2,
+   before its rounds) by the replay's curve (§6: an upper bound, measured at 0.90–0.96 of it on the A5000): pass where
+   `spec.cost` ≤ 1.6, 3 more rounds likely at 1.6–1.75, fail above — the 24 GB and 32 GB cards near the A5000's
+   (1.39: S10 1.20–1.21 on set a, 1.24–1.25 on set b; kinds 1.04–1.67), the RTX 5080 likely 3 more rounds or a fail
+   (its wide step fetches more experts over PCIe; §9).
 3. **No regression elsewhere, batch 1** (the D11 cells of `v1-qwen4-35b.md` §8: `offload_ctx --corpus qwen4`, 1K /
-   4K / 32K, spans 0–2, 3 ABBA rounds, same session). Decode: a cell regresses if every round's paired ratio is
-   below 0.98. Prefill: per context, the median over its spans of the paired prefill ratio (a one-off stall of
-   ≈ 70 ms lands in some 1K prompt of a run, either arm: S8, S9) regresses if it is below **0.92 at 1K, 0.97 at 4K,
-   0.98 at 32K** in every round. **Pass: nothing regresses on any card.** The prefill bars are the design's price,
-   not noise: the wide width's graphs take ≈ 1.4% of the expert cache on the RTX 3090 lock (§7), and a 1K prompt
-   streams the experts the cache misses — the MTP lock held to the hybrid's pools takes the same +20 ms on a 1K prompt
-   (S9 control); at 32K the prompt is compute-bound. Predicted: decode 0.98–1.02 where the outputs agree, ≥ 1.4 on a
-   span that repeats itself (1024/2); prefill 0.92–0.95 at 1K (borderline: escalated with the evidence if it fails),
-   0.99–1.00 at 4K and 32K.
+   4K / 32K, spans 0–5 (3–5 held out, as set b), 3 ABBA rounds, same session; three arms: the MTP lock, the
+   hybrid lock, and **the MTP lock held to the hybrid's expert cache** (`--state-memory` at the hybrid's pools less
+   its added staging, §7), so the drafter's cost and the memory's price fail on their own). Decode: a judged cell
+   regresses if every round's paired ratio (hybrid / MTP) is below 0.98. Prefill, per context, the median over its six
+   spans of the paired prefill ratio (a 1K prompt's prefill takes 60–120 ms more in a few cells of a run, the same
+   cells every run of an arm, other cells for another arm, either drafter: S10b, §6; the median absorbs two): **(i)
+   the drafter's cost**, hybrid / MTP held, regresses below 0.98 in every round; **(ii) the memory's price**, hybrid /
+   MTP, regresses below **0.92 at 1K, 0.97 at 4K, 0.98 at 32K** in every round (rev 2's relaxed bars, escalated to the
+   owner and pending: §10). **Pass: nothing regresses on any card.**
+   (ii) is the price of §7's memory: a 1K prompt streams the experts the cache misses, so its time grows with the cache
+   lost (the MTP lock held to the hybrid's pools took the hybrid's +20 ms on a 1K prompt: S9 control); a 32K prompt is
+   compute-bound. Predicted (S10 on the A5000): decode 0.98–1.05 on the judged cells, 1.5–1.7 on the span that repeats
+   itself (1024/2), 32768/5 on the bar's edge (0.98–0.99: 3 more rounds possible); the cells that part, where S10's
+   did — 4096/0 at 197 tokens (0.997, 1.014), 4096/3 at 218 (0.982, 1.001), 32768/1 at 163 (1.09, 1.14), and before
+   128 tokens (reported) 4096/2, 4096/4, 32768/2, 32768/3 —, other cells on another card (its own numerics);
+   prefill (i) 0.98–1.01 everywhere, (ii) 0.92–0.95 at 1K (S10: 0.93, 0.94; 3 more rounds or an escalation about as
+   likely as a pass), 0.99–1.00 at 4K and 32K.
 4. **Agent bench not worse** (`bench/agent_bench.py`, the agents milestone's trace and protocol, 3 ABBA rounds,
    `holon serve` at the hybrid lock against the MTP lock): per phase (alternate, concurrent, side), the round's
    paired ratios of decode tok/s (hybrid / MTP) and of the TTFT sum (MTP / hybrid). Replies end at EOS, and a width
    change can move a greedy completion (`v1-qwen4-agents.md` D6), so wall time is reported, not judged. **Pass if, in
    the median round, every phase's decode ratio is ≥ 0.98 and TTFT ratio ≥ 0.95; fail if one phase's decode ratio
-   is < 0.98 or TTFT ratio < 0.95 in every round; else 3 more rounds.** Predicted: decode 1.00–1.10 (its edit
-   turns), TTFT 0.95–0.99 (turns' prompts are a few thousand new tokens past a prefix hit: acceptance 3's prefill
-   cost, diluted).
+   is < 0.98 or TTFT ratio < 0.95 in every round; else 3 more rounds.** Predicted: decode 0.99–1.02 (the trace's
+   replies are natural text and tool calls built from it, not copies of their context: wide steps rare); TTFT
+   0.95–0.99 (turns' prompts are a few thousand new tokens past a prefix hit: acceptance 3's prefill price, diluted;
+   on the bar's edge, so 3 more rounds are likely).
 5. **Strata on the same edit trace** (reported, not a gate): Strata `209be8e61` with its lookup on (the S-rec arm
    without `--suffix-draft 0`: its serve defaults, lookup windows up to 12 at batch 1) and off, on the same card and
    trace; each engine's gain (lookup on / off) beside the absolute rates (which mix in the two engines' offload
    designs). Predicted: Holon's gain ≥ Strata's on the rewrites, within ±10% elsewhere.
-6. **Memory.** The hybrid lock's state pools (`holon: GPU memory: state pools …`) are at most 256 MiB below the MTP
-   lock's on every card, the same engine flags otherwise; host RAM unchanged within 64 MiB. Predicted: 150–220 MiB
-   (§7; S9 on the RTX 3090 lock: 184).
+6. **Memory.** The expert cache the hybrid lock gives up against the MTP lock — over the offload store's classes,
+   the cache slots lost times a slot's bytes (its `layout` line), the same engine flags otherwise; the staging slots'
+   share of it (inside the pools, §7) and the pools' difference reported beside it — is at most 256 MiB on every card;
+   host RAM unchanged within 64 MiB. The pools repeat start to start (S9, S10: every start of an arm the same to
+   10 MiB); where they do not, the median of 3 starts. Predicted: 150–230 MiB (S10 on the RTX 3090 lock: 200, of it
+   58 the staging; the pools 140 MiB smaller, §7).
 7. **Locks.** For each card where acceptance 2–4 and 6 pass, written through `holon_tools tune --spec-cost` with
    approval delegated: snapshot run-identical ×3, L2 in the reference form passing (`v1-qwen4-35b.md` D15a),
    `holon serve unsloth/Qwen4-35B-A3B-GGUF` with no flag picks it, serves 33,792 tokens, xgrammar, swap 0.
-8. **Propagation.** The core seam (D5) moves the core; `drafters.mtp`'s and `drafters.ngram`'s sources move (D1). Every
-   committed lock whose pins move advances byte-identical (×3): today's heads drafting with `drafters.mtp` are
-   Qwen4-35B-A3B's on the RTX 3090, 4090, 5080, 5090 and Qwen3.8-Flash-Next's on the RTX 5080, 5090
-   (`scripts/ci/check_lock_impact.py`), and those the core's move reaches; the RTX 3090 on the desktop of the earlier
-   rounds; `scripts/ci/check_locks.py --release` passes on the branch. Predicted: byte-identical everywhere (a policy
-   without the new hook sizes everything as before, §5).
+8. **Propagation.** The core seam (D5) moves the core, and with it every committed lock: `check_lock_impact.py` counts
+   **31 heads** (through `holon`, `drafters.mtp`, `std.moe`, `std.tiered`, `std.mixers.gdn`, `models.qwen4_exp`) on the
+   RTX 5080 (10), 4090 (9), 5090 (7) and 3090 (5), from 11 model repositories (16 checkpoints): Qwen4-35B-A3B,
+   Qwen3.8-Flash-Next (two quantizations), Qwen3.8-27B (two), Qwen3-30B-A3B (GGUF ×2, NVFP4, MXFP4), Qwen3-8B (bf16,
+   FP8, NVFP4, GGUF ×2), GLM-5.3-Flash. Each advances byte-identical (×3) but the four Qwen4 locks this milestone writes
+   (acceptance 7); the RTX 3090 on the desktop of the earlier rounds; `scripts/ci/check_locks.py --release` passes on
+   the branch. Predicted: byte-identical everywhere (a policy without the new hook sizes, captures and profiles
+   everything as before, §5).
 9. **Code.** One core seam (§5) proven on a toy declaration; full suite on a GPU and `scripts/ci/run_all.sh` green;
    the panel's code review clean.
 10. **Docs.** The README's Qwen4 section, `bench/README.md` (`edit_trace.py`, `offload_ctx.py compare`), this record,
@@ -151,12 +174,13 @@ reported, not judged).
 (`hybrid.base`, default `drafters.mtp@1`) and the lookup (`drafters.ngram@1`) with `ctx.unit(Ref, target=…)`:
 `drafters.mtp` and `drafters.ngram` each register their existing `build` as a unit (`unit.drafters.mtp@1`,
 `unit.drafters.ngram@1`; one line each); ngram's `run` splits into `_record` (the history writes), `_lookup` and the
-table writes, and gains `propose` (the lookup without the writes, with the match length) and a site parameter
-`n_max` (`ngram.max`'s default). The hybrid forwards `admit` to both and `substeps` / `lookahead` to the base at the
-capped k; it refuses a base with draft laws (`q_support`) and composed drafters with hooks it does not forward
-(`rewind`, `stats`); where `max_draft_tokens` ≤ k there is no room past the base's drafts and it returns the base
-itself. Why no core seam ("several drafters per slot"): the composition is one plugin's policy, `ctx.unit` is the ABI's
-way to wrap a unit by Ref, and it pins the composed plugins in the lock (`BuildContext.used`).
+table writes, and gains `propose` (the lookup without the writes, with the match length) and a site parameter `n_max`,
+which wins over the deployment's `ngram.max` (a lock or flag carrying `ngram.max` 3 would otherwise keep every agreement
+below `WIDE`, silently; `WIDE` ≤ `MATCH` is asserted). The hybrid forwards `admit` to both and `substeps` / `lookahead`
+to the base at the capped k; it refuses a base with draft laws (`q_support`) and composed drafters with hooks it does
+not forward (`rewind`, `stats`); where `max_draft_tokens` ≤ k there is no room past the base's drafts and it returns the
+base itself. Why no core seam ("several drafters per slot"): the composition is one plugin's policy, `ctx.unit` is the
+ABI's way to wrap a unit by Ref, and it pins the composed plugins in the lock (`BuildContext.used`).
 
 **D2 — the lookup: the longest agreement, on the device, in one kernel.** Rev 1 kept ngram's rule (the latest
 occurrence of the last 3-gram, else 2-gram) and capped the draft at the match length. The replay of S3's outputs
@@ -165,11 +189,12 @@ occurrence is in the reply's own earlier lines): 81% of rewrite positions had a 
 tokens right) against 98% with the longest agreement. So the lookup's rule becomes: the earlier position whose
 preceding tokens agree longest with the row's end, counted to `ngram.max` (16 for the hybrid, `MATCH`; 3 by default
 for `drafters.ngram`, whose behaviour is then unchanged: the latest occurrence of the longest of the last 3 / 2
-tokens), at least `ngram.min`, the latest of equals. The drafts are the k tokens after it, capped at that agreement
-(SuffixDecoding's α = 1: a fresh 3-token agreement proposes 3, a copy in progress the full window). One Triton launch
-on CUDA (`drafters/ngram/kernel.py`: per row and block of positions, the agreement over n_max, an atomic max of
-agreement · L + position), 0.027 ms a step at 33,792 tokens against 0.12 ms for rev 1's torch lookup and 0.7 ms for
-the same rule in torch ops (an RTX A5000); the torch ops stay the CPU path and the test's reference.
+tokens; panel A checked the two rules equal on 4,000 random cases), at least `ngram.min`, the latest of equals. The
+drafts are the k tokens after it, capped at that agreement (SuffixDecoding's α = 1: a fresh 3-token agreement proposes
+3, a copy in progress the full window). One Triton launch on CUDA (`drafters/ngram/kernel.py`: per row and block of
+positions, the agreement over n_max, an atomic max of agreement · L + position), 0.027 ms a step at 33,792 tokens
+against 0.12 ms for rev 1's torch lookup and 0.7 ms for the same rule in torch ops (an RTX A5000); the torch ops stay
+the CPU path and the test's reference, and only that path allocates their constants (≈ 4.8 MiB at 33,792 tokens).
 
 **D3 — per row, on the device: the lookup takes a row over where the base's first draft agrees, and drafts past k on a
 long agreement.** After both run, a row takes the lookup's drafts iff the lookup proposes n > k (`spec.k`, the policy's
@@ -183,7 +208,12 @@ while never going wide gained 0–10% (the lookup's second token beat MTP's ther
 agreement (`local/`; the S6 / S5 references) shows why: in prose the drafts after an agreement of 3–8 tokens are
 accepted for 1.2–3.0 tokens on average, after 9–15 for 3.7–5.0; in the edit kinds 4.2–5.2 from 6 on. S7 screened `WIDE`
 9 and 12 against none: on the trace 0.98 / 0.95 of none's gain, on prose both recovered the 4K cells (0.98–0.99 against
-0.85–0.95); 9 kept more of the short edits. **Rev 1 → 2, the gate:** panel C (M2) proposed gating on all k drafts, so
+0.85–0.95); 9 kept more of the short edits. **Rev 3** (panel C M5: S7's screen came before the copy rule, and 9 against
+12 was within S9's round-to-round spread): S10 screened `WIDE` 6 against 9 with the copy rule, on both trace sets and
+six prose spans, 2 rounds: on the traces 6 was within the rounds' spread of 9 (set a 1.21–1.22 against 1.20–1.21, set
+b 1.26–1.31 against 1.24–1.25), and on prose it lost the held-out 32768/5 in both rounds (0.947, 0.944 against 9's
+0.982, 0.987). 9 stays. `WIDE` and `MATCH` stay constants, not options (measured, and no deployment has a reason to
+set them). **Rev 1 → 2, the gate:** panel C (M2) proposed gating on all k drafts, so
 that a narrow step verifies the base's own drafts; S4 and the replay measured it: on the rewrites 38% of wide steps then
 found the row handed back to MTP (MTP's second draft disagreed though the copy went on), and the replay's 12-request
 geomean fell from 1.32 to 1.09 (§6), while on prose the two gates measured alike (1.00 / 1.00). The first-token gate
@@ -197,38 +227,51 @@ every draft it verified, and its latest drafts (`n_draft`, n) are past k too —
 than narrow by 3% (Strata's margin). **Rev 2, the copy rule:** at depth 1 the policy picks step N's width from the
 drafts N − 1 verifies, before N − 1's outcome is known, and a single take-over is often a phrase that recurs, not a
 copy: in S8's prose half the wide steps verified MTP's 2 drafts (the copy had ended: `6:2` in the probe's trace) or
-accepted 0–1; requiring the previous row to have copied all it verified cut those (S8 → S9, with D8's warm-ups: the 1K
-and 32K prose cells 0.91–0.97 → 0.99–1.01) at one narrow step per copy on the trace. Expected tokens: narrow, 1 + q + …
-+ q^k; wide, p · (1 + q + … + q^min(wide − 1, n)) + (1 − p) · the narrow rows' running mean (EMA 0.05, prior 1 + 0.6·k).
-q is the per-token continuation rate of lookup rows in n's bucket (< 6, < 12, else; with `drafters.hybrid` at
-`max_draft_tokens` 6 nearly every wide row is in the second), from decayed counts (0.97) of accepted drafts and of rows
-that stopped short, priors {0.75, 0.88, 0.93} worth 4 (Strata's estimator); **p** (panel C M3) is the decayed share of
-wide steps whose row still had the lookup's drafts when verified, prior 0.8 worth 4: at depth 1 the policy reads
+accepted 0–1; requiring the previous row to have copied all it verified cut those (S8 → S9) at one narrow step per copy
+on the trace. S8 → S9 also added D8's copying warm-ups, so S10 measured the rule alone, with the warm-ups (panel C M5):
+without it the traces gained 1–3 points more (set a 1.23–1.25, set b 1.22–1.32 against 1.20–1.25) and prose lost the
+held-out 32768/5 in both rounds (0.963, 0.961). The rule stays. Another row's commit leaves the flag be (only the
+flagged row's own outcome clears it: panel A m4). Expected tokens: narrow, 1 + q + … + q^k; wide, p · (1 + q + … +
+q^min(wide − 1, n)) + (1 − p) · the narrow rows' running mean (EMA 0.05, prior 1 + 0.6·k). q is the per-token
+continuation rate of lookup rows, from decayed counts (0.97) of accepted drafts and of rows that stopped short, prior
+0.88 worth 4 (Strata's estimator; rev 2 kept Strata's buckets by n, but with `max_draft_tokens` 6 a wide row drafts 6
+except near its source's end, so one bucket held nearly every row: panel B m7); **p** (panel C M3) is the decayed share
+of wide steps whose row still had the lookup's drafts when verified, prior 0.8 worth 4: at depth 1 the policy reads
 `n_draft` one step late and a copy may have ended there, and p charges that waste to the wide width (at depth 0 it stays
-at 1). Constrained rows stay narrow: each draft needs a grammar mask computed on the host, and the agent bench sends
-none (panel B M4; deferred, §9). After a preemption a row has no drafts (`seq.n_draft` = 0, D5), so nothing is learned
-from its re-prefill. Everything is learned from committed outcomes only, so the widths a run picks, and its trace,
-repeat run to run given its requests in order (what the policy learns carries across requests: the benchmarks' warm-up
-and order are fixed). **Why not `fixed_k`:** one policy per module; its table of k by rows is a different job, and
-`cost_k` refuses a `spec.k` table with a clear error.
+at 1). S10 measured p's worth on top of the copy rule (panel B m7): without it the traces measured alike (set a
+1.23–1.27, set b 1.23, against 1.20–1.25) and prose lost 32768/5 in both rounds (0.955, 0.967) and two cells in one. p
+stays. Constrained rows stay narrow: each draft needs a grammar mask computed on the host, and the agent bench sends
+none (panel B M4; deferred, §9). After a preemption a row has no drafts (`seq.n_draft` = 0, D5: the scheduler zeroes it,
+and a verify row still in flight at depth 1 commits 0 for it, panel A m2), so nothing is learned from its re-prefill.
+Everything is learned from committed outcomes only, so the widths a run picks, and its trace, repeat run to run given
+its requests in order (what the policy learns carries across requests: the benchmarks' warm-up and order are fixed).
+**Why not `fixed_k`:** one policy per module; its table of k by rows is a different job, and `cost_k` refuses a `spec.k`
+table with a clear error.
 
-**D5 — the core seam: a verify step's most tokens, declared by the policy.** Panel C (B1) found rev 1's memory
-estimate missed the MoE offload store's graphed staging slots: `top_k · max_seqs · (1 + max_draft_tokens)` experts in
-each of the six classes (four target, two MTP), out of the expert cache — at `max_draft_tokens` 12 and `max_seqs` 2,
-971 MiB more than the MTP lock's on the RTX 5080, 4090 and 3090. The wide step runs at one row, so the step's most
-tokens are max(`max_seqs` · (1 + k), 1 + `max_draft_tokens`), not their product. **Today → change:** a draft policy may
-declare `verify_tokens()` (`holon.api.hooks.DeclaresVerifyTokens`, ABI 1.11, additive): the most tokens of a verify
-step it asks for. The engine builds the policy before the model (it reads only options), passes the units
-`max_verify_tokens` (absent the hook: the product, as today), sizes the executor's token, logits and mask buffers by it,
-captures a width's graphs only for the buckets whose rows it holds, prices each graph's execs per bucket that captures
-it, profiles the verifier at the widest width it holds, and drops a step that would not fit to the widest declared k
-that does (`_draft_k`; a policy that keeps its promise never meets it). std's sizers (`moe/offload.py`,
-`tiered/store.py`, `tiered/rows.py`, `mixers/gdn/units.py`) and Qwen4's PLE and DFlash read `max_verify_tokens` with
-the product as the fallback. `std.spec.cost_k` declares max(`max_seqs` · (1 + k), 1 + `max_draft_tokens`). And
-`Scheduler._preempt` zeroes `seq.n_draft` (its drafts went with its state; panel A m2; no shipped policy reads it).
-Why a seam and not a lock option: the envelope is the policy's own rule, so a deployment that selects the hybrid
-without a lock is sized right (ease of use), and a deployment without the hook is sized exactly as today (every
-existing lock's trace byte-identical). Proof: `core/tests/test_plans.py` declares 1 row of 1 + 3 on `fixed_k` and
+**D5 — the core seam: a verify step's most tokens, declared by the policy.** Panel C (B1) found rev 1's memory estimate
+missed the MoE offload store's graphed staging slots: `top_k · max_seqs · (1 + max_draft_tokens)` experts in each of the
+six classes (four target, two MTP), out of the expert cache — at `max_draft_tokens` 12 and `max_seqs` 2, 971 MiB more
+than the MTP lock's on the RTX 5080, 4090 and 3090. The wide step runs at one row, so the step's most tokens are
+max(`max_seqs` · (1 + k), 1 + `max_draft_tokens`), not their product. **Today → change:** a draft policy may declare
+`verify_tokens()` (`holon.api.hooks.DeclaresVerifyTokens`, ABI 1.11, additive): the most tokens of a verify step it asks
+for. The engine builds the policy before the model (it reads only options), passes the units `max_verify_tokens` (absent
+the hook: the product, as today), sizes the executor's token, logits and mask buffers by it, captures a width's graphs
+only for the buckets whose rows it holds, prices each graph's execs per bucket that captures it, profiles two verify
+steps — every slot at the widest width it holds there, and the widest width at the most slots that hold it (rev 2
+profiled only the first: panels A m3, B m3) —, and drops a step that would not fit to the widest declared k that does
+(`_draft_k`; a policy that keeps its promise never meets it; `stats()` counts the steps it narrowed,
+`spec_clamped_steps`, panel B m2). The option is listed with the core's other options in `core/abi.txt` (`check_abi.py`
+now reads keys assigned by subscript: panel B M1). std's sizers (`moe/offload.py`, `tiered/store.py`, `tiered/rows.py`,
+`mixers/gdn/units.py`) and Qwen4's PLE and DFlash read `max_verify_tokens` with the product as the fallback.
+`std.spec.cost_k` declares max(`max_seqs` · (1 + k), 1 + `max_draft_tokens`). And `Scheduler._preempt` zeroes
+`seq.n_draft` (its drafts went with its state; panel A m2; no shipped policy reads it). Why a seam and not a lock
+option: the envelope is the policy's own rule, so a deployment that selects the hybrid without a lock is sized right
+(ease of use), and a deployment without the hook is sized exactly as today (every existing lock's trace byte-identical).
+Its price is the propagation of every lock the core's move reaches, 31 heads on four classes (acceptance 8; a lock
+option would still move `std`'s sizers, which reach the offload locks); step 4 budgets it. Its limit (panel B m4): one
+number for every row count, so a policy whose wide rows ran at several rows would capture graphs it never asks for (at
+`max_seqs` 8, k 2 and width 7 the envelope 24 lets buckets 1–3 capture width 7); no lock here meets it, and per-bucket
+widths (`ks(rows)`) would be the next step. Proof: `core/tests/test_plans.py` declares 1 row of 1 + 3 on `fixed_k` and
 checks the option, the graphs a bucket captures, the clamp at 2 rows and plain decoding's output.
 
 **D6 — batching: wide steps at one running request only.** Rev 1 let the cost table decide at every row count. Two
@@ -241,8 +284,11 @@ counters are reported.
 **D7 — the window: 7 (k = 6) on the offload cards, the RTX 5090 screened at 7 and 13.** The replay at S1's costs
 (§6) puts widths 7, 8 and 13 within 4% of each other on the trace (1.32, 1.32, 1.38); S5 measured 13 at 0.98–1.00 of
 7's gain on the trace (its rewrites 1.95 against 1.61, its short edits and quotes 1.00–1.03 against 1.09–1.19) and
-lower on prose; width 7 sits below the GEMV cliff (D6). The memory is the wide width's graphs, not its tokens: width 6
-costs the RTX 3090 lock the same pools as 7 (S9: 19.24 GiB both). On the RTX 5090 (experts resident, `max_seqs` 4)
+lower on prose; width 7 sits below the GEMV cliff (D6). **Rev 3, width 6** (panel C M3: rev 2 compared pools, which
+hide the staging slots): width 6 keeps the RTX 3090 lock's envelope at the MTP lock's 6 tokens, so it gives up 137 MiB
+of expert cache against width 7's 200 (S10, §7); on the traces it measured within the rounds' spread of 7 (set a
+1.23–1.24 against 1.20–1.21, set b 1.22–1.25 against 1.24–1.25) and on prose it lost the held-out 4096/3 in both
+rounds (0.963, 0.966 against 7's 0.982, 1.001). 7 stays. On the RTX 5090 (experts resident, `max_seqs` 4)
 step 2 screens 7 and 13 on acceptance 2's and 3's cells and keeps the faster that passes both. The engine's
 `max_draft_tokens` becomes 6 (or 12), `spec.k` 2.
 
@@ -265,7 +311,14 @@ copied back, the D11 corpus's its 2,048-token span with the first 1,024 again �
 tokens is captured before the timing, as the narrow one's already was (S7: a 4K cell paid ≈ 140 ms for it, 8%);
 (2) `--seqs`: the Holon worker ran every engine at `max_seqs` 1, which shrinks the MTP lock's verify envelope from 6
 tokens to 3 and not the hybrid's 7 (S5 measured there); a lock's own is now kept; (3) each token's stamp is recorded
-and `compare` pairs two arms over the tokens both emitted alike.
+and `compare` pairs two arms over the tokens both emitted alike. **Rev 3** (panels A M1, C M1): a step's tokens share
+one stamp, so rev 2's window, cut at the token where the outputs part, timed that step whole but counted only part
+of its tokens — against the burstier arm, up to 9% at 64 tokens; each arm's window now ends with the step that
+emitted the last common token, a request is judged from 128 common tokens (or its whole reply), a kind's ratio pools
+its requests' tokens and times (one stall no longer moves a 3-request geomean by 6%), and every kind reports the
+share of its tokens judged (an edit judged only on its copied `old` would overstate the gain: §1). And a second file
+set, `--set b` (panel C M5): the same kinds over 12 other files of like sizes, held out from every choice of S1–S9;
+S10 ran it once, and acceptance 2 judges both sets.
 
 **D9 — on by default where it wins.** If acceptance 2–4 and 6 pass on a card, its lock becomes the hybrid one (`slots:
 drafter = drafters.hybrid, draft_policy = std.spec.cost_k`, `max_draft_tokens` 6 (D7), `spec.k` 2, `spec.cost`
@@ -273,16 +326,19 @@ measured by `holon_tools tune --spec-cost`); `holon serve` with no flag picks it
 (an escalation with the evidence, §9). Flags stay overrides (`--max-draft-tokens 2` returns the base drafter alone,
 D1; `--slots drafter=drafters.mtp …`).
 
-**D10 — the cost: measured by `tune --spec-cost`, fixed in the lock.** Strata learns costs from host wall times;
-Holon's widths must repeat run to run (the snapshot trace, acceptance 1b), so the cost is a fixed number,
-`spec.cost`: the wide verify step's time over the narrow one's with one running request. `holon_tools tune
---spec-cost` measures it on the lock's own engine (as `--clock` fits a tier's step cost; panel B M2): a prompt that
-repeats random text, so the lookup drafts real tokens, decoded with the policy held at each declared k; the time a
-verify step takes from the decode's wall time over its verify steps, the median of 3 after a warm-up; written into the
-lock's plugin options. One number for every context (Strata's default too): S1's 1K and 4K ratios agree within 3%.
-Without it the policy prices the wide step at 1 + 0.1 a token past the narrow width (S1's slope on the A5000), which
-goes wide only on long copies (panel A m6: conservative). Like Strata's fixed table it cannot track a card that
-throttles; the clock screen before every recorded round stays.
+**D10 — the cost: measured by `tune --spec-cost`, fixed in the lock.** Strata learns costs from host wall times; Holon's
+widths must repeat run to run (the snapshot trace, acceptance 1b), so the cost is a fixed number, `spec.cost`: the wide
+verify step's time over the narrow one's with one running request. `holon_tools tune --spec-cost` measures it on the
+lock's own engine (as `--clock` fits a tier's step cost; panel B M2): a prompt that repeats a text, so the lookup drafts
+real tokens, decoded with the policy held at each declared k; the time a verify step takes from the decode's wall time
+over its verify steps, the median of 3 after a warm-up; written into the lock's plugin options. **Rev 3** (panels A m6,
+B m9, C): the text is the first 256 tokens of one of `tune`'s own prompts (`--prompts`, the judge's), not random ids,
+which route a MoE's experts unlike text and so misprice an offload card's wide step, whose cost follows its misses; and
+the RTX 5080's step 2 checks the tuned ratio against the wide and narrow steps timed on the edit trace itself. One
+number for every context (Strata's default too): S1's 1K and 4K ratios agree within 3%. Without it the policy prices the
+wide step at 1 + 0.1 a token past the narrow width (S1's slope on the A5000), which goes wide only on long copies (panel
+A m6: conservative). Like Strata's fixed table it cannot track a card that throttles; the clock screen before every
+recorded round stays.
 
 ## 5. Seams
 
@@ -324,9 +380,13 @@ throttles; the clock screen before every recorded round stays.
   rewrites 1.74, edits 1.30, short 1.18, quotes 1.14, geomean 1.32 (full-k gate 1.12; the latest trigram 1.06 with the
   full-k gate, which S3 measured at 1.03); width 13: 1.38; at depth 0: 1.44 (the lag's cost). On the two prose
   requests: 0.99–1.02 for every variant. The replay leaves out the per-step overhead and assumes MTP's misses are
-  independent of the copy, so it bounds from above.
-- **Spikes S5–S9** (the same card and lock; 2 ABBA rounds each; S5 at `max_seqs` 1, S6–S9 at the lock's 2; decode
-  ratios hybrid / MTP; `local/tmp`, not evidence):
+  independent of the copy, so it bounds from above. **Rev 3, the curve** (panel C m2: rev 3's rules — `WIDE`, the
+  copy rule, one q —, a narrow step 1 and a wide one `spec.cost`, set a, kinds pooled): at 1.30, 1.39, 1.50, 1.60,
+  1.70, 1.80, 2.00 the mean is 1.38, 1.34, 1.28, 1.24, 1.19, 1.15, 1.06 (past ≈ 1.9 the policy stays narrow, and the
+  narrow take-overs alone remain); S9 and S10 measured 0.90–0.96 of it at 1.39, so a card's acceptance-2 prediction is
+  0.90–0.96 × the curve at its tuned `spec.cost`: ≥ 1.10 throughout up to ≈ 1.6, across 1.10 at 1.6–1.75.
+- **Spikes S5–S10** (the same card and lock; 2 ABBA rounds each; S5 at `max_seqs` 1, S6–S10 at the lock's 2; decode
+  ratios hybrid / MTP; S5–S9 by full-reply ratios, S10 by rev 3's `compare`; `local/tmp`, not evidence):
 
   | spike | code | trace (12-request geomean; rewrite / edit / short / quote) | D11 prose decode (1K, 4K, 32K × 3 spans) |
   |---|---|---|---|
@@ -335,12 +395,17 @@ throttles; the clock screen before every recorded round stays.
   | S7 | `WIDE` 9 / 12 | 1.24–1.28 / 1.21–1.22 (none: 1.27–1.28) | 9 and 12: 4K/1, 4K/2 back to 0.98–0.99; 4K/0 0.92 (a graph captured on first use, D8) |
   | S8 | `WIDE` 9, a 64-token warm-up repeat (no copy) | 1.19 / 1.23 | 0.91–0.97 on 1K/0, 4K/0, 32K/0, 32K/2; 1.45 on 1K/2 |
   | S9 | + the copy rule (D4), the copying warm-ups (D8) | 1.28 / 1.21 (1.58–1.64 / 1.17–1.21 / 1.04–1.08 / 1.02–1.05) | 0.99–1.01 where the outputs agree (5 cells); 1.57–1.60 on 1K/2; parted cells 0.85–1.23 |
+  | S10 | rev 3 (one q, the profile, the flag's order), with five arms against MTP: rev 3; width 6; `WIDE` 6; no copy rule; no p | set a 1.21 / 1.20 (1.63 / 1.16 / 1.06–1.07 / 1.04–1.05), set b 1.24 / 1.25 (1.65–1.67 / 1.19–1.22 / 1.09–1.11 / 1.09–1.10); the four others 1.21–1.32, within the rounds' spread of it | 1K–32K × spans 0–5: rev 3 0.98–1.14 on the 14 judged cells, 1.62–1.68 on 1K/2, 4 cells parted before 128 tokens; each other arm lost one held-out cell in both rounds (D3, D4, D7) |
 
-  S9's prefill: 4K and 32K 0.99–1.00; 1K 0.92–0.93 on two spans and 0.76–0.87 on the others (a ≈ 70 ms stall of
-  unknown cause lands in one 1K prompt window of a run, either arm: MTP's 1K/2 in S8, MTP at the wide envelope in a
-  probe; it is why acceptance 3 judges the median over spans). In process, three prompts each, the 1K prompt took
-  300 ms with the MTP lock, 320 with the hybrid and 320 with the MTP lock held to the hybrid's pools: the price of
-  §7's memory, not the drafter.
+  S9's prefill: 4K and 32K 0.99–1.00; 1K 0.92–0.93 on two spans and 0.76–0.87 on the others. In process, three
+  prompts each, the 1K prompt took 300 ms with the MTP lock, 320 with the hybrid and 320 with the MTP lock held to the
+  hybrid's pools: the price of §7's memory, not the drafter. S10's 1K prefill, the median of six spans: 0.94, 0.93;
+  4K and 32K 1.00. **The 1K stall (S10b,** panel C m1**):** a 1K prompt's prefill takes 60–120 ms more in a few cells
+  of a run — the same cells in every run of an arm (the hybrid: 1024/4 and 1024/5 in four runs, in process and under
+  `offload_ctx`), other cells for another arm (width 6: 1024/2, 1024/3; the MTP lock: none in three runs, 1024/2–5
+  in one), in the prefill step itself, with no graph captured; so not a first use (a 1K prompt in the warm-up would
+  not move it) but the state the previous requests leave in the expert cache (the arms' decodes differ). Acceptance 3
+  takes the median of six spans for it.
 - **Predictions:** acceptance 2–4 as stated there; per card, the 24 GB cards like the A5000 (the same lock family and
   ratios within 10%: `v1-qwen4-agents.md` §6), the RTX 5080 below (§9), the RTX 5090 above on the rewrites if width 13
   wins its screen.
@@ -348,27 +413,38 @@ throttles; the clock screen before every recorded round stays.
 
 ## 7. Memory fit
 
-Measured on the RTX 3090 lock (S9, an RTX A5000, `max_seqs` 2): state pools 19.42 → 19.24 GiB, 184 MiB, ≈ 1.4% of
-the expert cache's slots (17,922 → 17,678 in the four target classes). Where it goes, by the executor's own reads: the
-graph estimate +76 MiB (three verify graphs at width 7 in bucket 1, each bucket's execs priced at their largest's), the
-free memory read after it −68 MiB outside the allocator (the code those captures load, kept: the estimate also counts
-it once per bucket, so ≈ 50–70 MiB of it stays unused at run time — the hybrid's least free VRAM over a run is 46–72
-MiB above the MTP lock's), +40 MiB of allocator segments a cuBLAS workspace held at the read (where it lands is
-chance), +7 MiB of buffers (the lookup's history and constants, GDN's replay rows, PLE's saved C). Not the staging
-slots: width 6 (no envelope growth at `max_seqs` 2) costs the same pools as 7; MTP alone at the wide envelope costs
-164 MiB. Predicted 150–220 MiB on every card (acceptance 6), taken from the expert cache by the ledger; host RAM
-unchanged. Its price is acceptance 3's 1K prefill bar. The estimate's double count is older than this milestone
-(§9).
+What the hybrid costs is expert cache: the offload store's slots are what is left of the state pools after its graphed
+staging slots, which sit inside them (`tiered/store.py`). Measured on the RTX 3090 lock (an RTX A5000, `max_seqs` 2):
+
+| | MTP lock | rev 2 (S9) | rev 3, width 7 (S10) | rev 3, width 6 (S10) |
+|---|---|---|---|---|
+| state pools | 19.42 GiB | 19.24 (−184 MiB) | 19.28 (−140) | 19.28 (−140) |
+| staging slots per class (top_k 8 × a verify step's most tokens) | 48 | 56 (+58 MiB over the six classes) | 56 (+58) | 48 |
+| expert cache, target classes | 17,918–17,922 slots | 17,678 | 17,718 | 17,782 |
+| **expert cache lost** (slots × their bytes, all classes) | — | **245 MiB** | **200 MiB** (1.1% of it) | **137 MiB** |
+
+Rev 2's account read the pools only, so it put the staging at nothing ("width 6 costs the same pools as 7": the same
+pools, 63 MiB more cache; panel C M3). The pools' 140 MiB, by the executor's reads (S9's decomposition; at rev 3 the
+free memory read is 40 MiB higher: the cuBLAS workspace segments S9 found pinned at the read are gone — rev 3 also
+profiles the 1 × 7 step, D5; which change freed them is not traced): the graph estimate +76 MiB (three verify
+graphs at width 7 in bucket 1, each bucket's execs priced at their largest's), the free memory read after it −68 MiB
+outside the allocator (the code those captures load, kept: the estimate also counts it once per bucket, so part of it
+stays unused at run time — the hybrid's least free VRAM over a run is 28–52 MiB above the MTP lock's, S10), +7 MiB of
+buffers (the lookup's history, GDN's replay rows, PLE's saved C). So of the 200 MiB, ≈ 150 is need (graphs and their
+code, buffers, staging) and ≈ 30–50 the estimate's double count (§9). Predicted 150–230 MiB on every card (acceptance
+6), taken from the expert cache by the ledger; host RAM unchanged. Its price is acceptance 3's 1K prefill: a 1K
+prompt streams the experts the cache misses, so its time grows with the cache lost (S9: +20 ms for 245 MiB; S10:
++15 ms for 200).
 
 ## 8. Steps
 
 | step | work | checks | days |
 |---|---|---|---|
-| 0 | design; spikes S1–S9 (A5000); the replays | panel rev 1 … clean | 1 |
+| 0 | design; spikes S1–S10 (A5000); the replays | panel rev 1 … clean | 1 |
 | 1 | the core seam; ngram's lookup (kernel) and `propose`; units for mtp/ngram; `drafters.hybrid`; `std.spec.cost_k`; `tune --spec-cost`; `bench/edit_trace.py`; `offload_ctx.py` `--seqs`, stamps, `compare`, warm-up; tests | affected tests on CPU and GPU; `bounded` spec vs plain on the A5000 | 1 |
-| 2 | per card: `tune --spec-cost`; the RTX 5090's width screen (D7) on acceptance 2's and 3's cells | records in `local/evidence/` | 0.5 |
-| 3 | acceptance 2, 3, 5 rounds per card; acceptance 4 per card; acceptance 6 | ABBA, clock screens | 1.5 |
-| 4 | locks (`tune --approve` per passing card), propagation of every moved lock ×3, `check_locks --release` | | 1 |
+| 2 | per card: `tune --spec-cost` and the acceptance-2 prediction it implies (§6's curve); the RTX 5090's width screen (D7) on acceptance 2's and 3's cells; the RTX 5080's checks (D10: the ratio against the trace's own steps; acceptance 3's three arms on 1K, 4K and the short and quote kinds; the cache slots by width; misses per narrow and wide step) | records in `local/evidence/` | 0.5 |
+| 3 | acceptance 2 (both sets), 3 (three arms, six spans), 5 rounds per card; acceptance 4 per card; acceptance 6 | ABBA, clock screens | 2 |
+| 4 | locks (`tune --approve` per passing card); propagation of the 31 heads ×3 on the four classes (acceptance 8); `check_locks --release` | | 1.5 |
 | 5 | docs; full suite (GPU-sharded), `run_all.sh`; panel code review; close | | 0.5 |
 
 ## 9. Risks and deferred items
@@ -385,9 +461,13 @@ unchanged. Its price is acceptance 3's 1K prefill bar. The estimate's double cou
 - **The graph estimate's double count (found here, older than this milestone; deferred):** capturing a lock's graphs
   loads kernels' code for good, and the estimate counts that code once per bucket and again in the free memory read
   after it: on the RTX 3090 lock ≈ 270 MiB of pools (the MTP lock's estimate falls from 362 to 86 MiB when the code is
-  loaded before measuring). It is not free to take back: graphs a planner keys by how far a row has reached (QSA's
-  sparse attention past 2,051 tokens) are captured on first use, outside the estimate, and today that surplus is what
-  holds them. Counting them at start is a core change for every lock: its own milestone.
+  loaded before measuring); of the hybrid's own price (§7) ≈ 50–70 MiB. It is not free to take back: graphs a planner
+  keys by how far a row has reached (QSA's sparse attention past 2,051 tokens) are captured on first use, outside the
+  estimate, and today that surplus is what holds them. A fix gives every lock's serving pools ≈ 270 MiB more, while
+  its snapshot runs on the pools it recorded (`propagate`: the trace would advance unchanged), so no check this
+  milestone runs would test the margin the first-use graphs then lack: its own milestone, with those graphs counted
+  at start. No scoped fix for the hybrid alone keeps the other locks' sizes as they are (panel C M4): the double count
+  is in how every bucket's execs are priced, not in the added width.
 - **Deferred:** an exact graph estimate (above); Strata's chain (lookup after the MTP drafts); wide steps for
   constrained rows (the masks' host cost, unmeasured); a lookup across requests (REST / SuffixDecoding's global tree);
   costs bucketed by context; batched wide steps; the staging slots of a class pinned whole (MTP at `aux.*=1.0` needs
@@ -421,4 +501,43 @@ everywhere: a bar changed after the spikes, escalated to the owner with this rev
 every card (rev 1: 160 on the RTX 5080, predicted from the staging slots alone). Found and deferred: the graph
 estimate's double count (§9).
 
-**Rev 2 → panel:** ⟨pending⟩.
+**Rev 2 → panel.** A (correctness; re-ran D2's rule against a reference on 4,000 cases and the tiny model's exactness
+over 11 configurations, all equal): M1 `compare`'s window cut inside a step and blind to how much of a reply it
+judged → step-end windows, judged shares, a kind with too little judged an escalation (§1, D8); m2 a verify row in
+flight past a preemption committed its stale `n_draft` → 0 for a row no longer running (`engine._commit`; A's probe:
+14 preemptions, 0 stale counts after it); m3 the profile missed the 1 × 7 step → both shapes (D5); m4 the copy flag
+cleared by another row's commit → only by its own (D4; `test_fixed_k.py`); m5 leftover products (`tune --cpu-split`'s
+miss bound → `verify_tokens`; ngram's torch-path constants → that path only); m6 random ids in `--spec-cost` →
+the tune's prompts (D10), `ngram.max` below `WIDE` → the site parameter wins, `WIDE` ≤ `MATCH` asserted (D1). B
+(generality): M1 `max_verify_tokens` unlisted in `core/abi.txt` → `check_abi.py` reads subscript keys, listed; M2 the
+seam's price unstated → the 31 heads named (acceptance 8), weighed (D5), budgeted (step 4), §9's reason corrected;
+m1 `BuildsPolicy`'s docstring says the policy is built before the model; m2 the clamp silent → counted
+(`spec_clamped_steps`, `test_plans.py`); m3 = A m3; m4 the scalar envelope's limit → recorded (D5); m5 = A m6; m6 = A
+m5; m7 cost_k's buckets → one q (D4), p measured by ablation (S10); m8 constants, not options (D3); m9 the instance
+override documented in `spec_cost`'s docstring, the prompts as A m6; m10 the warm-up change noted in
+`bench/README.md`. C (performance and numerics): M1 = A M1, the minimum raised to 128 tokens and kinds pooled; M2 the
+parted prose cells unpredicted → measured per cell with step-end windows (S10) and predicted from them (acceptance 3);
+M3 the memory measured as pools, blind to the staging slots inside them → acceptance 6 measures the expert cache lost,
+staging reported (§7: S9's 184 MiB of pools were 245 MiB of cache, 58 of them staging; rev 2's "width 6 costs the
+same" compared pools); M4 the price includes accounting, not need → the bar split into the drafter's cost against the
+MTP lock held to the hybrid's cache and the memory's price (acceptance 3), the accounting share and the deferred fix
+put to the owner with numbers (§9: no scoped fix keeps the other locks' sizes); M5 confounded, in-sample evidence →
+S10 ablates the copy rule and p alone, re-screens `WIDE` 6 / 9 and width 6, on held-out cells (trace set b, spans
+3–5); m1 the stall → S10b timed its steps: not a first use but the cache's state, the same cells every run (§6), so
+the median over six spans; m2 predictions on their bars → stated as likely 3 more rounds, and
+acceptance 2's from the card's tuned cost by §6's curve; m3 acceptance 4's decode prediction → ≈ 1.00. The RTX 5080's
+five measurements are step 2's (§8). Rejected: none.
+
+**Rev 3 (the author, from S10).** S10 ran rev 3's code and one arm per rule taken out, on both trace sets and six prose
+spans (§6). Every variant passed the traces alike (1.20–1.32, within the rounds' spread), so the traces cannot rank the
+rules; each variant but rev 3 lost one held-out prose cell in both rounds (D3, D4, D7) — one cell each, thin, but the
+only evidence that separates them, and it keeps all four (`WIDE` 9, the copy rule, p, width 7). The held-out set b
+measured as set a did (1.24–1.25 against 1.20–1.21): no sign the rules fit set a. Memory re-measured as the expert cache
+(§7): 200 MiB at rev 3 (245 at rev 2), so acceptance 6 predicts 150–230. The 1K stall is not a first use (S10b, §6), so
+acceptance 3 takes the median over six spans, and a context with fewer than half its cells judged (cells part early
+and deterministically: 4 of 18 at S10) is an escalation rather than a silent pass. Acceptance 3's three arms split the
+drafter's cost from the memory's price; the relaxed bars (ii) stay escalated to the owner, now with the accounting
+share and the deferred fix's numbers (§7, §9): the 200 MiB hold ≈ 30–50 MiB of double count, and the 1K price at need
+alone would be ≈ 0.95 instead of 0.93–0.94.
+
+**Rev 3 → panel:** ⟨pending⟩.

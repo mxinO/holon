@@ -634,6 +634,7 @@ max_draft_tokens
 max_model_len
 max_seqs
 max_step_tokens
+max_verify_tokens
 page_size
 planner.device_lens
 plugins

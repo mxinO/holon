@@ -24,21 +24,26 @@ class Plugin:
         host.require_c_toolchain()            # Triton's launchers need a C compiler (docs/dev/v1-pip.md D-H)
         regs.units.add("drafters.ngram", self.build)     # (a drafter composing this one's: drafters.hybrid)
 
-    def build(self, ctx, target, n_max: int = 3):
-        """`n_max`: `ngram.max`'s default (a composing drafter's, as a unit's site parameter)."""
+    def build(self, ctx, target, n_max: int | None = None):
+        """`n_max`: a composing drafter's agreement counted to (a unit's site parameter: it wins over `ngram.max`)."""
         opts = ctx.options.get("plugins", {})
-        return NGramDrafter(ctx, int(opts.get("ngram.max", n_max)), int(opts.get("ngram.min", 2)))
+        return NGramDrafter(ctx, int(n_max or opts.get("ngram.max", 3)), int(opts.get("ngram.min", 2)))
 
 
 class NGramDrafter:
     def __init__(self, ctx, n_max: int, n_min: int) -> None:
         if not 1 <= n_min <= n_max:
             raise ValueError(f"ngram sizes {n_min}..{n_max}: need 1 <= min <= max")
-        self.n_min, self.k = n_min, ctx.options["max_draft_tokens"]
+        self.n_min, self.n_max, self.k = n_min, n_max, ctx.options["max_draft_tokens"]
         self.length = ctx.options["max_model_len"]
         self.history = ctx.static("drafter.ngram.history", (ctx.options["max_seqs"] + 1, self.length), torch.int64)
         self.history.fill_(-1)
-        # constants of the lookup: each position b's n_max tokens before it (index, and whether inside the row)
+        self.kernel = None                          # the search's Triton kernel where CUDA runs it
+        if torch.device(ctx.device).type == "cuda":
+            from . import kernel
+            self.kernel = kernel
+            return
+        # the torch ops' constants: each position b's n_max tokens before it (index, and whether inside the row)
         self.pos = ctx.static("drafter.ngram.pos", (self.length,), torch.int64)
         self.j = ctx.static("drafter.ngram.j", (n_max,), torch.int64)
         self.back = ctx.static("drafter.ngram.back", (self.length, n_max), torch.int64)
@@ -47,10 +52,6 @@ class NGramDrafter:
         self.j.copy_(torch.arange(n_max))
         self.inside.copy_(self.pos[:, None] - 1 - self.j >= 0)
         self.back.copy_((self.pos[:, None] - 1 - self.j).clamp(min=0))
-        self.kernel = None                          # the search's Triton kernel where CUDA runs it
-        if torch.device(ctx.device).type == "cuda":
-            from . import kernel
-            self.kernel = kernel
 
     def admit(self, slot: int, tokens: list[int]) -> None:
         row = torch.tensor(tokens[: self.length], dtype=torch.int64, pin_memory=self.history.is_cuda)
@@ -94,7 +95,7 @@ class NGramDrafter:
         match)."""
         r, span = hist.shape
         if self.kernel is not None:
-            best = self.kernel.longest(hist, length, len(self.j))
+            best = self.kernel.longest(hist, length, self.n_max)
         else:
             tail = hist.gather(1, (length[:, None] - 1 - self.j).clamp(min=0))             # the row's end, backwards
             before = hist.gather(1, self.back.view(1, -1).expand(r, -1)).view(r, span, -1)  # [R, L, M]: before each b

@@ -144,7 +144,7 @@ def _tune(a: argparse.Namespace) -> int:
     resolved = _pins(Lock(locks.plan_of(engine)))  # every tuned op starts pinned to what the base resolves to
     ops = tune.candidates(engine, tuple(a.ops))
     store = engine.ctx.shared_objects.get("std.moe.offload")
-    misses = store and store.top_k * base.max_seqs * (1 + base.max_draft_tokens)   # a graphed pass's most
+    misses = store and store.top_k * engine.verify_tokens            # a graphed pass's most
     isa = engine.ctx.fingerprint.cpu_isa
     page_unit = max((p.unit_bytes for p in engine.ledger.pools.values() if p.tokens_per_unit and not p.host),
                     default=0)                       # the SSD level's I/O unit: a page, unit-major (D10)
@@ -184,7 +184,7 @@ def _tune(a: argparse.Namespace) -> int:
         base = dataclasses.replace(base, plugin_options=base.plugin_options | {"state_tier.step_cost": cost})
 
     if a.spec_cost:                                  # the draft policy's wide step, on the settings the lock will run
-        steps = tune.spec_cost(base)
+        steps = tune.spec_cost(base, [p.ids for p in PromptSet.load(a.prompts).prompts])
         narrow, wide = min(steps), max(steps)
         cost = f"{steps[wide] / steps[narrow]:.3g}"
         record["spec_cost"] = {"step_seconds": steps, "spec_cost": cost}

@@ -109,11 +109,15 @@ def _default(f: dataclasses.Field) -> str:
 
 
 def options_keys() -> list[str]:
-    """String keys of the dict literals the core builds `BuildCtx.options` from (`options = {…}`, `… | {…}`)."""
+    """String keys of the dict literals the core builds `BuildCtx.options` from (`options = {…}`, `… | {…}`) and the
+    keys it assigns (`options["…"] = …`)."""
     keys = set()
     for path in (CORE / "core").rglob("*.py"):
         for node in ast.walk(ast.parse(path.read_text())):
             literal = None
+            if isinstance(node, ast.Assign):
+                keys |= {t.slice.value for t in node.targets if isinstance(t, ast.Subscript)
+                         and getattr(t.value, "id", "") == "options" and isinstance(t.slice, ast.Constant)}
             if isinstance(node, ast.Assign) and any(getattr(t, "id", "") == "options" for t in node.targets):
                 literal = node.value
             elif isinstance(node, ast.BinOp) and isinstance(node.op, ast.BitOr) and \

@@ -6,7 +6,7 @@ rewrites, edit turns and quoted tool output do (docs/dev/v1-qwen4-lookup.md D8).
 Material is public only: Python files of this repository (Apache-2.0) read at a pinned commit (`git show`: run it in a
 clone that has the commit), so the plan is the same wherever it is built. The prompts are rendered by the model's own
 chat template (its Holon bundle, thinking off), the ids every engine reads. Four kinds, three requests each, each over
-its own files:
+its own files (two disjoint sets of files, `--set`):
 - `rewrite`: a file in a code block and an instruction to rename one of its functions everywhere and reply with the
   whole file (the reply copies the file with a few changed lines);
 - `edit`: an agent's turn: its instructions, three files read through a `read_file` tool (line-numbered, as agent
@@ -19,7 +19,7 @@ A request generates its whole reply: `write` caps each one's tokens (`output`); 
 the reply a reference run produced (the ids an `offload_ctx.py` Holon arm records, up to its first end-of-turn token),
 so every arm and engine times the same reply, run past EOS for none (ignore-EOS at that length).
 
-    python bench/edit_trace.py write --model <model file or id> --out plan.json [--commit <sha>]
+    python bench/edit_trace.py write --model <model file or id> --out plan.json [--commit <sha>] [--set a|b]
     python bench/edit_trace.py trim --model <model> --plan plan.json --raw <run>/raw.jsonl --arm <arm> \\
         --out trimmed.json
 """
@@ -34,13 +34,25 @@ import subprocess
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 COMMIT = "b88c6ad4185c962154221a7127d60963e9307423"      # public main when the tool was written
-FILES = {   # each kind's target files: public files of this repository
-    "rewrite": ["std/holon_std/spec/rejection/verifier.py", "bench/clock_check.py", "std/holon_std/tiered/fit.py"],
-    "edit": ["plugins/holon_plugins/drafters/mtp/plugin.py", "std/holon_std/sampling/sampler.py",
-             "std/holon_std/weights/hf/source.py"],
-    "short": ["std/holon_std/spec/greedy/verifier.py", "plugins/holon_plugins/drafters/ngram/plugin.py",
-              "std/holon_std/moe/units.py"],
-    "quote": ["judge/holon_judge/snapshot.py", "std/holon_std/weights/gguf/hub.py", "plugins/holon_plugins/host.py"],
+SETS = {   # each kind's target files: public files of this repository, two disjoint sets of like sizes ("b" held out
+    "a": {  # from the tuning of docs/dev/v1-qwen4-lookup.md, which judges both)
+        "rewrite": ["std/holon_std/spec/rejection/verifier.py", "bench/clock_check.py", "std/holon_std/tiered/fit.py"],
+        "edit": ["plugins/holon_plugins/drafters/mtp/plugin.py", "std/holon_std/sampling/sampler.py",
+                 "std/holon_std/weights/hf/source.py"],
+        "short": ["std/holon_std/spec/greedy/verifier.py", "plugins/holon_plugins/drafters/ngram/plugin.py",
+                  "std/holon_std/moe/units.py"],
+        "quote": ["judge/holon_judge/snapshot.py", "std/holon_std/weights/gguf/hub.py",
+                  "plugins/holon_plugins/host.py"],
+    },
+    "b": {
+        "rewrite": ["std/holon_std/tiered/move.py", "judge/holon_judge/modes.py",
+                    "plugins/holon_plugins/placement/promote/plugin.py"],
+        "edit": ["std/holon_std/weights/gguf/source.py", "judge/holon_judge/placement.py",
+                 "std/holon_std/state/recurrent/kind.py"],
+        "short": ["std/holon_std/spec/fixed_k/plugin.py", "std/holon_std/tiered/residency.py",
+                  "std/holon_std/mixers/gqa/units.py"],
+        "quote": ["tools/holon_tools/locks.py", "bench/timeline.py", "std/holon_std/spec/mtp_head/units.py"],
+    },
 }
 WARMUP = "core/holon/api/batch.py"      # 2.3K tokens: its copy's steps reach past 2,051 tokens (Qwen4's dense
                                        # attention limit), so no timed step meets a graph captured on first use
@@ -84,10 +96,10 @@ def read(path: str, text: str, i: int) -> list[dict]:
             {"role": "tool", "tool_call_id": f"call_{i}", "content": numbered(text)}]
 
 
-def requests(commit: str, render, count) -> tuple[dict, list[dict]]:
+def requests(commit: str, files: dict[str, list[str]], render, count) -> tuple[dict, list[dict]]:
     """The warm-up and the timed requests, each with its token cap (`output`: the reply's text and some to spare)."""
     out = []
-    for path in FILES["rewrite"]:
+    for path in files["rewrite"]:
         text = show(commit, path)
         tree = ast.parse(text)
         names = {n.id for n in ast.walk(tree) if isinstance(n, ast.Name)} | {
@@ -97,16 +109,16 @@ def requests(commit: str, render, count) -> tuple[dict, list[dict]]:
                  f"`{name}_v2` everywhere in this file. Reply with the whole updated file in one code block and "
                  f"nothing else."}]
         out.append(("rewrite", path, msgs, count(text) + 256))
-    for path in FILES["edit"]:
+    for path in files["edit"]:
         msgs = [{"role": "system", "content": AGENT}, {"role": "user", "content": f"Add input validation to the "
                  f"longest function in `{path}`; first read the files it works with."}]
-        for j, p in enumerate([p for p in FILES["edit"] if p != path] + [path]):   # the target last, two before it
+        for j, p in enumerate([p for p in files["edit"] if p != path] + [path]):   # the target last, two before it
             msgs += read(p, show(commit, p), j)
         name, body = functions(show(commit, path))[0]
         msgs.append({"role": "user", "content": f"Now edit `{name}` in `{path}`: at its start, raise ValueError "
                      f"on an invalid argument. `old` is the whole current function."})
         out.append(("edit", path, msgs, 2 * count(body) + 384))
-    for path in FILES["short"]:
+    for path in files["short"]:
         text = show(commit, path)
         lines = text.splitlines()
         body = functions(text)[0][1].splitlines()
@@ -118,7 +130,7 @@ def requests(commit: str, render, count) -> tuple[dict, list[dict]]:
         msgs.append({"role": "user", "content": "Add the comment `# checked` at the end of that line. `old` is the "
                      "line with the line before and after it."})
         out.append(("short", path, msgs, 384))
-    for path in FILES["quote"]:
+    for path in files["quote"]:
         text = show(commit, path)
         name, body = functions(text)[0]
         msgs = [{"role": "user", "content": f"Show me how `{path}` works."}, *read(path, text, 0),
@@ -150,6 +162,7 @@ def main() -> None:
     w.add_argument("--model", required=True, help="the model whose bundle renders the prompts (its file or id)")
     w.add_argument("--out", required=True)
     w.add_argument("--commit", default=COMMIT, help="the commit the files are read at")
+    w.add_argument("--set", default="a", choices=sorted(SETS), help="the file set (b: held out from the tuning)")
     t = sub.add_parser("trim", help="set each request's tokens to a reference run's reply")
     t.add_argument("--model", required=True, help="the model (its end-of-turn ids)")
     t.add_argument("--plan", required=True)
@@ -173,9 +186,10 @@ def main() -> None:
         return list(b.render_chat(msgs, tools=TOOLS if any("tool_calls" in m for m in msgs) else None,
                                   enable_thinking=False))
 
-    warm, reqs = requests(a.commit, render, lambda text: len(b.tokenizer.encode(text)))
+    warm, reqs = requests(a.commit, SETS[a.set], render, lambda text: len(b.tokenizer.encode(text)))
     corpus = [r["ids"] for r in reqs]
-    plan = {"corpus": f"edit@{a.commit}", "corpus_tokens": sum(map(len, corpus)),
+    name = "edit" if a.set == "a" else f"edit-{a.set}"
+    plan = {"corpus": f"{name}@{a.commit}", "corpus_tokens": sum(map(len, corpus)),
             "corpus_sha256": hashlib.sha256(json.dumps(corpus).encode()).hexdigest(), "warmup": warm,
             "requests": reqs}
     pathlib.Path(a.out).write_text(json.dumps(plan))

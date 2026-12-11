@@ -31,6 +31,7 @@ from holon.api import Ref
 LOOKUP = "drafters.ngram@1"
 MATCH = 16                  # the lookup's agreement counted to (its `ngram.max`): a copy, not a common phrase, wins
 WIDE = 9                    # the agreement a taken-over row drafts past k from (below it: k of the lookup's tokens)
+assert WIDE <= MATCH        # (the lookup counts agreements to MATCH, whatever `ngram.max` says: its site parameter)
 
 
 class Plugin:

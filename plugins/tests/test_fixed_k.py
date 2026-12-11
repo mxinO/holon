@@ -44,6 +44,7 @@ def test_cost_k_goes_wide_by_expected_tokens_per_cost():
     assert policy.k([types.SimpleNamespace(n_draft=7, constrained=True)]) == 2       # a grammar's row: narrow
     assert policy.k([copy]) == 2               # one lookup row: not yet a copy
     policy.observe(copy, 2, 7, 2)              # (a lookup row that accepted all it verified)
+    policy.observe(narrow, 2, 2, 0)            # another row's commit after it (one that finished) leaves it copying
     assert policy.k([copy]) == 7               # priors q 0.88, p 0.8: (0.8 · 5.3 + 0.2 · 2.2) / 1.5 against 2.65 · 1.03
     for _ in range(10):                        # wide steps whose copy had ended when verified: p falls to ≈ 0.25
         policy.observe(narrow, 7, 2, 2)
