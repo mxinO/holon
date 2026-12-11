@@ -776,8 +776,8 @@ with an HTTP error while four desktops listed it within minutes. Next: step 11 o
   | 2 | Edit trace, hybrid / MTP (two sets): RTX 5080 1.23 / 1.28, 4090 1.32 / 1.36, 3090 1.20 / 1.26, 5090 1.34 / 1.37 (width 13: 1.40 / 1.45); rewrites 1.69–1.95 |
   | 3 | Ordinary text (1K / 4K / 32K, capped pool): RTX 5090 0.984–0.997, pass; RTX 3090 32K 0.96, 4090 1K 0.98, 5080 4K / 32K 0.97, lowest cells 0.93–0.94 (the narrow take-overs, spike S11): fail |
   | 4 | Agent bench: RTX 5090 pass (wall 0.4–2.4% less); the RTX 4090's TTFT borderline, the 5080's below 0.95 in two rounds of three; expert cache lost 93–167 MiB on the offload cards (bar 256) |
-  | 5 | Locks: all 31 heads propagated byte-identical ×3 at the core seam; the RTX 5090's hybrid lock (width 7, `spec.cost` 1.22); width 13 escalated (acceptance 4 borderline) |
-  | 6 | Open: a rule for narrow take-overs that keeps the edit gain without the prose loss; the prefill-only pass's 1K bias on the offload cards; the graph estimate's double count (its own milestone) |
+  | 5 | Locks: all 31 heads propagated byte-identical ×3 at the core seam; the RTX 5090's hybrid lock (width 7, `spec.cost` 1.22); width 13 passes too and D7 picks it, escalated (thinner acceptance 3 margins: lowest cell 0.953) |
+  | 6 | Open: a rule without narrow take-overs (S11: it keeps the held-out set's edit gain; the prose loss unconfirmed); the prefill-only pass's 1K bias on the offload cards; the graph estimate's double count (its own milestone) |
 - **Required staging units and a short card** (panel, K's close): when the staging units are in a pool's minimum
   (a state tier's, `max_seqs` + 1), a shortfall should come out of the context instead of refusing the start. Checked
   at the close review: a served start already does (`clamp_context`: `rtx-5080/12.lock` at a 2.79 GiB state budget
