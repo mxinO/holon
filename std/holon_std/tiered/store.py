@@ -335,6 +335,12 @@ class TieredStore:
             for c in self.classes.values():     # (under `fit` every piece until f is solved: `_fit_tier`)
                 c.held = self.tiers[0].holds(c.name, len(c.pieces))
             self.exclusive = self.exclusive or any(c.held < len(c.pieces) for c in self.classes.values())
+            if self.exclusive and self._auxiliary:   # (a set share's; `before_materialize` refuses `fit`'s)
+                raise OutOfUnits(f"{self.name}: RAM holds a share of the experts only (exclusive tiers), which take no "
+                                 "auxiliary model's experts (a drafter's head: docs/dev/v1-glm-ram.md m8; its calls "
+                                 "run in the step's tail graph, after the target's moves would have to join: "
+                                 "docs/dev/v1-graph-mem.md D4): serve without speculation (--max-draft-tokens 0) "
+                                 "or with RAM holding every expert")
             if self._ram_decay is None:
                 self._ram_decay = RAM_HEAT if self.exclusive else 0.0
             ranked = self.policy.device_owned and getattr(self.policy, "heat", None) is not None

@@ -193,6 +193,23 @@ def test_an_aux_layer_that_runs_no_prompt_rows_never_holds_a_loan(tmp_path_facto
     assert [out[r] for r in rids] == want and store.borrowed["ring"] > 0 and all(lent)
 
 
+def test_exclusive_tiers_refuse_an_aux_models_experts(tmp_path_factory, tmp_path):
+    """RAM holding a share of the auxiliary model's experts only (`moe.ram` naming its class, the target's whole):
+    exclusive tiers, which take no auxiliary model's experts (as `moe.ram=fit` refuses: its calls run in the step's
+    tail graph, docs/dev/v1-graph-mem.md D4), so the start refuses with the error `holon serve` falls back on."""
+    from holon.api import OutOfUnits
+
+    from .moe_engine_common import Q, _gguf_and_dense, _tiny_moe
+
+    checkpoint, prompts = _tiny_moe(tmp_path_factory, 2)
+    file, _ = _gguf_and_dense(checkpoint, tmp_path, Q.Q8_0)
+    _oracle(prompts, [[] for _ in prompts], ahead=True)
+    with pytest.raises(OutOfUnits, match="take no auxiliary model's experts"):
+        _engine(file, host_memory=1 << 24, plugin_options={
+            "moe.store": "std.moe.offload@1", "moe.ram": "aux.gate_up.q8_0.64x64=0.5", "aux.write_kv": True,
+            "moe.tiers": "std.tiered.pinned@1,std.tiered.gguf_direct@1"})
+
+
 def test_pinned_aux_classes_are_seeded_first_beside_a_fill_target(tmp_path_factory, tmp_path):
     """`moe.cache` by pattern: `aux.*=1.0` pins an auxiliary model's classes (an MTP head's experts, FN D12a) whole
     beside the target's fill classes, and a pinned class beside fill ones is seeded first — a fill pool short of
