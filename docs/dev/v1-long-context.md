@@ -144,12 +144,12 @@ over its spans.
    process's anonymous memory at the budget read (a), what the start took since (R, the engine's `host memory` line)
    and H logged and recorded; (a) runs under a cgroup as large as the RAM, so R is read by the formula (b) reads it
    with. (b) RAM-short starts with no flag beyond `--max-model-len 262144`, under a cgroup `MemoryMax` derived from
-   (a)'s log: **clamp row** MemoryMax = a + R_a + max(6 GiB, 5%) + the build-time pins + the tier's payload floor +
-   1.81 GiB, so H_pred = 131,456 (1.81 GiB at 14,784 B, block-floored): pass if |H − H_pred| ≤ 10,240 tokens (0.15 GB
-   of R's spread) and the logged terms give H (budget − pins − R − the floor, at 14,784 B, block-floored: a logging
+   (a)'s log: **clamp row** MemoryMax = a + R_a + host_headroom(MemoryMax) (6 GiB, 5% of it being less) + the
+   build-time pins + the tier's payload floor + 1.81 GiB, so H_pred = 131,456 (1.81 GiB at 14,784 B, block-floored):
+   pass if |H − H_pred| ≤ 14,336 tokens (0.21 GB, R's spread across starts, §11) and the logged terms give H (budget − pins − R − the floor, at 14,784 B, block-floored: a logging
    check); R_b − R_a, and the cgroup's dirty and writeback pages at the budget read and the final pin, recorded;
    **spill row** 48.5 GiB: the PLE rows (10.7 GiB) do not fit, spill to the SSD, and the full context is served (36.6
-   GiB pinned; the tier max(its floor, 2.9–3.9 GiB − R), the context full while 2.9–3.9 GiB − R ≥ the floor). Each
+   GiB pinned; the tier max(its floor, 3.4–4.4 GiB − R), the context full while 3.4–4.4 GiB − R ≥ the floor). Each
    answers a request, swap 0. (Restated 2026-12-12 with the RAM-short fixes, before any 6(b) run, §11.)
    (c) The host RAM the live KV pins, measured as the difference of `memory.current − active_file −
    inactive_file` (the formula `platform.host_ram` uses) between a start with `qsa.kv=host` and with `qsa.kv=device`
@@ -605,7 +605,7 @@ GiB on the offload locks, 4 on the RTX 5090; headroom max(6 GiB, 5%)):
 | RTX 3090 / 4090 / 5080 at 262,144, `max_seqs` 2 | 262,144 | 3.61 GiB | ≈ 47.3 GiB | the tier's 8 GiB fits |
 | RTX 5090 at 262,144, `max_seqs` 4 | 1,048,576 | 14.4 GiB | ≈ 33.4 GiB | the tier's 4 GiB fits |
 | an offload card, the clamp row of 6(b) | ≈ 131K | ≈ 1.8 GiB | ≈ 45.5 GiB | the tier at its payload floor (0.18 GiB) |
-| an offload card, 48.5 GiB | 262,144 (PLE spilled) | 3.61 GiB | ≈ 36.6 GiB | the tier 2.9–3.9 GiB less R |
+| an offload card, 48.5 GiB | 262,144 (PLE spilled) | 3.61 GiB | ≈ 36.6 GiB | the tier 3.4–4.4 GiB less R |
 
 ## 8. Steps
 

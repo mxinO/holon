@@ -667,8 +667,15 @@ def test_host_placed_paged_state_is_pinned_at_each_materialize_to_what_device_co
     assert far.pool.host and far.pool.mapped and far.pool.capacity - 1 == ledger.paged_units(PAGE) == stage.min_units
     ledger.materialize(3 * (100 if bound == "device" else 1000))    # the device: 3 B a token (near, stage)
     assert far.pool.capacity == units and stage.capacity == near.pool.capacity - 1      # the paged pools' tokens
-    assert bound != "ram" or ledger.host_fit == {"budget_left": host_memory - 128, "ram_short": host_memory - 240,
-                                                 "reserve": 16, "tokens": 40}
+    if bound == "ram":                     # the terms kept; a fitted tier's host_left at least the reserve honored,
+        assert ledger.host_fit == {"budget_left": host_memory - 128, "ram_short": host_memory - 240, "reserve": 16,
+                                   "tokens": 40}
+        monkeypatch.setattr(platform, "host_ram", lambda: ((6 << 30) + 8, 32 << 30, ""))   # the start grew since
+        index = SimpleNamespace(pools={}, payload_pools={}, block=EVERY)
+        fitted = SimpleNamespace(ledger=ledger, state=SimpleNamespace(index=index, bound=[]), device=ledger.device,
+                                 cfg=SimpleNamespace(clamp_context=True, max_seqs=SLOTS, max_model_len=MAX_LEN,
+                                                     plugin_options={}))
+        assert ledger.host_left() == 8 and Engine._tier_ctx(fitted).host_left() == 16
     tier = ledger.plugin_pool("tier", unit_bytes=1, min_units=1, pref_units=1 << 20, device="host", late=True)
     assert tier.capacity == host_memory - 128 - 8 * units
     engine = SimpleNamespace(ledger=ledger, cfg=SimpleNamespace(max_model_len=MAX_LEN), sched=SimpleNamespace(),
