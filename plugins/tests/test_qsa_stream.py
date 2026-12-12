@@ -121,8 +121,8 @@ class _Recorder:
             self.swaps += 1
             return swap(*a)
         engine.state._swap = counted
-        logits, lm_head = ex._logits, ex.drafter.lm_head
-        ex._logits = lambda ctx, h: self._keep("logits", logits(ctx, h))
+        head, lm_head = ex._head, ex.drafter.lm_head
+        ex._head = lambda ctx, h: self._keep("logits", head(ctx, h))
         ex.drafter.lm_head = lambda x: self._keep("draft", lm_head(x))
         for m in [*ex.model.modules(), *ex.drafter.head.modules()]:
             if isinstance(m, units.QSA) and m.streamed:
