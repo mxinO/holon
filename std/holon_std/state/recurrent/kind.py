@@ -21,6 +21,7 @@ Where checkpoints are taken is a list of policies, from the deployment's plugin 
 - `recurrent.checkpoints`: units of the checkpoint pool. Set, they are required: the ledger refuses a start that cannot
   give them (0: no checkpoints, no cuts). Unset, the default is one per request slot, best effort: a budget that does
   not fit them gives the pool 0 units, so the kind takes no checkpoints and cuts nothing, and says so once (stderr).
+  With the prefix cache off (`BuildCtx.options["prefix_cache"]`) the pool gets 0 units: nothing would adopt them.
   With a state tier the pool only stages payloads between a step and its commit (D7).
 
 Positions are multiples of the spec's alignment and of the page size: the prefix index files payloads per block of
@@ -86,7 +87,7 @@ class Recurrent:
                          str(opts.get("recurrent.policy", "prompt_end")).split(",") if name.strip()]
         self.keep_tentative = max((getattr(p, "keep", 0) for p in self.policies), default=0)
         asked = str(opts.get("recurrent.checkpoints", "")).strip()
-        units = int(asked) if asked else ctx.options["max_seqs"]
+        units = (int(asked) if asked else ctx.options["max_seqs"]) if ctx.options.get("prefix_cache", True) else 0
         self.payloads = ctx.pool(f"{spec.name}.checkpoints", unit_bytes=spec.shape.unit_bytes, segments=spec.segments,
                                  min_units=units if asked else 0, pref_units=units)    # set: required
         self.warn = not asked and units > 0          # the default, best effort: say so if it got no units

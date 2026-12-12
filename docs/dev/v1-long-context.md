@@ -859,8 +859,12 @@ the panel before commit).
   `FloorsTierHost.host_floor`, ABI 1.12; std's tier: max_seqs + 1 units of each payload pool, given first when fitted
   near it; a level's read-back floor is not reserved, `attach` refuses it at the clamped context). Without host-placed
   state nothing is reserved and the tier is refused below its floor, as before. Skipping the tier when H would clamp
-  (the panel's preferred form) is not open to Qwen4: its `recurrent.policy` keeps tentative payloads, which need a
-  tier (kv-tiers D8); the payload floor is what that needs (0.18 GiB on the RTX 3090's lock, ≈ 13.1K tokens of H; under 41 GB H 44,224 against 30,976 with the share-sized floor).
+  (the panel's preferred form) was set aside on a reason that was wrong: that Qwen4's `recurrent.policy` keeps
+  tentative payloads, which need a tier (kv-tiers D8). The shipped Qwen4 locks name `prompt_end,branch`, which keep
+  none (only `answer:<k>` does). The tier is kept at its payload floor as a trade, not a requirement (coordinator,
+  2026-12-12): ≈ 13.1K tokens of H at 41 GB (0.18 GiB on the RTX 3090's lock; H 44,224 against 30,976 with the
+  share-sized floor) for prefix checkpoint payloads that survive device eviction (D7), which agent work re-reads.
+  Follow-up: if a RAM-short user case appears, measure the agent trace with and without the tier before revisiting.
   Proven on the toy tier (`core/tests/test_tiers.py`), the ledger (`test_payloads.py`) and std's tier. Ample-RAM
   starts: H and the arena unchanged; the tier unchanged while budget − pins − R ≥ its option (≈ 63.7 GiB available at
   the read on the offload cards at 262K, ≈ 45.8 on the RTX 5090), shown per row by the same H line and no "state tier
@@ -909,3 +913,12 @@ the panel before commit).
   Holon's lock verifies its policy's k. Streaming adds ≈ 2.4% a pass at 32K (acceptance 4). **Ours; follow-up:**
   `v1-qwen4-35b.md`'s L11 (the draft head's vocabulary subset, unbuilt) and a cost-aware early stop in the draft
   policy (Strata's min-p), measured as per-pass ms at equal tokens per pass.
+- **The prefix cache off on a lock naming a tier** (coordinator, 2026-12-12; a runner's hand edit found it): `holon
+  serve <Qwen4> --no-prefix-cache` was refused (a tier acts on the prefix cache). The tier and `eviction_policy`
+  slots are now dropped with one line (`holon: prefix cache off: slots tier dropped …`), a kind keeping tentative
+  payloads needs a tier only with the prefix cache on (nothing publishes without it), and the recurrent kind asks no
+  checkpoint units then (`BuildCtx.options["prefix_cache"]`): nothing would adopt them. Lock sizes unchanged (the
+  prefix cache defaults on). Proven on the toy tier (`core/tests/test_tiers.py`) and the tiny Qwen4 with `answer:1`
+  (`plugins/tests/test_qwen4_exp_cpu.py`); a real Qwen4 start at the final head in the close evidence. The
+  supervisor's spill entry drops the tier with the prefix cache on: harmless for the shipped locks (no `keep`), a
+  start refusal for a future offload lock naming `answer:<k>` unless it keeps the tier.

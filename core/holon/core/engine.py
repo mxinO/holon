@@ -164,7 +164,7 @@ class Engine:
                              f"chunk ({cfg.max_seqs} + {mixing}), not {cfg.max_step_tokens}")
         options = {"page_size": cfg.page_size, "max_seqs": cfg.max_seqs, "max_model_len": cfg.max_model_len,
                    "max_step_tokens": cfg.max_step_tokens, "max_draft_tokens": cfg.max_draft_tokens if drafting else 0,
-                   "chunk_with_decode": mixing, "slots": cfg.slots,
+                   "chunk_with_decode": mixing, "slots": cfg.slots, "prefix_cache": cfg.prefix_cache,
                    "kernels": cfg.kernels, "kernel_preferences": cfg.kernel_preferences, "plugins": cfg.plugin_options}
         self.ctx = BuildContext(p, self.device, cfg.dtype, options, ledger=self.ledger)
         # Speculative decoding (design §7.6): a draft policy picks k per step, one drafter proposes, the verifier

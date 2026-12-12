@@ -644,6 +644,7 @@ max_verify_tokens
 page_size
 planner.device_lens
 plugins
+prefix_cache
 slots
 
 # manifest sections and keys

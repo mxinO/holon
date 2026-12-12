@@ -83,7 +83,7 @@ def merged():
 
 
 def _engine(path, chunk: int, prefix: bool = False, mtp: pathlib.Path | bool = False, drafter: str = "mtp",
-            options: dict | None = None) -> Engine:
+            options: dict | None = None, **cfg) -> Engine:
     """`mtp`: drafting with the head in that file, or (True) the model's own."""
     path_option = {} if mtp is True else {f"{drafter}.path": str(mtp)}
     spec = {} if mtp is False else {
@@ -92,7 +92,7 @@ def _engine(path, chunk: int, prefix: bool = False, mtp: pathlib.Path | bool = F
                   "verifier": "std.spec.greedy"}}
     return Engine(EngineConfig(str(path), device="cpu", dtype=torch.float32, page_size=16, max_seqs=1,
                                max_step_tokens=chunk, max_model_len=256, state_memory=64 << 20, prefix_cache=prefix,
-                               **spec))
+                               **spec, **cfg))
 
 
 def _record(engine: Engine) -> dict:
@@ -170,7 +170,11 @@ def test_a_prefix_hit_is_bitwise_a_recompute(request, file):
     path, fixtures, _, _ = request.getfixturevalue(file)
     ids = fixtures["p0.ids"].tolist()
     params = SamplingParams(temperature=0.0, max_tokens=8, ignore_eos=True, logprobs=1)
-    plain = _decode(_engine(path, 128), ids[:110], params)
+    cold = _engine(path, 128, slots={"tier": "std.state_tier"},       # a tier and tentative payloads named: dropped
+                   plugin_options={"recurrent.policy": "prompt_end,branch,answer:1", "recurrent.checkpoints": "3"})
+    units = [p.capacity for n, p in cold.ledger.pools.items() if n.endswith(".checkpoints")]
+    assert cold.tier is None and units and not any(units)      # nothing would adopt a checkpoint
+    plain = _decode(cold, ids[:110], params)
     engine = _engine(path, 128, prefix=True)
     ple = engine.spec.block.param("pre")
     assert ple.param("alignment") == ple.param("in_step") == CHUNK
