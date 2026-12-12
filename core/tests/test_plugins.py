@@ -44,6 +44,10 @@ def test_static_buffers_are_stable_and_checked(plugins):
     assert ctx.static("x", (4,), torch.int32).data_ptr() == a.data_ptr()
     with pytest.raises(PluginError, match="two different"):
         ctx.static("x", (8,), torch.int32)
+    child = ctx.child("aux")                     # an auxiliary model's: its own buffers, a shared one the root's
+    assert child.static("x", (4,), torch.int32).data_ptr() != a.data_ptr()
+    assert child.static("x", (4,), torch.int32, shared=True).data_ptr() == ctx.static("x", (4,), torch.int32,
+                                                                                       shared=True).data_ptr()
 
 
 def test_map_name_rules_root_and_skip():

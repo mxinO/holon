@@ -623,16 +623,18 @@ def _upload(state, up):
 @pytest.mark.parametrize("bound, rows, host_memory, units", [
     ("device", (MAX_LEN,), 1 << 20, 25),     # the device's 96 paged tokens (25 units with the null unit's)
     ("context", (MAX_LEN,), 1 << 20, 49),    # SLOTS × MAX_LEN = 192 tokens
+    ("odd", (MAX_LEN,), 1 << 20, 49),        # 190 tokens asked: rounded up to the block (192), never down
     ("host", (16,), 224, 11),                # (224 − 128 the build-time pool's − 8 the null unit's) / 2 B: 44 → 40
     ("host", (MAX_LEN,), 224, None)])        # one request does not fit and nothing clamps: the per-pool report
 def test_host_placed_paged_state_is_pinned_at_each_materialize_to_what_device_context_and_host_hold(
         bound, rows, host_memory, units):
     """A host-placed paged spec's pool is mapped host memory, which a toy forward writes and reads through
     `device_view` as it does its device twin's; it is pinned at its minimum for the profile, then again at H tokens —
-    the least of the device's paged pools' tokens, max_seqs × max_model_len and what the host budget holds after the
-    build-time host pools —, rounded down to the prefix block, before a tier's pool takes what is left. A plugin pool
-    per token gets the paged pools' tokens. A host short of one request clamps the context (the re-pinned null unit
-    in every row's overflow columns on the device), or is refused with the per-pool report; a host Slot spec too."""
+    the least of the device's paged pools' tokens and max_seqs × max_model_len, rounded up to the prefix block, and
+    what the host budget holds after the build-time host pools, rounded down —, before a tier's pool takes what is
+    left. A plugin pool per token gets the paged pools' tokens. A host short of one request clamps the context (the
+    re-pinned null unit in every row's overflow columns on the device), or is refused with the per-pool report; a
+    host Slot spec too."""
     from types import SimpleNamespace
 
     from holon.core.assembly import _bind
@@ -642,7 +644,8 @@ def test_host_placed_paged_state_is_pinned_at_each_materialize_to_what_device_co
     from holon.core.memory import OutOfUnits
     from holon.core.plugins import PluginError, PluginSet, discover
 
-    ledger = Ledger(torch.device("cpu"), host_memory=host_memory, rows=rows, max_tokens=SLOTS * MAX_LEN, block=EVERY)
+    ledger = Ledger(torch.device("cpu"), host_memory=host_memory, rows=rows, block=EVERY,
+                    max_tokens=SLOTS * MAX_LEN - 2 * (bound == "odd"))
     ledger.plugin_pool("toy.host", unit_bytes=64, min_units=2, pref_units=2, device="host")       # at build time
     stage = ledger.plugin_pool("stage", unit_bytes=4, tokens_per_unit=PAGE)                       # 1 B a token
     plugins = PluginSet(discover())

@@ -339,7 +339,8 @@ class Ledger:
     def _pin_paged(self, profile: bool) -> None:
         """Host-placed paged pools (`StateSpec.host`), freed and pinned again: at their minimum for the profile, else
         H tokens each — the least of the device's paged pools' tokens (`max_tokens` without one), `max_tokens` and
-        what `host_left()` holds at their bytes a token —, rounded down to `block`, plus the null unit."""
+        what `host_left()` holds at their bytes a token — (the first two rounded up to `block`, the host's down), plus
+        the null unit."""
         if not (pools := [p for p in self.pools.values() if p.host and p.tokens_per_unit]):
             return
         for p in pools:
@@ -348,11 +349,13 @@ class Ledger:
         if not profile:
             tokens = min([(p.capacity - p.has_null) * p.tokens_per_unit for p in self.pools.values()
                           if p.tokens_per_unit and not p.host] + [self.max_tokens])
+            tokens = -(-tokens // self.block) * self.block           # up: a requested context is never shrunk
             if left is not None:
                 lcm = math.lcm(*(p.tokens_per_unit for p in pools))
                 held = max(0, left - sum(p.unit_bytes for p in pools))                   # (the null units)
-                tokens = min(tokens, held * lcm // sum(p.unit_bytes * (lcm // p.tokens_per_unit) for p in pools))
-            units = {p.name: tokens // self.block * self.block // p.tokens_per_unit + p.has_null for p in pools}
+                held = held * lcm // sum(p.unit_bytes * (lcm // p.tokens_per_unit) for p in pools)
+                tokens = min(tokens, held // self.block * self.block)                    # down: what the host holds
+            units = {p.name: tokens // p.tokens_per_unit + p.has_null for p in pools}
         need = sum(p.min_units * p.unit_bytes for p in pools)
         if any(units[p.name] < p.min_units for p in pools) or left is not None and need > left:
             what = ", ".join(f"{p.name} needs {p.min_units} units" for p in pools)

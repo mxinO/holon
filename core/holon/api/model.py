@@ -120,11 +120,14 @@ class BuildCtx(Protocol):
         """The spec and pool holding state `spec_name` for `layer` (e.g. its KV pages); None in a model-only build,
         where units run without state (attention over each whole sequence)."""
 
-    def static(self, name: str, shape: tuple[int, ...], dtype: torch.dtype) -> torch.Tensor:
+    def static(self, name: str, shape: tuple[int, ...], dtype: torch.dtype, *, shared: bool = False) -> torch.Tensor:
         """A static device buffer, stable across graph replays (design §7.4). Allocate it while building, never while
         running (a step may be a graph capture); a per-token buffer holds a step's most tokens, max(max_step_tokens,
         max_verify_tokens) (options; max_verify_tokens: a verify step's most, at most max_seqs · (1 +
-        max_draft_tokens), `hooks.DeclaresVerifyTokens`)."""
+        max_draft_tokens), `hooks.DeclaresVerifyTokens`). `shared` (ABI 1.12): one buffer for the engine, whichever
+        model's namespace asks (otherwise each auxiliary model gets its own), for a table such that: its name, shape
+        and dtype determine its bytes (its parameters in its name, e.g. a rotary table's); every asker fills exactly
+        those bytes or only reads them after a filler has run; nothing writes it after the build."""
 
     def workspace(self, name: str, nbytes: int) -> torch.Tensor:
         """Kernel scratch memory, accounted by the ledger (design §5.6 rule 1)."""
