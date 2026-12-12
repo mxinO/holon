@@ -1,18 +1,22 @@
 """QSA's kernels in Triton (op contracts: std.mixers.qsa; docs/dev/v1-flash-next.md D6, D10): the index write and its
 block pooling, the block selection (float32 IEEE scores, an exact top-k with lower-block ties; GLM's signed head
 weights, docs/dev/v1-glm.md D5) and the sparse attention over gqa's KV layouts, q8_0 and fp8 read in the kernel; GLM's
-DSA index (gate-and-APE pooling) and absorbed latent attention (`mla.py`)."""
+DSA index (gate-and-APE pooling) and absorbed latent attention (`mla.py`); the streamed KV's block cache
+(`qsa_cache@1`, `cache.py`)."""
 from __future__ import annotations
 
+import torch
 from holon.api import Constraint, KernelSpec
 
 from holon_plugins import host
 
 from . import mla
+from .cache import QsaCache
 from .kernel import qsa_attend, qsa_index, qsa_select
 
 INDEX, SELECT, ATTEND = "qsa_index", "qsa_select", "qsa_attend"
 DSA_INDEX, MLA_ATTEND = "dsa_index", "mla_attend"
+CACHE = "qsa_cache"                 # the streamed KV's block cache (docs/dev/v1-long-context.md D5; cache.py)
 SUB_BATCH = 512
 TOPK_TAIL = "qsa.topk_tail"   # accepted for the locks that set it; no effect since D8's top-k (plugin.toml)
 LAYOUTS = ("kv.hnd", "kv.hnd.fp8", "kv.hnd.q8_0")
@@ -23,22 +27,30 @@ class Index:
                  eps: float, dtype: str) -> None:
         self.ratio, self.eps = ratio, eps
 
-    def __call__(self, k, raw, pooled, table, seq, positions, weight, cos_sin):
-        qsa_index(k, raw, pooled, table, seq, positions, weight, cos_sin, self.ratio, self.eps)
+    def __call__(self, k, raw, pooled, table, seq, positions, weight, cos_sin, raw_table=None):   # @2 (@1: none)
+        qsa_index(k, raw, pooled, table, seq, positions, weight, cos_sin, self.ratio, self.eps, raw_table)
 
 
 class Select:
     def __init__(self, ctx, *, heads: int, head_dim: int, ratio: int, budget: int, page: int,
                  head_weights: bool = False) -> None:
         self.ratio, self.budget = ratio, budget
+        self.error = torch.zeros(1, dtype=torch.int32, device=ctx.device)   # rows past their table, counted on device
         tail = str(ctx.options.get("plugins", {}).get(TOPK_TAIL, "off"))
         if tail not in ("off", "on"):
             raise ValueError(f"kernels.qsa_triton: {TOPK_TAIL} {tail!r}: off or on")
 
-    def __call__(self, q, pooled, table, seq, positions, w=None, longest: int | None = None):
-        """`longest`: a host-known bound on the rows' lengths, which sizes the work (`kernel.qsa_select`); the same
-        selection without it."""
-        return qsa_select(q, pooled, table, seq, positions, self.ratio, self.budget, SUB_BATCH, w, longest)
+    def __call__(self, q, pooled, table, seq, positions, w=None):
+        """The table's width sizes the work (`kernel.qsa_select`): a caller narrows it to its rows' blocks. A row past
+        it is counted in `error` on device (graph-safe, no sync), for `check`."""
+        return qsa_select(q, pooled, table, seq, positions, self.ratio, self.budget, SUB_BATCH, w, self.error)
+
+    def check(self) -> None:
+        """Raise if a call since the last check had a row past its table (one sync: a caller checks once a step, where
+        it syncs anyway; a check a call cost 27–62 µs a layer on an RTX A5000's prompt steps, D8 rev 8)."""
+        if self.error.item():
+            self.error.zero_()
+            raise RuntimeError("qsa_select: a row past the table's width")
 
 
 class Attend:
@@ -89,6 +101,8 @@ class Plugin:
                                      (DSA_INDEX, DsaIndex, anywhere, checks[DSA_INDEX]),
                                      (MLA_ATTEND, MlaAttend, anywhere, checks[MLA_ATTEND]),
                                      (ATTEND, Attend, anywhere, lambda f: checks[ATTEND](f) and not fp8(f)),
-                                     (ATTEND, Attend, fp8_sms, lambda f: checks[ATTEND](f) and fp8(f))):
+                                     (ATTEND, Attend, fp8_sms, lambda f: checks[ATTEND](f) and fp8(f)),
+                                     (CACHE, QsaCache, anywhere,
+                                      lambda f: f["unit_bytes"] % 16 == 0 and f["capacity"] > f["reserve"])):
             regs.kernels.add(op, KernelSpec(op=op, provider="kernels.qsa_triton", impl=impl, requires=sms,
                                             supports=check, props=frozenset({"graph_safe", "deterministic"})))

@@ -5,7 +5,8 @@ context.
 
 - `qsa_index@1` (one launch): prefill in two chunks per sequence, the second starting inside a block (its pooled keys
   read raw keys of the first chunk and of its own), and padding tokens; k in bf16 and in f32 (pooled from k as raw
-  stores it). `raw` bitwise; `pooled` within
+  stores it); `qsa_index@2` with `raw_table` the table (bitwise `@1`'s) and with a table of its own (streamed QSA's raw
+  keys, docs/dev/v1-long-context.md D2). `raw` bitwise; `pooled` within
   `l0.check(f32, Dk)`; slots no token writes stay untouched. The kernels read `raw` and `pooled` as the unit lays them
   out: views of one segment per unit (raw keys, then pooled; units strided), as `std.mixers.qsa@1`'s `_idx_layer`.
 - `qsa_select@1`, exactly equal to the oracle where its float32 scores have no near-ties: pooled keys drawn from six
@@ -13,13 +14,15 @@ context.
   among them (asserted). Rows: 32K-token queries (8,192 blocks, and 8,195 and 8,448: past one top-k program's
   8,192, split in two; the table's 33,792 tokens), queries just above, at and below the budget, open blocks,
   padding. With continuous keys, a valid top-k of the oracle's scores within float32 rounding. Shape invariance
-  (B-1): a query's scores and selection are the same bits alone and in a 128-row call; sub-batching and the
-  caller's length bound change no bit.
+  (B-1): a query's scores and selection are the same bits alone and in a 128-row call; sub-batching and a table
+  narrowed to the rows (a view, as QSA hands an eager step) change no bit.
 - D8 (docs/dev/v1-long-context.md, acceptance 1(c)): `qsa_select@1`'s scores and selections bit-equal to the kernel
   as of a748c69c (`fixtures/qsa_select_a748c69c.py`, frozen) on every case above and in a 65,536-block table: rows of
   8,193–16,384 and 65,000 blocks at T = 1, 3, 12, 19 and 4,096, the score programs' tiles of 4 mixing sequences,
   padding rows, lengths and the call's end (T = 19); ties at the k-th score spanning the split programs' boundaries
-  (a positive tie; with head weights, ReLU-zero ties); a bound within the budget, which skips the scores.
+  (a positive tie; with head weights, ReLU-zero ties); a table narrowed within the budget, which skips the scores. A
+  table one column too narrow (rev 8): counted on device, raised by the provider's check, nothing written or read past a
+  row, the table or the workspace (guard columns), the rows past it chosen as if at the table's last position.
 - `qsa_attend@1` for prefill, decode and verify rows (sparse past 2,051 tokens, dense below, padding) in bf16 and fp16,
   and from the q8_0 and fp8 caches (fp8 from sm_89), within the attention budget of test_attention_kernels against the
   oracle reading the same stored cache, with and without the output gate (a strided view, as gqa's gated q layout
@@ -79,29 +82,39 @@ def _addresses(rows: list[tuple[int, int, int]]) -> tuple[torch.Tensor, torch.Te
     return torch.tensor(seq, dtype=torch.int32), torch.tensor(pos, dtype=torch.int64)
 
 
+@pytest.mark.parametrize("tables", ["@1", "@2", "@2 own"])   # @2: raw_table = table (bitwise @1's), or its own
 @pytest.mark.parametrize("k_dtype", [torch.bfloat16, torch.float32])         # f32 k: pooled as stored (bf16)
-def test_index(k_dtype):
+def test_index(k_dtype, tables):
     lengths, cut = {3: 37, 0: 130, 6: 5}, {3: 13, 0: 66, 6: 2}        # second chunks start inside a block
     table = _table(max(lengths.values()), 0)
-    units = int(table.max()) + 1
+    raw_table = _table(max(lengths.values()), 1) if tables == "@2 own" else table
+    units = int(max(table.max(), raw_table.max())) + 1
     g = torch.Generator().manual_seed(0)
     keys = {s: torch.randn(n, DK, generator=g).to(k_dtype) for s, n in lengths.items()}
     weight = torch.randn(DK, generator=g) * 0.1
     cos_sin = ref.cos_sin(max(lengths.values()), ROT, THETA)
     raw = torch.full((units, PAGE, DK), 7.0, dtype=torch.bfloat16)
     pooled = torch.full((units, PAGE // RATIO, DK), float("nan"))
-    ours = _segments(units)
-    for view, init in zip(ours, (raw, pooled), strict=True):
-        view.copy_(init)
-    kernel = _kernel(qsa_kernels.INDEX, head_dim=DK, ratio=RATIO, page=PAGE, rotary_dim=ROT,
-                     max_positions=len(cos_sin), eps=1e-6, dtype="bfloat16")
+    ours, first = _segments(units), _segments(units)
+    for views in (ours, first):
+        for view, init in zip(views, (raw, pooled), strict=True):
+            view.copy_(init)
+    facts = dict(head_dim=DK, ratio=RATIO, page=PAGE, rotary_dim=ROT, max_positions=len(cos_sin), eps=1e-6,
+                 dtype="bfloat16")
+    kernel, plain = _kernel(qsa_kernels.INDEX2, **facts), _kernel(qsa_kernels.INDEX, **facts)
+    extra = () if tables == "@1" else (raw_table.cuda(),)
     for chunk in (lambda s: (0, cut[s]), lambda s: (cut[s], lengths[s])):
         rows = [(-1, 0, 2)] + [(s, *(lambda a, b: (a, b - a))(*chunk(s))) for s in lengths] + [(-1, 0, 1)]
         seq, pos = _addresses(rows)
         k = torch.cat([torch.zeros(n, DK, dtype=k_dtype) if s < 0 else keys[s][p:p + n] for s, p, n in rows])
-        ref.qsa_index(k, raw, pooled, table, seq, pos, weight, cos_sin, RATIO, 1e-6)
-        kernel(k.cuda(), *ours, table.cuda(), seq.cuda(), pos.cuda(), weight.cuda(), cos_sin.cuda())
+        ref.qsa_index(k, raw, pooled, table, seq, pos, weight, cos_sin, RATIO, 1e-6, raw_table)
+        args = (table.cuda(), seq.cuda(), pos.cuda(), weight.cuda(), cos_sin.cuda())
+        kernel(k.cuda(), *ours, *args, *extra)
+        plain(k.cuda(), *first, *args)
     assert torch.equal(ours[0].cpu(), raw)
+    if tables == "@2":
+        bits = {torch.bfloat16: torch.int16, torch.float32: torch.int32}                # (NaN: never written)
+        assert all(torch.equal(a.view(bits[a.dtype]), b.view(bits[b.dtype])) for a, b in zip(ours, first, strict=True))
     assert (~pooled.isnan()).sum() == sum(n // RATIO for n in lengths.values()) * DK
     report = l0.check(ours[1], pooled, torch.float32, DK)                 # NaN (never written) must match in place
     assert report.passed, report
@@ -150,11 +163,9 @@ def test_select_ties():
     assert torch.equal(ours, oracle)
     small = qsa_kernel.qsa_select(*args, RATIO, BUDGET, sub_batch=3)
     assert torch.equal(small.cpu(), ours)
-    assert torch.equal(qsa_kernel.qsa_select(*args, RATIO, BUDGET, 512, longest=SELECT_LEN).cpu(), ours)
-    limit = qsa_kernels.dense_limit(BUDGET, RATIO)                 # a bound within the budget: nothing scored
-    short = args[4] < limit
-    shorts = [args[0][short], *args[1:3], args[3][short], args[4][short]]
-    assert torch.equal(qsa_kernel.qsa_select(*shorts, RATIO, BUDGET, 512, longest=limit).cpu(), ours[short.cpu()])
+    short = args[4] < BUDGET                              # a table narrowed within the budget: nothing scored
+    shorts = [args[0][short], args[1], args[2][:, :BUDGET // PAGE], args[3][short], args[4][short]]
+    assert torch.equal(qsa_kernel.qsa_select(*shorts, RATIO, BUDGET, 512).cpu(), ours[short.cpu()])
     for tail in (False, True):                                                     # a748c69c's, qsa.topk_tail off, on
         assert torch.equal(frozen.qsa_select(*args, RATIO, BUDGET, 512, tail=tail).cpu(), ours)
     seq, pos = _addresses(SELECT_ROWS)                   # a boundary tie at 0.0 occurs, many keys deep
@@ -237,8 +248,8 @@ def d8_table():
 
 @pytest.mark.parametrize("t", sorted(D8_ROWS))
 def test_select_bits_d8(d8_table, t):
-    """D8: scores (every block of every row) and selections bit-equal to a748c69c's, with no length bound (a graph's)
-    and with the step's, through the provider."""
+    """D8: scores (every block of every row) and selections bit-equal to a748c69c's, with the full table (a graph's)
+    and narrowed to the step's rows, through the provider."""
     table, pooled = d8_table
     seq, pos = (x.cuda() for x in _addresses(D8_ROWS[t]))
     assert len(seq) == t
@@ -250,7 +261,45 @@ def test_select_bits_d8(d8_table, t):
     theirs = frozen.qsa_select(q, pooled, table, seq, pos, RATIO, BUDGET, 512)
     kernel = _kernel(qsa_kernels.SELECT, heads=HI, head_dim=DK, ratio=RATIO, budget=BUDGET, page=PAGE)
     assert torch.equal(kernel(q, pooled, table, seq, pos), theirs)
-    assert torch.equal(kernel(q, pooled, table, seq, pos, longest=int(pos.max()) + 1), theirs)
+    narrow = table[:, :-(-(int(pos.max()) + 1) // PAGE)]          # the width QSA hands an eager step (a view)
+    assert torch.equal(kernel(q, pooled, narrow, seq, pos), theirs)
+
+
+@pytest.mark.parametrize("t", [3, 19])
+def test_select_past_table(d8_table, t):
+    """D8 rev 8: a table one column too narrow for a sequence's last rows (39,999 blocks, 3 past the table's; T = 3: the
+    call's last row, one query a program; T = 19: two past and two within in one shared score program, then a shorter
+    sequence's) is counted on device and raised by the provider's check, and nothing leaves a row, the table or the
+    workspace: the scores (relu and head weights) into a workspace with guard columns that stay NaN, every row's bits
+    a748c69c's at its position clamped to the table's last (past rows: no open block), the selections the same."""
+    table, pooled = d8_table
+    narrow = table[:, :10000 - 1]                        # the long rows need column 9,999
+    limit = narrow.shape[1] * PAGE
+    rows = ([(1, 9000 * RATIO, 2), (2, limit + 14, 1)] if t == 3 else                      # an open block, 3 past
+            [(2, limit - 2, 2), (2, limit + 12, 2), (1, 9000 * RATIO, 15)])
+    seq, pos = (x.cuda() for x in _addresses(rows))
+    clamped = pos.clamp(max=limit - 1)
+    q = torch.randn(t, HI, DK, generator=torch.Generator("cuda").manual_seed(t), device="cuda").bfloat16()
+    for w in (None, -torch.rand(t, HI, generator=torch.Generator("cuda").manual_seed(t), device="cuda")):
+        guarded = torch.full((t, limit // RATIO + 64), float("nan"), device="cuda")
+        qsa_kernel.scores(q.float() if w is None and t > qsa_kernel.FEW_QUERIES else q, pooled, narrow, seq, pos,
+                          RATIO, guarded[:, :limit // RATIO], w)
+        assert guarded[:, limit // RATIO:].isnan().all()
+        theirs = torch.full_like(guarded, float("nan"))
+        frozen.scores(q, pooled, table, seq, clamped, RATIO, theirs[:, :limit // RATIO], w)
+        assert torch.equal(guarded.view(torch.int32), theirs.view(torch.int32))
+        error = torch.zeros(1, dtype=torch.int32, device="cuda")
+        ours = qsa_kernel.qsa_select(q, pooled, narrow, seq, pos, RATIO, BUDGET, 512, w, error)
+        assert int(error) == int((pos >= limit).sum()) == (1 if t == 3 else 2)
+        assert torch.equal(ours, frozen.qsa_select(q, pooled, table, seq, clamped, RATIO, BUDGET, 512, w))
+    kernel = _kernel(qsa_kernels.SELECT, heads=HI, head_dim=DK, ratio=RATIO, budget=BUDGET, page=PAGE)
+    kernel(q, pooled, narrow, seq, pos)
+    with pytest.raises(RuntimeError, match="past the table's width"):
+        kernel.check()
+    fits = table[:, :10000]                              # the width that holds them: no error, a748c69c's bits
+    assert torch.equal(kernel(q, pooled, fits, seq, pos), frozen.qsa_select(q, pooled, table, seq, pos, RATIO,
+                                                                             BUDGET, 512))
+    kernel.check()
 
 
 @pytest.mark.parametrize("weighted", [False, True], ids=["relu", "weights"])
