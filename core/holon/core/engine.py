@@ -297,9 +297,6 @@ class Engine:
         if self.tier is not None:                        # after the final materialize, before graph capture
             self.state.index.restore(self.tier.attach(self._tier_ctx()))
             self.state.index.tier = self.tier
-        for pool in self.ledger.pools.values():          # fresh segments, so they show the allocator setting
-            if pool.buffer is not None and not pool.host:   # (a plugin pool may get no units)
-                platform.check_expandable(pool.buffer)
         self.executor.capture_graphs()
         if cfg.loop_core is not None:
             platform.pin_loop(cfg.loop_core)

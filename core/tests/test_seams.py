@@ -391,3 +391,29 @@ print(platform.peak_memory(device, fragmenting))
 """
     out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True)
     assert int(out.stdout.split()[-1]) >= 104 << 20
+
+
+@CUDA
+def test_the_allocator_setting_is_checked_past_a_callers_earlier_segments():
+    """A Python-API caller's CUDA memory from before the engine (a block held in a non-expandable segment, its hole
+    free) does not refuse the start, where a small pool taking that hole once did; a setting that does not take is
+    still refused. In a process of its own: the allocator's segments and setting are the process's."""
+    import subprocess
+
+    code = """
+import sys, torch
+from holon.core import platform
+device = torch.device("cuda")
+held = torch.empty(3 << 20, dtype=torch.uint8, device=device)     # a 20 MiB segment, 17 MiB of it a free hole
+if sys.argv[1] == "inert":
+    torch._C._accelerator_setAllocatorSettings = lambda settings: None
+try:
+    platform.configure_allocator(device)
+    print("ok")
+except RuntimeError:
+    print("refused")
+"""
+    outs = [subprocess.run([sys.executable, "-c", code, arg], capture_output=True, text=True, check=True,
+                           env={k: v for k, v in os.environ.items() if k != "PYTORCH_CUDA_ALLOC_CONF"}).stdout.split()
+            for arg in ("set", "inert")]
+    assert outs == [["ok"], ["refused"]], outs

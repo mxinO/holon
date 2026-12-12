@@ -67,23 +67,27 @@ def _cuda(device: torch.device, what: str) -> None:
 
 def configure_allocator(device: torch.device) -> None:
     """Expandable segments: freed memory is reused across allocation sizes, so long-running mixes of large prefill
-    activations and graph pools do not fragment the budget the ledger computed. Launchers should set it before CUDA
-    starts (PYTORCH_CUDA_ALLOC_CONF); this is the in-process fallback, checked by `check_expandable`."""
-    if device.type == "cuda":
-        torch._C._accelerator_setAllocatorSettings("expandable_segments:True")
-
-
-def check_expandable(t: torch.Tensor) -> None:
-    """Fail loudly unless `t` (allocated after `configure_allocator`) lives in an expandable segment — torch offers no
-    getter for the setting, and its API for it is private, so the effect is checked instead."""
-    if t.device.type != "cuda":
+    activations and graph pools do not fragment the budget the ledger computed. Set in process (a launcher's
+    PYTORCH_CUDA_ALLOC_CONF works too) and checked here, as torch offers no getter and its API for it is private: a
+    probe larger than any free block of the process's earlier segments must land in an expandable one. Memory a
+    caller allocated before the engine keeps its segments, and a small pool may take a hole in one: memory the ledger
+    counted as used, so no fragmentation of its budget."""
+    if device.type != "cuda":
         return
-    address = t.data_ptr()
-    segment = next(s for s in torch.cuda.memory_snapshot() if s["address"] <= address < s["address"] + s["total_size"])
-    if not segment.get("is_expandable"):
+    torch._C._accelerator_setAllocatorSettings("expandable_segments:True")
+    index = device.index if device.index is not None else torch.cuda.current_device()
+    segments = [s for s in torch.cuda.memory_snapshot() if s["device"] == index]
+    hole = max((b["size"] for s in segments if not s.get("is_expandable") for b in s["blocks"]
+                if b["state"] == "inactive"), default=0)
+    probe = torch.empty(hole + (2 << 20), dtype=torch.uint8, device=device)
+    address = probe.data_ptr()
+    expandable = next(s for s in torch.cuda.memory_snapshot()
+                      if s["address"] <= address < s["address"] + s["total_size"]).get("is_expandable")
+    del probe
+    if not expandable:
         raise RuntimeError("could not enable expandable CUDA allocator segments, which the engine requires (the "
-                           "ledger's budget assumes no fragmentation); set PYTORCH_CUDA_ALLOC_CONF="
-                           "expandable_segments:True before starting, on a platform with CUDA virtual memory support")
+                           "ledger's budget assumes no fragmentation): this platform has no CUDA virtual memory "
+                           "support")
 
 
 def free_memory(device: torch.device) -> int:
