@@ -524,8 +524,8 @@ launch needs a conditional node or a graph variant (the named next lever, ≈ +0
 read `maps[layer]` as its table: gqa's dense op is planned once a step over one table (its handle binds the pointer),
 so a table a layer would be a plan a layer; hence the fold into `resolve`. Integer metadata only, the same values by
 construction: every output bit-identical. Plants `qsa_meta_off_by_one` (a sub-step token's mirror unit taken from its
-block + 1) and `qsa_dense_rows_skip` (a group's second layer's `resolve` leaves the dense table) fail 1(b), which
-gains a dense phase after the trace's sparse traffic (the layers' CLOCKs diverged).
+block + 1, at std's call site) and `qsa_dense_rows_skip` (the providers' `resolve` of a group's second layer leaves the
+dense table) fail 1(b), which gains a dense phase after the trace's sparse traffic (the layers' CLOCKs diverged).
 
 ## 5. Seams
 
@@ -815,19 +815,25 @@ the panel before commit).
 | 109 | B minor | `error`: not a static; a copy a site a step; over-specified; an untracked `check()` | A static, one a model (target and head: two copies a step; each watched once; not `shared`, as it is written after the build); the selection of a row past the table unspecified; `check()` removed |
 
 **D15** (panels A, B and C on the fusion's design, rev 0 → rev 4, 2026-12-12: A 2 majors and 2 minors, B 1 major and 3
-minors, C 1 major and 2 minors; the items as the design numbers them).
+minors, C 1 major and 2 minors), then on the build (`b1b49180`).
 
 | # | Reviewer, item | Finding | Resolution |
 |---|---|---|---|
-| 110 | A, 1 | 1(b) runs on the CPU provider, so plants inside `kernels.qsa_triton` cannot fail it | Both plants at std's call site (`_Cache.step_meta`, the providers' `resolve`), the contract tested there; qsa_triton by L0 against the oracle |
-| 111 | A | `qsa_dense_rows_skip` cannot bite while the layers' maps agree | 1(b)'s dense phase runs after the trace's sparse traffic (after W2), the layers' CLOCKs diverged; its dense resolves counted > 0 |
-| 112 | A, 3 | The dense rows' copy inside `_check`'s miss branch would skip all-hit calls, the common decode case | Outside `if total > 0`, after a barrier following the claims and withdrawn bids, volatile loads |
-| 113 | A, 4 | Equivalence with today's metadata unstated | `write_unit` / `write_off` int64; every output sliced to the step's tokens; the statics' sharing safe and recorded in the code; the sub-step's clamped positions and unclamped write index, as today |
+| 110 | A major, 1 | 1(b) runs on the CPU provider, so plants inside `kernels.qsa_triton` cannot fail it; and 1(b) had no dense cached step at all | Plants that 1(b) runs: `qsa_meta_off_by_one` at std's call site (`_Cache.step_meta`), `qsa_dense_rows_skip` patching the providers' `resolve` (any provider) for the kv group's second layer; 1(b) gains a dense phase, its dense resolves asserted > 0; qsa_triton by L0 against the oracle; a GPU dense-path bitwise check (Qwen4, a 1K prompt with MTP, streamed against resident) |
+| 111 | A minor (rev 3) | `qsa_dense_rows_skip` cannot bite while the layers' maps agree | 1(b)'s dense phase runs after the trace's sparse traffic (after W2), the layers' CLOCKs diverged |
+| 112 | A minor, 3 | The dense rows' copy inside `_check`'s miss branch would skip all-hit calls, the common decode case | Outside `if total > 0`, after a barrier following the claims and withdrawn bids, volatile loads |
+| 113 | A minor, 4 | Equivalence with today's metadata unstated | `write_unit` / `write_off` int64; every output sliced to the step's tokens; the statics' sharing safe and recorded in the code; the sub-step's clamped positions and unclamped write index, as today |
 | 114 | B major, 1 | Device views kept from the profile's buffers go stale at the final materialize | Built in `_Cache.after_materialize`, after each materialize; `state()` reads them |
-| 115 | B minor, 2 | A `step_kind` memo across three planners and namespaced plan objects | Dropped (≈ 8 µs a step) |
+| 115 | B minor, 2; A major, 2 | A `step_kind` memo across three planners and namespaced plan objects; keyed by `id(plan)`, it reads a freed plan's entry | Dropped (≈ 8 µs a step) |
 | 116 | B minors, 3, 4 | `blocks` sized by step tokens (8.4 MB); a second units static | `blocks` sized by `max_verify_tokens` (a dense cached step only); `units` the existing `_Cache.units` |
-| 117 | C | `_copy` and the dense op's table: what the fusion leaves | Decisions in D15: `_copy` kept (its victims' order; a conditional node or graph variant, the next lever), no per-layer table (one plan a step) |
+| 117 | C major, 1; C minor, 2 | `_check` / `_copy`, the largest per-node item, kept; the dense fold saves less than a launch, with no per-layer table | Decisions in D15: `_copy` kept (its victims' order; a conditional node or graph variant, the next lever), no per-layer table (one plan a step) |
 | 118 | C minor, 3 | The conformance cases miss the sub-step clamp, padding and zero-length rows | L0 and the oracle's cases: a row at the last position with lookahead, padding rows on the padding slot, a zero-length row and a −1 tail every `step_meta` |
+| 119 | A minor, 1 (build) | `step_meta`'s `blocks` write has no bound against its static | `_Cache.step_meta` asserts the step's tokens fit it |
+| 120 | A minor, 2 (build) | With `units` off, `_step_meta`'s map extents were the step's T, specialised: an eager step of a new T class compiles while serving | The extents passed as 1 without `units`, and unspecialised |
+| 121 | A nit (build) | `qsa_dense_rows_skip` is not at std's call site | Row 110 and D15 say it patches the providers' `resolve` |
+| 122 | C major, 1 (build) | `_check`'s dense tail walked tokens × columns a block at a time in the last CTA, reloading `seq` an entry (≈ 4 µs a verify call) | A token at a time, one W-wide row at each row's first token |
+| 123 | C minor, 2 (build) | `_step_meta`'s `blocks` loop ran every lane's token for any T | Bounded by the CTA's tokens |
+| 124 | C minor, 3 and addition (build; both predate D15 in part) | Compiles while serving unproven; staged steps' lists at per-step offsets (Triton specialises pointers on 16 B) and their counts specialised, so `_seed` and `_stage` (and `_check`, `_prepare`) could compile variants on eager steps | Each staged list padded to 4 int32 in its upload (`stream.upload`); the counts unspecialised; `_prepare`'s lanes a token a runtime shift and its tile 16 or 1,024 lanes (a staged step's prepare with the drafter's lookahead compiled a variant at the first prompt: found by the proof); the JIT caches of `_check`, `_copy`, `_prepare`, `_step_meta`, `_seed` and `_stage` (4, 2, 2, 6, 2, 2 on the A5000) equal after start and at the end of the dense check and of a 33,001-token staged prefill with 256 decoded, from an empty Triton cache, `graph_misses` 0 |
 
 ## 11. Record
 
