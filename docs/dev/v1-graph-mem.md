@@ -79,6 +79,45 @@ branch against `main` (`a748c69c`) on the same card and day.
 **Stop rule (owner).** If D4 breaks byte-identity, or the measured cache gain comes in under +100 MiB, stop and
 report before going further.
 
+**Ruling on acceptance 1 at the RTX 5080 (coordinator, 2026-12-12, after measuring).**
+- **Measured:** the RTX 5080's Qwen4 lock gains +79 MiB of expert cache (and +91 in a second start; starts vary by
+  ±12 MiB). That is under the +100 MiB bar. The RTX 3090 gains +155 MiB and the RTX 4090 +149 MiB.
+- **Ruling:** accepted. The +100 MiB figure was an estimate of the gain, not a guard against regression. The branch
+  removes the double count completely on every card: the price equals the capture's growth, 88 MiB on all three.
+- **Why the 5080 gains less:** `main`'s double count is smaller there.
+  - `main`'s profile peak is 494 MiB against the branch's 412. On the 24 GB cards it is 810 / 806 MiB against 632.
+  - `main`'s capture grows 122 MiB against 174 MiB on the 24 GB cards.
+  - The 5080 lock lends 386 MiB of the expert cache to activations (`moe.lend_peak`, `moe.loan_fixed_mib`), which
+    leaves less of a non-graph peak to count twice.
+- **Everything else on the 5080 passes:** no capture or miss while serving, least free ≥ the slack, and digests equal
+  to `main`'s.
+
+**Ruling on acceptance 6 at the RTX 5090 (coordinator, 2026-12-12): option (a), after a time-boxed search for a
+local fix.**
+- **Measured:** the hybrid lock's least free memory falls 11–17 MiB below its 772 MiB slack in the 4K, full-context
+  and edge legs. Nine branch starts measured −0.4 to −17 MiB. Nothing is captured and no step runs eagerly while serving.
+  The reserve holds with at least 755 MiB free, so there is no OOM risk.
+- **Where the extra memory goes** (`local/tmp/graph-mem/diag/step_mem.py`; it records the allocator's segments at
+  the serving base and at each new reserved high):
+  - The peak is an eager prompt step of 8,192 tokens over two rows. No graph runs in it, and no candidate from the
+    escalation is involved: no wide verify widths, no lookup buffers, and no sampler workspace sized by rows ×
+    vocabulary.
+  - Both trees allocate the same peak in that step: 1,033.9 MiB.
+  - The caching allocator maps different amounts for it:
+    - the default stream's segments grow by 1,146 MiB on the branch and by 1,126 MiB on `main`;
+    - a side stream grows by 62 MiB in both.
+  - In total that is 1,206–1,208 MiB on the branch and 1,186–1,188 MiB on `main`. The profile measured 1,186 MiB,
+    so `main` serves within it.
+  - So the 20 MiB is fragmentation in the default stream's segments under the branch's start layout. It is not an
+    unprofiled allocation.
+  - The start then varies the margin by up to ±16 MiB.
+- **Status:** a pre-existing undercount of the activation profile, because the profile does not measure the
+  allocator's fragmentation at the layout serving starts from. `main`'s double count used to cover it. It is no local
+  fix with a test.
+- **Follow-up:** profile the worst step on the served layout (after the pools and the graphs), or add a
+  fragmentation allowance to the slack.
+- **Records:** `local/tmp/graph-mem/cards/out/rtx-5090/inv/` and `inv2/`.
+
 ## 2. What the code does today (`main`)
 
 - `state_memory` (`core/holon/core/executor.py:237–266`) materializes minimum pools, profiles the worst step's
@@ -379,6 +418,27 @@ serving and the least free memory under the slack (S1d); for D5, the plant `k_ze
   alignment- or order-dependent cause → recorded, left as a follow-up). Until then a GPU test must not compare a
   single sampled row's tokens over a vocabulary past 65K across runs (panel A rev 4 nit 2; the toy's vocabulary and
   multi-row tests are deterministic).
+- **Follow-up: a second source of run-to-run differences, upstream of the sampler** (found on the cards, 2026-12-12,
+  pre-existing). The serve check was run twice per tree on the RTX 4090 and 5090, and on the A5000 with the RTX 3090
+  lock. It recorded a digest per request. A third arm ran the branch twice with the single-row scan made
+  deterministic: one row scanned as two.
+  - **Every differing request has a fixed seed.** Seed 1 at temperature 1, top-p 0.9, or seed *i* in the main legs.
+    A greedy request differs only where the request batched with it also differs.
+  - **The scan explains the full-context leg.** Its sampled request differs between the branch's two runs on the
+    RTX 5090. Under the deterministic scan it is identical in both runs, on the RTX 5090 and on the 4090.
+  - **It does not explain the edge leg.**
+    - RTX 4090: the first pair differs in 4 of 6 runs, under the deterministic scan too. That pair is a greedy
+      one-token reply batched with a sampled two-token reply, on random 200-token prompts. A greedy argmax moving
+      means the logits moved, so the source is upstream of the sampler.
+    - RTX 5090: the deterministic arm's last pair differs between its two runs.
+    - A5000: `main`'s two runs differ in the stop-token pair.
+  - **`main` has both sources:** `main` against `main` on the RTX 5090 and the A5000, and the same two digests on
+    both trees on the 4090.
+  - **Next step:** find the kernel whose bits differ between processes on a near-tie prompt. Candidates, none
+    checked: a timing-dependent path in the expert store (which experts are resident when a step runs), and a
+    timing-dependent draft. Until then, two processes reproduce a seeded request's tokens only up to these two
+    sources.
+  - Records: `local/tmp/graph-mem/cards/out/<class>/inv/` and `local/tmp/graph-mem/diag/edge86/`.
 - **Accepted gap: no CI test of a real drafter's crossing key or of rule 3** (panel C rev 3 m3, rev 4 minor 4): the
   toy drafter has no sub-steps and the tiny Qwen4 has no CUDA kernel (§5). A change to `_reach`, `_graph_key` or
   `_forward_and_tails` is guarded by `test_block_seams.py` (the toy's three regimes) and the serve check's crossing

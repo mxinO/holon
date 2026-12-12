@@ -349,7 +349,11 @@ approvals, and the `isolation-check` CI job.
   default is a major bump — a reviewed core ABI change (invariant 9) with a codemod for the first-party plugins. Each
   distribution's provided contracts (`op.*`, `unit.*`, …) are its own ABI, listed in `std/contracts.txt` and
   `plugins/contracts.txt`: a new one is free, a removed or changed one needs a new major. Per-slot versions
-  (`slot_abi`) return, additively, when a slot first needs one.
+  (`slot_abi`) return, additively, when a slot first needs one. A member's meaning can change while its signature
+  stays, which the check does not see; such a change keeps the version only if older plugins still serve the same
+  output:
+  `DeclaresKs.ks()` names 0 where the policy may answer it since `docs/dev/v1-graph-mem.md` D5 (0 was implied), and a
+  policy written before that runs its zero-draft steps eagerly, counted in `graph_misses` — slower, not different.
 - **Cut before the freeze** (release step 6, `docs/dev/release.md` §15): the names nothing used — the slots of §4.2's
   planned list, `SchedulePolicy`, `PlanTransform`, the `Platform` Protocol, `Event`, the `Ledger` Protocol, `Scale`, `ShapeKey`,
   manifest `[tunables]` (and `Tunable`, `Binding.tunables`), `variant_of`, `implements`, `graph_policy` and
@@ -1111,17 +1115,23 @@ device inputs (`DEVICE_LAST`) are already consistent.
   `piecewise`, `eager`, `host`: the resolver taking the weakest) is planned with PIECEWISE; in v0 a planner whose
   kernel offers no `graph_key` keeps its steps eager (below).
 - **v0 (implemented in E6)**: decode-only steps without logprobs are padded to a batch-size bucket (1, 2, 4, 8, 16,
-  24, 32, 48, 64, … up to `max_seqs`) and replayed from a graph keyed by (bucket, row width, the sampler's `variant` — its host-side branches —, each planner's `graph_key`). A planner whose
-  kernel offers no `graph_key` keeps the step eager. The graph covers forward, sampling and the SeqTable write; inputs
-  are staged into the static buffers and results copied out around the replay. Padding rows use a dedicated slot whose
-  block-table row points at each paged pool's reserved, zeroed null unit, so they read and write nothing real. Every
-  bucket × width × sampler variant (greedy, sampled, filtered) is captured at startup (with a logits processor
-  selected, every step applies its masks — over padding rows only when it has no constrained rows — so one graph
-  serves both), largest bucket first so smaller graphs reuse its blocks of the one
-  shared pool; kernels keep their graph keys independent of per-step lengths (Triton's split count follows the batch
-  and the table width), so serving never stops to capture. The memory profile subtracts the pool the largest bucket's
-  graphs leave reserved, and the CUDA allocator uses expandable segments so a long mix of large prefill activations
-  and the graph pool does not fragment the budget.
+  24, 32, 48, 64, … up to `max_seqs`) and replayed from graphs. A planner whose kernel offers no `graph_key` keeps the
+  step eager. Inputs are staged into the static buffers and results copied out around the replay. Padding rows use a
+  dedicated slot whose block-table row points at each paged pool's reserved, zeroed null unit, so they read and write
+  nothing real. The CUDA allocator uses expandable segments so a long mix of large prefill activations and the graph
+  pool does not fragment the budget.
+- **As built (v1 graph memory, `docs/dev/v1-graph-mem.md`):** each step replays a forward graph keyed by (bucket,
+  row width, each planner's `graph_key`) — inputs, trunk, logits — and a tail graph keyed by that forward's key, the
+  sampler's `variant` (its host-side branches: greedy, sampled, filtered) and the drafter sub-steps' keys — masks,
+  sampling, verify, rewind, the drafter, the SeqTable write. A tail may read host state its forward left, never
+  consume it (`holon.api.decoding`). The start captures every key a step can take: per bucket and width (1 + each k
+  the draft policy declares in `ks()`, width 1 only where a step can take k 0), the keys a step's reach gives over
+  the context, found by bisection (a planner's key may depend on reach only through its farthest row, and never
+  returns to an earlier value: `GraphKeyed`). Serving never captures: a step whose keys the start did not capture runs
+  eagerly, counted in `stats()["graph_misses"]`. The memory profile captures the same set and prices what dropping it
+  gives back (`platform.held_memory`: the pool and the device memory outside it; what the driver keeps for the next
+  captures stays in the free read), on the start's capture stream, warm-ups included, so a library's per-stream
+  workspace is made outside the graph pools.
 - **CPU work inside a FULL graph** (CPU expert compute, Strata/FreeToken style) uses a one-word handshake per
   layer with a persistent native CPU worker (spike S6): the graph signals REQ, the worker computes on pinned
   memory and answers DONE, the graph waits. **As built (v1 offload):** the handshake is a kernel plugin,
