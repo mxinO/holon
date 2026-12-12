@@ -864,4 +864,6 @@ the panel before commit).
   Proven on the toy tier (`core/tests/test_tiers.py`), the ledger (`test_payloads.py`) and std's tier. Ample-RAM
   starts: H and the arena unchanged; the tier unchanged while budget − pins − R ≥ its option (≈ 63.7 GiB available at
   the read on the offload cards at 262K, ≈ 45.8 on the RTX 5090), shown per row by the same H line and no "state tier
-  host level" line.
+  host level" line. R at the final pin so far (RTX A5000, the RTX 3090's lock, 262,144 host): 2,619,863,040 and
+  2,619,293,696 B in the two 41 GB starts (`fix41`, `fix41b`), and 2.4–2.6 GB of unpinned growth in the three earlier
+  starts and two probes (`clamp41`, `clamp44`, `host131k`, `probe96`, `probe96b`): 6(b)'s band, 0.21 GB, is that range.
