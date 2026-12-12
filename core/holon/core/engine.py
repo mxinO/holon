@@ -263,6 +263,15 @@ class Engine:
         self._reporters = [(p.single(slot, cfg.slots.get(slot)), o) for slot, o in (
             ("sampler", sampler), ("verifier", verifier), ("drafter", drafter), ("draft_policy", self.policy),
             ("logits_processor", self.processor), ("tier", self.tier)) if callable(getattr(o, "stats", None))]
+        # Shared objects' counters too, under their keys (sealed above): a prefix that another's names could take
+        # (equal, or it followed by ".") is refused now rather than clashing at a later stats() (a counter appears
+        # once it counts, and stats() answers the supervisor's health ping).
+        prefixes = [n for n, _ in self._reporters] + [k for k, o in self.ctx.shared_objects.items()
+                                                      if callable(getattr(o, "stats", None))]
+        if clash := sorted({tuple(sorted((a, b))) for i, a in enumerate(prefixes) for b in prefixes[i + 1:]
+                            if a == b or a.startswith(b + ".") or b.startswith(a + ".")}):
+            raise PluginError(f"stats: reporters {clash} would report the same names (a shared object's key and a "
+                              "slot plugin's name may not be equal, or one the other followed by '.')")
         rewinders = [functools.partial(rewind_modules, model), *(o.rewind for o in slot_objects)]
         self.executor = Executor(cfg, self.device, model, self.spec.vocab, sampler, self.state, planners,
                                  verifier, drafter, pools=self.ledger.pools, rewinders=rewinders,
@@ -513,10 +522,7 @@ class Engine:
             out |= {f"{plugin}.{key}": n for key, n in o.stats().items()}
         for name, o in self.ctx.shared_objects.items():       # shared objects with counters (`Reports`)
             if callable(getattr(o, "stats", None)):
-                mine = {f"{name}.{key}": n for key, n in o.stats().items()}
-                if clash := sorted(mine.keys() & out.keys()):
-                    raise RuntimeError(f"stats: shared object {name!r} reports {clash}, which another reporter does")
-                out |= mine
+                out |= {f"{name}.{key}": n for key, n in o.stats().items()}
         return out
 
     def generate(self, prompts: list[list[int]], params: SamplingParams | None = None) -> list[list[int]]:

@@ -77,9 +77,11 @@ class Toy:
 
 
 class ToyNorm(RMSNorm):
-    def __init__(self, ctx, slow: int = 0, **facts) -> None:
+    def __init__(self, ctx, slow: int = 0, clash: bool = False, **facts) -> None:
         super().__init__(ctx, **facts)
         self.toy, self.slow = ctx.shared("tests.toy", Toy), slow
+        if clash:                                     # a reporter whose names "tests.toy"'s could take
+            ctx.shared("tests", lambda c: types.SimpleNamespace(stats=lambda: {"toy.commits": 0}))
 
     def __call__(self, x, weight):
         toy = self.toy
@@ -91,9 +93,10 @@ class ToyNorm(RMSNorm):
         return super().__call__(x, weight)
 
 
-def _plugins(slow: int = 0) -> PluginSet:
+def _plugins(slow: int = 0, clash: bool = False) -> PluginSet:
     plugins = PluginSet(discover())
-    plugins.regs.kernels.add("rmsnorm", KernelSpec("rmsnorm", "tests.toy", functools.partial(ToyNorm, slow=slow),
+    norm = functools.partial(ToyNorm, slow=slow, clash=clash)
+    plugins.regs.kernels.add("rmsnorm", KernelSpec("rmsnorm", "tests.toy", norm,
                                                    Constraint(devices=frozenset({"cpu", "cuda"})),
                                                    props=frozenset({"graph_safe"})))
     return plugins
@@ -155,10 +158,9 @@ def test_shared_objects_live_with_the_engine_and_edit_at_launch_c_plus_2(tiny, d
     decode = {toy.observed[c][2] for c in steps[-4:]}
     assert len(decode) == 1 and decode.pop() > 0                  # zeroed every step: no step counts another's
     assert engine.stats()["tests.toy.commits"] == len(steps)          # a shared object's counters (`Reports`) …
-    engine.ctx.shared_objects["tests"] = types.SimpleNamespace(stats=lambda: {"toy.commits": 0})
-    with pytest.raises(RuntimeError, match=r"reports \['tests.toy.commits'\]"):
-        engine.stats()                                                # … whose names another's never shadow
-    del engine.ctx.shared_objects["tests"]
+    if device == "cpu" and not overlap:                               # … whose names another's could take: refused
+        with pytest.raises(PluginError, match=r"\('tests', 'tests.toy'\)"):
+            Engine(dataclasses.replace(cfg, loop_core=None), _plugins(clash=True))
     if device == "cuda":
         assert engine.stats()["graphs"] > 0
     with pytest.raises(PluginError, match="its hooks would not run"):
