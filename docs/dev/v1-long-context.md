@@ -894,3 +894,17 @@ the panel before commit).
   `dma_no_part` (a write without attention stages none of the blocks begun before it) each fail it; the counters
   (`std.mixers.qsa.dma.<group>.{dma,sm}_{steps,runs}`, in `Engine.stats()`) show both kinds for `kv` and `idx_raw`
   and the head's DMA path (`mtp.kv`).
+- **A recorded level gap: MTP decode at 32K against Strata** (acceptance 3's preview on the RTX 5090 at `1922d055`,
+  streamed host; coordinator, 2026-12-12). Holon 329 tok/s against Strata's 379 (r32 0.892; the bar min(0.95, r32 −
+  0.05) set at `faf2ca90` passes every longer context). Both arms drafted as shipped: Holon its 10.lock
+  (`drafters.hybrid`, MTP and lookup, `max_draft_tokens` 6, `std.spec.cost_k`; `--auto`), Strata setup's `--mtp
+  --spec 3 --spec-min-p 0.5` with its defaults (the suffix drafter on, `generate.cpp:1180`; the draft-vocabulary
+  subset). Medians over the 8 tails: tokens per pass 2.07 against 1.88 (Strata offers 1.12 drafts a pass, 73%
+  accepted); a pass 6.28 against 4.96 ms; drafting off both decode at 258 tok/s (3.87 ms a token). So the gap is
+  step cost, not acceptance: a Holon pass costs 2.41 ms over a plain step, Strata's 1.09. The matched arms of
+  `v1-qwen4-35b.md` (same sidecar, k = 3 forced, full vocabulary on both) were at par per pass (32K 6.98 against
+  6.81 ms) and its S-setup row recorded the same order of gap (0.862 / 0.790 / 0.810), so it is the drafting
+  configuration's: Strata's min-p cut offers about one draft a pass and drafts over a vocabulary subset, where
+  Holon's lock verifies its policy's k. Streaming adds ≈ 2.4% a pass at 32K (acceptance 4). **Ours; follow-up:**
+  `v1-qwen4-35b.md`'s L11 (the draft head's vocabulary subset, unbuilt) and a cost-aware early stop in the draft
+  policy (Strata's min-p), measured as per-pass ms at equal tokens per pass.
