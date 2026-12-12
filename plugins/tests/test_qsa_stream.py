@@ -350,13 +350,3 @@ def test_a_streamed_start_mixing_row_kinds_is_refused(model):
     device = lambda **o: ctx(plugins={"qsa.kv": "device"}, **o)                  # noqa: E731
     assert stream.device_hint(device()) and not stream.device_hint(device(max_model_len=65_536))
     assert not stream.device_hint(ctx()) and not stream.device_hint(none)
-
-
-def test_the_device_hint_names_the_opt_in_once(capsys):
-    pool = types.SimpleNamespace(capacity=8, min_units=8, has_null=1, tokens_per_unit=16)
-    hint = stream.DeviceHint(pool)
-    hint.after_materialize(None)                                    # the profile's minimum: nothing
-    pool.capacity = 101
-    hint.after_materialize(None)
-    hint.after_materialize(None)
-    assert capsys.readouterr().err.count("its pools hold 1600 tokens; --plugin-options qsa.kv=host") == 1

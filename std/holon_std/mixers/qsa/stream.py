@@ -4,7 +4,7 @@ layer in mapped host RAM, a block cache and a staging region in VRAM.
 **Mode** (plugin option `qsa.kv`, D4): `device` (resident, today's), `host` (streamed), `auto` (default): streamed when
 `max_model_len` > 65,536, the engine has a host budget and does not mix row kinds. `qsa.cache_tokens` (default 32,768)
 sizes the cache: C = max(G + ⌈max_step_tokens / ratio⌉ + 2, cache_tokens / ratio) units a layer, G = max_verify_tokens
-× width. `device` where `auto` would stream logs the tokens the VRAM pools hold and the opt-in (`DeviceHint`).
+× width. `device` where `auto` would stream logs the opt-in once at build (`device_hint`).
 
 **State** (`state_specs`): the attention's `kv` spec at page `ratio` (a unit is a selection block) placed in host
 memory; `idx` with the pooled keys only (VRAM, every step scores every block); `idx_raw` (host, its own page group),
@@ -58,8 +58,16 @@ def streamed(ctx) -> bool:
 
 def device_hint(ctx) -> bool:
     """`qsa.kv=device` where `auto` would stream (a long context, a host budget, no mixed row kinds): the start says
-    so (`DeviceHint`)."""
+    so (`device_hint_line`)."""
     return _mode(ctx) == "device" and _auto(ctx)
+
+
+def device_hint_line(ctx) -> object:
+    """The shared object `device_hint` registers: built once, it logs the opt-in (core's context line gives what the
+    pools hold)."""
+    print("holon: std.mixers.qsa: KV in VRAM (qsa.kv=device) where auto would stream it; --plugin-options qsa.kv=host "
+          "streams it from host RAM (the context line says what the pools hold)", file=sys.stderr, flush=True)
+    return object()
 
 
 def _mode(ctx) -> str:
@@ -72,23 +80,6 @@ def _mode(ctx) -> str:
 def _auto(ctx) -> bool:
     return (ctx.options.get("max_model_len", 0) > AUTO_ABOVE and ctx.host_left() is not None
             and not ctx.options.get("chunk_with_decode"))
-
-
-class DeviceHint:
-    """A shared object (`device_hint`): once the pools are sized at the budget (not the profile's minimum), one line
-    naming the tokens the KV pool holds in VRAM and the opt-in that streams it from host RAM."""
-
-    def __init__(self, pool) -> None:
-        self.pool, self.shown = pool, False
-
-    def after_materialize(self, ctx) -> None:
-        p = self.pool
-        if self.shown or p.capacity <= p.min_units:
-            return
-        self.shown = True
-        print(f"holon: std.mixers.qsa: KV in VRAM (qsa.kv=device): its pools hold "
-              f"{(p.capacity - p.has_null) * p.tokens_per_unit} tokens; --plugin-options qsa.kv=host streams it from "
-              f"host RAM instead", file=sys.stderr, flush=True)
 
 
 def sizes(options: dict, ratio: int, width: int) -> tuple[int, int]:

@@ -144,8 +144,8 @@ class QSA(nn.Module):
         params = {k: v for k, v in locals().items() if k not in ("self", "ctx", "layer", "hidden", "__class__")}
         kv, idx, raw = ctx.state("kv", layer), ctx.state("idx", layer), ctx.state("idx_raw", layer)
         self.streamed = raw is not None                   # (stream.py)
-        if not self.streamed and kv is not None and stream.device_hint(ctx):
-            ctx.shared("std.mixers.qsa.device_hint", lambda c: stream.DeviceHint(kv[1]))
+        if not self.streamed and stream.device_hint(ctx):
+            ctx.shared("std.mixers.qsa.device_hint", stream.device_hint_line)
         self.attn = ctx.unit(_gqa(params, mirror=self.streamed), layer=layer, hidden=hidden)
         self.hi, self.dk, self.ratio, self.budget = index_heads, index_head_dim, ratio, budget
         self.limit = kernels.dense_limit(budget, ratio)
