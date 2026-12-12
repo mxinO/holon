@@ -845,8 +845,8 @@ class Pool:                       # plugins see name, unit_bytes, segments, capa
   max_model_len` without one), `max_seqs × max_model_len`, and what `host_left()` holds at the host-placed specs'
   bytes a token, their own bytes excluded —, rounded down to the prefix block, plus its null unit. It is pinned after
   every build-time host pool and before a tier's, leaving a fitted tier's floor (the optional `host_floor`, asked
-  under `clamp_context`); the tier then takes `host_left()` (`TierCtx.host_left`: the same RAM-side bound), so live
-  context comes before tier capacity. The ledger keeps the terms (`Ledger.host_fit`: the budget left, what the RAM
+  under `clamp_context`); the tier then takes `host_left()` (`TierCtx.host_left`: the same RAM-side bound, at least
+  that floor), so live context comes before tier capacity. The ledger keeps the terms (`Ledger.host_fit`: the budget left, what the RAM
   free above the headroom lacks of it — what the start took since the budget read —, the reserve, H), logged at the
   start. A host short of one request is clamped like the device's paged pools (`clamp_context`), or refused with the
   per-pool report. Device paged pools are not capped by it. A plugin

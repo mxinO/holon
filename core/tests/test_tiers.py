@@ -202,11 +202,11 @@ def _with(engine, path):
 
 
 def test_a_fitted_tier_takes_the_live_ram_the_paged_state_left_it(tiny, monkeypatch):
-    """`holon serve` (clamp_context) where the RAM free above the headroom is below the budget's room: the paged state
-    pinned first leaves the tier's `host_floor`, and the tier's `host_left` is that RAM-side bound — never the budget
-    less the pools, which pinned a multi-GiB tier beside a clamped context (docs/dev/v1-long-context.md 6(b))."""
+    """`holon serve` (clamp_context) where the RAM free above the headroom is below the budget's room: the tier's
+    `host_left` is that RAM-side bound — never the budget less the pools, which pinned a multi-GiB tier beside a
+    clamped context (docs/dev/v1-long-context.md 6(b)) —, and its `host_floor` is asked for the paged state to leave."""
     live = 40 << 10
     monkeypatch.setattr(platform, "host_ram", lambda: ((6 << 30) + live, 32 << 30, "meminfo"))   # headroom 6 GiB
     engine = _engine(tiny, pages=16, tier={}, clamp_context=True)          # the tier asks 4 × 16 units of 8 KiB
-    floor, held = engine.tier.host_floor(engine._tier_ctx(identity=False)), engine.ledger.host_bytes()
+    floor, held = engine.tier.host_floor(engine._tier_ctx(attach=False)), engine.ledger.host_bytes()
     assert engine.ledger.host_reserve == floor and floor <= held <= live and len(_ask(engine, [*range(1, 40)])[0]) == 6

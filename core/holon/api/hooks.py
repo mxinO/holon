@@ -179,12 +179,13 @@ class StateTierPlugin(Protocol):
         `attach`). Required for that slot."""
 
 
-class FloorsHost(Protocol):
+class FloorsTierHost(Protocol):
     def host_floor(self, ctx: TierCtx) -> int:
-        """On a state tier: the least host memory its `attach` pins at `ctx` (what it cannot run without), asked before
-        the final materialize, when a deployment fits itself to this machine (`EngineConfig.clamp_context`): the pools'
-        capacities and `identity` are not set yet. Host-placed paged state, pinned first, leaves that much (ABI 1.12;
-        docs/dev/v1-long-context.md acceptance 6(b))."""
+        """On a state tier: the host memory its `attach` cannot run without, asked before the final materialize when a
+        deployment fits itself to this machine (`EngineConfig.clamp_context`). Of `ctx` only the pools' names, unit
+        bytes and tokens a unit, `block`, `max_seqs` and `options` are final (`max_model_len` is not clamped yet; no
+        capacities, identity, streams, host pools or `host_left`). Host-placed paged state, pinned first, leaves that
+        much, and the tier's `host_left` is then at least it (ABI 1.12; docs/dev/v1-long-context.md acceptance 6(b))."""
 
 
 class EvictionPolicyPlugin(Protocol):

@@ -190,13 +190,10 @@ class HostTier:
         return pages, share, load, floor
 
     def host_floor(self, ctx: Any) -> int:
-        """The least host bytes giving every pool its floor at its share (as `attach` rounds)."""
-        _, share, _, floor = self._shares(ctx)
-        floor = {k: f for k, f in floor.items() if share[k]}       # (a share of 0: refused at attach)
-        need = max((math.ceil(f * ctx.pools[k].unit_bytes / share[k]) for k, f in floor.items()), default=0)
-        while any(need * share[k] // ctx.pools[k].unit_bytes < f for k, f in floor.items()):
-            need += 1                                               # (a float a hair short)
-        return need
+        """The payload stores' floor, max_seqs + 1 units of each payload pool (a fitted `attach` gives them that first);
+        a level's read-back floor is not reserved: sized at the clamped context, `attach` refuses it if short."""
+        pages = self._shares(ctx)[0]
+        return sum((ctx.max_seqs + 1) * p.unit_bytes for k, p in ctx.pools.items() if k not in pages)
 
     def attach(self, ctx: Any) -> list:
         self.dev, self.block = dict(ctx.pools), ctx.block
@@ -211,20 +208,21 @@ class HostTier:
                                    f"{k} has {p.capacity}, {(floor[k] - p.capacity) * p.unit_bytes} bytes short"
                                    for k, p in staging.items())
                                + "; raise recurrent.checkpoints or give the state pools that much more memory")
-        nbytes = self.host_bytes
-        if (left := getattr(ctx, "host_left", lambda: None)()) is not None and left < nbytes:
-            # `holon serve` fits the level to this machine (docs/dev/v1-auto-config.md D1), at least to its floor, which
-            # the paged state pinned before it left (`host_floor`; the RAM it grew by since only, past the live bound)
-            nbytes = min(nbytes, max(left, self.host_floor(ctx)))
+        nbytes, fitted = self.host_bytes, getattr(ctx, "host_left", lambda: None)()
+        if fitted is not None and fitted < nbytes:
+            nbytes = max(0, fitted)      # `holon serve` fits the level to this machine (docs/dev/v1-auto-config.md D1)
             print(f"holon: state tier host level {self.host_bytes / 2**30:.1f} → {nbytes / 2**30:.1f} GiB (the host "
                   "memory left)", file=sys.stderr, flush=True)
-        short = {k: (int(nbytes * share[k] // self.dev[k].unit_bytes), f) for k, f in floor.items()
-                 if nbytes * share[k] // self.dev[k].unit_bytes < f}
+        units = {k: int(nbytes * share[k] // p.unit_bytes) for k, p in self.dev.items()}
+        need = sum(f * self.dev[k].unit_bytes for k, f in floor.items())
+        if fitted is not None and need <= nbytes and any(units[k] < f for k, f in floor.items()):
+            units = {k: floor.get(k, 0) + int((nbytes - need) * share[k] // p.unit_bytes)   # fitted near its floor:
+                     for k, p in self.dev.items()}                                         # the floors first
+        short = {k: (units[k], f) for k, f in floor.items() if units[k] < f}
         if short:                         # "memory": a refusal every retry repeats (the supervisor rolls back at once)
             raise OutOfUnits("state_tier.host.bytes too small for the loads in flight: " + ", ".join(
                 f"{k} gets {n} units, needs {f}" for k, (n, f) in short.items()))
         self.unit_major = set(pages) if self.level is not None else set()
-        units = {k: int(nbytes * share[k] // p.unit_bytes) for k, p in self.dev.items()}
         try:
             self.host = {k: ctx.host_pool(f"state_tier.{k}", unit_bytes=p.unit_bytes,
                                           segments=1 if k in self.unit_major else p.segments, units=units[k],

@@ -556,7 +556,7 @@ protocol EvictionPolicyPlugin() optional, implemented by plugins
   build(self, ctx: 'BuildCtx') -> 'EvictionPolicy'
 protocol FinalizesWeights() optional, implemented by plugins
   finalize_weights(self, ctx: 'BuildCtx') -> 'None'
-protocol FloorsHost() optional, implemented by plugins
+protocol FloorsTierHost() optional, implemented by plugins
   host_floor(self, ctx: 'TierCtx') -> 'int'
 protocol GraphKeyed() optional, implemented by plugins
   graph_key: Any

@@ -265,18 +265,17 @@ class Engine:
                                  widths=self._widths(), verify_tokens=self.verify_tokens,
                                  processor=self.processor,
                                  shared=self.shared + [self.tier] * (self.tier is not None))   # its step hooks
-        if cfg.clamp_context and hasattr(self.tier, "host_floor"):   # live context first, then the tier
-            self.ledger.host_reserve = self.tier.host_floor(self._tier_ctx(identity=False))
+        if cfg.clamp_context and hasattr(self.tier, "host_floor"):   # live context first, then the tier's floor
+            self.ledger.host_reserve = self.tier.host_floor(self._tier_ctx(attach=False))
         self.ledger.materialize(cfg.state_memory if cfg.state_memory is not None
                                 else self.executor.state_memory(self.ledger, cfg.memory_fraction))
         if note := self.executor.memory_note:
             print(f"holon: GPU memory: state pools {self.ledger.device_bytes() / 2**30:.2f} GiB = {note}",
                   file=sys.stderr, flush=True)
-        if fit := self.ledger.host_fit:
-            print(f"holon: host memory: host-placed paged state holds {fit['tokens']} tokens of the budget's "
-                  f"{fit['budget_left'] / 2**30:.2f} GiB left, less {fit['ram_short'] / 2**30:.2f} the RAM free above "
-                  "the headroom lacks (under a derived budget: what this start took since its read) and "
-                  f"{fit['reserve'] / 2**30:.2f} kept for the state tier", file=sys.stderr, flush=True)
+        if fit := self.ledger.host_fit:          # (RAM short: what the start took since the budget read, if derived)
+            print(f"holon: host memory: H = {fit['tokens']} tokens: budget left {fit['budget_left'] / 2**30:.2f} GiB, "
+                  f"RAM short {fit['ram_short'] / 2**30:.2f} GiB, tier reserve {fit['reserve'] / 2**30:.2f} GiB",
+                  file=sys.stderr, flush=True)
         if cfg.clamp_context:
             self._clamp()
         self.state.reset_padding()
@@ -312,22 +311,26 @@ class Engine:
             self.cfg.max_model_len = self.sched.max_model_len = fits
             self.state.limit(fits)
 
-    def _tier_ctx(self, identity: bool = True) -> types.SimpleNamespace:
-        """What the state tier's `attach` gets (`holon.api.TierCtx`); its `host_floor`, before the final materialize,
-        without the identity."""
+    def _tier_ctx(self, attach: bool = True) -> types.SimpleNamespace:
+        """What the state tier's `attach` gets (`holon.api.TierCtx`); its `host_floor` (before the final materialize)
+        the pools, sizes and options only. A fitted tier's `host_left` is the ledger's, at least the reserve the
+        host-placed paged state left it."""
         from . import plans  # it imports the engine
 
-        index, cfg = self.state.index, self.cfg
-        return types.SimpleNamespace(
+        index, cfg, ledger = self.state.index, self.cfg, self.ledger
+        ctx = types.SimpleNamespace(
             pools=index.pools | {b.kind.payload_pool: index.payload_pools[b.kind.payload_pool]
                                  for b in self.state.bound if hasattr(b.kind, "payload_pool")},
-            identity=plans.state_identity(self) if identity else None, max_seqs=cfg.max_seqs,
-            max_model_len=cfg.max_model_len,
-            block=index.block, options=cfg.plugin_options, stream=lambda: platform.Stream(self.device),
-            host_pool=lambda name, *, unit_bytes, segments, units, mapped=False: self.ledger.plugin_pool(
+            max_seqs=cfg.max_seqs, max_model_len=cfg.max_model_len, block=index.block, options=cfg.plugin_options)
+        if attach:
+            left = ledger.host_left
+            ctx.identity, ctx.stream = plans.state_identity(self), lambda: platform.Stream(self.device)
+            ctx.host_pool = lambda name, *, unit_bytes, segments, units, mapped=False: ledger.plugin_pool(
                 name, unit_bytes=unit_bytes, segments=segments, min_units=units, pref_units=units, device="host",
-                mapped=mapped, late=True),
-            host_left=self.ledger.host_left if cfg.clamp_context else lambda: None)
+                mapped=mapped, late=True)
+            ctx.host_left = lambda: None if not cfg.clamp_context or (n := left()) is None else max(
+                n, ledger.host_fit.get("reserve", 0))
+        return ctx
 
     def _widths(self) -> tuple[int, ...]:
         """The row widths to capture: 1 + each k the policy declares (`ks()`: 0 where it may answer 0), else every k

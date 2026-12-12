@@ -227,7 +227,7 @@ class Ledger:
     max_tokens: int = 0                   # max_seqs × max_model_len: the most host-placed paged state holds
     block: int = 1                        # host-placed paged state holds a multiple of this many tokens (the prefix's)
     host_reserve: int = 0                 # bytes host-placed paged state leaves for host pools pinned after it
-    host_fit: dict[str, int] = dataclasses.field(default_factory=dict)   # what sized it at the last materialize
+    host_fit: dict[str, int] = dataclasses.field(default_factory=dict)   # the terms sizing it (the final pin's)
 
     def paged_units(self, tokens_per_unit: int) -> int:
         """The least units a paged pool holds: `rows`, each in whole units."""

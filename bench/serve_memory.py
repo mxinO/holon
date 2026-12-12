@@ -108,6 +108,7 @@ def main() -> None:
         rec["host_pins"] = sum(p.capacity * p.unit_bytes for p in self.pools.values()
                                if p.host and not p.tokens_per_unit)
         pin_paged(self, profile)
+        rec["cgroup_at_pin"] = _cgroup()
     Ledger._pin_paged = pin_paged_
     if a.lock_as_written:
         plans.current_srcs = lambda installed: None
@@ -157,6 +158,7 @@ def _cgroup() -> dict:
     if (current := read("memory.current")) is not None:
         stat = dict(ln.split() for ln in read("memory.stat").splitlines())
         out["anon"] = int(current) - int(stat["active_file"]) - int(stat["inactive_file"])
+        out |= {k: int(stat.get(k, 0)) for k in ("file_dirty", "file_writeback")}    # (the formula adds them back)
     for k in ("swap.current", "max"):
         if (v := read(f"memory.{k}")) not in (None, "max"):
             out[k.replace(".", "_")] = int(v)
