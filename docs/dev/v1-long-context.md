@@ -894,10 +894,29 @@ the panel before commit).
   current slot of a real row equals its host unit at the computed positions: a partial unit's copy skipped (a chunk
   ending mid-unit, then a short SM chunk) passed the bitwise trace and fails this; and logs every running row's KV and
   raw index keys below its computed length as each engine holds them (the host's, streamed), every QSA layer's and
-  the head's, compared bitwise. Plants `dma_last_run_kv` and `dma_last_run_raw` (that copy drops its last run) and
-  `dma_no_part` (a write without attention stages none of the blocks begun before it) each fail it; the counters
-  (`std.mixers.qsa.dma.<group>.{dma,sm}_{steps,runs}`, in `Engine.stats()`) show both kinds for `kv` and `idx_raw`
-  and the head's DMA path (`mtp.kv`).
+  the head's, compared bitwise. Plants `dma_last_run_kv` and `dma_last_run_raw` (that copy drops its last run),
+  `dma_no_part` (a write without attention stages none of the blocks begun before it) and `dma_no_raw_gather` (a raw
+  first page begun before the step is not gathered) each fail it; the counters
+  (`std.mixers.qsa.dma.<group>.{dma,sm}_{steps,runs}`, in `Engine.stats()`; 1(b) asserts on its own steps') show
+  both kinds for `kv` and `idx_raw` and the head's DMA path (`mtp.kv`). **The fallback, measured** (RTX A5000, the
+  RTX 3090's lock at 262,144 host, `9da862ba`): the long trace's 84 staged steps all DMA (`kv` 97 runs, 1.15 a
+  step; `idx_raw` 92), and so two 8K decodes then a 32K prefill (8 steps, 8 runs; 9 with the shorter row released
+  while the other decodes): a finished row's blocks stay cached, so no single-unit holes. They come with eviction:
+  two rows of 1K + 8K decoded, then an unrelated 255,000-token prompt evicting 177 blocks, put its last 4 of 63
+  staged steps on SM stores for `kv` and `mtp.kv` (389, 764, 382, 154 runs: decode allocates a 4-token unit at a
+  time, the rows interleaved), `idx_raw` all DMA (a 16-token page alone meets the bar).
+- **The deep prefill tails' read side** (coordinator, 2026-12-12): not folded into this milestone. The rule fixed
+  before measuring folded it in if the long trace's tails of ≥ 100K, device over host TTFT, fell below 0.95 in the
+  median round: rounds 0.923, 0.953, 0.952 (ABBA, RTX A5000, the RTX 3090's lock at 262,144 host and device,
+  `9da862ba`; whole trace 0.962, 0.966, 0.972; below 100K 0.997, 0.977, 0.989), median 0.952. Round 0's two
+  outliers (turns 14 and 25 at 0.84 and 0.70) did not recur. Profiled per request over the trace's long phase in
+  order (its prefix-cache state; each request 2 staged prefill steps, all DMA): at 186K, 198 ms of host over device,
+  of which `_stage` 175 (11 layers × 2 steps; attention, scoring and `_index` equal), the written units' copies 12.
+  `_stage` gathers every block a row read before the step, a layer a step, by SM loads from mapped host memory:
+  0.0457 ms per 1K tokens of depth, ≈ 23.8 GB/s at 1,088 B a token (the link's rate), zero at ≈ 3K tokens, so the
+  block cache serves almost none of it. A copy engine moves those bytes no faster. **Follow-up: fewer gathered
+  bytes**, the selected blocks' union rather than every earlier block, or more of it served by the cache; not DMA.
+  The RTX 5090's decode miss reads stay their own follow-up (above).
 - **A recorded level gap: MTP decode at 32K against Strata** (acceptance 3's preview on the RTX 5090 at `1922d055`,
   streamed host; coordinator, 2026-12-12). Holon 329 tok/s against Strata's 379, medians over the tails (0.868); r32,
   acceptance 3's median over rounds of each round's median per-tail ratio, 0.892 (the bar min(0.95, r32 − 0.05) set at
