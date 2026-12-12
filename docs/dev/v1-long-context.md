@@ -829,8 +829,11 @@ the panel before commit).
 - **RULER's stop rule** (2(a), lead and coordinator, 2026-12-12, before any real run): a reply that reaches the
   harness's own answer cap (`finish_reason` "length") is part of the benchmark, scored as the harness scores it, the
   same for both engines; the run stops on a refused sample (a status other than 200, or no usage), a finish other
-  than "stop" or "length", or a prompt under 0.9 × the task's nominal length (the engine cut it). The runner is
-  `judge/nel/run_ruler.py`; the container reads only a dedicated directory of its inputs and outputs.
+  than "stop" or "length", or a prompt the engine counts under 0.99 × the harness's own count of that prompt (its
+  data file's `length` less the answer cap, matched by the text's hash; a prompt not in the data also stops). A
+  share of the nominal length cannot tell a cut prompt from a QA prompt ending with its last whole document (0.887 of
+  32,768 in the smoke run). The runner is `judge/nel/run_ruler.py`; the container runs as the user and mounts only a
+  dedicated directory of its inputs and outputs, other users' traverse bit on its path held for the run alone.
 - **A load-sensitive plant test:** `test_moe_engine_gathers.py`'s `readahead_slot_reused` [stage, copies, 1]
   passed its plant unseen once in a 4-GPU sharded run (TMPDIR unset) and passes alone; it fails deterministically
   with the test temp directory on a network file system (on `main` too). The close run shows it passing with TMPDIR
