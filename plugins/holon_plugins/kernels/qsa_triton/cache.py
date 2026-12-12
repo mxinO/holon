@@ -272,11 +272,11 @@ def _covered(seq, pos, t, j, T, ahead, MB, RATIO: tl.constexpr):
     return r, b.to(tl.int32), ok & ((j > 0) | (p % RATIO == 0)), ok
 
 
-@triton.jit(do_not_specialize=["T", "ahead", "S_MAP"])
-def _prepare(seq, pos, units, maps, tags, stamps, clock, epoch, victims, errors, T, ahead, stride_u, S_MAP, MB,
-             C: tl.constexpr, RATIO: tl.constexpr, A1: tl.constexpr, LANES: tl.constexpr, SPAN: tl.constexpr,
-             WIN: tl.constexpr):
-    """`prepare`, one CTA a layer (module docstring)."""
+@triton.jit(do_not_specialize=["T", "ahead", "SH", "S_MAP"])
+def _prepare(seq, pos, units, maps, tags, stamps, clock, epoch, victims, errors, T, ahead, SH, stride_u, S_MAP, MB,
+             C: tl.constexpr, RATIO: tl.constexpr, LANES: tl.constexpr, SPAN: tl.constexpr, WIN: tl.constexpr):
+    """`prepare`, one CTA a layer (module docstring): 2^SH lanes a token (its block and the `ahead` ones), LANES 16 or
+    1,024 (a variant a size class, not a step's T: none compiles while serving)."""
     lay = tl.program_id(0).to(tl.int64)
     maps += lay * S_MAP
     tags += lay * 3 * C
@@ -285,20 +285,21 @@ def _prepare(seq, pos, units, maps, tags, stamps, clock, epoch, victims, errors,
     victims += lay * LANES
     units += lay * stride_u
     now = tl.load(clock) + 1
-    TOK: tl.constexpr = LANES // A1
+    TOK = LANES >> SH
     i = tl.arange(0, LANES)
+    ti, tj = i >> SH, i & ((1 << SH) - 1)
     for t0 in range(0, T, TOK):                        # stamps first
-        r, b, claim, ok = _covered(seq, pos, t0 + i // A1, i % A1, T, ahead, MB, RATIO)
+        r, b, claim, ok = _covered(seq, pos, t0 + ti, tj, T, ahead, MB, RATIO)
         s, own, cur, _, _ = _find(maps, tags, epoch, r, b, ok, MB, C, True)
         _stamp(stamps, s, now, cur | (own & claim), C)
     tl.debug_barrier()
     for t0 in range(0, T, TOK):                        # the claims, in the covered order
-        r, b, claim, ok = _covered(seq, pos, t0 + i // A1, i % A1, T, ahead, MB, RATIO)
+        r, b, claim, ok = _covered(seq, pos, t0 + ti, tj, T, ahead, MB, RATIO)
         s, own, cur, _, _ = _find(maps, tags, epoch, r, b, ok, MB, C, True)
         want = claim & ~cur
         if tl.sum(want.to(tl.int32), 0) > 0:
             fresh = want & ~own
-            x = t0 * A1 + i
+            x = (t0 << SH) + i
             key = maps + r.to(tl.int64) * MB + b
             tl.atomic_min(key, x - BID, mask=fresh)
             tl.debug_barrier()
@@ -500,12 +501,12 @@ class QsaCache:
         self.errors = ctx.static(f"{name}.errors", (1,), i32)    # claims without a victim (never, by the caps)
 
     def prepare(self, state, seq, positions, units, ahead: int = 0) -> None:
-        a1 = triton.next_power_of_2((ahead + self.ratio - 1) // self.ratio + 1)
-        lanes = max(16, min(TILE, triton.next_power_of_2(max(1, len(seq))) * a1))
+        sh = ((ahead + self.ratio - 1) // self.ratio).bit_length()          # lanes a token: the next power of 2
+        lanes = 16 if max(1, len(seq)) << sh <= 16 else TILE
         _prepare[(self.layers,)](seq, positions, units, state.maps, state.tags, state.stamps, state.clock,
-                                 state.epoch, self.victims, self.errors, len(seq), ahead, units.stride(0),
-                                 state.maps[0].numel(), state.maps.shape[2], self.c, self.ratio, a1, lanes,
-                                 self.span, WINDOW, num_warps=4)
+                                 state.epoch, self.victims, self.errors, len(seq), ahead, sh, units.stride(0),
+                                 state.maps[0].numel(), state.maps.shape[2], self.c, self.ratio, lanes, self.span,
+                                 WINDOW, num_warps=4)
 
     def resolve(self, state, layer: int, blocks, seq, dense=None) -> None:
         t, w = blocks.shape
