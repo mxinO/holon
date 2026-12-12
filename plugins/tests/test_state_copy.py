@@ -1,6 +1,7 @@
 """kernels.state_copy (L0): std.state_tier's `state_copy@1` moves rows of the K chunk sizes between a device pool and a
-mapped host pool's device view, both directions and both paths, scattered rows with a consecutive run, against the
-oracle bitwise, and an empty list."""
+mapped host pool's device view, both directions and both paths (and, by DMA, between two mapped host pools: a
+host-placed spec's, docs/dev/v1-long-context.md D10), scattered rows with a consecutive run, against the oracle
+bitwise, and an empty list."""
 import pytest
 import torch
 from holon.core import platform
@@ -17,8 +18,8 @@ PREBUILT = ("state_copy",)  # CUDA extensions built if missing (conftest)
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="no GPU")
 @pytest.mark.parametrize("chunk", [34_816, 65_536, 61_440, 3_145_728])   # 27B q8_0 KV, 8B bf16 KV, GDN conv, GDN SSM
 @pytest.mark.parametrize("direction", ["h2d", "d2h"])
-@pytest.mark.parametrize("copy", ["sm", "dma"])
-def test_state_copy_moves_the_listed_rows_exactly(direction, chunk, copy):
+@pytest.mark.parametrize(("copy", "placed"), [("sm", "device"), ("dma", "device"), ("dma", "host")])
+def test_state_copy_moves_the_listed_rows_exactly(direction, chunk, copy, placed):
     """Between a device pool and a mapped host pool (`[segments · capacity, chunk]` rows), on a stream of its own as
     the tier's: scattered rows plus a run consecutive in both pools, then an empty list; the destination equals the
     oracle's bitwise, nothing else written."""
@@ -33,6 +34,10 @@ def test_state_copy_moves_the_listed_rows_exactly(direction, chunk, copy):
     host.view(rows, chunk).copy_(torch.randint(0, 256, (rows, chunk), dtype=torch.uint8, generator=g))
     mapped = platform.device_alias(host, torch.device("cuda")).view(rows, chunk)
     device = torch.randint(0, 256, (rows, chunk), dtype=torch.uint8, generator=g).cuda()
+    if placed == "host":                                        # the engine's pool is host-placed too
+        engine = platform.host_memory(rows * chunk, torch.device("cuda"), mapped=True)
+        engine.view(rows, chunk).copy_(device.cpu())
+        device = platform.device_alias(engine, torch.device("cuda")).view(rows, chunk)
     src, dst = (mapped, device) if direction == "h2d" else (device, mapped)
     n = rows // 2
     src_rows = torch.cat([torch.randperm(rows, generator=g)[:n - 3], torch.arange(3)])
