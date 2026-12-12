@@ -103,8 +103,10 @@ over its spans.
    items each), Holon against Strata on the RTX 5090: reported.
 3. **Speed against Strata at long context** (`bench/offload_ctx.py`, D11's protocol at `--ctx 262144`; Holon
    streamed at 262K, Strata S-long (D13); two modes: drafting off, and each engine drafting as shipped — Holon's
-   lock, Strata setup's `--mtp <rt> --spec 3 --spec-min-p 0.5`). **Prefill and TTFT:** distinct prompts, 3 a context
-   (2 at 256K), prefix caches off. **Decode:** ≥ 8 spans a context (3 with drafting off), each the context's shared
+   lock, Strata setup's `--mtp <rt> --spec 3 --spec-min-p 0.5`). **Prefill and TTFT:** cold distinct prompts, 3 a
+   context (2 at 256K), both engines as served (Holon from its lock, no option stripped; Strata at its serve default,
+   `--prompt-cache 6`), the timed spans capped a run so that neither evicts (as served: coordinator, 2026-12-12, §11;
+   was: prefix caches off). **Decode:** ≥ 8 spans a context (3 with drafting off), each the context's shared
    prefix plus a distinct 1,024-token tail, prefix caches on in both engines (the shared prefix's prompt run once,
    untimed), 256 greedy tokens ignoring EOS. The 32K cells are measured **in the same session with the same arms**,
    giving each cell's r32. For every card, context ∈ {64K, 128K, 256K}, mode and metric (decode tok/s, prefill tok/s),
@@ -114,7 +116,11 @@ over its spans.
    and the 5090's decode-off cells at 256K are borderline** (Strata keeps 0.93 of its 32K decode at 254K on the
    5090), the rest pass.
 4. **No regression at short context** (`v1-qwen4-35b.md` §8 cells 1K / 4K / 32K, spans 0–5, ≥ 8 spans on the MTP
-   rows, 3 ABBA rounds, same session; the new lock against the current lock): per context, **decode off** tok/s,
+   rows, 3 ABBA rounds, same session; the new lock against the current lock; both arms as `holon serve` configures
+   them from their lock, prefix cache and tier on, no bench-only option, the timed spans capped a run so that neither
+   arm evicts (one cap, from the smaller pool: the current lock's), evictions recorded a request, an eviction's cost
+   acceptance 5's (as served: coordinator, 2026-12-12, §11; was: the harness's configuration, prefix cache off, tier
+   and recurrent checkpoints stripped)): per context, **decode off** tok/s,
    **drafting as shipped: ms per verify pass** (tokens per pass reported), **prefill** tok/s. **Pass if, in the
    median round, every context's decode ratio ≥ 0.98, per-pass ratio (current / new) ≥ 0.98 and prefill ratio ≥ 0.97
    on the card; fail if some context is below in every round;** else 3 more rounds. (Bars confirmed by the
@@ -835,6 +841,14 @@ minors, C 1 major and 2 minors), then on the build (`b1b49180`).
 | 123 | C minor, 2 (build) | `_step_meta`'s `blocks` loop ran every lane's token for any T | Bounded by the CTA's tokens |
 | 124 | C minor, 3 and addition (build; both predate D15 in part) | Compiles while serving unproven; staged steps' lists at per-step offsets (Triton specialises pointers on 16 B) and their counts specialised, so `_seed` and `_stage` (and `_check`, `_prepare`) could compile variants on eager steps | Each staged list padded to 4 int32 in its upload (`stream.upload`); the counts unspecialised; `_prepare`'s lanes a token a runtime shift and its tile 16 or 1,024 lanes (decode graphs keep 16 lanes; verify graphs take 1,024: `_prepare` 3.62 against 3.44 µs, MTP at 1K; a staged step's prepare with the drafter's lookahead compiled a variant at the first prompt: found by the proof); the JIT caches of `_check`, `_copy`, `_prepare`, `_step_meta`, `_seed` and `_stage` (4, 2, 2, 6, 2, 2 on the A5000) equal after start and at the end of the dense check and of a 33,001-token staged prefill with 256 decoded, from an empty Triton cache, `graph_misses` 0 |
 
+**Build and step 5** (2026-12-12).
+
+| # | Reviewer, item | Finding | Resolution |
+|---|---|---|---|
+| 125 | The RTX 5080's acceptance-4 cell (the lead's bisect) | Row 114's resolution, device views built in `_Cache.after_materialize`, kept the profile's block-cache buffers past the start's free read: 0.379 GiB of state pools at C 8,192 (`b1b49180`) | `Pool.device_view` made once a buffer and dropped with it; `state()` asks the pool a step (`a5a8fea8`); the Pool protocol states a view's lifetime (`2d73002e`, panel B); core and tiny-Qwen4 tests fail on stored views (panels A, B clean) |
+| 126 | Coordinator ruling | Acceptance 4 and 3's prefill / TTFT rows ran in the harness's configuration (prefix cache off, the tier and recurrent checkpoints stripped), not as served; the RTX 5080's streamed arena there 126 slots over `37b7b481`'s | Every claimed row as served, a no-eviction cap a run (§1, §11); the earlier rows kept as evidence; `bench/offload_ctx.py` keeps the lock's prefix cache (`040ff457`) |
+| 127 | Lead (step 6) | The ladder runs on the current locks' kernel pins, carried; acceptance 8 writes the new locks through `holon_tools tune`, which may move a pin | The ladder selects the rung; the claimed acceptance-4 rows run at the final head on the tuned locks; a final-head cell failing where the ladder passed goes to the lead with the pin diff. The tuned costs carried (§11) |
+
 ## 11. Record
 
 - **Stage 1, the 35B on the RTX A5000** (both modes start; host 131,072 equals device 131,072 byte for byte): the
@@ -1014,3 +1028,42 @@ minors, C 1 major and 2 minors), then on the build (`b1b49180`).
   (`plugins/tests/test_qwen4_exp_cpu.py`); a real Qwen4 start at the final head in the close evidence. The
   supervisor's spill entry drops the tier with the prefix cache on: harmless for the shipped locks (no `keep`), a
   start refusal for a future offload lock naming `answer:<k>` unless it keeps the tier.
+- **Claimed rows as served** (coordinator, 2026-12-12, fixed before any as-served data; §1's acceptance 3 and 4):
+  every claimed row is measured with both arms as `holon serve` configures them. Acceptance 4: both arms from their
+  lock (prefix cache and tier on, no bench-only option; `bench/offload_ctx.py` at `040ff457` keeps the lock's prefix
+  cache, a cold request reusing a token still failing the arm), the timed spans capped a run so that neither arm
+  evicts (one cap, from the smaller pool: `a748c69c`'s), evictions recorded a request; an eviction's cost is
+  acceptance 5's. Acceptance 3's prefill and TTFT rows: from "distinct prompts, prefix caches off" to both engines as
+  served (Holon from its lock, no option stripped; Strata at its serve default, `--prompt-cache 6`), cold distinct
+  prompts, the same no-eviction cap. Why: one as-served rule for every claimed row. The only data under the old
+  protocol is the RTX 5090's device preview at `37b7b481` (prefill 1.13–1.15, passed), kept as evidence. The rows run
+  so far in the harness's configuration (the prefix cache off, the tier and recurrent checkpoints stripped) stand as
+  evidence for D15 and the views fix below, not as claimed rows; the offset it carries, on the RTX 5080 at (131,072,
+  host), default C (runner A's pool dump, start only): the recurrent checkpoint pools hold 2 units (123.4 MiB, the SSM
+  state's 120) at `37b7b481` in the harness's configuration, none at `a5a8fea8` there (`3d32a103`: no checkpoint units
+  with the prefix cache off), 3 units (the SSM state's 180 MiB) as served at both; they trade one for one against the
+  expert arena, so the harness's configuration ran 11,170 expert slots at `37b7b481` and 11,296 at `a5a8fea8` (+123.4
+  MiB, +126) against 11,106 as served at both, every other pool, the profile's free read, peak and slack equal: the
+  `a5a8fea8` cells ran 190 slots over as served.
+- **The VRAM views leak** (found by the RTX 5080's acceptance-4 cell in the harness's configuration: 1K prefill 0.9565
+  at `d19654aa`, its streamed arena 0.231 GiB under `37b7b481`'s; bisected on the RTX A5000, start only, the RTX
+  3090's lock at (131,072, host), MTP on): D15 kept the streamed cache's device views of its pools from
+  `after_materialize` (§10 row 114), so the profile's block cache (340 + 34 MiB at C 8,192) outlived the start's free
+  read: the state pools 0.379 GiB short, 18,338 expert slots against 18,728 at `37b7b481` (`b1b49180`; free at the
+  start +390 MB, the memory freed after the read). Fixed at `a5a8fea8` in core: `Pool.device_view` is made once a
+  buffer and (dtype, shape) and dropped with it (every new or released buffer: the profile's free, a re-materialize, a
+  host-placed paged pool pinned again, close); the cache asks the pool at each step (+0.34 µs a `state()` call against
+  stored views): 18,740 slots, bit-equal; the RTX 5080's cell then passes (1K prefill 0.9926). The Pool protocol
+  states the rule (`2d73002e`): a view is valid until the pool's next materialize, its tensor shared. Guarded in core
+  (`core/tests/test_seams.py`: a free leaves no device view holding the old storage) and on the tiny Qwen4
+  (`plugins/tests/test_qsa_stream.py`: the profile's block-cache, staging and host KV storages gone after a free and a
+  re-materialize); both fail on the stored views (`local/evidence/lc_vram_views_a5000_2026-12-12.json`).
+- **The allocator check at configure** (`8e576930`, `e80eb3b0`; coordinator, API ease of use): the expandable-segments
+  setting is checked once, by a probe larger than any free block of the process's earlier segments (pending frees
+  completed first), not on every pool after the final materialize: a Python-API caller's CUDA memory from before the
+  engine no longer refuses the start where a small pool took its hole. A platform where the setting does not take is
+  still refused; a probe the card cannot hold names the caller's earlier memory and the remedies. Proven in
+  `core/tests/test_seams.py`.
+- **Follow-up: the tuned costs at the new contexts.** The new locks carry `state_tier.step_cost` (every Qwen4 lock)
+  and the RTX 5090's `spec.cost` (1.22) as measured at 33,792 (lead, 2026-12-12): re-measuring them at the locks'
+  contexts (`holon_tools tune --clock`, `--spec-cost`) is out of this milestone's scope.
