@@ -23,6 +23,7 @@ def test_k_by_running_requests():
 
 def test_fallback_switches_off_and_back_on():
     policy, seqs = _policy(**{"spec.k": "4", "spec.fallback": 2}), [object(), object()]
+    assert policy.ks() == {0, 4} and _policy(**{"spec.k": "1:3,3:2"}).ks() == {2, 3}     # (graphs of width 1: k 0)
     for _ in range(2):
         assert policy.k(seqs) == 4
         for s in seqs:

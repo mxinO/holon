@@ -11,6 +11,8 @@
   column or never rolled back (the masked L0-dist and the CPU spec identity fail), the apply kernel's bit order
   reversed (L0-mask fails), a completed constraint's stop tokens or every closing bracket masked (the finish reasons
   of constrained generation change).
+- Graphs captured at the start only (docs/dev/v1-graph-mem.md D5): a draft policy answering a k 0 its `ks()` does not
+  declare; the serve check (`bench/serve_memory.py --plant`) sees its steps eager, with no capture or memory growth.
 - GGUF Tier B (`l2 --plant`): bugs in the quantized kernels' use (`kernels.ggml_cuda`); L2 fails, except the rare
   stale workspace, which measures Tier B's sensitivity (predicted before running: fails the decode run, likely passes
   the looser prefill run).
@@ -1459,6 +1461,26 @@ def padding_on_a_real_slot() -> Iterator[None]:
     padded = executor.padded
     with mock.patch.object(executor, "padded", lambda plan, rows, slot: padded(plan, rows, 0)):
         yield
+
+
+@contextlib.contextmanager
+def k_zero_undeclared() -> Iterator[collections.Counter]:
+    """`std.spec.fixed_k` answers 0 every fourth time it is asked while its `ks()` still declares no 0, so the start
+    captured no graph of width 1 for its buckets (docs/dev/v1-graph-mem.md D5). Signal: the serve check
+    (`bench/serve_memory.py --plant`) counts those steps eager (`graph_misses` > 0), with no graph captured and no
+    memory taken while serving."""
+    from holon_std.spec.fixed_k.plugin import FixedK
+
+    fired, k = collections.Counter(), FixedK.k
+
+    def planted(self, seqs) -> int:
+        fired["asked"] += 1
+        if fired["asked"] % 4:
+            return k(self, seqs)
+        fired["zero"] += 1
+        return 0
+    with mock.patch.object(FixedK, "k", planted):
+        yield fired
 
 
 @contextlib.contextmanager
@@ -3493,6 +3515,8 @@ PLANTS: dict[str, Callable[[], contextlib.AbstractContextManager[None]]] = {
     # Logits processors (docs/dev/m05-grammar.md §5): the graphs-vs-eager toy proof (plugins/tests/test_ngram.py), and
     # grammar.xgrammar's (plugins/tests/test_grammar.py)
     "mask-rows-not-reset": mask_rows_not_reset, "mask-column-shift": mask_column_shift,
+    # A draft policy's undeclared k 0 (docs/dev/v1-graph-mem.md D5): the serve check's misses
+    "k_zero_undeclared": k_zero_undeclared,
     "no-rollback-after-probe": no_rollback_after_probe, "mask-bit-order": mask_bit_order,
     "stop-tokens-masked": stop_tokens_masked, "closing-tokens-masked": closing_tokens_masked,
     # State tiers (docs/dev/v1-kv-tiers.md §6): `holon_judge tiers --plant`, and the policies' `bounded --policies`

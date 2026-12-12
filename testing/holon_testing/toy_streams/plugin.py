@@ -112,6 +112,7 @@ class SumMeta:
     verify: bool
     publish: tuple[str, torch.Tensor, torch.Tensor] | None = None    # in-step: payload pool, token indices, units
     has_init: torch.Tensor | None = None
+    first: torch.Tensor | None = None          # (`prepare_device`) each row's first token index, for `rewind`
 
 
 class SumPlanner:
@@ -137,6 +138,7 @@ class SumPlanner:
     def prepare_device(self, meta: SumMeta, ctx: Any) -> None:
         dev = ctx.batch.dev
         meta.has_init = dev.positions[dev.query_start[:-1]] > 0              # a row that starts its request: 0
+        meta.first = dev.query_start[:-1].clone()     # (a tensor the step's graph allocates: its tail reads it)
 
 
 class RunningSum(nn.Module):
@@ -191,7 +193,7 @@ class RunningSum(nn.Module):
         if self.state is None or not (meta := ctx.meta(self.spec)).verify:
             return
         accepted = ctx.seq_table.n_accept[meta.slots]          # the row's first 1 + n tokens stand
-        self._sums(self.state[1]).index_copy_(0, meta.slots.long(), self.saved[meta.query_start[:-1] + accepted])
+        self._sums(self.state[1]).index_copy_(0, meta.slots.long(), self.saved[meta.first + accepted])
 
 
 def _spec(params: dict) -> str:

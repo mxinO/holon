@@ -349,7 +349,11 @@ approvals, and the `isolation-check` CI job.
   default is a major bump — a reviewed core ABI change (invariant 9) with a codemod for the first-party plugins. Each
   distribution's provided contracts (`op.*`, `unit.*`, …) are its own ABI, listed in `std/contracts.txt` and
   `plugins/contracts.txt`: a new one is free, a removed or changed one needs a new major. Per-slot versions
-  (`slot_abi`) return, additively, when a slot first needs one.
+  (`slot_abi`) return, additively, when a slot first needs one. A member's meaning can change while its signature
+  stays, which the check does not see; such a change keeps the version only if older plugins still serve the same
+  output:
+  `DeclaresKs.ks()` names 0 where the policy may answer it since `docs/dev/v1-graph-mem.md` D5 (0 was implied), and a
+  policy written before that runs its zero-draft steps eagerly, counted in `graph_misses` — slower, not different.
 - **Cut before the freeze** (release step 6, `docs/dev/release.md` §15): the names nothing used — the slots of §4.2's
   planned list, `SchedulePolicy`, `PlanTransform`, the `Platform` Protocol, `Event`, the `Ledger` Protocol, `Scale`, `ShapeKey`,
   manifest `[tunables]` (and `Tunable`, `Binding.tunables`), `variant_of`, `implements`, `graph_policy` and
@@ -1042,8 +1046,9 @@ def step(self):                                                         # Engine
     unblock()                                       # requests whose logits processor became ready may be scheduled
     if prev has a constrained row: commit(prev)     # its next mask needs that row's tokens (A′, M0.5 D2)
     plan = self.scheduler.schedule()                # CPU; skips constrained Seqs with a row in flight, and BLOCKED
-    launch(plan)    # GPU (one graph for decode/verify): prepare → model → logits → mask (logits processor, rows
-                    # filled on the host at launch) → Sampler|Verifier → store → rewind (device) → drafter
+    launch(plan)    # GPU (two graphs for decode/verify, §7.4): the forward — prepare → model → logits —, then the
+                    # tail — mask (logits processor, rows filled on the host at launch) → Sampler|Verifier → store →
+                    # rewind (device) → drafter
     commit(prev)                                    # CPU, while the step runs
     self.inflight = plan
 
@@ -1051,8 +1056,8 @@ def commit(step):                                                       # CPU af
     processor.commit (may fail the request); finish/stop/stream; observe drafts; deferred frees; control requests
 ```
 
-The design's forward/sample split (`launch_forward` → commit N−1 → host input → `launch_sample`, two graphs per
-step) is not built: a constrained Seq (one whose logits a processor masks from its committed tokens) runs at depth 0
+The split's two graphs are built (§7.4, v1 graph memory), launched back to back; the host input between them
+(`launch_forward` → commit N−1 → host input → `launch_sample`) is not built: a constrained Seq (one whose logits a processor masks from its committed tokens) runs at depth 0
 inside depth-1 steps instead, and the split is built only if M0.5 D2's measurement asks for it (its seam is
 sketched there).
 
@@ -1099,7 +1104,7 @@ while it has a row in flight or while it is `BLOCKED` (its processor not ready).
 step first whenever it holds a constrained row, so constrained Seqs decode every step and that step's other rows lose
 their overlap (D2's A′, chosen by measurement; the variant that left the Seq out of the step was removed). A
 manifest-declared per-plugin depth (`max_depth`) was removed unread: the gate comes from the processor's
-`open`. Device-side `rewind` runs inside the step's graph, right after the Sampler/Verifier, so the next step's
+`open`. Device-side `rewind` runs inside the step's tail graph (the tail rule: `holon.api.decoding`), right after the Sampler/Verifier, so the next step's
 device inputs (`DEVICE_LAST`) are already consistent.
 
 ### 7.4 CUDA graphs
@@ -1111,17 +1116,23 @@ device inputs (`DEVICE_LAST`) are already consistent.
   `piecewise`, `eager`, `host`: the resolver taking the weakest) is planned with PIECEWISE; in v0 a planner whose
   kernel offers no `graph_key` keeps its steps eager (below).
 - **v0 (implemented in E6)**: decode-only steps without logprobs are padded to a batch-size bucket (1, 2, 4, 8, 16,
-  24, 32, 48, 64, … up to `max_seqs`) and replayed from a graph keyed by (bucket, row width, the sampler's `variant` — its host-side branches —, each planner's `graph_key`). A planner whose
-  kernel offers no `graph_key` keeps the step eager. The graph covers forward, sampling and the SeqTable write; inputs
-  are staged into the static buffers and results copied out around the replay. Padding rows use a dedicated slot whose
-  block-table row points at each paged pool's reserved, zeroed null unit, so they read and write nothing real. Every
-  bucket × width × sampler variant (greedy, sampled, filtered) is captured at startup (with a logits processor
-  selected, every step applies its masks — over padding rows only when it has no constrained rows — so one graph
-  serves both), largest bucket first so smaller graphs reuse its blocks of the one
-  shared pool; kernels keep their graph keys independent of per-step lengths (Triton's split count follows the batch
-  and the table width), so serving never stops to capture. The memory profile subtracts the pool the largest bucket's
-  graphs leave reserved, and the CUDA allocator uses expandable segments so a long mix of large prefill activations
-  and the graph pool does not fragment the budget.
+  24, 32, 48, 64, … up to `max_seqs`) and replayed from graphs. A planner whose kernel offers no `graph_key` keeps the
+  step eager. Inputs are staged into the static buffers and results copied out around the replay. Padding rows use a
+  dedicated slot whose block-table row points at each paged pool's reserved, zeroed null unit, so they read and write
+  nothing real. The CUDA allocator uses expandable segments so a long mix of large prefill activations and the graph
+  pool does not fragment the budget.
+- **As built (v1 graph memory, `docs/dev/v1-graph-mem.md`):** each step replays a forward graph keyed by (bucket,
+  row width, each planner's `graph_key`) — inputs, trunk, logits — and a tail graph keyed by that forward's key, the
+  sampler's `variant` (its host-side branches: greedy, sampled, filtered) and the drafter sub-steps' keys — masks,
+  sampling, verify, rewind, the drafter, the SeqTable write. A tail may read host state its forward left, never
+  consume it (`holon.api.decoding`). The start captures every key a step can take: per bucket and width (1 + each k
+  the draft policy declares in `ks()`, width 1 only where a step can take k 0), the keys a step's reach gives over
+  the context, found by bisection (a planner's key may depend on reach only through its farthest row, and never
+  returns to an earlier value: `GraphKeyed`). Serving never captures: a step whose keys the start did not capture runs
+  eagerly, counted in `stats()["graph_misses"]`. The memory profile captures the same set and prices what dropping it
+  gives back (`platform.held_memory`: the pool and the device memory outside it; what the driver keeps for the next
+  captures stays in the free read), on the start's capture stream, warm-ups included, so a library's per-stream
+  workspace is made outside the graph pools.
 - **CPU work inside a FULL graph** (CPU expert compute, Strata/FreeToken style) uses a one-word handshake per
   layer with a persistent native CPU worker (spike S6): the graph signals REQ, the worker computes on pinned
   memory and answers DONE, the graph waits. **As built (v1 offload):** the handshake is a kernel plugin,
@@ -1187,7 +1198,7 @@ verification (v2).
   - `Drafter` (`drafter` slot; MTP, DFlash, GPU n-gram; EAGLE-3 and draft models later): built against a
     `TargetView` (the target's shared `embed`/`norm`/`lm_head`, its checkpoint, its model plugin's `draft_head`);
     `admit(slot, history)` at admission; `run(ctx, h)` after **every** step's sample stage with the trunk's output, in
-    the step's graph: it writes its own state for the step's tokens, then `SeqTable.draft_tokens` and `n_draft` for
+    the step's tail graph (the tail rule: `holon.api.decoding`): it writes its own state for the step's tokens, then `SeqTable.draft_tokens` and `n_draft` for
     the rows that sampled. It may build **auxiliary models** (`BuildCtx.aux_model`: units in a child context whose
     state names, pools, tables and planners live under a namespace, with options of its own — `planner.device_lens`
     for a model that only runs as sub-steps; `StepCtx.view(namespace)` at step time), open its own checkpoint

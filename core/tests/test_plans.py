@@ -215,7 +215,7 @@ def test_mixed_steps_need_room_mixing_planners_and_no_drafter(tiny, monkeypatch)
         "drafter": "drafters.ngram", "draft_policy": "std.spec.fixed_k", "verifier": "std.spec.greedy"}))
     assert drafting.policy is not None and drafting.sched.chunk_with_decode == 6
     assert drafting.ctx.options["chunk_with_decode"] == 0 and drafting.ctx.options["max_draft_tokens"] == 3
-    assert drafting.ctx.options["max_verify_tokens"] == 5 and drafting.executor._graph_variants(2)[-1][1] == 1
+    assert drafting.ctx.options["max_verify_tokens"] == 5 and drafting.executor._graph_widths(2) == [1]
     assert drafting._draft_k([object()]) == 3 and drafting._draft_k([object(), object()]) == 0
     assert drafting.stats()["spec_clamps"] == 1                  # (the policy's broken promise, counted)
     assert drafting.generate([list(range(5)), list(range(30))], SamplingParams(temperature=0.0, max_tokens=8)) == out

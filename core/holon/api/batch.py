@@ -103,7 +103,7 @@ class Seq:
 
 @dataclasses.dataclass(slots=True, eq=False)
 class SeqTable:
-    """Device-authoritative per-slot state, written by the step's sample stage (inside the graph when captured):
+    """Device-authoritative per-slot state, written by the step's sample stage (inside its tail graph when captured):
     while steps are in flight it, not the host mirror, holds the true lengths.
 
     Draft probabilities (with a drafter that samples its drafts, `Drafter.q_support` = Kq): draft j of a slot was drawn

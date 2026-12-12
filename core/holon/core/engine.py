@@ -259,7 +259,7 @@ class Engine:
                                  verifier, drafter, pools=self.ledger.pools, rewinders=rewinders,
                                  sub_planners=sub_planners, substeps=substeps,
                                  namespaces=[ns for ns, _ in aux.modules] if aux is not None else [],
-                                 verify_widths=self._verify_widths(), verify_tokens=self.verify_tokens,
+                                 widths=self._widths(), verify_tokens=self.verify_tokens,
                                  processor=self.processor,
                                  shared=self.shared + [self.tier] * (self.tier is not None))   # its step hooks
         self.ledger.materialize(cfg.state_memory if cfg.state_memory is not None
@@ -317,12 +317,13 @@ class Engine:
                 mapped=mapped, late=True),
             host_left=lambda: cfg.host_memory - self.ledger.host_bytes() if cfg.clamp_context else None)
 
-    def _verify_widths(self) -> tuple[int, ...]:
-        """The verify-row widths to capture: 1 + each k the policy declares (`ks()`), else every k up to the maximum."""
+    def _widths(self) -> tuple[int, ...]:
+        """The row widths to capture: 1 + each k the policy declares (`ks()`: 0 where it may answer 0), else every k
+        from 0 to the maximum; plain decoding without a policy."""
         if self.policy is None:
-            return ()
-        ks = self.policy.ks() if hasattr(self.policy, "ks") else range(1, self.cfg.max_draft_tokens + 1)
-        return tuple(sorted({1 + k for k in ks if 0 < k <= self.cfg.max_draft_tokens}))
+            return (1,)
+        ks = self.policy.ks() if hasattr(self.policy, "ks") else range(self.cfg.max_draft_tokens + 1)
+        return tuple(sorted({1 + k for k in ks if 0 <= k <= self.cfg.max_draft_tokens}))
 
     def _overflow(self, drafter) -> int:
         """Positions past max_model_len a step may touch: a verify row padded from one below the limit, then what
@@ -337,11 +338,9 @@ class Engine:
         sampled, with logprobs); one the policy's `verify_tokens` would not hold at the step's rows (as captured: a
         bucket) verifies the widest declared k that it holds."""
         k = max(0, min(self.policy.k(seqs), self.cfg.max_draft_tokens))
-        rows = next((b for b in self.executor.buckets if b >= len(seqs)), len(seqs))
-        if rows * (1 + k) <= self.verify_tokens:
-            return k
-        self.spec_counts["clamps"] += 1               # a policy's broken promise, visible in stats() (per call)
-        return max(w - 1 for w in (1, *self.executor.verify_widths) if w <= 1 + k and rows * w <= self.verify_tokens)
+        if (fit := self.executor.fit_k(len(seqs), k)) != k:
+            self.spec_counts["clamps"] += 1           # a policy's broken promise, visible in stats() (per call)
+        return fit
 
     # -- requests -------------------------------------------------------------------------------------------------
     def add(self, token_ids: list[int], params: SamplingParams | None = None, rid: str | None = None,
@@ -478,7 +477,8 @@ class Engine:
                "preemptions": self.sched.preemptions, "prefix_tokens_saved": self.state.tokens_saved,
                "mixed_steps": self.mixed_steps, "dropped_publishes": self.state.dropped_publishes,
                "cached_blocks": len(self.state.index.entries) if self.state.index is not None else 0,
-               "graphs": len(self.executor.graphs) if self.executor and self.executor.graphs is not None else 0}
+               "graphs": len(self.executor.graphs) if self.executor and self.executor.graphs is not None else 0,
+               "graph_misses": self.executor.graph_misses if self.executor else 0}
         if self.policy is not None:                  # the speculation counters (__init__)
             out |= {f"spec_{key}" if isinstance(key, str) else f"spec_rows_k{key[0]}_accepting_{key[1]}": n
                     for key, n in self.spec_counts.items()}

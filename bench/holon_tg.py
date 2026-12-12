@@ -1,13 +1,14 @@
 """Holon's decode measured as bench/freetoken_pp.py measures FreeToken's, for a like-for-like comparison: tg<N> at
 depth D and batch B = B prompts of D tokens decoding N tokens each, timed as `generate` of N + 1 tokens minus `generate`
 of 1, in tokens per second over the batch; random prompts, the prefix cache off. Mean over `-r` repetitions after a
-warm-up.
+warm-up. Both calls of a repetition take the same prompts, so their prefill is the same work and cancels in the
+difference (before v1-graph-mem each call drew its own prompts).
 
     python bench/holon_tg.py --model <checkpoint | file.gguf> [-n 128] [--depths 0 8192] [--batch 1 8]
                              [--engine-args "<holon serve flags>"] [-r 5] [--seed 0] [--llama-crossover] [--json out]
 
-`--seed`: the random prompts' seed (each repetition draws new prompts from it), so several seeds measure a code change
-apart from the routing one prompt set happens to take.
+`--seed`: the random prompts' seed (each repetition draws new prompts from it, one set for both its calls), so
+several seeds measure a code change apart from the routing one prompt set happens to take.
 `--llama-crossover`: kernels.ggml_cuda without its per-shape entries (llama.cpp's rule; D2's baseline).
 """
 from __future__ import annotations
@@ -51,8 +52,7 @@ def main() -> None:
     gc.freeze()             # as the served engine's process (`ipc.serve`): no full collection over startup's objects
     rng = random.Random(a.seed)
 
-    def generate(batch: int, depth: int, tokens: int) -> float:
-        prompts = [[rng.randrange(1000, engine.spec.vocab // 2) for _ in range(max(depth, 1))] for _ in range(batch)]
+    def generate(prompts: list[list[int]], tokens: int) -> float:
         torch.cuda.synchronize()
         t = time.perf_counter()
         engine.generate(prompts, SamplingParams(temperature=0.0, max_tokens=tokens, ignore_eos=True))
@@ -61,7 +61,8 @@ def main() -> None:
     tg = {(b, d): [] for b in a.batch for d in a.depths}
     for rep in range(a.r + 1):                              # repetition 0: warm-up (graphs, autotuning), excluded
         for b, d in tg:
-            first, total = generate(b, d, 1), generate(b, d, a.n + 1)
+            prompts = [[rng.randrange(1000, engine.spec.vocab // 2) for _ in range(max(d, 1))] for _ in range(b)]
+            first, total = generate(prompts, 1), generate(prompts, a.n + 1)     # one draw: the prefill cancels
             if rep:
                 tg[(b, d)].append(b * a.n / (total - first))
     results = {f"tg{a.n}" + (f" @ d{d}" if d else "") + (f" b{b}" if b > 1 else ""):

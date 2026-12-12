@@ -43,8 +43,9 @@ class FixedK:
         return k
 
     def ks(self) -> set[int]:
-        """The k values this policy may answer (the engine captures a graph per verify width)."""
-        return {k for _, k in self.table}
+        """The k values this policy may answer (the engine captures a graph per width): the table's, and 0 with a
+        fallback."""
+        return {k for _, k in self.table} | ({0} if self.fallback else set())
 
     def observe(self, seq, k: int, n_draft: int, n_accept: int) -> None:
         if self.fallback:

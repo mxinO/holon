@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import contextlib
+import gc
 import mmap
 import os
 import pathlib
@@ -96,7 +97,7 @@ def peak_memory(device: torch.device, fn: Callable[[], object]) -> int:
     """Peak bytes `fn()` takes on `device` beyond what it held before: its allocations' peak, or what the caching
     allocator maps for them where that is more — its segments' rounding and the holes its blocks leave (allocations
     alone left an RTX 5090 at --memory-fraction 0.99 with 3 MiB free after 32K-token steps). It returns cached,
-    unused blocks to the driver first, as `reserved_growth` does, so the growth is measured from a clean cache."""
+    unused blocks to the driver first, as `held_memory` does, so the growth is measured from a clean cache."""
     _cuda(device, "peak memory")
     synchronize(device)
     torch.cuda.empty_cache()
@@ -182,18 +183,24 @@ def host_headroom(total: int) -> int:
     return max(6 << 30, total // 20)
 
 
-def reserved_growth(device: torch.device, fn: Callable[[], object], copies: float = 1) -> int:
-    """Bytes the allocator still reserves after `fn()` beyond before it (e.g. a CUDA-graph pool `fn` creates), and
-    `copies` times what the device keeps for it outside the allocator (e.g. its graphs' instantiated execs)."""
-    _cuda(device, "reserved memory")
+def held_memory(device: torch.device, fn: Callable[[], object]) -> int:
+    """Bytes `fn()`'s result holds on `device` that a free-memory read after it is dropped does not show: what dropping
+    it gives back, in the allocator (e.g. a CUDA-graph pool) and outside it (e.g. graph execs). What `fn` leaves in use
+    for good is not counted, as that read sees it: kernel code it loaded, workspaces, and the exec memory the driver
+    keeps after graphs are destroyed to serve the next ones (docs/dev/v1-graph-mem.md D1)."""
+    _cuda(device, "held memory")
     synchronize(device)
     torch.cuda.empty_cache()
-    before, free = torch.cuda.memory_reserved(device), torch.cuda.mem_get_info(device)[0]
-    fn()
+    held = fn()
     synchronize(device)
-    torch.cuda.empty_cache()                 # only what `fn` keeps (live graph pools are not released)
-    reserved = torch.cuda.memory_reserved(device) - before
-    return reserved + int(copies * max(free - torch.cuda.mem_get_info(device)[0] - reserved, 0))
+    torch.cuda.empty_cache()                 # only what `held` keeps (live graph pools are not released)
+    reserved, free = torch.cuda.memory_reserved(device), torch.cuda.mem_get_info(device)[0]
+    del held
+    gc.collect()                             # (a cycle holding a capture-time tensor would hold its segment)
+    synchronize(device)
+    torch.cuda.empty_cache()
+    pool = reserved - torch.cuda.memory_reserved(device)
+    return pool + max(torch.cuda.mem_get_info(device)[0] - free - pool, 0)
 
 
 def release_cache(device: torch.device) -> None:
@@ -347,28 +354,43 @@ class no_host_sync:  # noqa: N801 — used as a context manager
 
 
 class Graphs:
-    """Captured CUDA graphs by key, sharing one memory pool. The first time a key is seen its function runs eagerly
-    (a warm-up: kernel compilation, allocator growth); the second time it is captured; afterwards it is replayed.
-    Outputs live in the shared pool, so read them before the next replay."""
+    """Captured CUDA graphs by key, sharing one memory pool. `capture` runs its function once eagerly (a warm-up:
+    kernel compilation, allocator growth), then captures it; `replay` replays it. Outputs live in the shared pool, so
+    read them before the next replay. Captures run on `stream` (default: one from torch's per-device pool), their
+    warm-ups too: what a library creates once per stream (a cuBLAS workspace) is then made by a warm-up, outside any
+    graph pool — made inside one, it would hold that pool's segment for good, past the graphs' price
+    (docs/dev/v1-graph-mem.md D1). Graphs that replace others (the start's, the profile's) pass theirs on, so nothing is
+    made again. The graphs use what the warm-ups made for as long as they live: a warm-up's allocation must be kept as
+    long, or freed only after the default stream waits for the capture stream (expandable segments unmap a freed
+    block after its own stream only)."""
 
-    def __init__(self, device: torch.device) -> None:
-        self.enabled = device.type == "cuda"
+    def __init__(self, device: torch.device, stream: torch.cuda.Stream | None = None) -> None:
         self._graphs: dict[object, tuple[torch.cuda.CUDAGraph, object]] = {}
-        self._seen: set[object] = set()
-        self._pool = torch.cuda.graph_pool_handle() if self.enabled else None
+        self._pool = torch.cuda.graph_pool_handle()
+        self.stream = stream if stream is not None else torch.cuda.Stream(device)
 
     def __len__(self) -> int:
         return len(self._graphs)
 
-    def run(self, key: object, fn: Callable[[], object]) -> object:
-        entry = self._graphs.get(key)
-        if entry is None:
-            if not self.enabled or key not in self._seen:
-                self._seen.add(key)
-                return fn()
-            graph = torch.cuda.CUDAGraph()
-            with torch.cuda.graph(graph, pool=self._pool):
-                out = fn()
-            entry = self._graphs[key] = (graph, out)
-        entry[0].replay()
-        return entry[1]
+    def __contains__(self, key: object) -> bool:
+        return key in self._graphs
+
+    def capture(self, key: object, fn: Callable[[], object], keep: bool = True) -> object:
+        """Capture `fn` under `key`, replay it once (capturing runs nothing: its outputs then hold its values, and the
+        graph is uploaded now) and return its outputs; `keep` False: `replay` returns None, and their memory goes back
+        to the pool for later captures once the caller drops them."""
+        self.stream.wait_stream(torch.cuda.current_stream())
+        with torch.cuda.stream(self.stream):
+            fn()
+        torch.cuda.current_stream().wait_stream(self.stream)
+        graph = torch.cuda.CUDAGraph()
+        with torch.cuda.graph(graph, pool=self._pool, stream=self.stream):
+            out = fn()
+        graph.replay()
+        self._graphs[key] = (graph, out if keep else None)
+        return out
+
+    def replay(self, key: object) -> object:
+        graph, out = self._graphs[key]
+        graph.replay()
+        return out

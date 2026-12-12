@@ -54,7 +54,8 @@ def main() -> None:
     ap.add_argument("--peak", action="store_true")
     a = ap.parse_args()
     from holon.core import executor, platform
-    peak, growth = platform.peak_memory, platform.reserved_growth
+    held = "held_memory" if hasattr(platform, "held_memory") else "reserved_growth"   # (a tree before v1-graph-mem)
+    peak, growth = platform.peak_memory, getattr(platform, held)
     state_memory, capture = executor.Executor.state_memory, executor.Executor.capture_graphs
 
     def outside() -> float:                        # device bytes outside torch's allocator (GiB)
@@ -78,11 +79,11 @@ def main() -> None:
             seen["peaks"].append({"live": out, "reserved_growth": torch.cuda.memory_reserved(device) - reserved})
             return out
 
-        def growth_(device, fn, copies=1, seen=seen):
-            more = [copies] if copies != 1 else []               # (a tree before the execs' reserve: two args)
-            seen["graphs"] = {"reserve": growth(device, fn, *more), "buckets": copies}
+        def growth_(device, fn, *copies, seen=seen):         # (`copies`: a tree before v1-graph-mem)
+            seen["graphs"] = {"reserve": growth(device, fn, *copies)}
             return seen["graphs"]["reserve"]
-        platform.peak_memory, platform.reserved_growth = peak_, growth_
+        platform.peak_memory = peak_
+        setattr(platform, held, growth_)
         stages = {"start": outside()}
 
         def state_memory_(self, ledger, fraction, stages=stages):
@@ -98,7 +99,8 @@ def main() -> None:
         executor.Executor.state_memory, executor.Executor.capture_graphs = state_memory_, capture_
         free0, total = torch.cuda.mem_get_info()
         e = engine(a.model, a.flags, max_seqs=seqs, max_model_len=a.max_len)
-        platform.peak_memory, platform.reserved_growth = peak, growth
+        platform.peak_memory = peak
+        setattr(platform, held, growth)
         executor.Executor.state_memory, executor.Executor.capture_graphs = state_memory, capture
         per, ptrs = collections.Counter(), set()
         aux = getattr(e.ctx, "aux", None)

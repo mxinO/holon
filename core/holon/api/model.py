@@ -160,7 +160,8 @@ class BuildCtx(Protocol):
         first call builds it with `factory(ctx)`, where `ctx` is the engine's own context even when an auxiliary
         model's units ask (so its pools are not namespaced); every later call returns it. The core calls the hooks it
         defines: `RequestsPools`, `ResetsState`, `EditsBeforeLaunch`, `ObservesCommits`, `ShutsDown`
-        (`holon.api.hooks`)."""
+        (`holon.api.hooks`). One a drafter's units reach runs in the step's tail graph too (the tail rule,
+        `holon.api.decoding`)."""
 
     def aux_model(self, namespace: str, spec: AuxSpec, tensors: Iterable[tuple[str, torch.Tensor | QTensor]],
                   options: Mapping[str, Any] | None = None) -> torch.nn.Module:

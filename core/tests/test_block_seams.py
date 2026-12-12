@@ -11,25 +11,39 @@ model uses them:
   at 192 in-step; a second request with that prefix hits at 192 and adopts the payload; speculative verify steps
   (prompt lookup) rewind it to their accepted tokens. Greedy output equals a model-only build's (the sum moves the
   logits, so a wrong state shows); the GPU run captures its decode and verify graphs.
+- **The graphs' price** (docs/dev/v1-graph-mem.md D1): the startup profile prices the graphs the start then captures
+  at what they hold beyond the free-memory read after it, so the capture grows device use by that much (to the 2 MiB
+  the driver reports in): exec memory the driver keeps from the profile's graphs is not counted twice.
+- **Graphs keyed by reach** (D2–D4): the block's sum planner keys its graphs by whether a row reaches past 64 and past
+  128 tokens, as QSA's dense or sparse attention does past its limit; the start finds and captures all three regimes,
+  each a forward graph and a tail graph per sampler variant, and serving captures nothing. A key part outside the
+  contract (true for rows that reach 205–208 tokens only, then false again) is never captured: exactly those steps run
+  eagerly, counted. The sum's rewind indexes through a tensor the forward's `prepare_device` allocates; greedy requests
+  (across 64, across 128, past 200) and a seeded top-p one decode the same from the graphs as eagerly. The GPU run's
+  policy never answers 0, so no width-1 graph is captured (D5), and a prompt whose last step is one token drafts after
+  it eagerly, not as a miss.
 - The planner rule: on the block's path a Slot group without a planner is refused; a mixer's group without one keeps
   today's default planner and says once that its steps run without CUDA graphs.
 """
 import dataclasses
 import re
+import subprocess
+import sys
 import types
 
 import pytest
 import torch
 from holon.api import Paged, Ref, Residual, SamplingParams, StateSpec
-from holon.core import assembly
+from holon.core import assembly, platform
 from holon.core.build import BuildContext, StepContext, build_model, load_weights
 from holon.core.engine import Engine, EngineConfig
+from holon.core.executor import Executor
 from holon.core.plugins import PluginError
 from holon_testing.toy_streams import plugin as toy
 
 CUDA = pytest.mark.skipif(not torch.cuda.is_available(), reason="needs a GPU")
 GREEDY = SamplingParams(temperature=0.0, max_tokens=12, ignore_eos=True)
-SPEC = dict(max_draft_tokens=3, plugin_options={"spec.k": "3", "spec.fallback": 2},
+SPEC = dict(max_draft_tokens=3,
             slots={"drafter": "testing.toy_streams", "draft_policy": "std.spec.fixed_k", "verifier": "std.spec.greedy"})
 
 
@@ -110,15 +124,16 @@ def _record(monkeypatch) -> tuple[list, set]:
     return plans, publishes
 
 
-def _run(tiny, device: str, monkeypatch) -> tuple[Engine, list, list[list[int]], dict]:
-    """One engine with prefix caching and speculation: a, then b; the sums' in-step publishes and row lengths
-    recorded."""
+def _run(tiny, device: str, monkeypatch, fallback: int = 2) -> tuple[Engine, list, list[list[int]], dict]:
+    """One engine with prefix caching and speculation (`spec.fallback`: `fallback`): a, then b; the sums' in-step
+    publishes and row lengths recorded."""
     plans, publishes = _record(monkeypatch)
 
     gpu = device == "cuda"
     engine = Engine(EngineConfig(str(tiny), device=device, dtype=torch.bfloat16 if gpu else torch.float32,
                                  page_size=16, max_seqs=3, max_step_tokens=100, max_model_len=320,
-                                 state_memory=None if gpu else 1 << 22, **SPEC))
+                                 state_memory=None if gpu else 1 << 22,
+                                 plugin_options={"spec.k": "3", "spec.fallback": fallback}, **SPEC))
     accepted = []
     observe = engine.policy.observe
     engine.policy.observe = lambda seq, k, n, a: (accepted.append(a), observe(seq, k, n, a))
@@ -193,13 +208,78 @@ def test_block_state_through_a_state_tier(tiny, streams):
 
 
 @CUDA
+def test_graphs_leave_no_segment_in_their_pool():
+    """What a library makes once per stream (cuBLAS's workspace) is made by the warm-up, on the capture's stream: made
+    inside the capture, it would hold its pool's segment after the graphs are dropped, past their price (D1). In a
+    process of its own: clearing the workspaces would free those other engines' graphs still point to."""
+    body = """
+import torch
+from holon.core import platform
+platform.configure_allocator(torch.device("cuda"))
+torch._C._cuda_clearCublasWorkspaces()   # (torch 2.11: the next matmul on each stream makes its workspace again)
+a = torch.ones(64, 64, device="cuda")
+graphs = platform.Graphs(a.device)
+pool = graphs._pool
+graphs.capture("matmul", lambda: a @ a, keep=False)
+del graphs
+torch.cuda.synchronize()
+torch.cuda.empty_cache()
+print([s["total_size"] for s in torch.cuda.memory_snapshot() if s["segment_pool_id"] == pool])
+"""
+    out = subprocess.run([sys.executable, "-c", body], capture_output=True, text=True, check=True).stdout
+    assert out.split() == ["[]"], out
+
+
+@CUDA
 def test_streams_and_block_state_from_cuda_graphs(tiny, streams, monkeypatch):
-    engine, out, plans, seen = _run(tiny, "cuda", monkeypatch)
+    priced, grown, captures, band = [], [], [], set()
+    held, capture = platform.held_memory, Executor.capture_graphs
+
+    def free() -> int:
+        torch.cuda.synchronize()
+        torch.cuda.empty_cache()
+        return torch.cuda.mem_get_info()[0]
+
+    def captured(self):
+        before = free()
+        capture(self)
+        grown.append(before - free())
+        captures.append(len(self.graphs))
+    monkeypatch.setattr(platform, "held_memory", lambda device, fn: priced.append(held(device, fn)) or priced[-1])
+    monkeypatch.setattr(Executor, "capture_graphs", captured)
+    plan_bounds = toy.SumPlanner.plan_bounds
+
+    def reach(self, batch, pages):                            # rows past 64, past 128 tokens: graphs of their own
+        meta = plan_bounds(self, batch, pages)
+        if meta.graph_key is not None:
+            far = int((batch.plan.start_upper + batch.plan.n_query).max())
+            meta.graph_key = (*meta.graph_key, far > 64, far > 128, 204 < far <= 208)    # (the last: no contract)
+            if captures and 204 < far <= 208:                 # (serving) a step outside the contract
+                band.add(batch.plan.step)
+        return meta
+    monkeypatch.setattr(toy.SumPlanner, "plan_bounds", reach)
+    engine, out, plans, seen = _run(tiny, "cuda", monkeypatch, fallback=0)     # k 3 always: no width-1 graph
+    assert engine.executor._graph_widths(1) == [4]
+    assert len(priced) == len(grown) == 1 and abs(priced[0] - grown[0]) <= 2 << 20, (priced, grown)
     stats = engine.stats()
-    assert stats["graphs"] > 0 and 0 < stats["spec_verify_steps_graphed"] == stats["spec_verify_steps"]
+    assert stats["graphs"] == captures[0] and stats["graph_misses"] == len(band) > 0     # only the band eager
+    keys = engine.executor.graphs._graphs
+    forwards = [key for key in keys if isinstance(key[0], int)]
+    assert len(keys) == 4 * len(forwards)                     # each forward's tails: greedy, sampled, top-p
+    reached = {k[-3:] for key in forwards for k in key[2:] if k[0].startswith("toy.sum")}
+    assert reached == {(False, False, False), (True, False, False), (True, True, False)}
+    assert stats["spec_verify_steps"] - stats["spec_verify_steps_graphed"] <= len(band)
     assert seen["hit"] == 192 and any(seen["accepted"]) and all(len(o) == GREEDY.max_tokens for o in out)
     width = (2 * engine.spec.hidden,)
     assert engine.executor.drafter.seen == {("run", width, torch.float32), ("tap", width, torch.float32)}
+    a, b = _prompts()                     # and from the graphs as eagerly: rows across 64 and 128 tokens, top-p
+    top_p = SamplingParams(temperature=1.0, top_p=0.9, seed=7, max_tokens=12, ignore_eos=True)
+    short = (a[:60], a[:120], a[:65])                         # a[:65]: its prompt's last step one token, drafting
+    graphed = [engine.generate([p], GREEDY)[0] for p in short] + engine.generate([a[:150]], top_p)
+    assert engine.stats()["graph_misses"] == len(band)
+    engine.executor.graphs = None
+    assert [engine.generate([p], GREEDY)[0] for p in (a, b)] == out
+    assert [engine.generate([p], GREEDY)[0] for p in short] + engine.generate([a[:150]], top_p) == graphed
     engine.close()
     streams.width = 3                                         # declared 3H, the trunk returns 2H: the profile says so
     with pytest.raises(ValueError, match=r"not the \[T, 192\] torch.float32 the model declares"):
