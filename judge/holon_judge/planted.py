@@ -141,6 +141,133 @@ def qsa_select_shift(decode_only: bool) -> Iterator[None]:
 
 
 @contextlib.contextmanager
+def qsa_no_mirror(head: bool) -> Iterator[None]:
+    """Streamed QSA (docs/dev/v1-long-context.md 1(e)): the cache path's KV writes skip their mirror into the block
+    cache (`no_mirror`: a resident block goes stale), or (`head`, `mtp_no_mirror`) `write_kv`'s do (the MTP head's
+    cache goes stale before its sub-steps read it). Reports how often it fired."""
+    from holon_std.mixers.gqa.units import GQA
+    from holon_std.mixers.qsa import units
+
+    fired, write = collections.Counter(), GQA.write_kv
+    if head:
+        def planted(self, x, ctx, mirror=None):
+            fired[_when()] += mirror is not None
+            return write(self, x, ctx)
+        target, name = GQA, "write_kv"
+    else:
+        streamed = units.QSA._streamed
+
+        def planted(self, x, ctx, iq, pooled):
+            if ctx.meta("kv").staged is not None:
+                return streamed(self, x, ctx, iq, pooled)
+            fired[_when()] += 1
+            attn, write_ = self.attn, self.attn.project_and_write
+            attn.project_and_write = lambda x, ctx, kv, mirror=None: write_(x, ctx, kv)
+            try:
+                return streamed(self, x, ctx, iq, pooled)
+            finally:
+                del attn.project_and_write
+        target, name = units.QSA, "_streamed"
+    with mock.patch.object(target, name, planted):
+        yield
+    print(f"plant {'mtp_' if head else ''}no_mirror fired: {dict(fired)}", file=sys.stderr)
+
+
+@contextlib.contextmanager
+def qsa_no_seed_refresh() -> Iterator[None]:
+    """Streamed QSA (1(e)): `qsa_cache@1.seed` skips the refresh of the cached blocks a staged step wrote (their slots'
+    bytes put back after the call; any provider). Reports how often it fired."""
+    fired = collections.Counter()
+
+    def planted(self, state, layer, staging, stable, seq, written, staged, prompt, *, _seed):
+        slots = []
+        for r, w, n in zip(seq.tolist(), written.tolist(), staged.tolist(), strict=True):
+            for b in range(w, n) if r >= 0 else ():
+                s = int(state.maps[layer, r, b])
+                if s >= 0 and state.tags[layer, :, s].tolist() == [r, b, int(state.epoch[r])]:
+                    slots.append(s)
+        kept = state.cache[layer, slots].clone()
+        _seed(self, state, layer, staging, stable, seq, written, staged, prompt)
+        state.cache[layer, slots] = kept
+        fired[_when()] += len(slots)
+    with contextlib.ExitStack() as stack:
+        for cls in _qsa_cache_classes():
+            seed = cls.seed
+            stack.enter_context(mock.patch.object(cls, "seed", functools.partialmethod(planted, _seed=seed)))
+        yield
+    print(f"plant no_seed_refresh fired: {dict(fired)}", file=sys.stderr)
+
+
+def _qsa_cache_classes() -> list[type]:
+    """The `qsa_cache@1` providers installed here (the oracle-based CPU provider; Triton's where it imports)."""
+    from holon_testing.ref_kernels import kernels as ref
+    classes = [ref.QsaCache]
+    with contextlib.suppress(ImportError):
+        from holon_plugins.kernels.qsa_triton import cache
+        classes.append(cache.QsaCache)
+    return classes
+
+
+@contextlib.contextmanager
+def qsa_stale_map() -> Iterator[None]:
+    """Streamed QSA (1(e)): a claim leaves the victim's old map entry (the oracle's claim, its conditional clear
+    undone): a mirror write may land in another row's slot; the CPU provider's invariant assertion fails at the first
+    such claim. Reports how often it fired."""
+    from holon_std.mixers.qsa import reference
+
+    fired, claim = collections.Counter(), reference.QsaCache._claim
+
+    def planted(self, st, layer, r, b, now, src=None):
+        before = st.maps[layer].copy()
+        claim(self, st, layer, r, b, now, src)
+        cleared = (before >= 0) & (st.maps[layer] == -1)
+        st.maps[layer][cleared] = before[cleared]
+        fired[_when()] += int(cleared.sum())
+    with mock.patch.object(reference.QsaCache, "_claim", planted):
+        yield
+    print(f"plant stale_map fired: {dict(fired)}", file=sys.stderr)
+
+
+@contextlib.contextmanager
+def qsa_no_epoch() -> Iterator[None]:
+    """Streamed QSA (1(e)): the cache's tag ignores the row's epoch (the oracle's: an epoch miss counts as a hit), so
+    what a row's previous request, a swapped or a loaded column left is read. Reports how often it fired."""
+    from holon_std.mixers.qsa import reference
+
+    fired, find = collections.Counter(), reference.QsaCache._find
+
+    def planted(st, layer, r, b):
+        s, kind = find(st, layer, r, b)
+        if kind == reference.OWN:
+            fired[_when()] += 1
+            return s, reference.CURRENT
+        return s, kind
+    with mock.patch.object(reference.QsaCache, "_find", staticmethod(planted)):
+        yield
+    print(f"plant no_epoch fired: {dict(fired)}", file=sys.stderr)
+
+
+@contextlib.contextmanager
+def no_materialize_bump() -> Iterator[None]:
+    """Streamed QSA (1(e)): `reset_padding()` leaves the rows' epochs (docs/dev/v1-long-context.md D3), so the tags the
+    startup profile's steps left on real slots survive into serving. Reports how often it fired."""
+    from holon.core.state import StateManager
+
+    fired, reset = collections.Counter(), StateManager.reset_padding
+
+    def planted(self):
+        bump = self.bump
+        self.bump = lambda slot=None: fired.update(["reset_padding"]) if slot is None else bump(slot)
+        try:
+            reset(self)
+        finally:
+            del self.bump
+    with mock.patch.object(StateManager, "reset_padding", planted):
+        yield
+    print(f"plant no_materialize_bump fired: {dict(fired)}", file=sys.stderr)
+
+
+@contextlib.contextmanager
 def qsa_pool_rope_last() -> Iterator[None]:
     """QSA (docs/dev/v1-flash-next.md §6.3): every pooled key rotated at its block's last position ratio·b + ratio − 1,
     not
@@ -3501,6 +3628,9 @@ PLANTS: dict[str, Callable[[], contextlib.AbstractContextManager[None]]] = {
     "ple_gate_no_sqrt": ple_gate_no_sqrt, "rows_off_by_one": rows_off_by_one, "aux_row_padding": aux_row_padding,
     "ple_state_not_carried": ple_state_not_carried, "ple_state_bf16": ple_state_bf16, "shexp_gate_off": shexp_gate_off,
     "mtp_stream0": mtp_stream0, "linear_rows_swap": linear_rows_swap,
+    "no_mirror": lambda: qsa_no_mirror(False), "mtp_no_mirror": lambda: qsa_no_mirror(True),
+    "no_seed_refresh": qsa_no_seed_refresh, "stale_map": qsa_stale_map, "no_epoch": qsa_no_epoch,
+    "no_materialize_bump": no_materialize_bump,
     # Qwen4-35B-A3B's merged layouts (docs/dev/v1-qwen4-35b.md §4): the LCm tiny model's CPU tests
     "gdn_ba_swapped": gdn_ba_swapped, "gdn_z_heads_untiled": gdn_z_heads_untiled,
     "mtp_eh_halves_swapped": mtp_eh_halves_swapped,

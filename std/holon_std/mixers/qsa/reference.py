@@ -36,21 +36,23 @@ def _where(table: torch.Tensor, seq: int, position: int, page: int) -> tuple[int
 
 
 def qsa_index(k: torch.Tensor, raw: torch.Tensor, pooled: torch.Tensor, table: torch.Tensor, seq: torch.Tensor,
-              positions: torch.Tensor, weight: torch.Tensor, cos_sin: torch.Tensor, ratio: int, eps: float) -> None:
-    page = raw.shape[1]
+              positions: torch.Tensor, weight: torch.Tensor, cos_sin: torch.Tensor, ratio: int, eps: float,
+              raw_table: torch.Tensor | None = None) -> None:
+    """`qsa_index@2` (`@1`: `raw_table` None, the raw keys through `table`)."""
+    page, raw_table = raw.shape[1], table if raw_table is None else raw_table
     for t in range(len(k)):
         if seq[t] >= 0:
-            unit, off = _where(table, int(seq[t]), int(positions[t]), page)
+            unit, off = _where(raw_table, int(seq[t]), int(positions[t]), page)
             raw[unit, off] = k[t]
     for t in range(len(k)):
         p = int(positions[t])
         if seq[t] < 0 or p % ratio != ratio - 1:
             continue
         start = p - ratio + 1
-        keys = torch.stack([raw[_where(table, int(seq[t]), start + i, page)] for i in range(ratio)])
+        keys = torch.stack([raw[_where(raw_table, int(seq[t]), start + i, page)] for i in range(ratio)])
         x = keys.float().mean(0).to(raw.dtype).float()
         x = x * torch.rsqrt(x.pow(2).mean() + eps) * (1.0 + weight.float())
-        unit, off = _where(table, int(seq[t]), start, page)
+        unit, off = _where(table, int(seq[t]), start, pooled.shape[1] * ratio)
         pooled[unit, off // ratio] = rope(x, start, cos_sin)
 
 

@@ -466,8 +466,8 @@ class QsaIndex:
                  eps: float, dtype: str) -> None:
         self.ratio, self.eps = ratio, eps
 
-    def __call__(self, k, raw, pooled, table, seq, positions, weight, cos_sin):
-        qsa.qsa_index(k, raw, pooled, table, seq, positions, weight, cos_sin, self.ratio, self.eps)
+    def __call__(self, k, raw, pooled, table, seq, positions, weight, cos_sin, raw_table=None):   # @2 (@1: none)
+        qsa.qsa_index(k, raw, pooled, table, seq, positions, weight, cos_sin, self.ratio, self.eps, raw_table)
 
 
 class QsaSelect:

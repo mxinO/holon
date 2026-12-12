@@ -127,9 +127,12 @@ class GQA(nn.Module):
 
     **The surface a composing unit may use** (e.g. `std.mixers.qsa@1`, which holds a GQA built by Ref and attends with
     kernels of its own; stable within a major): `heads`, `kv_heads`, `head_dim`; `o_proj` (the output projection
-    unit); `kv_layer()` (this layer's pages, engine builds); `project(x, ctx)` → (q [T, heads, D] normed and rotated,
-    the output gate [T, heads, D] or None, k, v [T, kv_heads, D]); `project_and_write(x, ctx, kv)` → (q, gate), the
-    keys and values written at the step's positions; `write_kv(x, ctx)`. Everything else is private.
+    unit); `kv_layer()` (this layer's pages, engine builds); `kv_view(units)` (units of this layer's page bytes [U,
+    bytes] uint8, e.g. another pool's, in its layout); `project(x, ctx)` → (q [T, heads, D] normed and rotated, the
+    output gate [T, heads, D] or None, k, v [T, kv_heads, D]); `project_and_write(x, ctx, kv, mirror=None)` → (q,
+    gate), the keys and values written at the step's positions; `write_kv(x, ctx, mirror=None)`. With `mirror=True`
+    (a Ref parameter: docs/dev/v1-long-context.md D5) the writes are `kv_write@2` / `attention.qk_rope_kv@2` and take
+    `mirror=(kv2, unit2)`. Everything else is private.
     """
 
     @staticmethod
@@ -172,7 +175,8 @@ class GQA(nn.Module):
                        prefill_mixes="serves_decode_rows" in chosen[0].props)
 
     def __init__(self, ctx, *, layer: int, hidden: int, heads: int, kv_heads: int, head_dim: int, rope: Ref,
-                 qk_norm: Ref | None = None, output_gate: str = "none", causal: bool = True, window: int = 0) -> None:
+                 qk_norm: Ref | None = None, output_gate: str = "none", causal: bool = True, window: int = 0,
+                 mirror: bool = False) -> None:
         super().__init__()
         if output_gate not in ("none", "sigmoid"):
             raise ValueError(f"output_gate {output_gate!r}: expected 'none' or 'sigmoid'")
@@ -195,16 +199,17 @@ class GQA(nn.Module):
         if bound is not None:
             facts = {"layout": bound[0].layout, "kv_heads": kv_heads, "head_dim": head_dim,
                      "page": bound[0].shape.tokens_per_unit, "dtype": str(ctx.dtype).removeprefix("torch.")}
-            spec = ctx.select_kernel(kernels.KV_WRITE, site=f"std.mixers.gqa[layer={layer}]", **facts)
+            write = kernels.KV_WRITE2 if mirror else kernels.KV_WRITE
+            spec = ctx.select_kernel(write, site=f"std.mixers.gqa[layer={layer}]", **facts)
             self._write = spec.impl(ctx, **facts)
-            self._fused = self._fusion(ctx, spec, facts, layer)
+            self._fused = self._fusion(ctx, spec, facts, layer, kernels.QK_ROPE_KV2 if mirror else kernels.QK_ROPE_KV)
         if bound is None:
             facts = {"heads": heads, "kv_heads": kv_heads, "head_dim": head_dim,
                      "dtype": str(ctx.dtype).removeprefix("torch.")} | self.masks({"causal": causal, "window": window})
             self._causal = ctx.select_kernel(kernels.CAUSAL, site=f"std.mixers.gqa[layer={layer}]", **facts).impl(
                 ctx, **facts)
 
-    def _fusion(self, ctx, write, facts: dict, layer: int):
+    def _fusion(self, ctx, write, facts: dict, layer: int, op: str):
         """The `attention.qk_rope_kv@1` instance (D3), or None: the norm units must answer `fusion_facts()` alike, the
         rope unit too, and the KV writer's spec `write` must offer the fused kernel."""
         if self.q_norm is None or kernels.QK_ROPE_KV not in write.config.get("fused", ()):
@@ -213,20 +218,25 @@ class GQA(nn.Module):
         if norm is None or norm != k_norm or rope is None:
             return None
         facts = facts | {"heads": self.heads, "gated": self.gated} | norm | rope
-        return ctx.select_kernel(kernels.QK_ROPE_KV, site=f"std.mixers.gqa[layer={layer}]", **facts).impl(ctx, **facts)
+        return ctx.select_kernel(op, site=f"std.mixers.gqa[layer={layer}]", **facts).impl(ctx, **facts)
 
     def kv_layer(self):
         """This layer's pages as its layout's kernels read them (kernels.py): a tensor, or q8_0's (values, scales); on
         the device (a mapped host pool's alias, a device pool's buffer)."""
-        pool, index, n_layers, page, dtype, layout = self._kv
-        shape = (pool.capacity, 2, self.kv_heads, page, self.head_dim)
+        pool, index, n_layers = self._kv[:3]
+        units = pool.device_view(torch.uint8, (n_layers, pool.capacity, pool.unit_bytes // n_layers))[index]
+        return self.kv_view(units)
+
+    def kv_view(self, units: torch.Tensor):
+        """Units of this layer's page bytes, [U, bytes] uint8 (rows contiguous), in its layout: [U, 2, Hkv, page, D] of
+        the model dtype or fp8, or q8_0's (values, scales)."""
+        _, _, _, page, dtype, layout = self._kv
+        shape = (len(units), 2, self.kv_heads, page, self.head_dim)
         if layout == "kv.hnd.q8_0":
             n = 2 * self.kv_heads * page * self.head_dim
-            units = pool.device_view(torch.uint8, (n_layers, pool.capacity, pool.unit_bytes // n_layers))[index]
             return (units[:, :n].view(torch.int8).view(shape),
                     units[:, n:].view(torch.float16).view(*shape[:-1], self.head_dim // kernels.Q8_BLOCK))
-        dtype = torch.float8_e4m3fn if layout == "kv.hnd.fp8" else dtype
-        return pool.device_view(dtype, (n_layers, *shape))[index]
+        return units.view(torch.float8_e4m3fn if layout == "kv.hnd.fp8" else dtype).view(shape)
 
     def finalize_weights(self, ctx) -> None:
         merge = getattr(type(self.q_proj), "merge", None)          # one matmul for q, k, v where the linears allow
@@ -265,22 +275,23 @@ class GQA(nn.Module):
         q, k = self.rope(q, k, ctx.batch.dev.positions)
         return q, gate, k, v
 
-    def project_and_write(self, x: torch.Tensor, ctx, kv) -> tuple[torch.Tensor, torch.Tensor | None]:
+    def project_and_write(self, x: torch.Tensor, ctx, kv, mirror=None) -> tuple[torch.Tensor, torch.Tensor | None]:
         """q normed and rotated and the output gate (or None) of `x`; its keys and values written at the step's
-        positions — by the fused kernel (D3), else by the composition and `kv_write@1`."""
-        meta = ctx.meta("kv")
+        positions — by the fused kernel (D3), else by the composition and `kv_write@1` — and (`mirror`: (kv2, unit2),
+        a `mirror=True` build) into `kv2` too."""
+        meta, extra = ctx.meta("kv"), () if mirror is None else (mirror,)
         if self._fused is None:
             q, gate, k, v = self.project(x, ctx)
-            self._write(k, v, kv, meta.write_unit, meta.write_off)
+            self._write(k, v, kv, meta.write_unit, meta.write_off, *extra)
             return q, gate
         q, k, v = self._projections(x)
         return self._fused(q, k, v, ctx.batch.dev.positions, self.q_norm.weight, self.k_norm.weight, kv,
-                           meta.write_unit, meta.write_off), self._gate(q)
+                           meta.write_unit, meta.write_off, *extra), self._gate(q)
 
-    def write_kv(self, x: torch.Tensor, ctx) -> None:
+    def write_kv(self, x: torch.Tensor, ctx, mirror=None) -> None:
         """Write the keys and values of `x` at the step's positions without attending: a drafter's context from
         another model's features (engine builds)."""
-        self.project_and_write(x, ctx, self.kv_layer())
+        self.project_and_write(x, ctx, self.kv_layer(), mirror)
 
     def forward(self, x: torch.Tensor, ctx) -> torch.Tensor:
         t = x.shape[0]

@@ -26,6 +26,10 @@ padding token, which reads nothing and writes nothing), and `positions` [T] int6
   the mean in float32 rounded once to the model dtype, then a zero-centred RMSNorm (x · rsqrt(mean(x²) + eps) ·
   (1 + weight)) and a neox rotation of the first `rotary_dim` dims at position ratio·b (`cos_sin`: `rope@1`'s table),
   both in float32, stored float32. Facts: head_dim, ratio, page, rotary_dim, max_positions, eps, dtype.
+- `qsa_index@2` (docs/dev/v1-long-context.md D2): `@1` plus a last argument `raw_table` [slots, max_pages'] | None: the
+  raw keys are addressed through it (their own page group, e.g. a host pool's, page `raw.shape[1]`), the pooled keys
+  through `table` (page `pooled.shape[1]` · ratio); `@1` is `@2` with `raw_table = table` (or None). Streamed QSA
+  selects `@2`; resident sites keep `@1` (one provider spec serves both majors).
 - `qsa_select@1`: instance `(q [T, Hi, Dk], pooled, table, seq, positions, w [T, Hi] f32 | None = None) -> blocks
   [T, budget / ratio + 1] int32`: per query (q normed and rotated by the unit, any float dtype), the scores of its n
   complete blocks `s_b = Σ_h relu(⟨q_h, pooled_b⟩) / √Dk` — with the fact `head_weights` (true; GLM's DSA indexer,
@@ -137,6 +141,7 @@ from typing import NamedTuple
 import torch
 
 INDEX, SELECT, ATTEND = "qsa_index@1", "qsa_select@1", "qsa_attend@1"
+INDEX2 = "qsa_index@2"             # with `raw_table` (streamed QSA, D2)
 DSA_INDEX, MLA_ATTEND = "dsa_index@1", "mla_attend@1"
 CACHE = "qsa_cache@1"
 
