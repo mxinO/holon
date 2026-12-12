@@ -1,11 +1,12 @@
 # v1 — Graph memory: an exact price for the start's CUDA graphs, graphs keyed by reach, the forward / tail split
 
-Status: **design rev 4, for the challenge panel** (2026-12-12). D1 (`5f1ee037`), the reach keys and D3 (`73c66a56`),
+Status: **design rev 5, for the challenge panel** (2026-12-12). D1 (`5f1ee037`), the reach keys and D3 (`73c66a56`),
 D2's bisection with D4 (`b0c267b5`) and D5 (`bee98cc4`) are built; rev 3 answered the panel's rev 2 review, dropped the
 two plugin changes rev 2 made for D4 and added D5, width-1 graphs only where a step can take them (owner, 2026-12-11);
-rev 4 answers the rev 3 review (§10) and records S1e's root cause, a pre-existing one (§3, §9). Byte-identical snapshots
-against `main` on the A5000 (Qwen4, Qwen3-8B) passed the stop rule. §1 fixes the bars before they are measured on the
-four cards; the spikes (§3) ran on an RTX A5000, a development card no bar is judged on.
+rev 4 answers the rev 3 review (§10) and records S1e's root cause, a pre-existing one (§3, §9); rev 5 answers the rev 4
+review and fixes D1's price under a once-per-stream workspace (S1g). Byte-identical snapshots against `main` on the
+A5000 (Qwen4, Qwen3-8B) passed the stop rule. §1 fixes the bars before they are measured on the four cards; the spikes
+(§3) ran on an RTX A5000, a development card no bar is judged on.
 
 **Scope.** The executor's startup profile prices the CUDA graphs the start captures (`Executor.state_memory`). The
 lookup milestone found it counts memory twice (`docs/dev/v1-qwen4-lookup.md` §9), and that the surplus is what holds
@@ -143,23 +144,37 @@ report before going further.
 
 ## 4. Decisions
 
+- **S1g, the hybrid's flags on this lock** (panel C rev 4 minor 3: the wide widths before the RTX 5090;
+  `--max-draft-tokens 6`, `cost_k`, `drafters.hybrid`, `spec.cost` 1.22, `--repeat 64 --requests 1`): widths 3 and 7
+  replayed, nothing captured or eager, but the capture grew 108 MiB against a price of 88: one 20 MiB segment of the
+  profile's graph pool stayed reserved after its graphs were dropped, holding one live block of 8,519,680 bytes
+  allocated by a PLE verify step's `key_proj` (`nn.functional.linear`) in the first forward capture and referenced by no
+  Python object: cuBLAS's workspace (8 MiB + 128 KiB, its default) for the capture stream. Fixed in D1 (one capture
+  stream, warmed up on); `core/tests/test_block_seams.py::test_graphs_leave_no_segment_in_their_pool` fails without it
+  (a 20 MiB segment left in the pool). Records `local/tmp/graph-mem/ab/sm_c_hybrid.json`, `sm_cs_hybrid.json`, diagnosis
+  `local/tmp/graph-mem/diag/hy_*.py`.
 - **S1f, rev 4's arms** (`42fc7d96`; the same lock). Greedy only, 2 requests: the 2,000 and 4,096-token legs'
   digests equal `main`'s (`20677d8d…`, `7d1111b6…`; `main` captured 2 graphs in the 4K leg, the branch none), the
   crossing key replayed. `--keep-width1` (38 graphs, price 92 = growth): the 33K sampled leg's digest is `main`'s
   (`ec52cce3…`), as S1e found. The edge leg's adopted prompt: 257 tokens, 256 adopted, one computed; margin 7 MiB
   over the slack (least free 263 MiB; 27 MiB under `--keep-width1`'s sampled legs).
-- **D1 — price what the graphs hold beyond the free read** (`5f1ee037`). The profile captures every graph the start
-  will (`_profile_graphs` → `_capture`) and `platform.held_memory` prices what dropping them gives back: the pool
-  blocks the allocator frees, and the outside memory the device gets back. What stays — exec memory the driver keeps,
-  workspace blocks, code — is in the free read that follows, so it is not counted again, and the start's capture then
-  reuses it. Exact if a driver frees execs (given back, priced) or keeps and reuses them (S3); a driver that kept but
-  never reused them would under-price by the exec set, so the serve check compares the capture's growth with the
-  price on every card (acceptance 6). `held_memory` collects garbage before its second read (a cycle holding a
-  capture-time tensor would hold a segment). Cost: the profile captures every graph instead of the largest bucket's
-  (S1c: 24 graphs, profile 3.6 s and capture 3.2 s against `main`'s 1.0 and 1.9 s, in a start of minutes). Rejected:
-  loading the code first and measuring again (S3: under-prices by the reused execs); keeping the largest-bucket
-  profile with `copies − 1` (assumes every bucket's execs and pool tail match; S1 measured a 6–10 MiB pool tail from
-  bucket 1).
+- **D1 — price what the graphs hold beyond the free read** (`5f1ee037`). The profile captures every graph the start will
+  (`_profile_graphs` → `_capture`) and `platform.held_memory` prices what dropping them gives back: the pool blocks the
+  allocator frees, and the outside memory the device gets back. What stays — exec memory the driver keeps, workspace
+  blocks, code — is in the free read that follows, so it is not counted again, and the start's capture then reuses it.
+  Exact if a driver frees execs (given back, priced) or keeps and reuses them (S3); a driver that kept but never reused
+  them would under-price by the exec set, so the serve check compares the capture's growth with the price on every card
+  (acceptance 6). `held_memory` collects garbage before its second read (a cycle holding a capture-time tensor would
+  hold a segment). **Every capture runs on one stream per device, its warm-up too** (`platform.Graphs`; rev 5, S1g): a
+  library's once-per-stream object made inside a capture — cuBLAS's workspace, 8.1 MiB, at the first matmul on the
+  capture stream — lands in that graph pool and holds its segment for good, so dropping the profile's graphs gave back
+  20 MiB less than they held, and the start, whose pool cannot reuse it, grew by 108 MiB against a price of 88 (seen
+  under the hybrid's flags; the MTP lock's start priced exactly, for a reason not pinned).
+  Warmed up on the capture's stream, it is made outside any pool, in the free read. On `main` the same leak sat under
+  its double count. Cost: the profile captures every graph instead of the largest bucket's (S1c: 24 graphs, profile 3.6
+  s and capture 3.2 s against `main`'s 1.0 and 1.9 s, in a start of minutes). Rejected: loading the code first and
+  measuring again (S3: under-prices by the reused execs); keeping the largest-bucket profile with `copies − 1` (assumes
+  every bucket's execs and pool tail match; S1 measured a 6–10 MiB pool tail from bucket 1).
 - **D2 — capture every key a step's reach gives, found by bisection.** A planner may key a graph by how far a step's
   rows reach (QSA's dense or sparse), and a drafter's sub-steps reach further than the step's rows (`_substep`: by
   width + q + lookahead), so near QSA's limit a step's own key is dense and its sub-steps' sparse (rev 1's near / far
@@ -361,7 +376,13 @@ serving and the least free memory under the slack (S1d); for D5, the plant `k_ze
   row as two (`q.expand(2, -1).cumsum(-1)[:1]`) is deterministic but 0.41 ms against 0.01; a two-level scan (the row
   padded to 1,024-wide blocks, a multi-row `cumsum`, then the blocks' offsets) is deterministic, within 1.7e-7, at
   0.08 ms eager — each a numerics change to every sampled trace and a per-step cost, so its own milestone (owner:
-  alignment- or order-dependent cause → recorded, left as a follow-up).
+  alignment- or order-dependent cause → recorded, left as a follow-up). Until then a GPU test must not compare a
+  single sampled row's tokens over a vocabulary past 65K across runs (panel A rev 4 nit 2; the toy's vocabulary and
+  multi-row tests are deterministic).
+- **Accepted gap: no CI test of a real drafter's crossing key or of rule 3** (panel C rev 3 m3, rev 4 minor 4): the
+  toy drafter has no sub-steps and the tiny Qwen4 has no CUDA kernel (§5). A change to `_reach`, `_graph_key` or
+  `_forward_and_tails` is guarded by `test_block_seams.py` (the toy's three regimes) and the serve check's crossing
+  leg on a Qwen4 lock only: run it.
 - **Deferred:** PIECEWISE graphs; capturing only the variants a deployment uses (all three are reachable by any
   request); a graph-memory budget; a public `cli.serve_config()` for the tools that rebuild serve's configuration.
 
@@ -422,4 +443,17 @@ said:
   greedy-only too, its digests against `main`'s; `--repeat`. C m1, m2, m4: the serve check (§5). C m3: recorded
   (§5, not met). C n1: acceptance 4 states who runs the rounds.
 
-(rev 4 → panel)
+**Rev 4 → rev 5.** A and B: nothing remaining. A nit 1 (a short target class with a drafter's experts meets `add`'s
+RuntimeError, not the refusal): pre-existing, no lock reaches it; left. A nit 2: §9. C (no blocker or major):
+- C minor 1 (the 18 MiB start-free gap, a 5–7 MiB edge margin): the serve check records the profile's free read and
+  peak; the pools take all of it (`leftover` 0 on both arms, S1g), and free at the start is the profile's peak (its
+  activations and the graphs' price) plus the slack, less the 3 MiB the start allocates. The gap between arms is the
+  profiled peak's; the margin over the slack is the profiled activation peak less the workload's, so near 0 by design
+  (the edge leg's prompt to the context's end is the profile's worst step): the slack is the reserve.
+- C minor 2 (NVML's per-process sum misses a display a user cannot read): the record keeps that sum, this process's,
+  and the device's use (which holds the driver's reserve too: ≈ 540 MiB on the headless A5000).
+- C minor 3 (wide widths unshown before the RTX 5090): the A5000 dry run (S1g) — widths 3 and 7 replayed, and it
+  found D1's price 20 MiB short: fixed (D1, one capture stream), with a test that fails without it.
+- C minor 4: the accepted gap named (§9). C nit (`fusion_ab` silently eager): it asserts graphs after the capture.
+
+(rev 5 → panel)
