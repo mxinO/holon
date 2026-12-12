@@ -212,8 +212,14 @@ class Engine:
             self.processor = p.load(p.single("logits_processor", cfg.slots["logits_processor"])).build(
                 self.ctx, VocabView(self.spec.vocab, self.eos, source.tokenizer))
         # A state tier below the device and the device's eviction policy (docs/dev/v1-kv-tiers.md; opt-in, single).
-        self.tier, victims = (p.load(p.single(slot, cfg.slots[slot])).build(self.ctx) if slot in cfg.slots else None
-                               for slot in ("tier", "eviction_policy"))
+        # Both act on the prefix cache: with it off (`--no-prefix-cache` over a lock that names them) they are
+        # dropped, said once, rather than refused.
+        if not cfg.prefix_cache and (off := [slot for slot in ("tier", "eviction_policy") if slot in cfg.slots]):
+            print(f"holon: prefix cache off: slots {', '.join(off)} dropped (they act on the prefix cache)",
+                  file=sys.stderr, flush=True)
+        self.tier, victims = (p.load(p.single(slot, cfg.slots[slot])).build(self.ctx)
+                              if slot in cfg.slots and cfg.prefix_cache else None
+                              for slot in ("tier", "eviction_policy"))
 
         # Shared objects (`BuildCtx.shared`): their last pool requests, then a reset after every materialize. They are
         # all built by now: the hooks run for these.
@@ -239,8 +245,8 @@ class Engine:
                                   overflow=self._overflow(drafter))
         self.ledger.block = self.state.index.block if self.state.index is not None else 1
         host_lens = any(getattr(planner, "needs_host_lens", False) for planner in planners.values())
-        if self.state.index is None and (self.tier, victims) != (None, None) or self.tier is None and any(
-                getattr(b.kind, "keep_tentative", 0) for b in bound):
+        if self.state.index is None and (self.tier, victims) != (None, None) or self.tier is None and (
+                self.state.index is not None and any(getattr(b.kind, "keep_tentative", 0) for b in bound)):
             raise PluginError("slots tier and eviction_policy act on the prefix cache (off here), and a state kind "
                               "keeping tentative payloads needs a tier (docs/dev/v1-kv-tiers.md D8)")
         if self.state.index is not None:

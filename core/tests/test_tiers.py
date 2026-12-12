@@ -194,6 +194,9 @@ def test_a_restart_restores_the_index_under_the_same_identity_only(tiny, tmp_pat
     third = Engine(dataclasses.replace(other.cfg, plugin_options=other.cfg.plugin_options | {"tests.knob": "1"}))
     assert not third.state.index.lower                  # another identity: nothing restored
     third.close()
+    cold = _engine(tiny, pages=20, tier={"path": path}, prefix_cache=False)    # the tier dropped, not refused
+    assert cold.tier is None and cold.state.index is None and cold.generate([history], GREEDY)[0]
+    cold.close()
 
 
 def _with(engine, path):
