@@ -166,7 +166,7 @@ class BuildCtx(Protocol):
         """One object per engine for `key` (by convention the provider's resource name, e.g. "cpu_task.worker"): the
         first call builds it with `factory(ctx)`, where `ctx` is the engine's own context even when an auxiliary
         model's units ask (so its pools are not namespaced); every later call returns it. The core calls the hooks it
-        defines: `RequestsPools`, `ResetsState`, `EditsBeforeLaunch`, `ObservesCommits`, `ShutsDown`
+        defines: `RequestsPools`, `ResetsState`, `EditsBeforeLaunch`, `ObservesCommits`, `ShutsDown`, `Reports`
         (`holon.api.hooks`). One a drafter's units reach runs in the step's tail graph too (the tail rule,
         `holon.api.decoding`)."""
 
