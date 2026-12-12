@@ -282,5 +282,13 @@ def test_the_cli_judges_a_tiny_model(tiny_checkpoint, tmp_path, capsys):
             "promote-wrong-unit", "--plant-runs", "2"]
     assert main(args) == 0, capsys.readouterr().out
     assert (tmp_path / "out.json").exists()
+    # `bounded` from a deployment with a state tier (a lock's): its prefix-off configurations drop the tier
+    few = tmp_path / "few.jsonl"
+    few.write_text("".join(json.dumps(r) + "\n" for r in rows[:5]))
+    assert main(["bounded", "--model", str(tiny_checkpoint), "--prompts", str(few), "--dtype", "float32",
+                 "--sessions", "2", "--system-len", "64", "--k", "5",
+                 "--engine-args", "--device cpu --page-size 16 --max-seqs 4 --state-memory 4194304 --host-memory "
+                 "16777216 --plugin-options state_tier.host.bytes=4MiB --slots tier=std.state_tier"]) == 0, \
+        capsys.readouterr().out
     policies = {"recurrent.policy": "prompt_end,branch,answer:1"}            # tiers off: no tentative checkpoints
     assert tiers.tiers_off(policies) == {"recurrent.policy": "prompt_end,branch"}

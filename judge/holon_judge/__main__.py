@@ -30,6 +30,7 @@
     python -m holon_judge snapshot --model <hf dir or id> --prompts <jsonl> [--runs 3] [--long-len N] [--json <file>]
                                    # the snapshot trace on fresh engines: run-identical?
     python -m holon_judge bounded  --model <hf dir or id | .gguf> --prompts <jsonl> [--json <file>] [--plant <bug>]
+                                   [--lock <lock>]  # its engine table and kernel pins, the engine args over it
                                    [--sessions N] [--system-len N] [--graphs-vs-eager]
                                    # prefix cache on/off x overlap depth 1/0 on a multi-turn trace; or decode
                                    # graphs on vs off at a batch of N sessions
@@ -378,8 +379,9 @@ def _drafter_cuts(a: argparse.Namespace) -> int:
 
 
 def _bounded(a: argparse.Namespace) -> int:
-    from holon.core.cli import engine_config, engine_flags
-    from holon.core.engine import Engine
+    from holon.core import plans
+    from holon.core.cli import engine_flags, engine_settings, layered
+    from holon.core.engine import Engine, EngineConfig
 
     from . import bounded, gguf
 
@@ -390,12 +392,18 @@ def _bounded(a: argparse.Namespace) -> int:
     trace = bounded.Trace.from_prompts(PromptSet.load(a.prompts), sessions=a.sessions, late=late,
                                        system_len=a.system_len)
     flags = argparse.ArgumentParser()
-    engine_flags(flags)
-    base = dataclasses.replace(engine_config(str(path), flags.parse_args(shlex.split(a.engine_args))),
-                               dtype=golden.DTYPES[a.dtype], max_model_len=trace.max_len)
+    engine_flags(flags, given_only=a.lock is not None)            # with a lock: the flags over its engine table
+    settings = engine_settings(flags.parse_args(shlex.split(a.engine_args)))
+    if a.lock is not None:                                         # (its kernel pins as preferences, as serve's)
+        settings = layered(plans.lock_overrides(plans.read(a.lock)), settings)
+    base = dataclasses.replace(EngineConfig(model=str(path), **settings), dtype=golden.DTYPES[a.dtype],
+                               max_model_len=trace.max_len)
 
     def build(**overrides):
-        return Engine(dataclasses.replace(base, **overrides))
+        config = dataclasses.replace(base, **overrides)
+        if not config.prefix_cache and config.slots.get("tier"):  # a state tier acts on the prefix cache: off with it
+            config = dataclasses.replace(config, slots={k: v for k, v in config.slots.items() if k != "tier"})
+        return Engine(config)
 
     reference = None
     if sum(map(bool, (a.graphs_vs_eager, a.spec_vs_plain, a.mixed, a.policies))) > 1:
@@ -432,7 +440,7 @@ def _bounded(a: argparse.Namespace) -> int:
     meta = gguf.file_meta(path) if path.suffix == ".gguf" else golden.model_meta(path)
     report |= {"model": meta["model"], "dtype": a.dtype, "graphs_vs_eager": a.graphs_vs_eager,
                "spec_vs_plain": a.spec_vs_plain, "mixed": a.mixed, "policies": a.policies, "late": late,
-               "engine_args": a.engine_args, "hardware": golden.hardware(torch.device("cuda")),
+               "engine_args": a.engine_args, "hardware": golden.hardware(torch.device(base.device)),
                "torch": torch.__version__, "plant": a.plant, "fired": dict(fired) if fired is not None else None}
     print(bounded.table(report))
     if a.json:
@@ -740,6 +748,7 @@ def main(argv: list[str] | None = None) -> int:
                    "(default: half of --sessions, at least 2)")
     b.add_argument("--tier", default="std.state_tier", help="with --policies: the tier plugin")
     b.add_argument("--engine-args", default="", help="EngineConfig flags, as for `holon serve`")
+    b.add_argument("--lock", help="start from this lock's engine table and kernel pins (the engine args over it)")
     b.add_argument("--dtype", default="bfloat16", choices=golden.DTYPES)
     b.add_argument("--k", type=int, default=20)
     b.add_argument("--json", help="write the machine-readable report here")

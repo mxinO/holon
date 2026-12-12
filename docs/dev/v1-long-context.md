@@ -804,8 +804,27 @@ the panel before commit).
   5080 (131,072, host); RTX 4090 (131,072, host) only with a lever (shared statics, then `qsa.cache_tokens` 24,576
   (−0.091 GiB) or its floor (−0.18), then staging lent from the arena (a design addendum and the panel first));
   RTX 5090 unchanged.
-- **Odd lengths:** the paged pools are sized for the context rounded up to the prefix block, so a `max_model_len`
-  that is not a multiple of 64 is served as asked (65,409 had clamped to 65,408; `core/tests/test_payloads.py`).
+- **Odd lengths:** the host-placed pools are sized for the context rounded up to the prefix block, and the device's
+  paged floor beside a fill pool is kept in whole units of every paged pool (the floor rounded up to their units'
+  lcm; mixed pages had left the page-16 pools one unit short), so a `max_model_len` that is not a multiple of 64 is
+  served as asked (65,409 had clamped to 65,408; `core/tests/test_payloads.py`, `core/tests/test_sched.py`).
+- **Stage 2, the 35B on the RTX A5000 from a clean checkout of `bedf9553`:** 131,072 and 262,144 served unclamped,
+  the resident pools unchanged; the streamed rungs' net arena cost against (33,792, device) **0.279 GiB at 131,072
+  and 0.648 at 262,144** (shared statics returned 0.059 / 0.136; the resident arena gained 0.020). 1(d) exact at
+  65,536 with C at its floor: a 64,896-token prompt and 512 tokens, 720 digests equal; the agent bench's alternate
+  phase (38 requests), 8,259 equal; a forced park reloading 548 blocks; evictions and epoch misses by the hundred
+  thousand, 0 errors; `select_bound_short` stops the engine. What still scales with the context besides the state
+  is the target's two rotary tables and ≈ 23 MiB (no further lever).
+- **The RTX 4090's lever** (coordinator, 2026-12-12): its net at 131,072 after graph-mem's return is ≈ 0.134 GiB,
+  above the ≈ 0.10–0.12 its 1K prefill cell holds (S6b), so its lock takes `qsa.cache_tokens` 24,576 (C = 6,144,
+  −0.091 GiB, net ≈ 0.04); the ladder measures the 32K cells' cost; if they fail there and the floor passes every
+  cell, the floor; if no C passes every cell, escalated before any 33,792 default.
+- **`holon_judge bounded --lock`** starts from a lock's engine table and kernel pins (the engine args over it), and
+  its prefix-off configurations drop a state tier, so a lock's deployment is judged as served.
+- **A load-sensitive plant test:** `test_moe_engine_gathers.py`'s `readahead_slot_reused` [stage, copies, 1]
+  passed its plant unseen once in a 4-GPU sharded run (TMPDIR unset) and passes alone; it fails deterministically
+  with the test temp directory on a network file system (on `main` too). The close run shows it passing with TMPDIR
+  unset.
 - **D8** (`local/evidence/lc_d8_rtx-a5000_2026-12-12.json`): bit-equal; 256K decode at T = 1 395–435 → 84–90 µs
   a layer (≤ 100 met); a 256K 4,096-token chunk 112 → 56 ms a layer, **missing ≤ 45** (the bit-exact scores alone
   ≈ 43 ms, instruction-bound): acceptance 3's 256K prefill prediction on the RTX 5090 (1.12–1.14) assumed ≤ 45 and
