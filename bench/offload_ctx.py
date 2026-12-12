@@ -600,12 +600,12 @@ def holon_worker(a: argparse.Namespace, corpus: list[int] | None) -> dict:
         res = {"prefill_tps": len(ids) / (stamps[0] - t0), "decode_tps": (n - 1) / (stamps[-1] - stamps[0]),
                "reused": reused or 0}
         if rows > rows0:
-            res["tokens_per_pass"] = (tokens - tokens0) / (rows - rows0)
+            res |= {"tokens_per_pass": (tokens - tokens0) / (rows - rows0), "verify_passes": rows - rows0}
             for d in range(1, 1 + max(by, default=0)):   # draft d accepted, given d - 1 were (Strata's spec depth)
                 tested = sum(n - by0[a] for a, n in by.items() if a >= d - 1)
                 res[f"accept_d{d}"] = sum(n - by0[a] for a, n in by.items() if a >= d) / max(tested, 1)
         if seen["routed"]:
-            res["hit_rate_all"] = seen["hits"] / seen["routed"]
+            res |= {"hit_rate_all": seen["hits"] / seen["routed"], "hits": seen["hits"], "routed": seen["routed"]}
         res |= {"least_free_mib": least >> 20,
                 "alloc_retries": torch.cuda.memory_stats()["num_alloc_retries"] - retries}
         if io is not None:                   # SSD bytes: the prompt's, and a decode token's after it
