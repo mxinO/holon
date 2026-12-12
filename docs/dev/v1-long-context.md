@@ -503,6 +503,30 @@ was mirrored. Capture's warm-up and padding rows address the null unit and the p
 request reads; resolve skips −1 blocks; `reset_padding()`'s bump retires every tag the profile left (capture runs after
 it, `engine.py:272, 279`, and tags only the padding row's map row, which no request reads).
 
+**D15 — The streamed path's per-step tiny ops fused** (coordinator, 2026-12-12; std and `kernels.qsa_triton` only:
+no core, no new graphs, ≈ 80 KiB of statics at 4,096 step tokens). *Why:* at 1K on the RTX A5000 (the RTX 3090's
+lock, streamed (131,072, host) against dense (33,792, device), `3d32a103`) a streamed step ran 0.978 of the dense one
+with decoding off and 0.962 a pass with MTP, and the gap tracked the graph's node count (+52 and +177 kernels a step,
+≈ 3–4 µs a node), not kernel time: `_Cache.dense_table`'s `copy_` a layer and sub-step, the drafter sub-steps'
+`mapped()` and `all_blocks` ops and `prepare_device`'s row, seq and write-split metadata. `qsa_cache@1` is
+unreleased, so it changes in place, every implementer and caller in one commit: (1) `resolve(..., dense=None)`: with
+the dense ops' table, after its claims, the step's rows of the layer's map (first W columns) are written into it,
+all-hit calls included (Triton: `_check`'s last CTA, after a barrier, with volatile loads, outside its miss branch);
+`dense_table` is gone and only the step's rows are written, the only ones the dense op reads. (2) `step_meta`, one
+launch a group a (sub)step: each token's row (−1 past the last), host write unit and offset (floor division, int64),
+by two flags a dense cached step's blocks (`all_blocks`) and a drafter sub-step's mirror units (`mapped()`'s), into
+statics a group's main-step and sub-step planners share (a group's metadata is dead before the next (sub)step's
+`step_meta`); its outputs but `units` are state-free. `prepare` stays its own launch. (3) The cache's device views
+are built after each materialize, not a step. *Kept, as decisions:* `_copy` stays its own launch: fresh claims take
+their victims in the last CTA's CLOCK scan, globally ordered, so a check CTA does not know its slots, and one CTA's
+tail cannot carry a deep step's hundreds of misses (`_check` already copies ≤ 8 units in its tail); removing the
+launch needs a conditional node or a graph variant (the named next lever, ≈ +0.003 a pass). The dense op does not
+read `maps[layer]` as its table: gqa's dense op is planned once a step over one table (its handle binds the pointer),
+so a table a layer would be a plan a layer; hence the fold into `resolve`. Integer metadata only, the same values by
+construction: every output bit-identical. Plants `qsa_meta_off_by_one` (a sub-step token's mirror unit taken from its
+block + 1) and `qsa_dense_rows_skip` (a group's second layer's `resolve` leaves the dense table) fail 1(b), which
+gains a dense phase after the trace's sparse traffic (the layers' CLOCKs diverged).
+
 ## 5. Seams
 
 | Where | Today | Change |
@@ -790,6 +814,21 @@ the panel before commit).
 | 108 | B minor | An unshared `rope@1` filler leaves the fused kernel's root table zero | `rope@1`: every asker asks for it shared; `qk_rope_kv` refuses an unfilled table at build |
 | 109 | B minor | `error`: not a static; a copy a site a step; over-specified; an untracked `check()` | A static, one a model (target and head: two copies a step; each watched once; not `shared`, as it is written after the build); the selection of a row past the table unspecified; `check()` removed |
 
+**D15** (panels A, B and C on the fusion's design, rev 0 → rev 4, 2026-12-12: A 2 majors and 2 minors, B 1 major and 3
+minors, C 1 major and 2 minors; the items as the design numbers them).
+
+| # | Reviewer, item | Finding | Resolution |
+|---|---|---|---|
+| 110 | A, 1 | 1(b) runs on the CPU provider, so plants inside `kernels.qsa_triton` cannot fail it | Both plants at std's call site (`_Cache.step_meta`, the providers' `resolve`), the contract tested there; qsa_triton by L0 against the oracle |
+| 111 | A | `qsa_dense_rows_skip` cannot bite while the layers' maps agree | 1(b)'s dense phase runs after the trace's sparse traffic (after W2), the layers' CLOCKs diverged; its dense resolves counted > 0 |
+| 112 | A, 3 | The dense rows' copy inside `_check`'s miss branch would skip all-hit calls, the common decode case | Outside `if total > 0`, after a barrier following the claims and withdrawn bids, volatile loads |
+| 113 | A, 4 | Equivalence with today's metadata unstated | `write_unit` / `write_off` int64; every output sliced to the step's tokens; the statics' sharing safe and recorded in the code; the sub-step's clamped positions and unclamped write index, as today |
+| 114 | B major, 1 | Device views kept from the profile's buffers go stale at the final materialize | Built in `_Cache.after_materialize`, after each materialize; `state()` reads them |
+| 115 | B minor, 2 | A `step_kind` memo across three planners and namespaced plan objects | Dropped (≈ 8 µs a step) |
+| 116 | B minors, 3, 4 | `blocks` sized by step tokens (8.4 MB); a second units static | `blocks` sized by `max_verify_tokens` (a dense cached step only); `units` the existing `_Cache.units` |
+| 117 | C | `_copy` and the dense op's table: what the fusion leaves | Decisions in D15: `_copy` kept (its victims' order; a conditional node or graph variant, the next lever), no per-layer table (one plan a step) |
+| 118 | C minor, 3 | The conformance cases miss the sub-step clamp, padding and zero-length rows | L0 and the oracle's cases: a row at the last position with lookahead, padding rows on the padding slot, a zero-length row and a −1 tail every `step_meta` |
+
 ## 11. Record
 
 - **Stage 1, the 35B on the RTX A5000** (both modes start; host 131,072 equals device 131,072 byte for byte): the
@@ -922,9 +961,10 @@ the panel before commit).
   landing on them writes about a run a unit. Considered and declined (A′, a state kind's opt-in to take a row's
   units in whole prefix blocks after eviction): (i) the padding is opportunistic and the free list LIFO, so
   fragments recirculate after any exact fallback; (ii) without ledger slack (max_seqs × (R − 1) units a host pool)
-  1(b)'s schedule diverges from the resident twin's. **A constraint on any padding design (A's blocker):** units
-  placed in a table's columns at or past `real_pages` (the clamp's) outlive the row's release and, through
-  end-of-context verify and lookahead writes, corrupt another row's KV. Latent today, by three invariants: (1)
+  1(b)'s schedule diverges from the resident twin's. **A constraint on any padding design (A's blocker):** unit ids
+  written into a table's columns at or past `real_pages` (the clamp's) stay there after the row's release frees the
+  units. Once those units are reallocated, the slot's next occupant's end-of-context verify and lookahead writes land
+  in another row's KV. Latent today, by three invariants: (1)
   `Engine._clamp` lowers the scheduler's `max_model_len` and the tables' `real_pages` (`StateManager.limit`) in one
   step; (2) admission and finishing use the clamped limit (`Engine.add` refuses a prompt leaving no room under it,
   `Scheduler._at_limit` and the commit stop a row at it); (3) no reservation asks more than ⌈min(computed + n, limit)
