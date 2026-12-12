@@ -888,5 +888,9 @@ the panel before commit).
   Decode unchanged (8.96 / 8.96 and 9.08 / 8.96 ms, the parent commit against this). 1(b) and 1(d) bit-equal (1(d):
   the digests of c4da3679, long 720 and agent 8,259 rows, 0 errors). 1(b) now checks after every step that each
   current slot of a real row equals its host unit at the computed positions: a partial unit's copy skipped (a chunk
-  ending mid-unit, then a short SM chunk) passed the bitwise trace and fails this; plant `dma_last_run` (each copy
-  drops its last run) fails it at the first staged step.
+  ending mid-unit, then a short SM chunk) passed the bitwise trace and fails this; and logs every running row's KV and
+  raw index keys below its computed length as each engine holds them (the host's, streamed), every QSA layer's and
+  the head's, compared bitwise. Plants `dma_last_run_kv` and `dma_last_run_raw` (that copy drops its last run) and
+  `dma_no_part` (a write without attention stages none of the blocks begun before it) each fail it; the counters
+  (`std.mixers.qsa.dma.<group>.{dma,sm}_{steps,runs}`, in `Engine.stats()`) show both kinds for `kv` and `idx_raw`
+  and the head's DMA path (`mtp.kv`).

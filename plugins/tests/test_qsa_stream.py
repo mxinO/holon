@@ -116,7 +116,9 @@ class _Recorder:
     """Every step's target logits, the head's sub-step logits, the drafts and the outputs of one engine; the
     streamed engine's epoch misses whose bytes differ from the host's where the row reads (`stale`); publish swaps.
     After every step of the streamed engine, each current slot of a real row holds its host unit's bytes at the
-    row's computed positions (`_mirrored`: a host write a staged step's DMA skipped, a partial unit among them)."""
+    row's computed positions (`_mirrored`); every step logs each running row's KV and raw index keys below its
+    computed length as the engine holds them (`_held`: the host's when streamed), every QSA layer's and the head's,
+    so a host write a staged step skipped (a partial unit's, a DMA run's) differs from the resident engine's."""
 
     def __init__(self, engine: Engine) -> None:
         self.engine, self.log, self.rids, self.done, self.stale, self.at, self.swaps = engine, [], {}, set(), 0, {}, 0
@@ -136,8 +138,8 @@ class _Recorder:
         for cache in _caches(engine):
             cache.kernel.resolve = self._checking(cache.kernel.resolve)
             cache.state = self._keeping(cache, cache.state)
-        self.views = {id(m.attn._kv[0]): m.attn.kv_view for m in [*ex.model.modules(), *ex.drafter.head.modules()]
-                      if isinstance(m, units.QSA) and m.streamed}
+        self.qsa = [m for m in [*ex.model.modules(), *ex.drafter.head.modules()] if isinstance(m, units.QSA)]
+        self.views = {id(m.attn._kv[0]): m.attn.kv_view for m in self.qsa if m.streamed}
 
     def _keep(self, kind: str, t: torch.Tensor) -> torch.Tensor:
         self.log.append((kind, t.detach().clone()))
@@ -168,6 +170,19 @@ class _Recorder:
                 assert torch.equal(cached[..., :upto, :], host[..., :upto, :]), (cache.name, int(layer), r, b, upto)
                 self.mirrored += 1
 
+    def _held(self) -> torch.Tensor:
+        computed, tables = self.engine.executor.seq_table.num_computed, self.engine.state.tables
+        out = []
+        for m in self.qsa:
+            raw = (m._raw if m.streamed else m._idx[0], m._idx_layer()[0])
+            for pool, t in ((m.attn._kv[0], m.attn.kv_layer()), raw):
+                table = tables[pool.name.removeprefix("state.")]
+                for slot in sorted(s.slot for s in self.engine.sched.running):
+                    p = torch.arange(int(computed[slot]))
+                    unit, off = torch.as_tensor(table.host[slot]).long()[p // table.page], p % table.page
+                    out.append((t[unit, :, :, off] if t.dim() == 5 else t[unit, off]).flatten())
+        return torch.cat(out) if out else torch.zeros(0)
+
     def _checking(self, resolve):
         def checked(state, layer, blocks, seq):
             self.stale += _stale(self.at["mixer"], state, layer, blocks, seq, self.at["positions"])
@@ -188,6 +203,7 @@ class _Recorder:
             out.append(name)
         table = self.engine.executor.seq_table
         self.log.append(("drafts", torch.cat([table.draft_tokens.flatten(), table.n_draft])))
+        self.log.append(("held", self._held()))
         self._mirrored()
         return out
 
@@ -271,7 +287,7 @@ def traced(model):
 def test_streamed_is_bitwise_resident_through_the_trace(traced):
     (device, host), _ = traced
     _same(device.log, host.log)
-    assert {k for k, _ in host.log} == {"logits", "draft", "out", "drafts"}
+    assert {k for k, _ in host.log} == {"logits", "draft", "out", "drafts", "held"}
     counts = {}
     for cache in _caches(host.engine):
         for k, v in cache.kernel.counts.items():
@@ -283,11 +299,12 @@ def test_streamed_is_bitwise_resident_through_the_trace(traced):
     accepting = {key[1] for key, n in host.engine.spec_counts.items() if isinstance(key, tuple) and n}
     assert stats["prefix_tokens_saved"] > 0 and host.swaps > 0 and stats["preemptions"] > 0, (stats, host.swaps)
     assert 0 in accepting and max(accepting) > 0, stats             # drafts rejected and accepted
-    assert all(stats[f"std.mixers.qsa.dma.{g}.{k}_steps"] for g in ("kv", "idx_raw") for k in ("dma", "sm")), stats
+    dma = {k.removeprefix("std.mixers.qsa.dma."): n for k, n in stats.items() if k.startswith("std.mixers.qsa.dma.")}
+    assert all(dma[f"{g}.{k}_steps"] for g in ("kv", "idx_raw") for k in ("dma", "sm")) and dma["mtp.kv.dma_steps"], dma
 
 
 PLANTS = ("no_mirror", "mtp_no_mirror", "no_seed_refresh", "stale_map", "no_epoch", "no_materialize_bump",
-          "select_bound_short", "dma_last_run")
+          "select_bound_short", "dma_last_run_kv", "dma_last_run_raw", "dma_no_part")
 
 
 @pytest.mark.slow

@@ -265,8 +265,8 @@ class QSA(nn.Module):
         mirror, staged = (self.attn.kv_view(kv.state.cache[layer]), kv.units[layer]), kv.staged
         if staged is None or staged.runs is None:
             return self.attn.write_kv(x, ctx, mirror)
-        kv.cache.kernel.stage(kv.state, layer, staged.buffer, *staged.part)     # the blocks it writes into, begun
-        self.attn.write_kv(x, ctx, mirror, self.attn.kv_view(staged.buffer), staged.unit2)   # before, then by DMA
+        kv.cache.kernel.stage(kv.state, layer, staged.buffer, *staged.part)     # the blocks begun before it writes
+        self.attn.write_kv(x, ctx, mirror, kv=self.attn.kv_view(staged.buffer), unit=staged.unit2)   # into, then DMA
         stream.copy_runs(kv.state.host[layer], staged.buffer, staged.runs)
 
     def _streamed(self, x: torch.Tensor, ctx, iq: torch.Tensor, pooled: torch.Tensor) -> torch.Tensor:

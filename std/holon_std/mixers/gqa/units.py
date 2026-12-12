@@ -129,11 +129,11 @@ class GQA(nn.Module):
     kernels of its own; stable within a major): `heads`, `kv_heads`, `head_dim`; `o_proj` (the output projection
     unit); `kv_layer()` (this layer's pages, engine builds); `kv_view(units)` (units of this layer's page bytes [U,
     bytes] uint8, e.g. another pool's, in its layout); `project(x, ctx)` → (q [T, heads, D] normed and rotated, the
-    output gate [T, heads, D] or None, k, v [T, kv_heads, D]); `project_and_write(x, ctx, kv, mirror=None, unit=None)` →
-    (q, gate), the keys and values written at the step's positions (into pages `unit` [T], default the step's write
-    units, at the step's offsets); `write_kv(x, ctx, mirror=None, kv=None, unit=None)`. With `mirror=True` (a Ref
-    parameter: docs/dev/v1-long-context.md D5) the writes are `kv_write@2` / `attention.qk_rope_kv@2` and take
-    `mirror=(kv2, unit2)`. Everything else is private.
+    output gate [T, heads, D] or None, k, v [T, kv_heads, D]); `project_and_write(x, ctx, kv, mirror=None, *,
+    unit=None)` → (q, gate), the keys and values written at the step's positions (into pages `unit` [T], default the
+    step's write units, at the step's offsets); `write_kv(x, ctx, mirror=None, *, kv=None, unit=None)`. With
+    `mirror=True` (a Ref parameter: docs/dev/v1-long-context.md D5) the writes are `kv_write@2` /
+    `attention.qk_rope_kv@2` and take `mirror=(kv2, unit2)`. Everything else is private.
     """
 
     @staticmethod
@@ -276,7 +276,7 @@ class GQA(nn.Module):
         q, k = self.rope(q, k, ctx.batch.dev.positions)
         return q, gate, k, v
 
-    def project_and_write(self, x: torch.Tensor, ctx, kv, mirror=None,
+    def project_and_write(self, x: torch.Tensor, ctx, kv, mirror=None, *,
                           unit: torch.Tensor | None = None) -> tuple[torch.Tensor, torch.Tensor | None]:
         """q normed and rotated and the output gate (or None) of `x`; its keys and values written at the step's
         positions — by the fused kernel (D3), else by the composition and `kv_write@1` — into `kv`'s pages `unit`
@@ -292,10 +292,10 @@ class GQA(nn.Module):
         return self._fused(q, k, v, ctx.batch.dev.positions, self.q_norm.weight, self.k_norm.weight, kv,
                            unit, meta.write_off, *extra), self._gate(q)
 
-    def write_kv(self, x: torch.Tensor, ctx, mirror=None, kv=None, unit: torch.Tensor | None = None) -> None:
+    def write_kv(self, x: torch.Tensor, ctx, mirror=None, *, kv=None, unit: torch.Tensor | None = None) -> None:
         """Write the keys and values of `x` at the step's positions without attending: a drafter's context from
         another model's features (engine builds); into this layer's pages, or `kv`'s pages `unit`."""
-        self.project_and_write(x, ctx, self.kv_layer() if kv is None else kv, mirror, unit)
+        self.project_and_write(x, ctx, self.kv_layer() if kv is None else kv, mirror, unit=unit)
 
     def forward(self, x: torch.Tensor, ctx) -> torch.Tensor:
         t = x.shape[0]

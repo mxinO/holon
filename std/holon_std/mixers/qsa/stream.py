@@ -104,17 +104,23 @@ def runs(host: np.ndarray, local: np.ndarray) -> np.ndarray:
 
 
 class DmaStats:
-    """Staged steps by how their writes reach the host (`DMA_TOKENS`), per page group: `<group>.dma_steps` and
+    """The staged steps' DMA decision (`runs`) and its counts, per page group: `<group>.dma_steps` and
     `<group>.sm_steps`, and the runs of written units each counted (`dma_runs`, `sm_runs`). One shared object, its
     counters in the engine's stats (`Reports`)."""
 
     def __init__(self) -> None:
         self.counts: collections.Counter[str] = collections.Counter()
 
-    def note(self, group: str, runs: int, dma: bool) -> None:
-        kind = "dma" if dma else "sm"
+    def runs(self, group: str, host: np.ndarray, local: np.ndarray, tokens: int,
+             fits: bool = True) -> np.ndarray | None:
+        """The DMA decision, counted: the runs (`runs`) of the written units `host` ↔ `local` to copy, or None (SM
+        stores) when the step writes fewer than `DMA_TOKENS` tokens a run or its units do not fit the copy's source
+        (`fits`)."""
+        copies = runs(host, local)
+        kind = "dma" if fits and tokens >= DMA_TOKENS * len(copies) else "sm"
         self.counts[f"{group}.{kind}_steps"] += 1
-        self.counts[f"{group}.{kind}_runs"] += runs
+        self.counts[f"{group}.{kind}_runs"] += len(copies)
+        return copies if kind == "dma" else None
 
     def stats(self) -> dict[str, int]:
         return dict(self.counts)
@@ -189,13 +195,8 @@ class RawPlanner:
         row = np.repeat(np.arange(len(slots)), count)
         col = first[row] + np.arange(int(offset[-1])) - offset[row]
         units, dst = np.unique(pages.host_table[slots[row], col], return_inverse=True)
-        if len(units) > len(self.scratch):
-            raise RuntimeError(f"std.mixers.qsa: a staged step writes {len(units)} raw pages, the scratch holds "
-                               f"{len(self.scratch)}")
-        copies = runs(units, np.arange(len(units)))
-        dma = int(n.sum()) >= DMA_TOKENS * len(copies)
-        self.stats.note(self.name, len(copies), dma)
-        if not dma:
+        copies = self.stats.runs(self.name, units, np.arange(len(units)), int(n.sum()), len(units) <= len(self.scratch))
+        if copies is None:
             return None
         mid = offset[:-1][(count > 0) & (start % page != 0)]          # each such row's first page
         parts = [slots[row] * cols + col, dst, units[dst[mid]], dst[mid]]
@@ -418,10 +419,7 @@ class _Cache:
         position = start[tokens] + np.arange(int(n.sum())) - np.repeat(np.cumsum(n) - n, n)
         unit2 = dst[first[tokens] + position // ratio]
         local = np.unique(unit2)                     # the units written (ascending, so their host units too)
-        copies = runs(units[local], local)
-        self.stats.note(self.name, len(copies), len(unit2) >= DMA_TOKENS * len(copies))
-        if len(unit2) < DMA_TOKENS * len(copies):
-            copies = None
+        copies = self.stats.runs(self.name, units[local], local, len(unit2))
         part = gather[block[gather] >= (start // ratio)[row[gather]]]
         cols = table.shape[1]
         parts = [slots[row] * cols + block, dst, slots[row[gather]], block[gather], dst[gather], unit2, slots,
