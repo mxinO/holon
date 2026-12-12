@@ -778,6 +778,18 @@ with an HTTP error while four desktops listed it within minutes. Next: step 11 o
   | 4 | Agent bench: RTX 5090 pass (wall 0.4–2.4% less); the RTX 4090's TTFT borderline, the 5080's below 0.95 in two rounds of three; expert cache lost 93–167 MiB on the offload cards (bar 256) |
   | 5 | Locks: all 31 heads propagated byte-identical ×3 at the core seam; the RTX 5090's hybrid lock (width 7, `spec.cost` 1.22); width 13 passes too and D7 picks it, escalated (thinner acceptance 3 margins: lowest cell 0.953) |
   | 6 | Open: a rule without narrow take-overs (S11: it keeps the held-out set's edit gain, loses set a's; the prose loss unconfirmed); the prefill-only pass's 1K bias on the offload cards; the graph estimate's double count (its own milestone) |
+
+  **Graph memory status (2026-12-12): built; acceptance met, two bars by coordinator ruling.** Design and record:
+  `docs/dev/v1-graph-mem.md` (§1, §11).
+
+  | # | Result |
+  |---|---|
+  | 1 | The start's CUDA graphs priced exactly (D1: the price equals the capture's growth, on one capture stream: 88 MiB on the Qwen4 MTP locks, where `main` counted part of the memory twice), keyed by reach and all captured at the start (D2), never captured while serving (D3: a miss runs eagerly, counted in `graph_misses`), split into a forward graph per shape and tail graphs per sampler variant (D4), width-1 graphs only where the draft policy can answer 0 (D5: `ks()` declares it, `Executor.fit_k`); toy-kind proofs, core 5,453 / 6,000 |
+  | 2 | Qwen4 expert cache: RTX 3090 +155 MiB, 4090 +149, 5080 +79–91 (under the +100 estimate: accepted by the coordinator, `main`'s double count is smaller there); the RTX 5090's pools +79–98; every head's pools ≥ `main`'s (+9 to +288 MiB, 31 of 31) |
+  | 3 | 31 heads advanced byte-identical ×3 on the four classes; serve-check digests equal `main`'s within the snapshot's reach; decode 0.998–1.004 (Qwen4, 1K / 4K / 32K), the RTX 3090's Qwen3-8B at 48 sequences 0.999 by decode steps (holon_tg's whole-call timer spread ±4% a round on that card; the extra launch measured at no resolved cost); 1K prefill 1.003–1.030 on the offload cards (the RTX 3090 needed 6 rounds: 0.978 after 3) |
+  | 4 | Serve check on every card: no capture and no eager step while serving, growth = price; the RTX 5090's hybrid serves 11–17 MiB under its slack (an 8K-token two-row eager prompt step: 20 MiB of default-stream fragmentation under the branch's layout, which `main`'s double count covered; accepted, option (a)); the plant `k_zero_undeclared` fires; D1 alone fails |
+  | 5 | `bench/holon_tg.py`: both calls of a repetition take the same prompts (its old timer leaked a depth's prefill into the decode figure) |
+  | 6 | Open: the activation profile on the served layout or a measured fragmentation allowance (the RTX 5090); the single-row `cumsum` (sampled requests reproducible up to one id); grammar-constrained requests reproducible up to their admission step (xgrammar's compile timing, unchecked) |
 - **Required staging units and a short card** (panel, K's close): when the staging units are in a pool's minimum
   (a state tier's, `max_seqs` + 1), a shortfall should come out of the context instead of refusing the start. Checked
   at the close review: a served start already does (`clamp_context`: `rtx-5080/12.lock` at a 2.79 GiB state budget

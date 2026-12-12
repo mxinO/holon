@@ -1,12 +1,13 @@
 # v1 — Graph memory: an exact price for the start's CUDA graphs, graphs keyed by reach, the forward / tail split
 
-Status: **design rev 5, for the challenge panel** (2026-12-12). D1 (`5f1ee037`), the reach keys and D3 (`73c66a56`),
-D2's bisection with D4 (`b0c267b5`) and D5 (`bee98cc4`) are built; rev 3 answered the panel's rev 2 review, dropped the
-two plugin changes rev 2 made for D4 and added D5, width-1 graphs only where a step can take them (owner, 2026-12-11);
-rev 4 answers the rev 3 review (§10) and records S1e's root cause, a pre-existing one (§3, §9); rev 5 answers the rev 4
-review and fixes D1's price under a once-per-stream workspace (S1g). Byte-identical snapshots against `main` on the
-A5000 (Qwen4, Qwen3-8B) passed the stop rule. §1 fixes the bars before they are measured on the four cards; the spikes
-(§3) ran on an RTX A5000, a development card no bar is judged on.
+Status: **built and measured on the four cards** (2026-12-12; record §11). Two bars were ruled by the coordinator
+after measuring (§1): the RTX 5080's cache gain (+79–91 MiB against +100, accepted) and the RTX 5090's margin (11–17
+MiB under its slack, option (a)). Acceptance 4's dense row was re-measured, by a fixed timer and then by decode
+steps (§1). D1 (`5f1ee037`), the reach keys and D3 (`73c66a56`), D2's bisection with D4 (`b0c267b5`) and D5
+(`bee98cc4`) are built; rev 3 answered the panel's rev 2 review, dropped the two plugin changes rev 2 made for D4 and
+added D5, width-1 graphs only where a step can take them (owner, 2026-12-11); rev 4 answers the rev 3 review (§10) and
+records S1e's root cause, a pre-existing one (§3, §9); rev 5 answers the rev 4 review and fixes D1's price under a
+once-per-stream workspace (S1g). The spikes (§3) ran on an RTX A5000, a development card no bar is judged on.
 
 **Scope.** The executor's startup profile prices the CUDA graphs the start captures (`Executor.state_memory`). The
 lookup milestone found it counts memory twice (`docs/dev/v1-qwen4-lookup.md` §9), and that the surplus is what holds
@@ -99,8 +100,8 @@ owner, under the owner's stop rule).**
 **Ruling on acceptance 6 at the RTX 5090 (coordinator, 2026-12-12): option (a), after a time-boxed search for a
 local fix.**
 - **Measured:** the hybrid lock's least free memory falls 11–17 MiB below its 772 MiB slack in the 4K, full-context
-  and edge legs. Nine branch starts measured −0.4 to −17 MiB. Nothing is captured and no step runs eagerly while serving.
-  The reserve holds with at least 755 MiB free, so there is no OOM risk.
+  and edge legs. Nine branch starts measured −0.4 to −17 MiB. Nothing is captured and no step runs eagerly while
+  serving. The reserve holds with at least 755 MiB free, so there is no OOM risk.
 - **Where the extra memory goes** (`local/tmp/graph-mem/diag/step_mem.py`; it records the allocator's segments at
   the serving base and at each new reserved high):
   - The peak is an eager prompt step of 8,192 tokens over two rows. No graph runs in it, and no candidate from the
@@ -117,11 +118,46 @@ local fix.**
   - The start then varies the margin by up to ±16 MiB.
 - **Status:** a pre-existing undercount of the activation profile. `platform.peak_memory` counts the allocator's
   mapping from an emptied cache on the profile's minimum pools, not on the layout serving starts from. The mechanism
-  is old; the 20 MiB is the branch's layout, and another lock may measure more or less. `main`'s double count used to cover it. It is no local
-  fix with a test.
+  is old; the 20 MiB is the branch's layout, and another lock may measure more or less. `main`'s double count used to
+  cover it. It is no local fix with a test.
 - **Follow-up:** profile the worst step on the served layout (after the pools and the graphs), or add a measured
   fragmentation allowance to the slack (here at least 20 MiB, plus the start's spread).
 - **Records:** `local/tmp/graph-mem/cards/out/rtx-5090/inv/` and `inv2/`.
+
+**Acceptance 4's dense row: the timer changed, the row re-measured (coordinator, 2026-12-12).**
+- **The old measurement:** the RTX 3090's Qwen3-8B lock at 48 sequences, 6 ABBA rounds of `bench/holon_tg.py` (5
+  repetitions each), branch / `main` of the repetitions' mean. Depth 0: 1.030, 0.974, 1.012, 0.932, 1.040, 1.023,
+  median 1.017. Depth 1K: 0.986, 0.974, 0.972, 1.068, 1.000, 0.992, **median 0.989**, under the 0.99 bar.
+- **The suspected cause:** `holon_tg` timed decode as B·n / (generate(n + 1) − generate(1)) and drew new prompts for
+  each call, so at 1K the two calls' 48 × 1K-token prefills differed. Repetitions 1–2 read 1,993–2,062 tok/s on both
+  trees in every round; repetitions 3–5 read 2,050–2,644, in no stable order between the arms (their median ratio
+  0.978, against 0.997 for repetitions 1–2).
+- **Ruling:** judging on repetitions 1–2 only would change the bar after seeing the results. Instead the instrument is
+  fixed (`6bffad32`: both calls of a repetition take the same prompts; the bench runs with the prefix cache off, so
+  the prefill is the same work and cancels) and the row re-measured with every repetition, 6 ABBA rounds, the bar
+  unchanged.
+- **Re-measured** (`tg3`, same card, same day): depth 0 1.024, 0.994, 0.979, 1.012, 0.956, 0.986, **median 0.990
+  (0.9897), under the bar**; depth 1K 1.001, 1.052, 0.997, 0.974, 0.998, 1.024, median 1.000, pass. **The suspected
+  cause was wrong:** under the fixed timer repetitions 3–5 still spread on both arms, at depth 0 too (2,148–3,353 tok/s
+  against 3,121–3,388 for repetitions 1–2), where a one-token prompt has next to no prefill. Repetition 1 reads equal
+  under both timers (0.999 / 0.999 before, 1.000 / 1.001 after). The run-start clocks fell to 1,620–1,830 MHz in two
+  runs (1,920 otherwise) and the board power from 279 to 214 W over the session, at 75–76 °C: the card's state over a
+  long run is the likely source (unchecked). The same code read 1.017 and 0.990 at depth 0 under the two timers.
+- **Ruling (coordinator, 2026-12-12): time decode steps.** A third instrument, time-boxed at 2 hours on the same card
+  (`local/tmp/graph-mem/diag/tg_steps.py`, not in `bench/`). It ran holon_tg's engine, 48 one-token prompts decoding
+  128 tokens, and timed every step that returns a token for every row. Before each repetition the card cooled to 46 °C,
+  its idle reading that session (29–155 s); NVML sampled the SM clock, power and temperature every 20 ms. 6 ABBA
+  rounds of 5 repetitions, the bar unchanged at ≥ 0.99.
+- **Step-timed result: pass.** Branch / `main` decode per round 0.999, 0.998, 1.001, 0.9995, 1.002, 0.999: **median
+  0.999** (0.9994; the median step time's ratio 1.000). The repetitions read 3,376–3,412 tok/s on both arms (step
+  medians 14.11–14.36 ms). Over the decode the SM clock averaged 1,400–1,811 MHz per repetition (1,686 MHz on the
+  branch, 1,685 on `main`), the power 191–232 W, and the temperature peaked at 62 °C. holon_tg's 2,148–3,388 tok/s
+  spread does not appear in step times taken from a cooled card.
+- **The extra launch's cost, measured directly:** in one branch process at the lock's bucket (48 rows, greedy), the
+  forward and tail graphs replayed back to back against one graph captured over the same step (`Executor._decode`).
+  20 alternating blocks of 200 replays per run, CUDA events. The pair took 13,678–13,687 µs a step, the fused graph
+  13,676–13,683; pair − fused per run median −2.8 µs (−6.5 to +0.1). No device-time cost is resolved, against a
+  14 ms step.
 
 ## 2. What the code does today (`main`)
 
@@ -424,20 +460,21 @@ serving and the least free memory under the slack (S1d); for D5, the plant `k_ze
   single sampled row's tokens over a vocabulary past 65K across runs (panel A rev 4 nit 2; the toy's vocabulary and
   multi-row tests are deterministic).
 - **Follow-up: a second source of run-to-run differences, in grammar-constrained requests** (found on the cards,
-  2026-12-12, pre-existing). The serve check was run twice per tree on the RTX 4090 and 5090, and on the A5000 with the
-  RTX 3090 lock. It recorded a digest per request, mapped here onto the edge leg's order (`bench/serve_memory.py`). A
-  third arm ran the branch twice with the single-row scan made deterministic: one row scanned as two.
+  2026-12-12, pre-existing). The serve check was run twice per tree on the RTX 3090, 4090 and 5090, and on the
+  A5000 with the RTX 3090 lock. It recorded a digest per request, mapped here onto the edge leg's order
+  (`bench/serve_memory.py`). A third arm ran the branch twice with the single-row scan made deterministic: one row
+  scanned as two.
   - **Every differing request has a fixed seed** (seed 1 at temperature 1 and top-p 0.9, or seed *i* in the main
     legs), or is greedy and batched with one.
   - **The scan explains the full-context leg.** Its sampled request differs between the branch's two runs on the
     RTX 5090. Under the deterministic scan it is identical in both runs, on the RTX 5090 and on the 4090.
-  - **Every other difference is in a grammar-constrained pair**, across 18 runs on three cards, under the
-    deterministic scan too. On the RTX 4090 it is the JSON-object pair, both its greedy and its sampled request. On
-    the RTX 5090 it is the JSON-object pair in one of `main`'s runs and the strict-schema pair in one deterministic
-    run. On the A5000 it is both pairs in one of `main`'s runs. No unconstrained request moved. A greedy request
-    moving means its logits moved, so this source is upstream of the sampler.
+  - **Every other difference is in a grammar-constrained pair**, across 24 runs on four cards, under the
+    deterministic scan too. On the RTX 3090 and 4090 it is the JSON-object pair, both its greedy and its sampled
+    request. On the RTX 5090 it is the JSON-object pair in one of `main`'s runs and the strict-schema pair in one
+    deterministic run. On the A5000 it is both pairs in one of `main`'s runs. No unconstrained request moved. A
+    greedy request moving means its logits moved, so this source is upstream of the sampler.
   - **`main` has both sources:** `main` against `main` on the RTX 5090 and the A5000, and the same two digests on
-    both trees on the 4090.
+    both trees on the RTX 3090 and 4090.
   - **Likely cause (unchecked): grammar compile timing.** xgrammar compiles and vets a grammar on background threads
     (`plugins/holon_plugins/grammar/xgrammar/plugin.py`), and the engine holds a constrained request until its
     processor is ready (`core/holon/core/engine.py`'s `_blocked`). So the step that admits each request of a pair
@@ -524,4 +561,66 @@ RuntimeError, not the refusal): pre-existing, no lock reaches it; left. A nit 2:
   found D1's price 20 MiB short: fixed (D1, one capture stream), with a test that fails without it.
 - C minor 4: the accepted gap named (§9). C nit (`fusion_ab` silently eager): it asserts graphs after the capture.
 
-(rev 5 → panel)
+**Rev 5 → the code.** A, B and C: nothing remaining on the design. The close review of the code and the record
+(`0139d4a5`): B's wording in `docs/design.md` (the step loop names the forward and tail graphs; the split's host input
+is not built; rewind and the drafter's `run` name the tail rule) and C's correction of §9's request indices, checked
+against the edge leg's order. Nothing remaining after it.
+
+## 11. Record
+
+Every run on the card of its class, at the class's lock, branch against `main` (`a748c69c`) on the same card and day.
+Records: `docs/dev/evidence/graph_mem_2026-12-12.json` (every serve check, the pools starts, the context runs' rounds,
+the agent bench's counters, `holon_tg`'s repetitions, the digests) and `local/tmp/graph-mem/cards/`.
+
+| # | bar | RTX 3090 | RTX 4090 | RTX 5080 | RTX 5090 | verdict |
+|---|---|---|---|---|---|---|
+| 1 | Qwen4 cache ≥ +100 MiB (the RTX 5090: pools ≥ `main`'s) | +155 | +149 | +79 / +91 | pools +79 to +98 | pass; the RTX 5080 accepted (§1) |
+| 2 | every head's pools ≥ `main`'s lower start − 2 MiB | +82 to +288 (5 heads) | +74 to +270 (9) | +9 to +170 (10) | +36 to +209 (7) | pass, 31 of 31 |
+| 3 | traces byte-identical ×3; digests within reach = `main`'s | 5 heads | 9 | 10 | 7 | pass; `check_locks.py --release` passes |
+| 4 | Qwen4 decode ≥ 0.99, 1K / 4K / 32K | 1.001 / 1.001 / 1.004 | 1.002 / 1.000 / 1.001 | 1.002 / 1.001 / 1.002 | 1.001 / 0.998 / 1.002 | pass |
+| 4 | Qwen3-8B b48 decode ≥ 0.99, depth 0 / 1K | 0.999 (steps) / 1.000 | | | | pass (§1: the timer's two changes) |
+| 5 | Qwen4 1K prefill ≥ 0.99 (run timer; the pass beside it) | 1.003 (0.995–1.009) | 1.030 (1.033–1.036) | 1.026 (1.006–1.014) | not judged: 0.938 | pass |
+| 6 | no capture or miss while serving; least free ≥ slack; growth = price | 0 / 0; +10 to +38; 88 = 88 | 0 / 0; +28 to +38; 88 = 88 | 0 / 0; +239 to +319; 88 = 88 | 0 / 0; −17 to +891; 168 = 168 | pass; the RTX 5090 under (a) (§1) |
+
+- **1.** The cache in MiB from the serve check's starts (pools on the RTX 5090, resident). The predictions (≈ +270, and
+  +150–270 on the RTX 5090) overestimated `main`'s double count (§1's rulings). The price equals the capture's growth
+  on every card: 88 MiB on the Qwen4 MTP locks, 92 with `--keep-width1`, 168 on the RTX 5090's hybrid, and on the RTX
+  5080 68 (FN) and 48 (GLM).
+- **2.** Measured from start-only runs (the branch once, `main` twice, the same day), not from the propagation round's
+  ledger: propagation pins the stored pool bytes (drift). The RTX 3090's Qwen3-8B lock: +128 MiB (predicted ≈ +90).
+- **3.** 31 of 31 heads advanced byte-identical over three runs. The serve check's digests equal `main`'s on every card
+  for the 2,000-token and 4K legs, greedy-only and `--sampled`; the full-context leg is identical in the branch's two
+  runs, against `main` and against `--keep-width1` on all four cards. The edge leg differed between two runs of one tree
+  on the RTX 3090 and 4090: the grammar-constrained pairs, a pre-existing source (§9).
+- **4.** Qwen4: `bench/offload_ctx.py`, medians of 6 ABBA rounds (the RTX 5090: 3); every round of every card and
+  context ≥ 0.99 (the lowest 0.991, the RTX 4090's 4K). The Qwen3-8B row: §1's timer note.
+- **5.** The run timer's median of 6 rounds; in brackets the prefill-only pass's range over rounds 4–6. **After 3
+  rounds the RTX 3090 read 0.978** (rounds 0.893, 0.978, 1.001), within 3% of the bar, so the offload cards ran 6 (the
+  milestone rule: 6 rounds within 3% of a bar); rounds 4–6 read 1.026, 1.006, 1.006 and the pass 0.995–1.009. The RTX
+  4090 and 5080 passed at 3 (1.026, 1.025). The RTX 5090 is not in this bar (resident; its rounds 0.938, 0.822, 0.977
+  follow a noisy first cell, reported only).
+- **6.** Margins (least free − slack, MiB) over the legs (a), (a′) and (e). Per card: nothing captured, no step eager,
+  and replays of a far key, of each verify width (3; the RTX 5090: 3 and 7, the wide width under `--repeat 64`) and of
+  each sampler variant. On the RTX 5090 the plain sampled variant (temperature, no top-p) needed its own run: the
+  `--sampled` legs' four requests always batch a top-p one, which replays the most general variant. At two requests
+  (`--sampled --requests 2`, a later allocation, branch and `main`) it replayed at both reaches, near and far (17–57
+  times per key), nothing was captured, the digests equal `main`'s on all three legs, and the margin read −8 and −10
+  MiB at 4K and full context (the ruling above). The plant `k_zero_undeclared` fires 12 misses with nothing captured
+  on the RTX 3090, 4090 and 5080. D1 alone fails on the RTX 3090 (8 graphs captured while serving, least free 44 MiB
+  under the slack at full context). (d) on the RTX 5080: FN +68 MiB of pools, nothing captured (`main` captures 1);
+  GLM +50 MiB, nothing captured (`main` captures 1). (b) the agent bench, one round per card: the counters unchanged
+  after each phase (22 graphs; 44 on the RTX 5090), no miss, and the VRAM peak under the card's total less the slack
+  (RTX 3090 23,888 MiB, 4090 22,330, 5080 15,376, 5090 31,424).
+- **8.** Start to ready under `holon serve` (the agent bench, branch, warm caches): RTX 3090 132 s, 4090 134 s, 5080
+  116 s, 5090 58 s. The GPU suite's `--durations` was not recorded (drift).
+
+**Drifts from the design.**
+- Acceptance 2 by start-only runs, not the propagation round's ledger (above).
+- The context runs (acceptance 4, 5) ran 6 rounds on the offload cards (3 in the design; above), rounds 4–6 with the
+  prefill-only pass; and without the `branch` checkpoint policy and the state tier (`recurrent.policy=prompt_end`),
+  which `offload_ctx.py`'s engine does not build (the same flags on both arms).
+- GLM on the RTX 5080 served from its staged file path (the repo reference fails the size check there).
+- `bench/holon_tg.py`'s timer changed mid-milestone (`6bffad32`), and acceptance 4's depth-0 dense row was judged by
+  decode steps on a cooled card, not by `holon_tg` (§1, coordinator).
+- The RTX 5090 is not in acceptance 5 (its bar names the offload cards); its plain sampled variant was replayed in a
+  separate two-request run (acceptance 6, coordinator).
