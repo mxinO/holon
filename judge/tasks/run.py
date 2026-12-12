@@ -4,11 +4,13 @@ greedy, on the same GGUF and the same prompt ids (the model's chat template thro
 template's default), stopping at the model's end-of-turn ids, at most `--max-tokens` new tokens; then scored.
 
 - `generate --engine holon`: Holon's `Engine` in process, `--holon-flags` the deployment's, several sequences at once
-  (8 unless the flags say otherwise).
+  (8 unless the flags say otherwise); with `--lock`, the lock's engine table under them, started as `holon serve`
+  starts it (its host budget, so `qsa.kv=auto` streams a long context; a clamp below `--max-len` refused).
 - `generate --engine strata|maya`: the reference engine (`--ref`, its binary) in `--serve` mode (as
   `bench/offload_ctx.py` drives it: `GEN <n> [temperature=0] <ids>`, `T <id>` per token, `DONE ...`), one request at
-  a time, the end-of-turn ids given (`--eos-ids`); `--ref-flags` the arm's (FN: §17's no-approximation arm; GLM: Maya's
-  step-0 default arm), `--ref-env` its environment, `--ref-cwd` its working directory.
+  a time, the end-of-turn ids given (`--eos-ids`), Strata reading `--strata-native` if given (Qwen4's trunk view);
+  `--ref-flags` the arm's (FN: §17's no-approximation arm; GLM: Maya's step-0 default arm), `--ref-env` its
+  environment, `--ref-cwd` its working directory.
 - `generate --engine llama`: llama.cpp (Qwen4: docs/dev/v1-qwen4-35b.md D10, acceptance 2(d)), a `llama-server` the
   user starts on the same GGUF with `-c` ≥ the longest prompt + `--max-tokens` and `--parallel 1` (checked on its
   `/props`), at `--url`: `/completion` with the prompt ids, `n_predict`, greedy and `"return_tokens": true`, one request
@@ -35,7 +37,8 @@ answer is degenerate where the reference's is not (`--degenerate items`, FN's §
         --samples <md> [--degenerate items|rates]
 
 GLM's: `--tasks judge/tasks/glm_tasks.jsonl --max-tokens 16384 --max-len 49152`, Holon with `--max-seqs 4`, the
-reference `--engine maya`.
+reference `--engine maya`. Long recall (docs/dev/v1-long-context.md 2(c)): a set built with `--recall-lengths`,
+`--only recall-65536 recall-131072 recall-250000 --max-len 262144`, Holon with `--lock`.
 """
 from __future__ import annotations
 
@@ -56,9 +59,10 @@ TAIL = 800
 SAMPLES = ("math-04", "math-13", "code-08", "code-13", "reasoning-02", "reasoning-07", "recall-09", "multiturn-04")
 
 
-def items(tasks: str) -> list[dict]:
+def items(tasks: str, only: list[str] | None = None) -> list[dict]:
+    """The set's items; with `only`, those whose id or category it names."""
     rows = [json.loads(line) for line in pathlib.Path(tasks).read_text().splitlines() if line.strip()]
-    return rows[1:]
+    return [r for r in rows[1:] if not only or r["id"] in only or r["category"] in only]
 
 
 def bundle_and_eos(model: str):
@@ -71,8 +75,19 @@ def bundle_and_eos(model: str):
 
 def holon(a, prompts: list[list[int]], eos: tuple[int, ...]) -> list[dict]:
     from holon.api import SamplingParams
-    from holon_judge.engine import from_flags
-    e = from_flags(a.model, a.holon_flags, {"max_model_len": a.max_len, "max_step_tokens": 8192, "max_seqs": 8})
+    from holon_judge.engine import flag_settings, from_flags
+    base = {"max_model_len": a.max_len, "max_step_tokens": 8192, "max_seqs": 8}
+    if a.lock:                         # the lock's table, started as `holon serve` starts it (host budget, clamp)
+        from holon.core import plans
+        from holon.core.cli import host_budget, layered
+        base = {"clamp_context": True, "memory_fraction": 0.0} | layered(plans.lock_overrides(plans.read(a.lock)),
+                                                                          {"max_model_len": a.max_len})
+        if (budget := host_budget(flag_settings(a.holon_flags))) is not None:
+            base["host_memory"] = budget
+    e = from_flags(a.model, a.holon_flags, base)
+    if e.cfg.max_model_len < a.max_len:
+        e.close()
+        raise SystemExit(f"holon: max_model_len {a.max_len} clamped to {e.cfg.max_model_len}")
     params = SamplingParams(temperature=0.0, max_tokens=a.max_tokens, stop_token_ids=eos)
     index = {e.add(p, params): i for i, p in enumerate(prompts)}
     out = [{"tokens": [], "finish": None, "wall_s": None} for _ in prompts]
@@ -92,9 +107,9 @@ def reference(a, prompts: list[list[int]], eos: tuple[int, ...]) -> list[dict]:
     """The reference engine's answers, one request at a time over its `--serve` protocol."""
     ids = ",".join(map(str, eos))
     if a.engine == "strata":       # the model and its PLE file given here; its prompt cache off
-        ple = a.model.replace("-00001-of-00002.gguf", "-00002-of-00002.gguf")
-        cmd, gen = [a.ref, "--serve", "--native", a.model, "--ple-gguf", ple, "--max-context", str(a.max_len),
-                    "--eos-ids", ids, "--prompt-cache", "0"], ""
+        ple = a.strata_ple or a.model.replace("-00001-of-00002.gguf", "-00002-of-00002.gguf")
+        cmd, gen = [a.ref, "--serve", "--native", a.strata_native or a.model, "--ple-gguf", ple, "--max-context",
+                    str(a.max_len), "--eos-ids", ids, "--prompt-cache", "0"], ""
     else:                          # maya: its model in its flags; the KV resident for the longest request
         cmd, gen = [a.ref, "--serve", "--max-context", str(a.max_len), "--kv-resident", str(a.max_len), "--eos-ids",
                     ids], "temperature=0 "
@@ -162,7 +177,7 @@ def llama(a, prompts: list[list[int]], eos: tuple[int, ...]) -> list[dict]:
 
 def generate(a) -> None:
     b, eos = bundle_and_eos(a.model)
-    rows = [r for r in items(a.tasks) if not a.only or r["id"] in a.only]
+    rows = items(a.tasks, a.only)
     prompts = [b.render_chat(r["messages"]) for r in rows]
     if a.prompts_out:
         pathlib.Path(a.prompts_out).write_text(json.dumps({r["id"]: p for r, p in zip(rows, prompts, strict=True)}))
@@ -220,7 +235,7 @@ def degenerate(ans: dict, body: str) -> bool:
 
 
 def score(a) -> None:
-    rows = {r["id"]: r for r in items(a.tasks)}
+    rows = {r["id"]: r for r in items(a.tasks, a.only)}
     runs = {}
     for spec in a.answers:
         name, path = spec.split("=", 1)
@@ -258,7 +273,7 @@ def score(a) -> None:
                  f"Eight items from `judge/tasks/{pathlib.Path(a.tasks).name}` (synthetic), answered by Holon on "
                  f"{model} (`judge/tasks/run.py`). Long prompts are cut in the middle; of the reasoning only its "
                  f"last {TAIL} characters are shown.", ""]
-        for i in SAMPLES:
+        for i in [x for x in SAMPLES if x in rows]:
             r, ans = rows[i], runs["holon"][i]
             q = r["messages"][-1]["content"]
             q = q if len(q) < 1500 else q[:600] + f"\n[... {len(q) - 1200} characters of filler ...]\n" + q[-600:]
@@ -282,13 +297,16 @@ def main() -> None:
     g.add_argument("--max-tokens", type=int, default=8192, help="new tokens a request")
     g.add_argument("--max-len", type=int, default=40960, help="the context (Holon's and the reference's)")
     g.add_argument("--holon-flags", default="", help="engine flags over the defaults (the deployment's)")
+    g.add_argument("--lock", help="Holon: start from this lock's engine table as `holon serve` does (the host "
+                   "budget; a context clamped below --max-len refused), --holon-flags over it")
     g.add_argument("--ref", "--strata", "--maya", dest="ref", help="the reference engine's binary")
     g.add_argument("--url", default="http://127.0.0.1:8080", help="llama-server's address (--engine llama)")
     g.add_argument("--ref-flags", "--strata-flags", "--maya-flags", dest="ref_flags", default="")
     g.add_argument("--ref-env", "--maya-env", dest="ref_env", default="", help="K=V ... for the reference's process")
     g.add_argument("--ref-cwd", "--maya-cwd", dest="ref_cwd", default="", help="its working directory (data files)")
+    g.add_argument("--strata-native", help="Strata: a trunk view read in place of the model (Qwen4's)")
+    g.add_argument("--strata-ple", help="Strata: the PLE table's file (default: the model's second shard)")
     g.add_argument("--prompts-out", help="write the rendered prompt ids, by item")
-    g.add_argument("--only", nargs="*", help="these items only (a smoke run)")
     g.add_argument("--out", required=True)
     s = sub.add_parser("score")
     s.add_argument("--answers", nargs="+", required=True, help="name=answers.jsonl")
@@ -298,6 +316,7 @@ def main() -> None:
     s.add_argument("--samples")
     for p in (g, s):
         p.add_argument("--tasks", default=str(HERE / "fn_tasks.jsonl"), help="the task set (build.py's)")
+        p.add_argument("--only", nargs="*", help="these items or categories only (e.g. build.py's recall-<length>)")
     a = ap.parse_args()
     generate(a) if a.cmd == "generate" else score(a)
 

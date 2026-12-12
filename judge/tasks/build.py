@@ -20,6 +20,9 @@ draw for every model, and `run.py` renders each chat with the model's own templa
 
     python judge/tasks/build.py --tokenizer <a Qwen3.8-Flash-Next .gguf> --out judge/tasks/fn_tasks.jsonl
     python judge/tasks/build.py --tokenizer <a GLM-5.3-Flash .gguf> --out judge/tasks/glm_tasks.jsonl
+
+`--recall-lengths 65536,131072,250000` (docs/dev/v1-long-context.md acceptance 2(c)) appends 4 recall items a length,
+the filler at that many tokens, category `recall-<length>`, each length's from its own seed: the 72 stay the same.
 """
 from __future__ import annotations
 
@@ -32,6 +35,7 @@ import pathlib
 import random
 
 SEED = 7
+RECALL_LONG = 4                     # `--recall-lengths`' items a length
 FINAL = "End your reply with a line of the form `Final answer: <answer>`."
 SOURCE = "synthetic: judge/tasks/build.py, seed 7 (Apache-2.0, this repository)"
 
@@ -287,10 +291,12 @@ def filler(r: random.Random) -> str:
     ])
 
 
-def recall_items(r: random.Random, tokenizer) -> list[dict]:
+def recall_items(r: random.Random, tokenizer, targets: list[int] = [8000] * 6 + [31000] * 6,  # noqa: B006
+                 cat: str = "recall") -> list[dict]:
+    """Recall items of category `cat`, one per filler size in `targets` (tokens), the kinds in turn."""
     out = []
     per_sentence = None
-    for target in [8000] * 6 + [31000] * 6:
+    for target in targets:
         kind = ["code", "hop", "sum"][len(out) % 3]
         if kind == "code":
             vault, code = r.choice(["amber", "cobalt", "violet", "saffron"]), r.randrange(100000, 1000000)
@@ -314,8 +320,16 @@ def recall_items(r: random.Random, tokenizer) -> list[dict]:
             sentences.insert(r.randrange(len(sentences) // 10, len(sentences) * 9 // 10), nd)
         text = ("Below is a collection of ledger entries. Read them and answer the question after them.\n\n"
                 + " ".join(sentences) + f"\n\nQuestion: {q}\n{FINAL}")
-        out.append(item("recall", len(out), user(text), answer, check, context_tokens=len(tokenizer.encode(text))))
+        out.append(item(cat, len(out), user(text), answer, check, context_tokens=len(tokenizer.encode(text))))
     return out
+
+
+def long_recall_items(tokenizer, lengths: list[int]) -> list[dict]:
+    """`--recall-lengths` (docs/dev/v1-long-context.md acceptance 2(c)): RECALL_LONG recall items a context length,
+    `recall_items`' with the filler at that many tokens, drawn from their own seed (SEED and the length), so the set's
+    items stay as they are; category `recall-<length>`, ids `recall-<length>-NN`."""
+    return [x for n in lengths for x in recall_items(random.Random(SEED * 1_000_003 + n), tokenizer,
+                                                     [n] * RECALL_LONG, f"recall-{n}")]
 
 
 # ---- multi-turn ---------------------------------------------------------------------------------------------------
@@ -356,6 +370,9 @@ def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("--tokenizer", required=True, help="the model's GGUF (its tokenizer sizes the filler)")
     ap.add_argument("--out", required=True)
+    ap.add_argument("--recall-lengths", type=lambda s: [int(x) for x in s.split(",")], default=[],
+                    help="also RECALL_LONG recall items at each of these context lengths (tokens, e.g. "
+                         "65536,131072,250000)")
     a = ap.parse_args()
     from holon.core.assembly import resolve_model
     from holon.core.engine import EngineConfig
@@ -363,13 +380,14 @@ def main() -> None:
     source, plugin = resolve_model(PluginSet(discover()), EngineConfig(a.tokenizer))
     tokenizer = plugin.bundle(source).tokenizer
     r = random.Random(SEED)
-    items = [*math_items(r), *code_items(), *reasoning_items(r), *recall_items(r, tokenizer), *multiturn_items(r)]
+    items = [*math_items(r), *code_items(), *reasoning_items(r), *recall_items(r, tokenizer), *multiturn_items(r),
+             *long_recall_items(tokenizer, a.recall_lengths)]
     meta = {"name": pathlib.Path(a.out).stem, "built": datetime.date.today().isoformat(), "items": len(items),
             "source": SOURCE}
     pathlib.Path(a.out).write_text("\n".join(json.dumps(x) for x in [meta, *items]) + "\n")
     print(json.dumps(meta), {c: sum(x["category"] == c for x in items) for c in dict.fromkeys(x["category"]
                                                                                               for x in items)},
-          [x.get("context_tokens") for x in items if x["category"] == "recall"])
+          [x.get("context_tokens") for x in items if x["category"].startswith("recall")])
 
 
 if __name__ == "__main__":
