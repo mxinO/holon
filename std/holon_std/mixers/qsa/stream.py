@@ -31,6 +31,7 @@ drafter's lookahead).
 """
 from __future__ import annotations
 
+import collections
 import dataclasses
 import sys
 from typing import Any
@@ -102,6 +103,27 @@ def runs(host: np.ndarray, local: np.ndarray) -> np.ndarray:
     return np.stack([host[first], local[first], end - first], axis=1)
 
 
+class DmaStats:
+    """Staged steps by how their writes reach the host (`DMA_TOKENS`), per page group: `<group>.dma_steps` and
+    `<group>.sm_steps`, and the runs of written units each counted (`dma_runs`, `sm_runs`). One shared object, its
+    counters in the engine's stats (`Reports`)."""
+
+    def __init__(self) -> None:
+        self.counts: collections.Counter[str] = collections.Counter()
+
+    def note(self, group: str, runs: int, dma: bool) -> None:
+        kind = "dma" if dma else "sm"
+        self.counts[f"{group}.{kind}_steps"] += 1
+        self.counts[f"{group}.{kind}_runs"] += runs
+
+    def stats(self) -> dict[str, int]:
+        return dict(self.counts)
+
+
+def dma_stats(ctx) -> DmaStats:
+    return ctx.shared("std.mixers.qsa.dma", lambda c: DmaStats())
+
+
 def copy_runs(dst: torch.Tensor, src: torch.Tensor, runs: np.ndarray) -> None:
     """`dst[h : h + n] = src[s : s + n]` for each run (h, s, n): one copy-engine DMA each (`cudaMemcpyAsync` on the
     current stream, so ordered before every later reader of `dst` on it and after the step's fences)."""
@@ -145,6 +167,7 @@ class RawPlanner:
                                                                             + 2 * ctx.options["max_seqs"], unit),
                                   torch.uint8, shared=True)
         self.table: torch.Tensor | None = None
+        self.stats = dma_stats(ctx)
 
     def plan_bounds(self, batch, pages) -> RawMeta:
         meta = RawMeta(pages)
@@ -170,7 +193,9 @@ class RawPlanner:
             raise RuntimeError(f"std.mixers.qsa: a staged step writes {len(units)} raw pages, the scratch holds "
                                f"{len(self.scratch)}")
         copies = runs(units, np.arange(len(units)))
-        if int(n.sum()) < DMA_TOKENS * len(copies):
+        dma = int(n.sum()) >= DMA_TOKENS * len(copies)
+        self.stats.note(self.name, len(copies), dma)
+        if not dma:
             return None
         mid = offset[:-1][(count > 0) & (start % page != 0)]          # each such row's first page
         parts = [slots[row] * cols + col, dst, units[dst[mid]], dst[mid]]
@@ -329,6 +354,7 @@ class _Cache:
         self.staging = ctx.shared(f"std.mixers.qsa.staging[{unit}]", lambda c: c.pool(
             f"qsa.staging[{unit}]", unit_bytes=unit, tokens_per_unit=ratio))
         self.units = ctx.static(f"std.mixers.qsa.units[{kv.group}]", (layers, tokens), torch.int32)
+        self.stats = dma_stats(ctx)
         self._state: tuple | None = None          # maps, tags, stamps, clock, the dense table, the staging table
 
     def after_materialize(self, ctx) -> None:
@@ -393,6 +419,7 @@ class _Cache:
         unit2 = dst[first[tokens] + position // ratio]
         local = np.unique(unit2)                     # the units written (ascending, so their host units too)
         copies = runs(units[local], local)
+        self.stats.note(self.name, len(copies), len(unit2) >= DMA_TOKENS * len(copies))
         if len(unit2) < DMA_TOKENS * len(copies):
             copies = None
         part = gather[block[gather] >= (start // ratio)[row[gather]]]

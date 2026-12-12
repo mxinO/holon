@@ -13,9 +13,9 @@ of a real row holds its host unit's bytes at the row's computed positions (what 
 skips, a partial unit's included, breaks it). Before start's `reset_padding()` the profile's steps run on the
 materialized pools and must leave tags on real rows; after it no real row's tag carries its live epoch. Counted > 0:
 evictions, epoch misses whose bytes differ from the host's at a position the row reads, units the tier served,
-prefix tokens saved, publish swaps, the preemption, slots checked against the host; verify rows accepting none of
-their drafts and rows accepting some. A streamed start mixing row kinds is refused, and `qsa.kv=auto` then stays
-resident.
+prefix tokens saved, publish swaps, the preemption, slots checked against the host, staged steps of either write
+(DMA, SM stores); verify rows accepting none of their drafts and rows accepting some. A streamed start mixing row
+kinds is refused, and `qsa.kv=auto` then stays resident.
 """
 import contextlib
 import pathlib
@@ -283,6 +283,7 @@ def test_streamed_is_bitwise_resident_through_the_trace(traced):
     accepting = {key[1] for key, n in host.engine.spec_counts.items() if isinstance(key, tuple) and n}
     assert stats["prefix_tokens_saved"] > 0 and host.swaps > 0 and stats["preemptions"] > 0, (stats, host.swaps)
     assert 0 in accepting and max(accepting) > 0, stats             # drafts rejected and accepted
+    assert all(stats[f"std.mixers.qsa.dma.{g}.{k}_steps"] for g in ("kv", "idx_raw") for k in ("dma", "sm")), stats
 
 
 PLANTS = ("no_mirror", "mtp_no_mirror", "no_seed_refresh", "stale_map", "no_epoch", "no_materialize_bump",
