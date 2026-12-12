@@ -12,7 +12,14 @@ every engine and round, so an expert cache sees real routing and no prefix cache
   `--contexts`) has the candidate starts (k * (N // 6) + c * (N // 18)) mod N, k = 0..5, a start inside the warm-up
   span (the corpus's last 2,048 tokens) moved past it, and `--spans` picks the candidates timed (default the first 3);
   the warm-up is that span and its first 1,024 tokens again, so its reply copies on (a lookup drafter's wide verify
-  steps past Qwen4's 2,051-token dense attention limit are captured as graphs before the timing, as narrow ones are).
+  steps past Qwen4's 2,051-token dense attention limit are captured as graphs before the timing, as narrow ones are);
+- `--corpus qwen4-long` (docs/dev/v1-long-context.md acceptance 3: contexts to 256K, which wrap the 189,707-token
+  `qwen4` corpus): English prose in the public domain, PG-19's test books (Project Gutenberg texts; the dataset,
+  Apache-2.0, fetched by `PG19`'s pinned revision into the Hugging Face cache and checked by its sha256), in the
+  file's order, each tokenized with Qwen4's tokenizer, concatenated and cut at 2^21 tokens; its spans are laid end
+  to end from token 0 (each context's `--spans` candidates in turn; with `--shared-prefix`, each prefix with its
+  prime's tokens and tails), so no span wraps or overlaps another (the plan stops if they do not fit before the
+  warm-up span, which is the `qwen4` corpus's: the last 2,048 tokens and their first 1,024 again).
 The orchestrator writes the warm-up and the timed requests' ids to `requests.json`; workers read only that file (a
 plan from `--requests` may give a request its own token count, `output`: e.g. `edit_trace.py`'s, each reply's length).
 
@@ -43,7 +50,8 @@ unless it sets `allow_clamp`.
 `--shared-prefix` (docs/dev/v1-long-context.md acceptance 3's decode; Holon and Strata only): per context C, one
 untimed request primes the C-token prefix (C + 2 tokens, 16 generated: Strata pins a prefix only inside a longer
 prompt, and Holon's `prompt_end` checkpoint of a recurrent state lands on the prefix's end), then `--tails` timed
-requests, each the prefix and a distinct 1,024-token span (starts spread over the corpus), 256 tokens. Prefix caches
+requests, each the prefix and a distinct 1,024-token tail (the corpus after the prime's tokens, end to end), 256
+tokens. Prefix caches
 are on: Holon's prefix cache, Strata's `--prompt-cache 6` with `pin=C` on each request (the pinned checkpoint at C
 is never evicted and no branch is parked). Every timed request must reuse its prefix, rounded down to the engine's
 block (Holon's prefix index block; Strata's pin is exact), as its own count says (`reused`: Holon's first token's
@@ -99,6 +107,12 @@ TOKENIZERS = {"fn": FN_TOKENIZER,
               "glm": ("zai-org/GLM-5.3-Flash", "46a050bec13002ad29ee795c16e61cf4fa3c4a9c", "tokenizer.json"),
               "qwen4": ("Qwen/Qwen4-35B-A3B", "849378c8db0d4537b7c6731738147378729d8920",
                         "tokenizer-compat/tokenizer.json")}
+# PG-19's test books: (dataset, revision, file, sha256)
+PG19 = ("emozilla/pg19", "d2f3c93e25bc848bd62bec2aa27a6bec14f4faf4",
+        "data/test-00000-of-00001-29a571947c0b5ccc.parquet",
+        "9aae5ddf035760257458cff08d2575d78a15f84eff867af7a87eff0681b01bfc")
+LONG = {"qwen4-long": "qwen4"}                          # a long corpus: its tokenizer
+LONG_TOKENS = 1 << 21
 FN_WARMUP = 2048                                        # the warm-up span: the corpus's last 2,048 tokens
 STRATA_NO_EOS = 999999                                  # an id outside the vocabulary: Strata's ignore-EOS
 MAYA_NO_EOS = 2147483647                                # Maya accepts any id in [0, 2^31 - 1] (generate.cpp:524-543)
@@ -118,17 +132,48 @@ def span(corpus: list[int], start: int, n: int) -> list[int]:
     return [corpus[(start + i) % len(corpus)] for i in range(n)]
 
 
-def fn_corpus(name: str = "fn") -> list[int]:
-    """D11's corpus: the prompt sets' text concatenated and tokenized with the model's tokenizer (special tokens kept
-    as the template wrote them)."""
+def tokenizer(name: str):
     from tokenizers import Tokenizer
     repo, rev, file = TOKENIZERS[name]
     hub = pathlib.Path(os.environ.get("HF_HUB_CACHE") or pathlib.Path(os.environ.get("HF_HOME") or
                                                                        "~/.cache/huggingface").expanduser() / "hub")
-    tok = Tokenizer.from_file(str(hub / f"models--{repo.replace('/', '--')}" / "snapshots" / rev / file))
+    return Tokenizer.from_file(str(hub / f"models--{repo.replace('/', '--')}" / "snapshots" / rev / file))
+
+
+def fn_corpus(name: str = "fn") -> list[int]:
+    """D11's corpus: the prompt sets' text concatenated and tokenized with the model's tokenizer (special tokens kept
+    as the template wrote them)."""
     text = "".join(json.loads(line)["text"] for name in FN_SETS
                    for line in (ROOT / "judge" / "prompts" / name).read_text().splitlines() if line)
-    return tok.encode(text, add_special_tokens=False).ids
+    return tokenizer(name).encode(text, add_special_tokens=False).ids
+
+
+def long_corpus(name: str) -> list[int]:
+    """PG-19's test books in the file's order, each tokenized, concatenated, the first LONG_TOKENS."""
+    import pyarrow.parquet as pq
+    from huggingface_hub import hf_hub_download
+
+    repo, rev, file, digest = PG19
+    path = hf_hub_download(repo, file, repo_type="dataset", revision=rev)
+    if hashlib.sha256(pathlib.Path(path).read_bytes()).hexdigest() != digest:
+        raise SystemExit(f"{path}: not the pinned file (sha256 {digest})")
+    tok, ids = tokenizer(LONG[name]), []
+    for text in pq.read_table(path, columns=["text"]).column("text").to_pylist():
+        ids += tok.encode(text, add_special_tokens=False).ids
+        if len(ids) >= LONG_TOKENS:
+            return ids[:LONG_TOKENS]
+    raise SystemExit(f"PG-19's test books hold {len(ids)} tokens, under {LONG_TOKENS}")
+
+
+def packed(contexts: list[int], count: int, length, room: int) -> dict[int, list[int]]:
+    """Each context's `count` starts, spans of `length(C)` tokens laid end to end from token 0, all before `room`."""
+    out, at = {}, 0
+    for c in contexts:
+        out[c] = [at + k * length(c) for k in range(count)]
+        at += count * length(c)
+    if at > room:
+        raise SystemExit(f"the spans take {at} tokens, the corpus holds {room} before its warm-up span")
+    return out
 
 
 def fn_starts(n: int, contexts: list[int], count: int = 6) -> dict[int, list[int]]:
@@ -151,21 +196,26 @@ def plan(a: argparse.Namespace) -> dict:
                 for c in a.contexts]
         starts = {c: [OFFSETS.get(c, 0)] for c in a.contexts}
     else:
-        corpus = fn_corpus(a.corpus)
+        corpus = long_corpus(a.corpus) if a.corpus in LONG else fn_corpus(a.corpus)
         tail = corpus[-FN_WARMUP:]
         warm = {"ids": tail + tail[:1024], "output": 64}     # its first half again: the reply copies on
-        starts = fn_starts(len(corpus), a.contexts, max(6, max(a.spans) + 1))
+        if a.corpus in LONG:                 # spans end to end: none wraps or overlaps another
+            starts = packed(a.contexts, 1 if a.shared_prefix else max(a.spans) + 1,
+                            (lambda c: c + PRIME[0] + a.tails * TAIL) if a.shared_prefix else (lambda c: c),
+                            len(corpus) - FN_WARMUP)
+        else:
+            starts = fn_starts(len(corpus), a.contexts, max(6, max(a.spans) + 1))
         reqs = [{"key": f"{c}/{k}", "context": c, "start": starts[c][k], "ids": span(corpus, starts[c][k], c)}
-                for c in a.contexts for k in a.spans]
+                for c in a.contexts for k in ([] if a.shared_prefix else a.spans)]
     if a.shared_prefix:                     # the context's first start: its prefix, primed, then the tails after it
-        step, reqs = len(corpus) // (a.tails + 1), []
+        reqs = []
         for c in a.contexts:
             s = starts[c][0]
             head = {"context": c, "start": s, "prefix": c}
             reqs += [head | {"key": f"{c}/prime", "prime": True, "output": PRIME[1],
                              "ids": span(corpus, s, c + PRIME[0])}]
-            reqs += [head | {"key": f"{c}/{k}", "ids": span(corpus, s, c) + span(corpus, s + c + (k + 1) * step, TAIL)}
-                     for k in range(a.tails)]
+            reqs += [head | {"key": f"{c}/{k}", "ids": span(corpus, s, c) + span(corpus, s + c + PRIME[0] + k * TAIL,
+                                                                                    TAIL)} for k in range(a.tails)]
     digest = hashlib.sha256(json.dumps(corpus).encode()).hexdigest()
     return {"corpus": a.corpus, "corpus_tokens": len(corpus), "corpus_sha256": digest, "warmup": warm,
             "requests": reqs}
@@ -783,7 +833,7 @@ def main() -> None:
     pl = sub.add_parser("plan", help="write requests.json")
     pl.add_argument("--out", required=True)
     for p in (o, pl):
-        p.add_argument("--corpus", choices=("v1", *TOKENIZERS), default="v1")
+        p.add_argument("--corpus", choices=("v1", *TOKENIZERS, *LONG), default="v1")
         p.add_argument("--spans", type=int, nargs="+", default=[0, 1, 2],
                        help="fn: the candidate starts timed (0-11; past 5 the midpoints between the six D11 starts)")
         p.add_argument("--contexts", type=int, nargs="+", default=[1024, 4096, 32768])
