@@ -169,12 +169,12 @@ def test_a_quantized_draft_runs_in_verify_graphs(quantized_draft):
     # it) give the same tokens and acceptances, greedy and sampled; every verify step replays a graph.
     from transformers import AutoTokenizer
 
-    class Eager:
-        def run(self, key, fn):
-            return fn()
-
+    class Eager:                                 # no graph: every graphed step runs its padded plan eagerly
         def __len__(self):
             return 0
+
+        def __contains__(self, key):
+            return False
 
     tok = AutoTokenizer.from_pretrained(SNAP)
     prompts = [tok(t)["input_ids"] for t in ("1, 2, 3, 4, 5, 6, 7, 8,", "def add(a, b):\n    return a + b\n",
@@ -189,7 +189,9 @@ def test_a_quantized_draft_runs_in_verify_graphs(quantized_draft):
             engine.executor.graphs = Eager()
         tokens = [engine.generate(prompts, params) for params in runs]
         stats = engine.stats()
-        assert stats["spec_verify_steps"] > 0 and stats["spec_verify_steps_graphed"] == stats["spec_verify_steps"]
+        assert stats["spec_verify_steps"] > 0 and stats["spec_verify_steps_graphed"] == (
+            stats["spec_verify_steps"] if graphed else 0)
+        assert stats["graph_misses"] == 0 if graphed else stats["graph_misses"] >= stats["spec_verify_steps"]
         outs.append((tokens, {k: v for k, v in stats.items() if k.startswith("spec_") and "graphed" not in k}))
         engine.close()                                           # its memory back before the next engine sizes pools
     assert outs[0] == outs[1]

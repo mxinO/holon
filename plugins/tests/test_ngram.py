@@ -119,19 +119,19 @@ def test_ngram_speculation_captures_graphs(qwen3_0_6b_engine):
 @pytest.mark.skipif(SNAP is None or not torch.cuda.is_available(), reason="needs Qwen3-0.6B + GPU")
 def test_verify_graphs_equal_eager_on_the_same_padded_plans():
     # M0.4 §1.4: a graphed engine and one that runs the very same padded plans eagerly (its graph runner calls the
-    # step instead of replaying it) emit the same tokens and accept the same drafts, greedy and sampled — five
+    # padded plan instead of replaying it) emit the same tokens and accept the same drafts, greedy and sampled — five
     # requests padded to the 8-row bucket, verify steps with the drafter and rewind inside. M0.5 §3.6: three of them
     # are constrained by the toy logits processor (even tokens only), two of those finish early so that free
     # requests take rows constrained ones held, and the plant `mask-rows-not-reset` must make the graphs differ.
     from holon_judge.planted import PLANTS
     from transformers import AutoTokenizer
 
-    class Eager:
-        def run(self, key, fn):
-            return fn()
-
+    class Eager:                                 # no graph: every graphed step runs its padded plan eagerly
         def __len__(self):
             return 0
+
+        def __contains__(self, key):
+            return False
 
     tok = AutoTokenizer.from_pretrained(SNAP)
     texts = ["1, 2, 3, 4, 5, 6, 7, 8,", "def add(a, b):\n    return a + b\n\ndef sub(a, b):\n", "a b c a b c a b",
@@ -163,8 +163,10 @@ def test_verify_graphs_equal_eager_on_the_same_padded_plans():
                 engine.executor.graphs = Eager()
             outs.append(([generate(engine, params) for params in runs],
                          {k: v for k, v in engine.stats().items() if k.startswith("spec_") and "graphed" not in k}))
-        stats = engine.stats()                   # the eager runner takes the graphed path too, without replays
-        assert stats["spec_verify_steps"] > 0 and stats["spec_verify_steps_graphed"] == stats["spec_verify_steps"]
+        stats = engine.stats()                   # the eager runner's graphed steps all miss (D3: `_decode`)
+        assert stats["spec_verify_steps"] > 0 and stats["spec_verify_steps_graphed"] == (
+            stats["spec_verify_steps"] if graphed else 0)
+        assert stats["graph_misses"] == 0 if graphed else stats["graph_misses"] >= stats["spec_verify_steps"]
         assert all(t % 2 == 0 for run in outs[-1][0] for out in run[:3] for t in out)
         engine.close()                           # its memory is free before the next engine sizes its pools
     assert outs[0] == outs[1] != outs[2]

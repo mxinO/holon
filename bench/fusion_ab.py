@@ -8,7 +8,7 @@ The arms add the fusions in order, each on top of the previous: `base` (all off:
 the previous arm's. A fusion is switched off by restoring the code it replaced, in this process: the index_put
 write, the composed norms / rope / write, mmq into an f32 tensor and its cast (and scale2's multiply), mmvq into f32
 then scale2's multiply above one row, the composed gate/up and SwiGLU, each linear quantizing its own input. Every
-switch drops the captured graphs (`Graphs` captures again on the next steps), so graphed rows replay the arm's own
+switch drops the captured graphs and captures them again, so graphed rows replay the arm's own
 path. Rounds visit the arms in ABBA order (forward, then backward) against drift; each row's per-round difference
 gives the mean saving and its sd (§1.1: kept if ≥ max(0.5%, 3 sd) on some release row).
 
@@ -104,8 +104,9 @@ def arm(engine: Engine, name: str):
             stack.enter_context(mock.patch.object(ggml.QLinearGlu, "__call__", lambda self, x, parts: None))
         if "q8_1" not in on:
             stack.enter_context(mock.patch.object(ggml.QLinear, "prepare_input", lambda self, x: ggml.Prepared(x)))
-        if engine.executor.graphs is not None:
+        if engine.executor.graphs is not None:          # the arm's own graphs (the start captures them all)
             engine.executor.graphs = platform.Graphs(engine.executor.device)
+            engine.executor.capture_graphs()
         try:
             yield
         finally:
