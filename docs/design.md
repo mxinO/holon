@@ -1341,9 +1341,10 @@ optionally to exporters (Prometheus/OTel plugins, an `exporter` slot):
 ```
 
 Slot objects (sampler, verifier, drafter, draft policy, logits processor) may count what they do: an optional
-`stats()` whose counters `Engine.stats()` reports as `<plugin name>.<key>` beside the core's (M0.5).
+`stats()` whose counters `Engine.stats()` reports as `<plugin name>.<key>` beside the core's (M0.5); a shared object
+(`BuildCtx.shared`) with the same `stats()`, as `<its key>.<key>`.
 
-In v0, `/metrics` reports the engine's and the slot objects' counters. Phase timings, when measured by the core
+In v0, `/metrics` reports the engine's, the slot objects' and the shared objects' counters. Phase timings, when measured by the core
 with CUDA events, serve **diagnosis and agent guidance**. Verdicts and canaries
 never rely on them, because candidate code may share the engine process: the judge measures performance
 client-side and checks outputs by teacher-forced re-scoring out of process (§10.3, §10.4).

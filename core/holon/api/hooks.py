@@ -196,7 +196,8 @@ class EvictionPolicyPlugin(Protocol):
 
 class Reports(Protocol):
     def stats(self) -> dict[str, int]:
-        """A slot object's counters, reported in the engine's stats as `<plugin name>.<key>`."""
+        """A slot object's counters, reported in the engine's stats as `<plugin name>.<key>`; a shared object's
+        (`BuildCtx.shared`, ABI 1.12), as `<its key>.<key>`."""
 
 
 class ShutsDown(Protocol):

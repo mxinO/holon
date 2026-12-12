@@ -72,6 +72,9 @@ class Toy:
         self.events.append("shutdown")
         self.idle_at_shutdown = self.idle()
 
+    def stats(self) -> dict[str, int]:
+        return {"commits": len(self.observed)}
+
 
 class ToyNorm(RMSNorm):
     def __init__(self, ctx, slow: int = 0, **facts) -> None:
@@ -118,7 +121,8 @@ def test_shared_objects_live_with_the_engine_and_edit_at_launch_c_plus_2(tiny, d
     each (the GPU's startup profile materializes twice); a step's device writes and its MemOp landing ahead of its
     forward, the telemetry each step leaves read at its commit — at depth 0, at depth 1 and from CUDA graphs; a failing
     commit stops the engine, the step launched before it still tracked; shut down once the device is idle, and
-    released; the loop pinned to `loop_core`; no new shared object once the hooks have run."""
+    released; the loop pinned to `loop_core`; no new shared object once the hooks have run; its counters in the
+    engine's stats."""
     core = max(os.sched_getaffinity(0))
     affinity = os.sched_getaffinity(0)
     dtype = torch.float32 if device == "cpu" else torch.bfloat16
@@ -150,6 +154,7 @@ def test_shared_objects_live_with_the_engine_and_edit_at_launch_c_plus_2(tiny, d
     assert {c: toy.observed[c][:2] for c in steps} == want
     decode = {toy.observed[c][2] for c in steps[-4:]}
     assert len(decode) == 1 and decode.pop() > 0                  # zeroed every step: no step counts another's
+    assert engine.stats()["tests.toy.commits"] == len(steps)          # a shared object's counters (`Reports`)
     if device == "cuda":
         assert engine.stats()["graphs"] > 0
     with pytest.raises(PluginError, match="its hooks would not run"):

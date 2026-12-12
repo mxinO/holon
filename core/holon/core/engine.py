@@ -504,6 +504,9 @@ class Engine:
                     for key, n in self.spec_counts.items()}
         for plugin, o in self._reporters:
             out |= {f"{plugin}.{key}": n for key, n in o.stats().items()}
+        for name, o in self.ctx.shared_objects.items():       # shared objects with counters (`Reports`)
+            if callable(getattr(o, "stats", None)):
+                out |= {f"{name}.{key}": n for key, n in o.stats().items()}
         return out
 
     def generate(self, prompts: list[list[int]], params: SamplingParams | None = None) -> list[list[int]]:
