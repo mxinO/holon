@@ -1,10 +1,8 @@
 """Holon's decode measured as bench/freetoken_pp.py measures FreeToken's, for a like-for-like comparison: tg<N> at
 depth D and batch B = B prompts of D tokens decoding N tokens each, timed as `generate` of N + 1 tokens minus `generate`
 of 1, in tokens per second over the batch; random prompts, the prefix cache off. Mean over `-r` repetitions after a
-warm-up. Both calls of a repetition take the same prompts, so their prefill cancels in the difference: with a new
-draw per call (before v1-graph-mem), a depth's B × D-token prefill varied between the two and its variance landed in
-the decode figure (the RTX 3090's Qwen3-8B at 48 × 1K: repetitions 3–5 read up to 25% faster than 1–2,
-docs/dev/v1-graph-mem.md §1).
+warm-up. Both calls of a repetition take the same prompts, so their prefill is the same work and cancels in the
+difference (before v1-graph-mem each call drew its own prompts).
 
     python bench/holon_tg.py --model <checkpoint | file.gguf> [-n 128] [--depths 0 8192] [--batch 1 8]
                              [--engine-args "<holon serve flags>"] [-r 5] [--seed 0] [--llama-crossover] [--json out]
