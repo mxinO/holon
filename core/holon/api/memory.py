@@ -27,6 +27,7 @@ class Pool(Protocol):
     segments: int                    # a unit is one chunk in each segment
     capacity: int
     num_free: int                    # units not allocated
+    host: bool                       # in host memory (ABI 1.12): a host pool's, a host-placed state spec's
 
     def view(self, dtype: torch.dtype, shape: tuple[int, ...]) -> torch.Tensor:
         """The whole pool buffer as a tensor; the owning unit decides the shape, which starts with

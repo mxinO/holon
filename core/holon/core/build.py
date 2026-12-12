@@ -123,9 +123,7 @@ class BuildContext:
         return self.ledger.plugin_pool(name, **sizes)
 
     def host_left(self) -> int | None:
-        if self.ledger is not None and self.ledger.host_memory:          # (None: no host budget)
-            available, total, _ = platform.host_ram()
-            return min(self.ledger.host_memory - self.ledger.host_bytes(), available - platform.host_headroom(total))
+        return self.ledger.host_left() if self.ledger is not None else None
 
     def host_total(self) -> int:
         return platform.host_ram()[1]

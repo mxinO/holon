@@ -77,7 +77,7 @@ class _ToyKind:
 
 def _state(payload_units: int = 4, in_step: int = 0, payload_bytes: int = 8, kv_units: int = 64, keep: int = 0):
     ledger = Ledger(torch.device("cpu"), host_memory=1 << 20)
-    kv = ledger.request("state.kv", unit_bytes=8, min_units=kv_units, tokens_per_unit=PAGE)
+    kv = ledger.request("state.kv", unit_bytes=8, min_units=kv_units, tokens_per_unit=PAGE, null_unit=True)
     toy = ledger.request("state.toy", unit_bytes=8, min_units=SLOTS + 1, pref_units=SLOTS + 1)
     payloads = ledger.plugin_pool("toy", unit_bytes=payload_bytes, min_units=payload_units, pref_units=payload_units)
     ledger.materialize(None)
@@ -601,3 +601,111 @@ def test_when_only_gated_requests_are_left_the_earliest_due_runs():
             sched.finish(r, "length")
     assert state.due[first.slot] < state.due[second.slot] and tier.t < state.due[first.slot]
     assert sched.schedule()[1] == [first]
+
+
+# -- host-placed paged state and row epochs (docs/dev/v1-long-context.md D3) -------------------------------------------
+def _upload(state, up):
+    """One step's table and epoch uploads through `up` (one of the executor's two, on the CPU): the epochs the step's
+    `Pages` read on the device, and how many values each staged field took."""
+    staged, put = {}, up.put
+
+    def counted(name, values):
+        staged[name] = len(values)
+        return put(name, values)
+    up.put = counted
+    up.begin()
+    pages = state.pages(host_plan(1, *[np.zeros(0, np.int32)] * 4, np.zeros(0, np.int64)), up)
+    up.end()
+    del up.put
+    return next(iter(pages.values())).epoch.tolist(), staged
+
+
+@pytest.mark.parametrize("bound, rows, host_memory, units", [
+    ("device", (MAX_LEN,), 1 << 20, 25),     # the device's 96 paged tokens (25 units with the null unit's)
+    ("context", (MAX_LEN,), 1 << 20, 49),    # SLOTS × MAX_LEN = 192 tokens
+    ("host", (16,), 224, 11),                # (224 − 128 the build-time pool's − 8 the null unit's) / 2 B: 44 → 40
+    ("host", (MAX_LEN,), 224, None)])        # one request does not fit and nothing clamps: the per-pool report
+def test_host_placed_paged_state_is_pinned_at_each_materialize_to_what_device_context_and_host_hold(
+        bound, rows, host_memory, units):
+    """A host-placed paged spec's pool is mapped host memory, which a toy forward writes and reads through
+    `device_view` as it does its device twin's; it is pinned at its minimum for the profile, then again at H tokens —
+    the least of the device's paged pools' tokens, max_seqs × max_model_len and what the host budget holds after the
+    build-time host pools —, rounded down to the prefix block, before a tier's pool takes what is left. A plugin pool
+    per token gets the paged pools' tokens. A host short of one request clamps the context (the re-pinned null unit
+    in every row's overflow columns on the device), or is refused with the per-pool report; a host Slot spec too."""
+    from types import SimpleNamespace
+
+    from holon.core.assembly import _bind
+    from holon.core.build import BuildContext
+    from holon.core.engine import Engine
+    from holon.core.inputs import Uploader
+    from holon.core.memory import OutOfUnits
+    from holon.core.plugins import PluginError, PluginSet, discover
+
+    ledger = Ledger(torch.device("cpu"), host_memory=host_memory, rows=rows, max_tokens=SLOTS * MAX_LEN, block=EVERY)
+    ledger.plugin_pool("toy.host", unit_bytes=64, min_units=2, pref_units=2, device="host")       # at build time
+    stage = ledger.plugin_pool("stage", unit_bytes=4, tokens_per_unit=PAGE)                       # 1 B a token
+    plugins = PluginSet(discover())
+    ctx = BuildContext(plugins, torch.device("cpu"), ledger=ledger)
+    near, far = (_bind(StateSpec(name, "paged@1", Paged(8, PAGE), (0,), "test", host=name == "far"), ctx, plugins,
+                       ledger, None) for name in ("near", "far"))                                 # 2 B a token each
+    with pytest.raises(PluginError, match="only paged state"):
+        _bind(StateSpec("slot", "toy@1", Slot(8), (0,), "test", host=True), ctx, plugins, ledger, None)
+    state = StateManager([near, far], SLOTS, MAX_LEN, torch.device("cpu"))
+    if units is None:
+        with pytest.raises(OutOfUnits, match=r"state.far needs 17 units .* plugin.toy.host holds 2 units"):
+            ledger.materialize(None)
+        return
+    ledger.materialize(None)
+    assert far.pool.host and far.pool.mapped and far.pool.capacity - 1 == ledger.paged_units(PAGE) == stage.min_units
+    ledger.materialize(3 * (100 if bound == "device" else 1000))    # the device: 3 B a token (near, stage)
+    assert far.pool.capacity == units and stage.capacity == near.pool.capacity          # the paged pools' tokens
+    tier = ledger.plugin_pool("tier", unit_bytes=1, min_units=1, pref_units=1 << 20, device="host", late=True)
+    assert tier.capacity == host_memory - 128 - 8 * units
+    engine = SimpleNamespace(ledger=ledger, cfg=SimpleNamespace(max_model_len=MAX_LEN), sched=SimpleNamespace(),
+                             state=state)
+    Engine._clamp(engine)
+    assert engine.cfg.max_model_len == (40 if bound == "host" else MAX_LEN)
+    state.reset_padding()
+    _upload(state, Uploader(torch.device("cpu"), state.upload_fields(SLOTS, 8)))
+    table = state.tables["far"]
+    assert (table.dev.numpy() == table.host).all() and (table.dev[:, table.real_pages:] == far.pool.null).all()
+    assert (table.dev[state.padding_slot] == far.pool.null).all()
+    seq, read = _seq(range(1, 30)), []
+    assert state.admit(seq) and state.reserve(seq, 29)
+    for b in (near, far):                         # the toy forward: each token's id at its slot, read back
+        flat = b.pool.device_view(torch.uint8, (b.pool.capacity * 8,))
+        pos = np.arange(29)
+        at = torch.from_numpy(state.tables[b.spec.name].host[seq.slot, pos // PAGE] * 8 + pos % PAGE)
+        flat[at] = torch.arange(1, 30, dtype=torch.uint8)
+        read.append(flat[at].tolist())
+    assert read == [list(range(1, 30))] * 2
+
+
+def test_a_rows_epoch_changes_where_the_core_may_load_under_it_and_reaches_the_device_whichever_uploader():
+    """A row's epoch changes at every materialize, on its slot's next request, on a publish that swaps its columns and
+    on a promote into place — the last without a table write —, and on nothing else; a bump reaches the device through
+    the step that follows, whichever of the executor's two uploaders the steps after it take. Tables upload only
+    the entries written since the last upload."""
+    from holon.core.inputs import Uploader
+
+    state, ledger, deferred, tier = _tiered()
+    big, small = (Uploader(torch.device("cpu"), state.upload_fields(SLOTS, n)) for n in (64, 8))
+    state.reset_padding()
+    assert _upload(state, big)[0] == _upload(state, small)[0] == [1] * (SLOTS + 1)
+    a, b = _admit(state, range(1, 18)), _admit(state, range(1, 18))       # slots 0 and 1, the same prompt
+    assert _upload(state, small) == ([1] * (SLOTS + 1), {"kv.table.data": 10, "kv.table.index": 10})   # appends only
+    _run_through(state, ledger, a, 16)
+    _run_through(state, ledger, b, 8)                        # its block 0 takes a's units: its columns swapped
+    assert _upload(state, big) == ([1, 2, 1, 1], {"pages.epoch": 4, "kv.table.data": 2, "kv.table.index": 2})
+    state.release(a)
+    state.release(b)
+    assert _upload(state, small)[0] == [2, 3, 1, 1]
+    state.index.evict("kv", 64)                              # both blocks only the tier holds
+    second = state.index.keys(list(range(1, 17)), 0, 2, None)[1]
+    tier._evict((second, "toy"))                             # without the payload at 16 …
+    state.index.poll()
+    c = _admit(state, range(1, 18))                          # … slot 1 again: block 0 promoted into free units
+    assert c.slot == 1 and c.num_computed == EVERY and _upload(state, small)[0] == [2, 3, 1, 1]
+    _run_through(state, ledger, c, 16, mark=200)             # block 1 recomputed: promoted into place
+    assert _upload(state, small) == ([2, 4, 1, 1], {"pages.epoch": 4})

@@ -18,7 +18,6 @@ from torch import nn
 from holon.api import AuxSpec, Batch, ModelSpec, Paged, Ref, Resolved, StateSpec, canonical_hash
 
 from .build import BuildContext, load_weights
-from .executor import profile_rows
 from .memory import Ledger
 from .plugins import PluginError, PluginSet
 from .prefix import PrefixIndex
@@ -175,14 +174,15 @@ def _bind_layers(layers: tuple, ctx: Any, plugins: PluginSet, ledger: Ledger, cf
 def _bind(spec: StateSpec, ctx: BuildContext, plugins: PluginSet, ledger: Ledger, cfg: Any) -> BoundSpec:
     shape = spec.shape
     if isinstance(shape, Paged):         # one full-length request, or (clamp_context) the profiled step's rows
-        rows = profile_rows(cfg) if cfg.clamp_context else [cfg.max_model_len]
         page = shape.tokens_per_unit
-        sizing = {"min_units": sum(-(-r // page) for r in rows), "tokens_per_unit": page}
+        sizing = {"min_units": ledger.paged_units(page), "tokens_per_unit": page}
+    elif spec.host:
+        raise PluginError(f"state {spec.name!r}: only paged state may be placed in host memory (StateSpec.host)")
     else:                                  # every request slot, the padding slot too, owns its units (api.Slot)
         n = (cfg.max_seqs + 1) * (1 + shape.draft_slots)
         sizing = {"min_units": n, "pref_units": n}
     pool = ledger.request(f"state.{spec.name}", unit_bytes=shape.unit_bytes, segments=spec.segments,
-                          null_unit=isinstance(shape, Paged), **sizing)
+                          null_unit=isinstance(shape, Paged), host=spec.host, mapped=spec.host, **sizing)
     kind = Ref(spec.kind)
     plugins.load(plugins.provider("state_kind", kind))
     ctx.bind_state(spec, pool)

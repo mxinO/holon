@@ -42,7 +42,7 @@ from holon.api import (
 from . import platform
 from .assembly import AuxModels, bind_state, prefix_index, resolve_model
 from .build import BuildContext, build_model, load_weights
-from .executor import Executor, Launched, PromptRows
+from .executor import Executor, Launched, PromptRows, profile_rows
 from .memory import Ledger
 from .plugins import PluginError, PluginSet, discover
 from .sched import Scheduler
@@ -151,7 +151,9 @@ class Engine:
         self.eos = source.eos_token_ids
 
         floor = cfg.max_model_len if cfg.paged_min_tokens is None else cfg.paged_min_tokens
-        self.ledger = Ledger(self.device, host_memory=cfg.host_memory, paged_min_tokens=floor)
+        rows = profile_rows(cfg) if cfg.clamp_context else [cfg.max_model_len]   # a paged pool's least: one request
+        self.ledger = Ledger(self.device, host_memory=cfg.host_memory, paged_min_tokens=floor, rows=tuple(rows),
+                             max_tokens=cfg.max_seqs * cfg.max_model_len)
         # Speculative decoding (design §7.6) needs drafts enabled and a draft policy installed: then a drafter is built.
         # Units see `max_draft_tokens` 0 without one, and `chunk_with_decode` 0 with one (steps then alternate and never
         # mix), so they and the scheduler share this one predicate.
@@ -235,6 +237,7 @@ class Engine:
         self.state = StateManager(bound, cfg.max_seqs, cfg.max_model_len, self.device, on_admit=admit,
                                   index=prefix_index(self.spec, bound, cfg.prefix_cache, self.ledger.pools),
                                   overflow=self._overflow(drafter))
+        self.ledger.block = self.state.index.block if self.state.index is not None else 1
         host_lens = any(getattr(planner, "needs_host_lens", False) for planner in planners.values())
         if self.state.index is None and (self.tier, victims) != (None, None) or self.tier is None and any(
                 getattr(b.kind, "keep_tentative", 0) for b in bound):

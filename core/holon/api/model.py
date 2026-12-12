@@ -131,9 +131,13 @@ class BuildCtx(Protocol):
 
     def pool(self, name: str, *, unit_bytes: int, segments: int = 1, min_units: int = 0,
              pref_units: int = 0, device: Literal["device", "host"] = "device", mapped: bool = False,
-             fill: bool = False, priority: int = 0) -> Pool:
+             fill: bool = False, priority: int = 0, tokens_per_unit: int | None = None) -> Pool:
         """A plugin's own pool of units, sized by the ledger with the fixed pools (design §6.1): `pref_units` when
         the budget allows, else `min_units`.
+
+        `tokens_per_unit` (ABI 1.12): a device pool sized per token as the paged state is — the paged floor, then the
+        paged pools' equal tokens, within the context's clamp —, at least one request's tokens (the core sets
+        `min_units`; give `unit_bytes` only).
 
         `fill`: sized after a floor of paged state (`EngineConfig.paged_min_tokens`) instead, higher `priority` first,
         up to `pref_units`; paged state takes the rest. `device="host"`: page-locked host memory of exactly its bytes,

@@ -38,24 +38,25 @@ class BlockTable:
         self.real_pages = max_pages if real_pages is None else real_pages
         self.host = np.zeros((max_seqs, max_pages), dtype=np.int32)
         self.dev = torch.zeros((max_seqs, max_pages), dtype=torch.int32, device=device)
-        self._dirty: set[int] = set()
+        self._changed: list[np.ndarray] = []      # flat indices (row × max_pages + column) written since the upload
 
     def write(self, slot: int, start: int, units: np.ndarray) -> None:
         self.host[slot, start:start + len(units)] = units
-        self._dirty.add(slot)
+        self._changed.append(np.arange(start, start + len(units)) + slot * self.max_pages)
 
     def fields(self, name: str) -> dict[str, tuple[int, torch.dtype]]:
-        return {f"{name}.rows": (self.max_seqs, torch.int64),
+        return {f"{name}.index": (self.max_seqs * self.max_pages, torch.int64),
                 f"{name}.data": (self.max_seqs * self.max_pages, torch.int32)}
 
     def sync(self, up: Uploader, name: str) -> None:
-        """Copy rows changed since the last step to the device, asynchronously and in stream order."""
-        if self._dirty:
-            rows = np.fromiter(sorted(self._dirty), dtype=np.int64)
-            data = up.put(f"{name}.data", self.host[rows].ravel()).view(len(rows), self.max_pages)
-            index = up.put(f"{name}.rows", rows)
-            up.after(lambda: self.dev.index_copy_(0, index, data))          # once the staged rows are on the device
-            self._dirty.clear()
+        """Copy the entries written since the last upload to the device, asynchronously and in stream order: their
+        flat indices and values, scattered by one `index_copy_`."""
+        if self._changed:
+            flat = np.unique(np.concatenate(self._changed))
+            data = up.put(f"{name}.data", self.host.ravel()[flat])
+            index = up.put(f"{name}.index", flat)
+            up.after(lambda: self.dev.view(-1).index_copy_(0, index, data))   # once they are on the device
+            self._changed.clear()
 
 
 class _View:
@@ -162,6 +163,9 @@ class StateManager:
         self.dropped_publishes = 0                             # publishes that found no payload unit
         self.tables: dict[str, BlockTable] = {}
         self._table_of: dict[str, BlockTable] = {}            # paged spec name -> its group's table
+        self.epochs = np.zeros(max_seqs + 1, dtype=np.int32)  # per slot, the padding slot's too (`bump`)
+        self.epoch = torch.zeros(max_seqs + 1, dtype=torch.int32, device=device)    # its device copy (`Pages.epoch`)
+        self._bumped = False
         for b in bound:
             if not isinstance(b.spec.shape, Paged):
                 continue
@@ -450,6 +454,7 @@ class StateManager:
             elif e.parent == prev and e.tokens == tokens:
                 if key in idx.lower:           # only the tier holds it: into this request's own units (D7)
                     idx.promote([e], {name: list(us) for name, us in mine.items()}, idx.after())
+                    self.bump(seq.slot)
                 for name, units in e.units.items():
                     self._swap(seq.slot, name, self._span(name, i), units)
                 if e.loading is not None:
@@ -475,6 +480,7 @@ class StateManager:
         if table := self._table_of.get(spec):
             table.write(slot, span.start, new)
         self._pool(spec).decref(old)
+        self.bump(slot)
 
     def could_fit(self, seq: Seq, new_tokens: int, releasing: list[Seq]) -> bool:
         """Whether `seq` could be admitted (if it has no slot) and get units for `new_tokens` more tokens once every
@@ -514,8 +520,19 @@ class StateManager:
             self.index.tier.settled(settled)
         del self.chain[seq.slot]
         self.capacity.pop(seq.slot, None)
+        self.bump(seq.slot)                                   # its next request's
         self._free_slots.append(seq.slot)
         seq.slot = -1
+
+    def bump(self, slot: int | None = None) -> None:
+        """A new epoch for `slot`'s row (None: every row's), uploaded with the next step's tables (`Pages.epoch`).
+        The core loads bytes only into free units or into the loading row's own units, never under another running
+        row; so what a row's columns address changes only where its epoch does — its slot's next request
+        (`release`), a publish re-pointing its columns (`_swap`), a promote into place, the pools materialized again
+        (`reset_padding`) — and a kernel caching what a row addresses, tagged with its epoch, never reads a stale
+        copy."""
+        self.epochs[slice(None) if slot is None else slot] += 1
+        self._bumped = True
 
     def _pool(self, spec: str) -> Pool:
         return next(b.pool for b in self.bound if b.spec.name == spec)
@@ -525,7 +542,8 @@ class StateManager:
 
     def reset_padding(self) -> None:
         """Point the padding slot, and every slot's overflow columns, at every pool's null unit (after the pools are
-        allocated)."""
+        allocated), and bump every row's epoch (the profile's steps ran on real slots)."""
+        self.bump()
         for b in self.bound:
             if table := self._table_of.get(b.spec.name):
                 for slot in range(table.max_seqs):
@@ -534,7 +552,7 @@ class StateManager:
 
     def upload_fields(self, max_seqs: int, max_tokens: int) -> dict[str, tuple[int, torch.dtype]]:
         """The per-step device inputs `pages` stages through the engine's uploader."""
-        fields = {"pages.lens": (max_seqs, torch.int32)}
+        fields = {"pages.lens": (max_seqs, torch.int32), "pages.epoch": (len(self.epochs), torch.int32)}
         for group, t in self.tables.items():
             fields |= t.fields(f"{group}.table") | {f"{group}.write": (max_tokens, torch.int64)}
         return fields
@@ -545,11 +563,16 @@ class StateManager:
         the step's `positions` (exact on the host), write indices are staged from the host tables now."""
         rows, tokens = len(plan.slots), int(plan.n_query.sum())
         slot_of_token = None if positions is None else np.repeat(plan.slots, plan.n_query)
+        if self._bumped:                          # into the persistent tensor: no uploader's arena holds it
+            epochs = up.put("pages.epoch", self.epochs)
+            up.after(lambda: self.epoch.copy_(epochs))
+            self._bumped = False
         out = {}
         for group, t in self.tables.items():
             t.sync(up, f"{group}.table")
             if positions is not None:
                 unit = t.host[slot_of_token, positions // t.page].astype(np.int64)
                 up.put(f"{group}.write", unit * t.page + positions % t.page)
-            out[group] = Pages(t.page, t.dev, t.host, up.dev["pages.lens"][:rows], up.dev[f"{group}.write"][:tokens])
+            out[group] = Pages(t.page, t.dev, t.host, up.dev["pages.lens"][:rows], up.dev[f"{group}.write"][:tokens],
+                               self.epoch)
         return out
