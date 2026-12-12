@@ -1,6 +1,7 @@
 """Streamed QSA (docs/dev/v1-long-context.md acceptance 1(b)): the tiny Qwen4 on the CPU with `qsa.kv=host` against
-`qsa.kv=device`, one trace through one module-scoped pair of engines at overlap depth 1, drafting with the in-file MTP
-head: every step's target logits, the head's sub-step logits, the drafted tokens and the outputs bitwise equal.
+`qsa.kv=device`, built in-process (`qwen4exp_files.random_gguf`: nothing to skip on), one trace through one
+module-scoped pair of engines at overlap depth 1, drafting with the in-file MTP head: every step's target logits, the
+head's sub-step logits, the drafted tokens and the outputs bitwise equal.
 
 The trace (2 slots, 30-token steps: prompt chunks end mid-block; the block cache at its minimum, so it evicts): a prefix
 hit by slot 1's first request after slot 0's prompt is published (no swap); two concurrent identical prompts (a
@@ -10,10 +11,10 @@ request whose last prompt chunk was published, and its reload. Both engines hold
 they schedule alike. The CPU provider asserts the map invariant after every call. Before start's `reset_padding()` the
 profile's steps run on the materialized pools and must leave tags on real rows; after it no real row's tag carries its
 live epoch. Counted > 0: evictions, epoch misses whose bytes differ from the host's at a position the row reads, units
-the tier served. A streamed start mixing row kinds is refused, and `qsa.kv=auto` then stays resident.
+the tier served, prefix tokens saved, publish swaps, the preemption; verify rows accepting none of their drafts and
+rows accepting some. A streamed start mixing row kinds is refused, and `qsa.kv=auto` then stays resident.
 """
 import contextlib
-import os
 import pathlib
 import types
 
@@ -27,22 +28,22 @@ from holon.core.plugins import PluginError
 from holon_std.mixers.qsa import stream, units
 from holon_testing import qwen4exp_files as q
 
-ENV = "QWEN4_TINY_GGUF"
 TOKENS = 512                                    # every paged pool's (the host KV's cap: max_seqs × max_model_len)
 
 
-def _path() -> pathlib.Path:
-    if ENV not in os.environ:
-        pytest.skip(f"{ENV} is not set (plugins/tests/test_qwen4_exp_cpu.py says how to build it)")
-    return pathlib.Path(os.environ[ENV])
+@pytest.fixture(scope="module")
+def model(tmp_path_factory) -> pathlib.Path:
+    """The tiny Qwen4 built in-process (`qwen4exp_files.random_gguf`: the merged file's layout, random weights, a
+    small vocabulary): the engine against itself needs no HF reference, so nothing here skips."""
+    return q.random_gguf(tmp_path_factory.mktemp("qwen4") / "tiny-qwen4exp.gguf")
 
 
-def _config(mode: str, state_memory: int, **over) -> EngineConfig:
+def _config(model: pathlib.Path, mode: str, state_memory: int, **over) -> EngineConfig:
     spec = {"max_draft_tokens": 3, "slots": {"drafter": "drafters.mtp", "draft_policy": "std.spec.fixed_k",
                                              "verifier": "std.spec.greedy", "tier": "std.state_tier"}}
     options = {"spec.k": "3", "qsa.kv": mode, "qsa.cache_tokens": "0", "state_tier.host.bytes": "8MiB",
                "recurrent.checkpoints": "6"}
-    return EngineConfig(**(dict(model=str(_path()), device="cpu", dtype=torch.float32, page_size=16, max_seqs=2,
+    return EngineConfig(**(dict(model=str(model), device="cpu", dtype=torch.float32, page_size=16, max_seqs=2,
                                 max_step_tokens=30, max_model_len=256, state_memory=state_memory,
                                 host_memory=64 << 20, prefix_cache=True, plugin_options=options) | spec | over))
 
@@ -85,16 +86,16 @@ def _profiled(seen: dict):
         executor_mod.Executor.__init__, state_mod.StateManager.reset_padding = init, reset
 
 
-def _build(mode: str, budget: int | None = None) -> tuple[Engine, int]:
+def _build(model: pathlib.Path, mode: str, budget: int | None = None) -> tuple[Engine, int]:
     """An engine whose paged state pools hold `TOKENS` tokens each (`budget`: their bytes, else probed), the profile
     run before start's `reset_padding()`; its tags then checked: some on real rows before, none current after."""
     if budget is None:
-        probe = Engine(_config(mode, 64 << 20))
+        probe = Engine(_config(model, mode, 64 << 20))
         budget = _budget(probe)
         probe.close()
     seen = {}
     with _profiled(seen):
-        engine = Engine(_config(mode, budget))
+        engine = Engine(_config(model, mode, budget))
     for p in engine.ledger.pools.values():
         if p.tokens_per_unit and p.name.startswith("state."):
             assert (p.capacity - p.has_null) * p.tokens_per_unit == TOKENS, (p.name, p.capacity)
@@ -110,11 +111,16 @@ def _build(mode: str, budget: int | None = None) -> tuple[Engine, int]:
 
 class _Recorder:
     """Every step's target logits, the head's sub-step logits, the drafts and the outputs of one engine; the
-    streamed engine's epoch misses whose bytes differ from the host's where the row reads (`stale`)."""
+    streamed engine's epoch misses whose bytes differ from the host's where the row reads (`stale`); publish swaps."""
 
     def __init__(self, engine: Engine) -> None:
-        self.engine, self.log, self.rids, self.done, self.stale, self.at = engine, [], {}, set(), 0, {}
-        ex = engine.executor
+        self.engine, self.log, self.rids, self.done, self.stale, self.at, self.swaps = engine, [], {}, set(), 0, {}, 0
+        ex, swap = engine.executor, engine.state._swap
+
+        def counted(*a):
+            self.swaps += 1
+            return swap(*a)
+        engine.state._swap = counted
         logits, lm_head = ex._logits, ex.drafter.lm_head
         ex._logits = lambda ctx, h: self._keep("logits", logits(ctx, h))
         ex.drafter.lm_head = lambda x: self._keep("draft", lm_head(x))
@@ -177,10 +183,11 @@ def _stale(mixer, state, layer: int, blocks, seq, positions) -> int:
 
 
 def _trace(runs: list[_Recorder]) -> None:
-    """The trace, the first engine's outputs deciding when each event happens, the same for every engine."""
-    fx, _ = q.load_fixtures()
-    p0, p1 = (fx[f"p{i}.ids"].tolist() for i in range(2))
-    p2 = torch.randint(0, 248_000, (128,), generator=torch.Generator().manual_seed(7)).tolist()
+    """The trace, the first engine's outputs deciding when each event happens, the same for every engine; its
+    prompts random ids below the specials, p0 and p1 with PLE's EOS (its window cuts there)."""
+    g = torch.Generator().manual_seed(7)
+    p0, p1, p2 = (torch.randint(0, q.ENDOFTEXT, (128,), generator=g).tolist() for _ in range(3))
+    p0[40] = p1[71] = q.ENDOFTEXT
 
     def every(fn):
         for r in runs:
@@ -220,9 +227,9 @@ def _same(a: list, b: list) -> None:
 
 
 @pytest.fixture(scope="module")
-def traced():
+def traced(model):
     """Both engines through the trace in step: their recorders and the streamed engine's budget."""
-    (device, _), (host, budget) = _build("device"), _build("host")
+    (device, _), (host, budget) = _build(model, "device"), _build(model, "host")
     runs = [_Recorder(device), _Recorder(host)]
     try:
         _trace(runs)
@@ -242,7 +249,10 @@ def test_streamed_is_bitwise_resident_through_the_trace(traced):
             counts[k] = counts.get(k, 0) + v
     tier = host.engine.tier.stats()
     assert counts["evictions"] > 0 and host.stale > 0 and tier["loaded_blocks"] > 0, (counts, host.stale, tier)
-    assert host.engine.sched.preemptions > 0
+    stats = host.engine.stats()
+    accepting = {key[1] for key, n in host.engine.spec_counts.items() if isinstance(key, tuple) and n}
+    assert stats["prefix_tokens_saved"] > 0 and host.swaps > 0 and stats["preemptions"] > 0, (stats, host.swaps)
+    assert 0 in accepting and max(accepting) > 0, stats             # drafts rejected and accepted
 
 
 PLANTS = ("no_mirror", "mtp_no_mirror", "no_seed_refresh", "stale_map", "no_epoch", "no_materialize_bump")
@@ -250,14 +260,14 @@ PLANTS = ("no_mirror", "mtp_no_mirror", "no_seed_refresh", "stale_map", "no_epoc
 
 @pytest.mark.slow
 @pytest.mark.parametrize("plant", PLANTS)
-def test_plants_fail(traced, plant):
+def test_plants_fail(model, traced, plant):
     """Acceptance 1(e): each plant (judge/holon_judge/planted.py) fails the trace, run by the streamed engine alone
     against the resident engine's record (predicted, each one: fails; slow: plants run at a step's close)."""
     from holon_judge.planted import PLANTS as ALL
 
     (device, _), budget = traced
     with ALL[plant](), pytest.raises(AssertionError):
-        engine, _ = _build("host", budget)
+        engine, _ = _build(model, "host", budget)
         try:
             run = _Recorder(engine)
             _trace([run])
@@ -266,9 +276,9 @@ def test_plants_fail(traced, plant):
             engine.close()
 
 
-def test_a_streamed_start_mixing_row_kinds_is_refused():
+def test_a_streamed_start_mixing_row_kinds_is_refused(model):
     with pytest.raises(PluginError, match="mixes_row_kinds"):
-        Engine(_config("host", 64 << 20, chunk_with_decode=8, max_draft_tokens=0, slots={}))
+        Engine(_config(model, "host", 64 << 20, chunk_with_decode=8, max_draft_tokens=0, slots={}))
     ctx = lambda **o: types.SimpleNamespace(options={"max_model_len": 131_072, "chunk_with_decode": 0,   # noqa: E731
                                                      "plugins": {"qsa.kv": "auto"}} | o, host_left=lambda: 1 << 30)
     assert stream.streamed(ctx()) and not stream.streamed(ctx(chunk_with_decode=8))
