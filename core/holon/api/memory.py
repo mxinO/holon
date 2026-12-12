@@ -32,11 +32,16 @@ class Pool(Protocol):
 
     def view(self, dtype: torch.dtype, shape: tuple[int, ...]) -> torch.Tensor:
         """The whole pool buffer as a tensor; the owning unit decides the shape, which starts with
-        (segments, capacity) when the pool is segmented."""
+        (segments, capacity) when the pool is segmented. Valid until the pool's next materialize: a device pool's
+        buffer, and a host-placed paged pool's, is replaced each time (the profile's freed before the final budget
+        read). Hold the pool and take its view per use: a view kept across a materialize keeps the old memory and
+        reads none of the new."""
 
     def alloc(self, n: int) -> np.ndarray: ...
 
     def device_view(self, dtype: torch.dtype, shape: tuple[int, ...]) -> torch.Tensor:
         """A mapped host pool's buffer (`BuildCtx.pool(device="host", mapped=True)`) as a device tensor over the same
-        memory, which kernels read and write in place across the bus (`view` is its host side)."""
+        memory, which kernels read and write in place across the bus (`view` is its host side); a device pool's, its
+        buffer. Valid as `view`'s; made once a buffer and (dtype, shape), so taking it per step pays a lookup. The
+        tensor is shared: never change its metadata in place (`set_`, `resize_`, `as_strided_`, `.data =`)."""
 

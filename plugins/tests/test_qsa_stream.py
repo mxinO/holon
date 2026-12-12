@@ -87,10 +87,13 @@ def _profiled(seen: dict):
             if caches:                    # then as a GPU's start: freed, the free memory read, sized again
                 ledger = next(iter(caches.values())).ctx.ledger
                 old = [StorageWeakRef(p.buffer.untyped_storage()) for c in caches.values() for p in (c.pool, c.staging)]
+                host = [StorageWeakRef(c.host.buffer.untyped_storage()) for c in caches.values()]
                 ledger.free()
                 gc.collect()
                 seen["kept"] = sum(not r.expired() for r in old)      # what a view kept past the free read
                 ledger.materialize(ex.cfg.state_memory)
+                gc.collect()
+                seen["kept"] += sum(not r.expired() for r in host)    # the host KV's, past its pinning again
         reset(self)
 
     executor_mod.Executor.__init__, state_mod.StateManager.reset_padding = keep, profiled
