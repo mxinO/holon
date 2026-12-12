@@ -14,6 +14,14 @@ per-process sums, and the device's use: what they miss, a display a user cannot 
 difference), what the pools left of the profile's free read (`leftover`), a digest of its output tokens, and the replays
 of each graph key (a tree with `Graphs.replay`), with the expert cache's size where there is one.
 
+Host memory (docs/dev/v1-long-context.md acceptance 6): the budget read `holon serve` logs (available, total, headroom),
+each ledger pool, the host bytes pinned before host-placed paged state (`host_pins`; the tier's after it), H (their
+tokens), and what (budget − pins − their null units) holds at their bytes a token, rounded down to the prefix block
+(`h_fit`; `h_cap` the device's paged tokens or max_seqs × max_model_len, rounded up to the block; `h_ok`: H is the
+lesser, 6(b)'s check where `h_fit` is); the context served and whether it was clamped; this cgroup's
+(v2) memory.current less its file pages (`platform.host_ram`'s formula), swap and memory.max at the budget read, before
+the build and after the start; peak VRAM (torch's reserved; NVML's per-process `own`).
+
     python bench/serve_memory.py <model> <out.json> [--prompt 1024 0] [--requests R] [--decode 32] [--sampled] \\
         [--repeat B] [--edge] [--plant NAME] [--keep-width1] [--lock-as-written] [-- <holon serve flags>]
 
@@ -30,6 +38,7 @@ import argparse
 import collections
 import contextlib
 import dataclasses
+import fractions
 import gc
 import hashlib
 import json
@@ -60,6 +69,7 @@ def main() -> None:
     a, flags = ap.parse_known_args()
     from holon.core import cli, plans, platform
     from holon.core.executor import Executor
+    from holon.core.memory import Ledger
 
     rec: dict = {"model": a.model, "flags": [f for f in flags if f != "--"]}
     price, slack, capture = getattr(platform, "held_memory", None), Executor.slack, Executor.capture_graphs
@@ -77,6 +87,27 @@ def main() -> None:
         capture(self)
         rec["capture_growth"] = free - _free()
     Executor.capture_graphs = capture_
+    budget_, pin_paged = cli.host_budget, Ledger._pin_paged
+
+    def host_budget(flags):                  # the budget read `holon serve` logs, and the RAM it read
+        ram, read = platform.host_ram, []
+        platform.host_ram = lambda *x: read.append(ram(*x)) or read[-1]
+        try:
+            budget = budget_(flags)
+        finally:
+            platform.host_ram = ram
+        (available, total, limit), = read
+        rec["host"] = {"available": available, "total": total, "limit": limit,
+                       "headroom": platform.host_headroom(total), "budget": flags.get("host_memory") or budget,
+                       "derived": budget is not None, "cgroup_at_budget": _cgroup()}
+        return budget
+    cli.host_budget = host_budget
+
+    def pin_paged_(self, profile):           # the host pools pinned before host-placed paged state
+        rec["host_pins"] = sum(p.capacity * p.unit_bytes for p in self.pools.values()
+                               if p.host and not p.tokens_per_unit)
+        pin_paged(self, profile)
+    Ledger._pin_paged = pin_paged_
     if a.lock_as_written:
         plans.current_srcs = lambda installed: None
     if a.keep_width1:
@@ -92,7 +123,9 @@ def main() -> None:
             if a.plant:
                 from holon_judge.planted import PLANTS
                 rec["fired"] = stack.enter_context(PLANTS[a.plant]())
+            rec["requested_len"], rec["cgroup_before_build"] = config.max_model_len, _cgroup()
             engine = Engine(config)
+            rec["cgroup_after_start"] = _cgroup()
             gc.collect()
             gc.freeze()                      # as the served engine's process (`ipc.serve`)
             ok = run(engine, a, rec)
@@ -112,6 +145,44 @@ def _free() -> int:
     return torch.cuda.mem_get_info()[0]
 
 
+def _cgroup() -> dict:
+    """This process's cgroup (v2): memory.current less active_file and inactive_file (`platform.host_ram`'s formula),
+    memory.swap.current and memory.max where present; and the process's VmSwap."""
+    line = next((ln for ln in pathlib.Path("/proc/self/cgroup").read_text().splitlines() if ln.startswith("0::")), "")
+    d = pathlib.Path("/sys/fs/cgroup", line[3:].lstrip("/"))
+    read = lambda f: (d / f).read_text().strip() if line and (d / f).exists() else None     # noqa: E731
+    status = dict(ln.split(":", 1) for ln in pathlib.Path("/proc/self/status").read_text().splitlines())
+    out = {"vm_swap": int(status["VmSwap"].split()[0]) << 10}
+    if (current := read("memory.current")) is not None:
+        stat = dict(ln.split() for ln in read("memory.stat").splitlines())
+        out["anon"] = int(current) - int(stat["active_file"]) - int(stat["inactive_file"])
+    for k in ("swap.current", "max"):
+        if (v := read(f"memory.{k}")) not in (None, "max"):
+            out[k.replace(".", "_")] = int(v)
+    return out
+
+
+def _host(engine, rec: dict) -> None:
+    """The ledger's pools; H and what the host budget holds of host-placed paged state (acceptance 6(b))."""
+    ledger = engine.ledger
+    rec["ledger"] = [{"name": p.name, "host": p.host, "unit_bytes": p.unit_bytes, "units": p.capacity,
+                      "bytes": p.capacity * p.unit_bytes, "tokens_per_unit": p.tokens_per_unit}
+                     for p in ledger.pools.values()]
+    rec["clamped"] = engine.cfg.max_model_len < rec["requested_len"]
+    paged = [p for p in ledger.pools.values() if p.host and p.tokens_per_unit]
+    rec["tier_pins"] = ledger.host_bytes() - rec.get("host_pins", 0) - sum(p.capacity * p.unit_bytes for p in paged)
+    if not paged or "host" not in rec:
+        return
+    per_token = sum(fractions.Fraction(p.unit_bytes, p.tokens_per_unit) for p in paged)     # their bytes a token
+    held = rec["host"]["budget"] - rec["host_pins"] - sum(p.unit_bytes for p in paged if p.has_null)
+    cap = min([(p.capacity - p.has_null) * p.tokens_per_unit for p in ledger.pools.values()
+               if p.tokens_per_unit and not p.host] + [ledger.max_tokens])       # the bounds besides the host's
+    rec |= {"h": min((p.capacity - p.has_null) * p.tokens_per_unit for p in paged), "bytes_per_token": float(per_token),
+            "block": ledger.block, "h_cap": -(-cap // ledger.block) * ledger.block,
+            "h_fit": max(0, int(held // per_token)) // ledger.block * ledger.block}
+    rec["h_ok"] = rec["h"] == min(rec["h_cap"], rec["h_fit"])
+
+
 def run(engine, a: argparse.Namespace, rec: dict) -> bool:
     from holon.api import SamplingParams
 
@@ -123,6 +194,7 @@ def run(engine, a: argparse.Namespace, rec: dict) -> bool:
     rec |= {"max_model_len": cfg.max_model_len, "max_seqs": cfg.max_seqs, "pools": engine.ledger.device_bytes(),
             "graphs_at_start": start, "free_at_start": _free(),
             "memory_note": getattr(exe, "memory_note", "")}
+    _host(engine, rec)
     if "profile_free" in rec:                # what the pools left of the profile's free read beyond its peak and slack
         rec["leftover"] = rec["profile_free"] - rec["profile_peak"] - rec["slack"] - rec["pools"]
     store = engine.ctx.shared_objects.get("std.moe.offload")
@@ -194,7 +266,7 @@ def run(engine, a: argparse.Namespace, rec: dict) -> bool:
             *([[(ids(200), dataclasses.replace(p, ignore_eos=False, ext=e)) for p in (greedy, sampled)]
                for e in (json_, strict)] if engine.processor is not None else [])])
     stop.set()
-    rec["replays"] = dict(replays)
+    rec["replays"], rec["peak_reserved"] = dict(replays), torch.cuda.max_memory_reserved(exe.device)
     rec["unreplayed"] = [repr(k) for k in (exe.graphs._graphs if exe.graphs is not None else ())
                          if repr(k) not in replays]          # what the workload left uncovered
     slack = rec.setdefault("slack", 0)       # (none derived under --memory-fraction)
