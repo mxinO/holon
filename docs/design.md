@@ -1133,6 +1133,12 @@ device inputs (`DEVICE_LAST`) are already consistent.
   gives back (`platform.held_memory`: the pool and the device memory outside it; what the driver keeps for the next
   captures stays in the free read), on the start's capture stream, warm-ups included, so a library's per-stream
   workspace is made outside the graph pools.
+- **As built (v1 first-use JIT, `docs/dev/v1-first-use-jit.md`):** nothing compiles while serving. Before the
+  captures, the start runs the eager steps serving can take (`Executor.warm_up`, on a GPU, on the padding slot): each
+  token count of Triton's classes and the power-of-two ranges, in one, two and sixteen rows, as a prompt's end does
+  (sampled, drafting, masked, publishing in-step; mixed or not), in each reach regime the planners' graph keys show;
+  every row count of one-token rows; the head on prompt logprobs' chunks; eager decode and verify steps at every row
+  count. It runs in the memory profile, on the minimum pools, so its steps need no activation loan.
 - **CPU work inside a FULL graph** (CPU expert compute, Strata/FreeToken style) uses a one-word handshake per
   layer with a persistent native CPU worker (spike S6): the graph signals REQ, the worker computes on pinned
   memory and answers DONE, the graph waits. **As built (v1 offload):** the handshake is a kernel plugin,
