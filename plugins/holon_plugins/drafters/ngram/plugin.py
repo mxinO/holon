@@ -60,8 +60,8 @@ class NGramDrafter:
 
     def run(self, ctx, h: torch.Tensor) -> None:
         if (recorded := self._record(ctx)) is not None:
-            sampled, hist, length = recorded
-            drafts, n_draft, _ = self._lookup(hist, length)
+            sampled, length = recorded
+            drafts, n_draft, _ = self._lookup(sampled, length)
             ctx.seq_table.draft_tokens[sampled, : self.k] = drafts
             ctx.seq_table.n_draft[sampled] = n_draft
 
@@ -70,11 +70,11 @@ class NGramDrafter:
         and the match length (how many of the row's last tokens agree with those before the drafts, to `ngram.max`)."""
         if (recorded := self._record(ctx)) is None:
             return None
-        sampled, hist, length = recorded
-        return sampled, *self._lookup(hist, length)
+        sampled, length = recorded
+        return sampled, *self._lookup(sampled, length)
 
-    def _record(self, ctx) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor] | None:
-        """Write the step's tokens into the history; the rows that sampled (None: none did), theirs, their lengths."""
+    def _record(self, ctx) -> tuple[torch.Tensor, torch.Tensor] | None:
+        """Write the step's tokens into the history; the slots that sampled (None: none did) and their lengths."""
         dev, table = ctx.batch.dev, ctx.seq_table
         rows = torch.repeat_interleave(torch.arange(len(dev.slots), device=dev.slots.device), dev.query_start.diff(),
                                        output_size=dev.input_ids.shape[0])        # a known size: no host sync
@@ -86,17 +86,19 @@ class NGramDrafter:
             sampled = dev.slots
         end = table.num_computed[sampled].clamp(max=self.length - 1)          # the new last token's position
         self.history[sampled, end] = table.last_token[sampled]
-        return sampled, self.history[sampled], end + 1
+        return sampled, end + 1
 
-    def _lookup(self, hist: torch.Tensor, length: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
-        """Per row of `hist` [R, L] with `length` [R] tokens: the k tokens after the earlier position b whose preceding
-        tokens agree longest with the row's last ones (at least `ngram.min`, counted to `ngram.max`; the latest of
-        equals: the latest occurrence of the longest suffix n-gram), how many of them exist, and that agreement (0: no
-        match)."""
-        r, span = hist.shape
+    def _lookup(self, slots: torch.Tensor, length: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+        """Per history row of `slots` [R] with `length` [R] tokens: the k tokens after the earlier position b whose
+        preceding tokens agree longest with the row's last ones (at least `ngram.min`, counted to `ngram.max`; the
+        latest of equals: the latest occurrence of the longest suffix n-gram), how many of them exist, and that
+        agreement (0: no match). The kernel and the drafts read the rows in place (no whole-row copy: a row is up to
+        `max_model_len` tokens); the torch path gathers them."""
+        r, span = len(slots), self.length
         if self.kernel is not None:
-            best = self.kernel.longest(hist, length, self.n_max)
+            best = self.kernel.longest(self.history, slots, length, self.n_max)
         else:
+            hist = self.history[slots]                                                      # [R, L]
             tail = hist.gather(1, (length[:, None] - 1 - self.j).clamp(min=0))             # the row's end, backwards
             before = hist.gather(1, self.back.view(1, -1).expand(r, -1)).view(r, span, -1)  # [R, L, M]: before each b
             same = (before == tail[:, None, :]) & self.inside & (self.j < length[:, None])[:, None, :]
@@ -104,6 +106,7 @@ class NGramDrafter:
             best = torch.where(self.pos < length[:, None], agree * span + self.pos, -1).amax(1)   # longest, then latest
         begin, m = best % span, best // span
         found = m >= self.n_min
-        drafts = hist.gather(1, (begin[:, None] + torch.arange(self.k, device=hist.device)).clamp(max=span - 1))
+        cols = (begin[:, None] + torch.arange(self.k, device=begin.device)).clamp(max=span - 1)
+        drafts = self.history[slots[:, None], cols]
         n_draft = torch.where(found, (length - begin).clamp(min=0, max=self.k), 0)
         return torch.where(found[:, None], drafts, 0), n_draft, torch.where(found, m, 0)

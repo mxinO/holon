@@ -344,8 +344,11 @@ def _paged_prefill(Q, K, V, KS, VS, TABLE, ROWS, LENS, QSTART, OUT,
 
 
 # Prefill launch configs (block_m, block_n, num_warps, num_stages) per head_dim, from a sweep on sm_86 (not re-tuned
-# per class).
+# per class). Model-dtype KV (served here only through a device-written table, docs/dev/v1-long-context.md D7) stages
+# 2-byte tiles: one stage at head_dim 256 fits the consumer cards' 99 KiB of shared memory (two need 104 KiB), and
+# was the fastest of the configs that fit.
 PREFILL_CONFIGS = {64: (64, 64, 4, 2), 128: (64, 64, 4, 2), 256: (64, 64, 8, 2)}
+MODEL_PREFILL_CONFIGS = PREFILL_CONFIGS | {256: (64, 64, 8, 1)}
 
 
 def paged_prefill(q: torch.Tensor, kv, table: torch.Tensor, rows: torch.Tensor, lens: torch.Tensor,
@@ -357,7 +360,7 @@ def paged_prefill(q: torch.Tensor, kv, table: torch.Tensor, rows: torch.Tensor, 
     hkv, page = k.shape[1], k.shape[2]
     g = hq // hkv
     assert q.stride(-1) == 1 and k.stride(-1) == 1 and ks.stride(-1) == 1
-    block_m, block_n, num_warps, num_stages = PREFILL_CONFIGS[d]
+    block_m, block_n, num_warps, num_stages = (MODEL_PREFILL_CONFIGS if fmt == MODEL.value else PREFILL_CONFIGS)[d]
     block_m = max(block_m, triton.next_power_of_2(g))
     per_tile = block_m // g
     out = torch.empty(q.shape, dtype=q.dtype, device=q.device)
@@ -368,13 +371,6 @@ def paged_prefill(q: torch.Tensor, kv, table: torch.Tensor, rows: torch.Tensor, 
         G=g, D=d, PAGE=page, ROWS_PER_TILE=per_tile, BLOCK_M=block_m, BLOCK_N=block_n, FMT=fmt,
         num_warps=num_warps, num_stages=num_stages)
     return out
-
-
-@triton.jit
-def _quantize_q8_0(X, VALUES, SCALES, NB: tl.constexpr):
-    """One row of NB · 32 values at X as GGUF q8_0 (`_store_q8_0`)."""
-    i = tl.arange(0, NB)[:, None] * Q8_BLOCK + tl.arange(0, Q8_BLOCK)[None, :]
-    _store_q8_0(tl.load(X + i).to(tl.float32), VALUES, SCALES, NB)
 
 
 @triton.jit
@@ -392,54 +388,97 @@ def _store_q8_0(x, VALUES, SCALES, NB: tl.constexpr):
 
 
 @triton.jit
-def _write_q8_0(K, V, VALUES, SCALES, UNIT, OFF,
-                stride_kt, stride_kh, stride_vt, stride_vh,
-                stride_xu, stride_xi, stride_xh, stride_xt, stride_su, stride_si, stride_sh, stride_st,
-                NB: tl.constexpr):
-    t = tl.program_id(0)
-    h = tl.program_id(1)
-    unit = tl.load(UNIT + t).to(tl.int64)
-    off = tl.load(OFF + t)
-    values = VALUES + unit * stride_xu + h * stride_xh + off * stride_xt
-    scales = SCALES + unit * stride_su + h * stride_sh + off * stride_st
-    _quantize_q8_0(K + t * stride_kt + h * stride_kh, values, scales, NB)
-    _quantize_q8_0(V + t * stride_vt + h * stride_vh, values + stride_xi, scales + stride_si, NB)
-
-
-def write_q8_0(k: torch.Tensor, v: torch.Tensor, kv: tuple[torch.Tensor, torch.Tensor], unit: torch.Tensor,
-               off: torch.Tensor) -> None:
-    """k, v [T, Hkv, D] into q8_0 pages (values, scales) at (unit[t], off[t]): one program per token and kv head."""
-    (values, scales), (t, hkv, d) = kv, k.shape
-    assert k.stride(-1) == 1 and v.stride(-1) == 1 and values.stride(-1) == 1 and scales.stride(-1) == 1
-    if t == 0:
-        return
-    _write_q8_0[(t, hkv)](k, v, values, scales, unit, off, k.stride(0), k.stride(1), v.stride(0), v.stride(1),
-                          *values.stride()[:4], *scales.stride()[:4], NB=d // Q8_BLOCK.value, num_warps=1)
+def _store_kv_q8_0(k, v, VALUES, SCALES, stride_xi, stride_si, NB: tl.constexpr):
+    """One token's k and v [NB, 32] (f32) of one kv head into its q8_0 slot (VALUES, SCALES: k's)."""
+    _store_q8_0(k, VALUES, SCALES, NB)
+    _store_q8_0(v, VALUES + stride_xi, SCALES + stride_si, NB)
 
 
 @triton.jit
-def _write_model(K, V, KV, UNIT, OFF, stride_kt, stride_kh, stride_vt, stride_vh, stride_u, stride_i, stride_h,
-                 stride_t, D: tl.constexpr, BLOCK_D: tl.constexpr):
+def _write_q8_0(K, V, VALUES, SCALES, UNIT, OFF, VALUES2, SCALES2, UNIT2,
+                stride_kt, stride_kh, stride_vt, stride_vh,
+                stride_xu, stride_xi, stride_xh, stride_xt, stride_su, stride_si, stride_sh, stride_st,
+                stride2_xu, stride2_su, NB: tl.constexpr, MIRROR: tl.constexpr):
+    t = tl.program_id(0)
+    h = tl.program_id(1)
+    i = tl.arange(0, NB)[:, None] * Q8_BLOCK + tl.arange(0, Q8_BLOCK)[None, :]
+    k = tl.load(K + t * stride_kt + h * stride_kh + i).to(tl.float32)
+    v = tl.load(V + t * stride_vt + h * stride_vh + i).to(tl.float32)
+    unit = tl.load(UNIT + t).to(tl.int64)
+    off = tl.load(OFF + t)
+    _store_kv_q8_0(k, v, VALUES + unit * stride_xu + h * stride_xh + off * stride_xt,
+                   SCALES + unit * stride_su + h * stride_sh + off * stride_st, stride_xi, stride_si, NB)
+    if MIRROR:
+        unit2 = tl.load(UNIT2 + t).to(tl.int64)
+        if unit2 >= 0:
+            _store_kv_q8_0(k, v, VALUES2 + unit2 * stride2_xu + h * stride_xh + off * stride_xt,
+                           SCALES2 + unit2 * stride2_su + h * stride_sh + off * stride_st, stride_xi, stride_si, NB)
+
+
+def _mirror(kv, unit: torch.Tensor, mirror) -> tuple[tuple, torch.Tensor, bool]:
+    """`kv_write@2`'s mirror (kv2, unit2) as `kv`'s parts (q8_0: values and scales; else the one tensor), its units and
+    whether there is one (None: `kv`'s own, never written). Its units have `kv`'s layout and page: only the unit stride
+    may differ (another pool's)."""
+    parts = kv if isinstance(kv, tuple) else (kv,)
+    if mirror is None:
+        return parts, unit, False
+    kv2, unit2 = mirror
+    parts2 = kv2 if isinstance(kv2, tuple) else (kv2,)
+    assert all(a.dtype == b.dtype and a.shape[1:] == b.shape[1:] and a.stride()[1:] == b.stride()[1:]
+               for a, b in zip(parts, parts2, strict=True))
+    return parts2, unit2, True
+
+
+def write_q8_0(k: torch.Tensor, v: torch.Tensor, kv: tuple[torch.Tensor, torch.Tensor], unit: torch.Tensor,
+               off: torch.Tensor, mirror=None) -> None:
+    """k, v [T, Hkv, D] into q8_0 pages (values, scales) at (unit[t], off[t]), and into the `mirror`'s (`_mirror`) at
+    (unit2[t], off[t]) where unit2[t] >= 0: one program per token and kv head."""
+    (values, scales), (t, hkv, d) = kv, k.shape
+    (values2, scales2), unit2, mirrored = _mirror(kv, unit, mirror)
+    assert k.stride(-1) == 1 and v.stride(-1) == 1 and values.stride(-1) == 1 and scales.stride(-1) == 1
+    if t == 0:
+        return
+    _write_q8_0[(t, hkv)](k, v, values, scales, unit, off, values2, scales2, unit2,
+                          k.stride(0), k.stride(1), v.stride(0), v.stride(1), *values.stride()[:4],
+                          *scales.stride()[:4], values2.stride(0), scales2.stride(0), NB=d // Q8_BLOCK.value,
+                          MIRROR=mirrored, num_warps=1)
+
+
+@triton.jit
+def _write_model(K, V, KV, UNIT, OFF, KV2, UNIT2, stride_kt, stride_kh, stride_vt, stride_vh, stride_u, stride_i,
+                 stride_h, stride_t, stride2_u, D: tl.constexpr, BLOCK_D: tl.constexpr, MIRROR: tl.constexpr):
     t = tl.program_id(0)
     h = tl.program_id(1)
     unit = tl.load(UNIT + t).to(tl.int64)
     off = tl.load(OFF + t)
     d = tl.arange(0, BLOCK_D)
     ok = d < D
+    k = tl.load(K + t * stride_kt + h * stride_kh + d, mask=ok)
+    v = tl.load(V + t * stride_vt + h * stride_vh + d, mask=ok)
     dst = KV + unit * stride_u + h * stride_h + off * stride_t + d
-    tl.store(dst, tl.load(K + t * stride_kt + h * stride_kh + d, mask=ok), mask=ok)
-    tl.store(dst + stride_i, tl.load(V + t * stride_vt + h * stride_vh + d, mask=ok), mask=ok)
+    tl.store(dst, k, mask=ok)
+    tl.store(dst + stride_i, v, mask=ok)
+    if MIRROR:
+        unit2 = tl.load(UNIT2 + t).to(tl.int64)
+        if unit2 >= 0:
+            dst = KV2 + unit2 * stride2_u + h * stride_h + off * stride_t + d
+            tl.store(dst, k, mask=ok)
+            tl.store(dst + stride_i, v, mask=ok)
 
 
-def write_model(k: torch.Tensor, v: torch.Tensor, kv: torch.Tensor, unit: torch.Tensor, off: torch.Tensor) -> None:
-    """k, v [T, Hkv, D] copied into model-dtype pages [units, 2, Hkv, page, D] at (unit[t], off[t]): one launch for
-    both, one program per token and kv head (bitwise: a copy)."""
+def write_model(k: torch.Tensor, v: torch.Tensor, kv: torch.Tensor, unit: torch.Tensor, off: torch.Tensor,
+                mirror=None) -> None:
+    """k, v [T, Hkv, D] copied into model-dtype pages [units, 2, Hkv, page, D] at (unit[t], off[t]), and into the
+    `mirror`'s (`_mirror`) at (unit2[t], off[t]) where unit2[t] >= 0: one launch for both, one program per token and
+    kv head (bitwise: a copy)."""
     t, hkv, d = k.shape
+    (kv2,), unit2, mirrored = _mirror(kv, unit, mirror)
     assert k.dtype == v.dtype == kv.dtype and k.stride(-1) == 1 and v.stride(-1) == 1 and kv.stride(-1) == 1
     if t == 0:
         return
-    _write_model[(t, hkv)](k, v, kv, unit, off, k.stride(0), k.stride(1), v.stride(0), v.stride(1), *kv.stride()[:4],
-                           D=d, BLOCK_D=triton.next_power_of_2(d), num_warps=1)
+    _write_model[(t, hkv)](k, v, kv, unit, off, kv2, unit2, k.stride(0), k.stride(1), v.stride(0), v.stride(1),
+                           *kv.stride()[:4], kv2.stride(0), D=d, BLOCK_D=triton.next_power_of_2(d), MIRROR=mirrored,
+                           num_warps=1)
 
 
 @triton.jit
@@ -464,10 +503,25 @@ def _norm_rope(X, W, TABLE, pos, eps, offset, D: tl.constexpr, ROT: tl.constexpr
 
 
 @triton.jit
-def _qk_rope_kv(Q, K, V, POS, QW, KW, TABLE, QOUT, KV, KS, UNIT, OFF,
+def _store_kv(k, v, DST, SCALES, stride_i, stride_si, D: tl.constexpr, BLOCK_D: tl.constexpr, FMT: tl.constexpr):
+    """One token's k and v [BLOCK_D] of one kv head into its slot: DST (q8_0: values, and SCALES) is k's."""
+    i = tl.arange(0, BLOCK_D)
+    if FMT == Q8_0:
+        nb: tl.constexpr = D // Q8_BLOCK
+        _store_kv_q8_0(tl.reshape(k.to(tl.float32), [nb, Q8_BLOCK]), tl.reshape(v.to(tl.float32), [nb, Q8_BLOCK]),
+                       DST, SCALES, stride_i, stride_si, nb)
+    else:
+        tl.store(DST + i, k, mask=i < D)
+        tl.store(DST + stride_i + i, v, mask=i < D)
+
+
+@triton.jit
+def _qk_rope_kv(Q, K, V, POS, QW, KW, TABLE, QOUT, KV, KS, UNIT, OFF, KV2, KS2, UNIT2,
                 stride_qt, stride_qh, stride_kt, stride_kh, stride_vt, stride_vh,
-                stride_u, stride_i, stride_h, stride_t, stride_su, stride_si, stride_sh, stride_st, eps, offset,
-                HQ: tl.constexpr, D: tl.constexpr, ROT: tl.constexpr, BLOCK_D: tl.constexpr, FMT: tl.constexpr):
+                stride_u, stride_i, stride_h, stride_t, stride_su, stride_si, stride_sh, stride_st,
+                stride2_u, stride2_su, eps, offset,
+                HQ: tl.constexpr, D: tl.constexpr, ROT: tl.constexpr, BLOCK_D: tl.constexpr, FMT: tl.constexpr,
+                MIRROR: tl.constexpr):
     t = tl.program_id(0)
     h = tl.program_id(1)
     pos = tl.load(POS + t).to(tl.int64)
@@ -483,34 +537,38 @@ def _qk_rope_kv(Q, K, V, POS, QW, KW, TABLE, QOUT, KV, KS, UNIT, OFF,
         v = tl.load(V + t * stride_vt + h * stride_vh + i, mask=i < D)
         unit = tl.load(UNIT + t).to(tl.int64)
         off = tl.load(OFF + t)
-        dst = KV + unit * stride_u + h * stride_h + off * stride_t
-        if FMT == Q8_0:
-            nb: tl.constexpr = D // Q8_BLOCK
-            scales = KS + unit * stride_su + h * stride_sh + off * stride_st
-            _store_q8_0(tl.reshape(k.to(tl.float32), [nb, Q8_BLOCK]), dst, scales, nb)
-            _store_q8_0(tl.reshape(v.to(tl.float32), [nb, Q8_BLOCK]), dst + stride_i, scales + stride_si, nb)
-        else:
-            tl.store(dst + i, k, mask=i < D)
-            tl.store(dst + stride_i + i, v, mask=i < D)
+        _store_kv(k, v, KV + unit * stride_u + h * stride_h + off * stride_t,
+                  KS + unit * stride_su + h * stride_sh + off * stride_st, stride_i, stride_si, D, BLOCK_D, FMT)
+        if MIRROR:
+            unit2 = tl.load(UNIT2 + t).to(tl.int64)
+            if unit2 >= 0:
+                _store_kv(k, v, KV2 + unit2 * stride2_u + h * stride_h + off * stride_t,
+                          KS2 + unit2 * stride2_su + h * stride_sh + off * stride_st, stride_i, stride_si, D, BLOCK_D,
+                          FMT)
 
 
 def qk_rope_kv(q: torch.Tensor, k: torch.Tensor, v: torch.Tensor, positions: torch.Tensor, q_weight: torch.Tensor,
-               k_weight: torch.Tensor, table: torch.Tensor, kv, unit: torch.Tensor, off: torch.Tensor, *, eps: float,
-               offset: float, rotary_dim: int) -> torch.Tensor:
-    """`attention.qk_rope_kv@1` (std.mixers.gqa): q's and k's heads normed and rotated (q [T, Hq, ≥ D], its first D
-    per head), k and v [T, Hkv, D] written into the model-dtype pages or q8_0's (values, scales) at (unit[t], off[t]);
-    returns q' [T, Hq, D]. One launch, one program per token and head (q's heads, then kv heads)."""
+               k_weight: torch.Tensor, table: torch.Tensor, kv, unit: torch.Tensor, off: torch.Tensor, mirror=None, *,
+               eps: float, offset: float, rotary_dim: int) -> torch.Tensor:
+    """`attention.qk_rope_kv@2` (std.mixers.gqa; `@1` without `mirror`): q's and k's heads normed and rotated (q [T,
+    Hq, ≥ D], its first D per head), k and v [T, Hkv, D] written into the model-dtype pages or q8_0's (values, scales)
+    at (unit[t], off[t]), and into the `mirror`'s (`_mirror`) at (unit2[t], off[t]) where unit2[t] >= 0; returns q'
+    [T, Hq, D]. One launch, one program per token and head (q's heads, then kv heads)."""
     (t, hq, _), (_, hkv, d) = q.shape, k.shape
     out = torch.empty(t, hq, d, dtype=k.dtype, device=k.device)
     if t == 0:
         return out
     values, scales = kv if isinstance(kv, tuple) else (kv, kv)
+    parts2, unit2, mirrored = _mirror(kv, unit, mirror)
+    values2, scales2 = parts2 if len(parts2) == 2 else parts2 * 2
     assert all(x.stride(-1) == 1 for x in (q, k, v, values, scales)) and k.dtype == v.dtype == q.dtype
     fmt = Q8_0 if isinstance(kv, tuple) else MODEL
     assert fmt == MODEL or d % Q8_BLOCK.value == 0 and d == triton.next_power_of_2(d)
     block = triton.next_power_of_2(d)
     _qk_rope_kv[(t, hq + hkv)](q, k, v, positions, q_weight, k_weight, table, out, values, scales, unit, off,
+                               values2, scales2, unit2,
                                q.stride(0), q.stride(1), k.stride(0), k.stride(1), v.stride(0), v.stride(1),
-                               *values.stride()[:4], *scales.stride()[:4], eps, offset,
-                               HQ=hq, D=d, ROT=rotary_dim, BLOCK_D=block, FMT=fmt, num_warps=1 if block <= 128 else 2)
+                               *values.stride()[:4], *scales.stride()[:4], values2.stride(0), scales2.stride(0),
+                               eps, offset, HQ=hq, D=d, ROT=rotary_dim, BLOCK_D=block, FMT=fmt, MIRROR=mirrored,
+                               num_warps=1 if block <= 128 else 2)
     return out

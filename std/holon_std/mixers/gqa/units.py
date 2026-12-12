@@ -160,6 +160,8 @@ class GQA(nn.Module):
         facts = {"heads": params["heads"], "kv_heads": params["kv_heads"], "head_dim": params["head_dim"],
                  "page": specs[0].shape.tokens_per_unit, "q_dtype": dtype, "kv_dtype": kernels.kv_dtype(layout, dtype),
                  "layout": layout, "max_seqs": ctx.options["max_seqs"]} | cls.masks(params)
+        if ctx.options.get("planner.device_table"):  # tables written on the device in the step: a composing unit
+            facts["device_table"] = True             # plans these kernels itself, with Pages whose host_table is None
         if ctx.options.get("planner.device_lens"):   # lengths only on the device (drafter sub-steps): verify kernel
             verify = ctx.select_kernel(kernels.VERIFY, site=specs[0].group, **facts).impl(ctx, **facts)
             return Planner(verify, verify, verify, needs_host_lens=False, prefill_mixes=False)
@@ -214,16 +216,17 @@ class GQA(nn.Module):
         return ctx.select_kernel(kernels.QK_ROPE_KV, site=f"std.mixers.gqa[layer={layer}]", **facts).impl(ctx, **facts)
 
     def kv_layer(self):
-        """This layer's pages as its layout's kernels read them (kernels.py): a tensor, or q8_0's (values, scales)."""
+        """This layer's pages as its layout's kernels read them (kernels.py): a tensor, or q8_0's (values, scales); on
+        the device (a mapped host pool's alias, a device pool's buffer)."""
         pool, index, n_layers, page, dtype, layout = self._kv
         shape = (pool.capacity, 2, self.kv_heads, page, self.head_dim)
         if layout == "kv.hnd.q8_0":
             n = 2 * self.kv_heads * page * self.head_dim
-            units = pool.view(torch.uint8, (n_layers, pool.capacity, pool.unit_bytes // n_layers))[index]
+            units = pool.device_view(torch.uint8, (n_layers, pool.capacity, pool.unit_bytes // n_layers))[index]
             return (units[:, :n].view(torch.int8).view(shape),
                     units[:, n:].view(torch.float16).view(*shape[:-1], self.head_dim // kernels.Q8_BLOCK))
         dtype = torch.float8_e4m3fn if layout == "kv.hnd.fp8" else dtype
-        return pool.view(dtype, (n_layers, *shape))[index]
+        return pool.device_view(dtype, (n_layers, *shape))[index]
 
     def finalize_weights(self, ctx) -> None:
         merge = getattr(type(self.q_proj), "merge", None)          # one matmul for q, k, v where the linears allow

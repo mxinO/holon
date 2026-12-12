@@ -50,7 +50,8 @@ class SiluMul:
 
 
 class PagedAttention:
-    """`attention.paged_prefill/decode/verify@1` (any dtype; the `causal` and `window` facts too)."""
+    """`attention.paged_prefill/decode/verify@1` (any dtype; the `causal`, `window` and `device_table` facts too: the
+    table is read in `run`)."""
 
     def __init__(self, ctx, *, causal: bool = True, window: int = 0, **facts) -> None:
         self.causal, self.window = causal, window
@@ -63,11 +64,13 @@ class PagedAttention:
 
 
 class KvWrite:
+    """`kv_write@2` (and `@1`: no mirror)."""
+
     def __init__(self, ctx, **facts) -> None:
         pass
 
-    def __call__(self, k, v, kv, unit, off) -> None:
-        gqa.kv_write(k, v, kv, unit, off)
+    def __call__(self, k, v, kv, unit, off, mirror=None) -> None:
+        gqa.kv_write(k, v, kv, unit, off, mirror)
 
 
 class CausalAttention:
