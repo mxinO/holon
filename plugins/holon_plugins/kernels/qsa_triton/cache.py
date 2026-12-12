@@ -502,6 +502,7 @@ class QsaCache:
 
     def prepare(self, state, seq, positions, units, ahead: int = 0) -> None:
         sh = ((ahead + self.ratio - 1) // self.ratio).bit_length()          # lanes a token: the next power of 2
+        assert sh <= 10, ahead                                                 # (a token a 1,024-lane tile at most)
         lanes = 16 if max(1, len(seq)) << sh <= 16 else TILE
         _prepare[(self.layers,)](seq, positions, units, state.maps, state.tags, state.stamps, state.clock,
                                  state.epoch, self.victims, self.errors, len(seq), ahead, sh, units.stride(0),
