@@ -878,3 +878,15 @@ the panel before commit).
   its capacity in the start log (`holon: context: the state pools hold N tokens: k of max_seqs … at max_model_len
   … at once`) and the README states it against host's, `--plugin-options qsa.kv=host` the one flag for more long
   sequences at once; acceptance 3 and RULER are claimed on the placement the lock ships, streamed 262K reported.
+- **Staged writes by DMA** (coordinator, 2026-12-12): a staged step's KV (`qk_rope_kv` into staging alone, its `@1`
+  form; no contract change) and raw index keys (`qsa_index@2` into a device scratch of the written pages, a row's
+  first page begun before the step gathered from the host) go to the host as whole units, one `cudaMemcpyAsync` a
+  run of host-contiguous units on the compute stream (`stream.copy_runs`), when the step writes ≥ `DMA_TOKENS` (16)
+  tokens a run; fewer (a fragmented host pool, many short rows) keep the SM stores. `write_kv` stages only the blocks
+  it writes into. RTX A5000, 1K prefill (one session, ABBA): resident 237.4 / 242.6 ms, streamed 240.6 / 237.9
+  (**≈ 1.00**; the SM stores 251.5); a layer's `_qk_rope_kv` 594 → 34 µs + a 51 µs copy, `_index` 249 → 5 µs + 15.
+  Decode unchanged (8.96 / 8.96 and 9.08 / 8.96 ms, the parent commit against this). 1(b) and 1(d) bit-equal (1(d):
+  the digests of c4da3679, long 720 and agent 8,259 rows, 0 errors). 1(b) now checks after every step that each
+  current slot of a real row equals its host unit at the computed positions: a partial unit's copy skipped (a chunk
+  ending mid-unit, then a short SM chunk) passed the bitwise trace and fails this; plant `dma_last_run` (each copy
+  drops its last run) fails it at the first staged step.

@@ -130,7 +130,7 @@ class QSA(nn.Module):
             planner.mixes_row_kinds = layout == "qsa.idx"
             return planner
         if layout == "qsa.idx_raw":
-            return stream.RawPlanner()
+            return stream.RawPlanner(specs[0], ctx, limit)
         attn = _gqa(params)
         if specs[0].host:                                # the streamed `kv`
             return stream.StreamPlanner(params, specs, ctx, attn)
@@ -201,12 +201,24 @@ class QSA(nn.Module):
                 units[:, raw_bytes:].view(torch.float32).view(-1, page // self.ratio, self.dk))
 
     def _write_index(self, ik: torch.Tensor, ctx) -> torch.Tensor:
-        """The step's index keys stored and pooled (`qsa_index@1`, streamed `@2`); the pooled keys returned."""
+        """The step's index keys stored and pooled (`qsa_index@1`, streamed `@2`); the pooled keys returned. A staged
+        streamed step's (`RawStaged`) raw keys go into the scratch (the rows' pages begun before the step gathered
+        first, so a block they complete pools as from the host), then to the host by DMA, whole pages."""
         dev, meta = ctx.batch.dev, ctx.meta("idx")
         raw, pooled = self._idx_layer()
-        extra = (ctx.meta("idx_raw").pages.table,) if self.streamed else ()
+        extra, staged = (), None
+        if self.streamed:
+            raw_meta = ctx.meta("idx_raw")
+            extra, staged = (raw_meta.pages.table,), raw_meta.staged
+        if staged is not None:
+            host = raw.view(len(raw), -1).view(torch.uint8)
+            if staged.gathered:
+                staged.scratch[staged.dst] = host[staged.src]
+            raw, extra = staged.scratch.view(raw.dtype).view(-1, *raw.shape[1:]), (staged.table,)
         self._index(ik, raw, pooled, meta.pages.table, meta.seq, dev.positions, self.index_k_norm, self.cos_sin,
                     *extra)
+        if staged is not None:
+            stream.copy_runs(host, staged.scratch, staged.runs)
         return pooled
 
     def _indexer(self, x: torch.Tensor, positions: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
@@ -247,10 +259,15 @@ class QSA(nn.Module):
         self._write_index(ik, ctx)
         if not self.streamed:
             return self.attn.write_kv(x, ctx)
-        kv = ctx.meta("kv")                               # into the cache on both paths (D11): a staged step's
+        kv, layer = ctx.meta("kv"), self._idx[1]          # into the cache on both paths (D11): a staged step's
         if not kv.prepared:                               # group runs its `prepare` here, once
             kv.cache.prepare(kv, ctx.batch.dev.positions)
-        self.attn.write_kv(x, ctx, (self.attn.kv_view(kv.state.cache[self._idx[1]]), kv.units[self._idx[1]]))
+        mirror, staged = (self.attn.kv_view(kv.state.cache[layer]), kv.units[layer]), kv.staged
+        if staged is None or staged.runs is None:
+            return self.attn.write_kv(x, ctx, mirror)
+        kv.cache.kernel.stage(kv.state, layer, staged.buffer, *staged.part)     # the blocks it writes into, begun
+        self.attn.write_kv(x, ctx, mirror, self.attn.kv_view(staged.buffer), staged.unit2)   # before, then by DMA
+        stream.copy_runs(kv.state.host[layer], staged.buffer, staged.runs)
 
     def _streamed(self, x: torch.Tensor, ctx, iq: torch.Tensor, pooled: torch.Tensor) -> torch.Tensor:
         """The streamed attention (stream.py, D5–D7): the cache path or the staging path, as the step's planner says."""
@@ -270,7 +287,11 @@ class QSA(nn.Module):
             return self.attn.o_proj(o.reshape(x.shape[0], -1))
         kv.cache.kernel.stage(state, layer, staged.buffer, staged.seq, staged.blocks, staged.dst)
         region = self.attn.kv_view(staged.buffer)
-        q, gate = self.attn.project_and_write(x, ctx, host, (region, staged.unit2))
+        if staged.runs is None:
+            q, gate = self.attn.project_and_write(x, ctx, host, (region, staged.unit2))
+        else:                                              # into staging alone (the blocks' earlier tokens staged),
+            q, gate = self.attn.project_and_write(x, ctx, region, unit=staged.unit2)
+            stream.copy_runs(state.host[layer], staged.buffer, staged.runs)              # then to the host by DMA
         if kv.dense:
             out = self._gated(x, kv.kernel.run(q, region, kv.handle), gate)
         else:

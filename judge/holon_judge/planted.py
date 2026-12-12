@@ -150,9 +150,9 @@ def qsa_no_mirror(head: bool) -> Iterator[None]:
 
     fired, write = collections.Counter(), GQA.write_kv
     if head:
-        def planted(self, x, ctx, mirror=None):
+        def planted(self, x, ctx, mirror=None, *target):
             fired[_when()] += mirror is not None
-            return write(self, x, ctx)
+            return write(self, x, ctx, None, *target)
         target, name = GQA, "write_kv"
     else:
         streamed = units.QSA._streamed
@@ -285,6 +285,23 @@ def select_bound_short() -> Iterator[None]:
     with mock.patch.object(units.IndexPlanner, "plan_bounds", planted):
         yield
     print(f"plant select_bound_short fired: {dict(fired)}", file=sys.stderr)
+
+
+@contextlib.contextmanager
+def dma_last_run() -> Iterator[None]:
+    """Streamed QSA (docs/dev/v1-long-context.md §11, the staged step's DMA): each copy of a staged step's written
+    units to the host (KV and raw index keys) drops its last run, so those host units keep what they held. Reports
+    how often it fired."""
+    from holon_std.mixers.qsa import stream
+
+    fired, copy = collections.Counter(), stream.copy_runs
+
+    def planted(dst, src, runs):
+        fired[_when()] += 1
+        return copy(dst, src, runs[:-1])
+    with mock.patch.object(stream, "copy_runs", planted):
+        yield
+    print(f"plant dma_last_run fired: {dict(fired)}", file=sys.stderr)
 
 
 @contextlib.contextmanager
@@ -3650,7 +3667,7 @@ PLANTS: dict[str, Callable[[], contextlib.AbstractContextManager[None]]] = {
     "mtp_stream0": mtp_stream0, "linear_rows_swap": linear_rows_swap,
     "no_mirror": lambda: qsa_no_mirror(False), "mtp_no_mirror": lambda: qsa_no_mirror(True),
     "no_seed_refresh": qsa_no_seed_refresh, "stale_map": qsa_stale_map, "no_epoch": qsa_no_epoch,
-    "no_materialize_bump": no_materialize_bump, "select_bound_short": select_bound_short,
+    "no_materialize_bump": no_materialize_bump, "select_bound_short": select_bound_short, "dma_last_run": dma_last_run,
     # Qwen4-35B-A3B's merged layouts (docs/dev/v1-qwen4-35b.md §4): the LCm tiny model's CPU tests
     "gdn_ba_swapped": gdn_ba_swapped, "gdn_z_heads_untiled": gdn_z_heads_untiled,
     "mtp_eh_halves_swapped": mtp_eh_halves_swapped,

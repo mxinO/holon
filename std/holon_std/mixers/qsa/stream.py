@@ -20,10 +20,14 @@ the cache and attends through the layer's map (dense: gqa's decode or verify op 
 columns, the `device_table` fact). Every other step takes the **staging path** (eager): built on the host from the
 `kv` host table, a staging table (each row's blocks → staging units, deduplicated by host unit) and a gather list;
 per layer `stage` gathers the rows' earlier blocks, the writes mirror into staging, the attention reads staging
-(dense: gqa's prefill op over the staging table), then `seed` refreshes and caches what was staged. A write without
-attention (`write_kv`: a drafter's head) mirrors into the cache on both paths: on a staged step it runs its group's
-`prepare` first, once. A drafter sub-step's planner gathers its mirror units from the maps the step's `prepare`
-pre-claimed (`ahead`: the drafter's lookahead).
+(dense: gqa's prefill op over the staging table), then `seed` refreshes and caches what was staged. A staged step
+that writes at least `DMA_TOKENS` tokens a run of its written units (host-contiguous and staging-contiguous) writes
+its KV into staging alone and copies those units to the host by DMA, whole units, on the compute stream; its raw
+index keys likewise go through a device scratch (`RawPlanner`): SM stores into mapped host memory are slow (7–10×
+a copy-engine copy). A write without attention (`write_kv`: a drafter's head) mirrors into the cache on both paths:
+on a staged step it runs its group's `prepare` first, once (with DMA it stages the blocks it writes into first). A
+drafter sub-step's planner gathers its mirror units from the maps the step's `prepare` pre-claimed (`ahead`: the
+drafter's lookahead).
 """
 from __future__ import annotations
 
@@ -41,6 +45,9 @@ from .reference import all_blocks
 MODES = ("device", "host", "auto")
 AUTO_ABOVE = 65_536                   # `auto` streams longer contexts (Strata's threshold on 16 and 24 GB cards)
 CACHE_TOKENS = 32_768                 # `qsa.cache_tokens`' default (Strata's `--kv-resident`)
+DMA_TOKENS = 16                       # a staged step copies its written units to the host by DMA when it writes at
+#                                       least this many tokens a run of them (fewer: SM stores of a few tokens cost
+#                                       less than a copy's launch, ≈ 5 µs)
 
 
 def streamed(ctx) -> bool:
@@ -85,19 +92,92 @@ def step_kind(plan, limit: int) -> tuple[bool, tuple | None]:
     return dense, ((len(lens), lens[0], dense) if uniform else None)
 
 
+def runs(host: np.ndarray, local: np.ndarray) -> np.ndarray:
+    """[n, 3] (host unit, local unit, units): the maximal runs of `host` (ascending, distinct) whose `local` units
+    ascend with them by one."""
+    if not len(host):
+        return np.zeros((0, 3), dtype=np.int64)
+    cut = np.flatnonzero((np.diff(host) != 1) | (np.diff(local) != 1)) + 1
+    first, end = np.concatenate([[0], cut]), np.concatenate([cut, [len(host)]])
+    return np.stack([host[first], local[first], end - first], axis=1)
+
+
+def copy_runs(dst: torch.Tensor, src: torch.Tensor, runs: np.ndarray) -> None:
+    """`dst[h : h + n] = src[s : s + n]` for each run (h, s, n): one copy-engine DMA each (`cudaMemcpyAsync` on the
+    current stream, so ordered before every later reader of `dst` on it and after the step's fences)."""
+    for h, s, n in runs.tolist():
+        dst[h:h + n].copy_(src[s:s + n])
+
+
+@dataclasses.dataclass(eq=False)
+class RawStaged:
+    """A staged step's raw keys (written into a device scratch, then copied to the host by DMA): the scratch [S,
+    unit] and its table [R, MB] (each written page's scratch unit); the rows' first pages written from mid-page,
+    gathered from the host first (`src` host units → `dst` scratch units, `gathered` of them); the copies' runs."""
+
+    scratch: torch.Tensor
+    table: torch.Tensor
+    src: torch.Tensor
+    dst: torch.Tensor
+    gathered: int
+    runs: np.ndarray
+
+
 @dataclasses.dataclass(eq=False)
 class RawMeta:
     pages: Any
     graph_key: Any = ("qsa.idx_raw",)
+    staged: RawStaged | None = None
 
 
 class RawPlanner:
-    """The `idx_raw` group's: its pages (`qsa_index@2`'s `raw_table`), with a key so steps stay graphed."""
+    """The `idx_raw` group's: its pages (`qsa_index@2`'s `raw_table`), with a key so steps stay graphed. A staged
+    step (no key, D6) that writes enough tokens a run (`DMA_TOKENS`) writes into a device scratch instead
+    (`RawStaged`)."""
 
     mixes_row_kinds = False
 
+    def __init__(self, spec: StateSpec, ctx, limit: int) -> None:
+        self.ctx, self.name, self.limit = ctx, spec.group, limit
+        self.page, unit = spec.shape.tokens_per_unit, spec.shape.unit_bytes // len(spec.layers)
+        tokens = max(ctx.options["max_step_tokens"], ctx.options["max_verify_tokens"])
+        self.scratch = ctx.static(f"std.mixers.qsa.raw_scratch[{unit}]", (-(-tokens // self.page)
+                                                                            + 2 * ctx.options["max_seqs"], unit),
+                                  torch.uint8, shared=True)
+        self.table: torch.Tensor | None = None
+
     def plan_bounds(self, batch, pages) -> RawMeta:
-        return RawMeta(pages)
+        meta = RawMeta(pages)
+        if step_kind(batch.plan, self.limit)[1] is None:
+            meta.staged = self._staged(batch.plan, pages)
+        return meta
+
+    def _staged(self, plan, pages) -> RawStaged | None:
+        """The written pages, one scratch unit a host unit, in host order; None below `DMA_TOKENS` a run."""
+        if self.table is None:
+            self.table = self.ctx.static(f"std.mixers.qsa.raw_table[{self.name}]", tuple(pages.table.shape),
+                                         torch.int32)
+        page, cols = self.page, self.table.shape[1]
+        start, n = plan.start_upper.astype(np.int64), plan.n_query.astype(np.int64)
+        slots = plan.slots.astype(np.int64)
+        first = start // page
+        count = np.where(n > 0, -(-(start + n) // page) - first, 0)
+        offset = np.concatenate([[0], np.cumsum(count)])
+        row = np.repeat(np.arange(len(slots)), count)
+        col = first[row] + np.arange(int(offset[-1])) - offset[row]
+        units, dst = np.unique(pages.host_table[slots[row], col], return_inverse=True)
+        if len(units) > len(self.scratch):
+            raise RuntimeError(f"std.mixers.qsa: a staged step writes {len(units)} raw pages, the scratch holds "
+                               f"{len(self.scratch)}")
+        copies = runs(units, np.arange(len(units)))
+        if int(n.sum()) < DMA_TOKENS * len(copies):
+            return None
+        mid = offset[:-1][(count > 0) & (start % page != 0)]          # each such row's first page
+        parts = [slots[row] * cols + col, dst, units[dst[mid]], dst[mid]]
+        flat = torch.as_tensor(np.concatenate(parts).astype(np.int32)).to(self.table.device, non_blocking=True)
+        index, value, src, gather = flat.split([len(p) for p in parts])
+        self.table.view(-1).index_copy_(0, index.long(), value)
+        return RawStaged(self.scratch, self.table, src.long(), gather.long(), len(mid), copies)
 
     def prepare_device(self, meta: RawMeta, ctx) -> None:
         pass
@@ -106,7 +186,9 @@ class RawPlanner:
 @dataclasses.dataclass(eq=False)
 class Staged:
     """A staged step's device lists (D6): the staging region's units [S, unit] and table [R, MB]; `stage`'s gather
-    list; each token's mirror unit; `seed`'s rows."""
+    list; each token's staging unit; `seed`'s rows. With `runs` (`DMA_TOKENS`), the step's KV is written into staging
+    alone and its written units copied to the host by DMA (`copy_runs`); `part` is the gather list's entries the step
+    writes into (its rows' blocks begun before it), which a write without attention gathers first."""
 
     buffer: torch.Tensor
     table: torch.Tensor
@@ -118,6 +200,8 @@ class Staged:
     written: torch.Tensor
     staged: torch.Tensor
     prompt: torch.Tensor
+    runs: np.ndarray | None = None
+    part: tuple[torch.Tensor, torch.Tensor, torch.Tensor] | None = None
 
 
 @dataclasses.dataclass(eq=False)
@@ -307,12 +391,17 @@ class _Cache:
         tokens = np.repeat(np.arange(len(slots)), n)
         position = start[tokens] + np.arange(int(n.sum())) - np.repeat(np.cumsum(n) - n, n)
         unit2 = dst[first[tokens] + position // ratio]
+        local = np.unique(unit2)                     # the units written (ascending, so their host units too)
+        copies = runs(units[local], local)
+        if len(unit2) < DMA_TOKENS * len(copies):
+            copies = None
+        part = gather[block[gather] >= (start // ratio)[row[gather]]]
         cols = table.shape[1]
         parts = [slots[row] * cols + block, dst, slots[row[gather]], block[gather], dst[gather], unit2, slots,
-                 start // ratio, reads, (plan.n_logits < plan.n_query)]
+                 start // ratio, reads, (plan.n_logits < plan.n_query), slots[row[part]], block[part], dst[part]]
         lens = [len(p) for p in parts]
         flat = torch.as_tensor(np.concatenate(parts).astype(np.int32)).to(table.device, non_blocking=True)
-        index, value, seq, blocks, dst_, unit2_, rows, written, staged, prompt = flat.split(lens)
+        index, value, seq, blocks, dst_, unit2_, rows, written, staged, prompt, *part_ = flat.split(lens)
         table.view(-1).index_copy_(0, index.long(), value)
         return Staged(self.staging.device_view(torch.uint8, (self.staging.capacity, self.unit)), table, seq, blocks,
-                      dst_, unit2_, rows, written, staged, prompt != 0)
+                      dst_, unit2_, rows, written, staged, prompt != 0, copies, tuple(part_))

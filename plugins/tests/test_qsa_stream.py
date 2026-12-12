@@ -8,11 +8,14 @@ hit by slot 1's first request after slot 0's prompt is published (no swap); two 
 publish swaps a running row's columns); a slot reused, the step after its occupant ends, by a request hitting a third
 request's prefix that differs at block 0 from the occupant's; a preemption; a park through `std.state_tier` of a
 request whose last prompt chunk was published, and its reload. Both engines hold 512 tokens in every paged pool, so
-they schedule alike. The CPU provider asserts the map invariant after every call. Before start's `reset_padding()` the
-profile's steps run on the materialized pools and must leave tags on real rows; after it no real row's tag carries its
-live epoch. Counted > 0: evictions, epoch misses whose bytes differ from the host's at a position the row reads, units
-the tier served, prefix tokens saved, publish swaps, the preemption; verify rows accepting none of their drafts and
-rows accepting some. A streamed start mixing row kinds is refused, and `qsa.kv=auto` then stays resident.
+they schedule alike. The CPU provider asserts the map invariant after every call; after every step each current slot
+of a real row holds its host unit's bytes at the row's computed positions (what a staged step's DMA to the host
+skips, a partial unit's included, breaks it). Before start's `reset_padding()` the profile's steps run on the
+materialized pools and must leave tags on real rows; after it no real row's tag carries its live epoch. Counted > 0:
+evictions, epoch misses whose bytes differ from the host's at a position the row reads, units the tier served,
+prefix tokens saved, publish swaps, the preemption, slots checked against the host; verify rows accepting none of
+their drafts and rows accepting some. A streamed start mixing row kinds is refused, and `qsa.kv=auto` then stays
+resident.
 """
 import contextlib
 import pathlib
@@ -111,10 +114,13 @@ def _build(model: pathlib.Path, mode: str, budget: int | None = None) -> tuple[E
 
 class _Recorder:
     """Every step's target logits, the head's sub-step logits, the drafts and the outputs of one engine; the
-    streamed engine's epoch misses whose bytes differ from the host's where the row reads (`stale`); publish swaps."""
+    streamed engine's epoch misses whose bytes differ from the host's where the row reads (`stale`); publish swaps.
+    After every step of the streamed engine, each current slot of a real row holds its host unit's bytes at the
+    row's computed positions (`_mirrored`: a host write a staged step's DMA skipped, a partial unit among them)."""
 
     def __init__(self, engine: Engine) -> None:
         self.engine, self.log, self.rids, self.done, self.stale, self.at, self.swaps = engine, [], {}, set(), 0, {}, 0
+        self.states, self.mirrored = {}, 0
         ex, swap = engine.executor, engine.state._swap
 
         def counted(*a):
@@ -129,6 +135,9 @@ class _Recorder:
                 m._streamed = self._noting(m, m._streamed)
         for cache in _caches(engine):
             cache.kernel.resolve = self._checking(cache.kernel.resolve)
+            cache.state = self._keeping(cache, cache.state)
+        self.views = {id(m.attn._kv[0]): m.attn.kv_view for m in [*ex.model.modules(), *ex.drafter.head.modules()]
+                      if isinstance(m, units.QSA) and m.streamed}
 
     def _keep(self, kind: str, t: torch.Tensor) -> torch.Tensor:
         self.log.append((kind, t.detach().clone()))
@@ -139,6 +148,25 @@ class _Recorder:
             self.at.update(mixer=mixer, positions=ctx.batch.dev.positions)
             return run(x, ctx, iq, pooled)
         return streamed
+
+    def _keeping(self, cache, state):
+        def kept(pages):
+            self.states[cache] = out = state(pages)
+            return out
+        return kept
+
+    def _mirrored(self) -> None:
+        computed = self.engine.executor.seq_table.num_computed
+        for cache, st in self.states.items():
+            view, ratio = self.views[id(cache.host)], cache.host.tokens_per_unit
+            for layer, slot in (st.tags[:, 0] >= 0).logical_and(st.tags[:, 0] < self.engine.cfg.max_seqs).nonzero():
+                r, b, epoch = st.tags[layer, :, slot].tolist()
+                upto = min(int(computed[r]) - ratio * b, ratio)
+                if epoch != int(st.epoch[r]) or upto <= 0:
+                    continue
+                cached, host = (view(u[layer][i:i + 1]) for u, i in ((st.cache, slot), (st.host, int(st.table[r, b]))))
+                assert torch.equal(cached[..., :upto, :], host[..., :upto, :]), (cache.name, int(layer), r, b, upto)
+                self.mirrored += 1
 
     def _checking(self, resolve):
         def checked(state, layer, blocks, seq):
@@ -160,6 +188,7 @@ class _Recorder:
             out.append(name)
         table = self.engine.executor.seq_table
         self.log.append(("drafts", torch.cat([table.draft_tokens.flatten(), table.n_draft])))
+        self._mirrored()
         return out
 
 
@@ -248,7 +277,8 @@ def test_streamed_is_bitwise_resident_through_the_trace(traced):
         for k, v in cache.kernel.counts.items():
             counts[k] = counts.get(k, 0) + v
     tier = host.engine.tier.stats()
-    assert counts["evictions"] > 0 and host.stale > 0 and tier["loaded_blocks"] > 0, (counts, host.stale, tier)
+    assert counts["evictions"] > 0 and host.stale > 0 and tier["loaded_blocks"] > 0 and host.mirrored > 0, (
+        counts, host.stale, tier, host.mirrored)
     stats = host.engine.stats()
     accepting = {key[1] for key, n in host.engine.spec_counts.items() if isinstance(key, tuple) and n}
     assert stats["prefix_tokens_saved"] > 0 and host.swaps > 0 and stats["preemptions"] > 0, (stats, host.swaps)
@@ -256,7 +286,7 @@ def test_streamed_is_bitwise_resident_through_the_trace(traced):
 
 
 PLANTS = ("no_mirror", "mtp_no_mirror", "no_seed_refresh", "stale_map", "no_epoch", "no_materialize_bump",
-          "select_bound_short")
+          "select_bound_short", "dma_last_run")
 
 
 @pytest.mark.slow
