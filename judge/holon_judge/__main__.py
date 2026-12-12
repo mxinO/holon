@@ -44,9 +44,12 @@
                                    [--pressure-args "<overrides>"] [--plant <bug> ...] [--json <file>]
                                    # state tiers: invariance, the null test, run-identity, plants
                                    # (docs/dev/v1-kv-tiers.md)
+    python -m holon_judge kv-length --model <.gguf | hf dir> [--lock <lock>] --engine-args "<candidate flags>"
+                                   [--lengths 32768 65536 131072] [--positions 512] [--json <file>]
+                                   # q8_0 KV at length vs bf16 resident (docs/dev/v1-long-context.md 2(b))
 
-`compare`, `l2`, `gate`, `snapshot-diff`, `snapshot`, `bounded`, `constrained` and `tiers` exit with status 1 on a
-failed check.
+`compare`, `l2`, `gate`, `snapshot-diff`, `snapshot`, `bounded`, `constrained`, `tiers` and `kv-length` exit with
+status 1 on a failed check.
 """
 from __future__ import annotations
 
@@ -62,7 +65,7 @@ import time
 
 import torch
 
-from . import golden, modes
+from . import golden, kv_length, modes
 from . import kv as kv_format
 from .compare import Result, compare, compare_drafter
 from .planted import PLANTS, TIER_PLANTS
@@ -449,6 +452,63 @@ def _bounded(a: argparse.Namespace) -> int:
     return 0 if report["passed"] else 1
 
 
+def _kv_length(a: argparse.Namespace) -> int:
+    """`holon_judge kv-length` (holon_judge/kv_length.py): each arm's engine started as `holon serve` starts one (the
+    lock's table under the engine args, the host budget, the context clamped to what fits), a clamp refused."""
+    import gc
+
+    from holon.core import plans
+    from holon.core.assembly import resolve_model
+    from holon.core.cli import engine_flags, engine_settings, host_budget, layered
+    from holon.core.engine import Engine, EngineConfig
+    from holon.core.plugins import PluginSet, discover
+
+    from . import gguf, kv_length
+
+    path, lengths = golden.resolve_model(a.model), sorted(a.lengths)
+    flags = argparse.ArgumentParser()
+    engine_flags(flags, given_only=True)
+    given = engine_settings(flags.parse_args(shlex.split(a.engine_args)))
+    if a.lock is not None:                                         # (its kernel pins as preferences, as serve's)
+        given = layered(plans.lock_overrides(plans.read(a.lock)), given)
+    need = lengths[-1] + a.positions + 1                           # the longest prompt and its one sampled token
+    asked = given.get("max_model_len", "auto")
+    given["max_model_len"] = max(asked if isinstance(asked, int) else 0, need)
+    source, _ = resolve_model(PluginSet(discover()), EngineConfig(model=str(path), **given))
+    docs = kv_length.documents(source.tokenizer(), a.prompts, lengths[-1], a.positions)
+    prompts = kv_length.prompt_set(docs, lengths)
+    recs, arms = {}, {}
+    for arm, over in (("candidate", {}), ("reference", kv_length.REFERENCE)):
+        settings = layered(given, over)
+        budget = host_budget(settings) if settings.get("device", "cuda") != "cpu" else None
+        settings = {"clamp_context": True, "memory_fraction": 0.0} | (
+            {"host_memory": budget} if budget is not None else {}) | settings
+        engine = Engine(EngineConfig(model=str(path), **settings))
+        if engine.cfg.max_model_len < need:
+            engine.close()
+            raise SystemExit(f"kv-length: the {arm}'s max_model_len {settings['max_model_len']} clamped to "
+                             f"{engine.cfg.max_model_len} (< {need}): give the pools more memory")
+        recs[arm], meta = kv_length.record(engine, prompts, a.positions, a.k)
+        arms[arm] = meta | {"max_model_len": engine.cfg.max_model_len, "plugin_options": engine.cfg.plugin_options,
+                            "host_memory": engine.cfg.host_memory, "plan_id": plans.plan_of(engine).plan_id}
+        engine.close()
+        del engine
+        gc.collect()
+        torch.cuda.empty_cache()
+    report = kv_length.judge(recs["reference"], recs["candidate"], lengths)
+    meta = gguf.file_meta(path) if path.suffix == ".gguf" else golden.model_meta(path)
+    report |= {"model": meta["model"], "lock": a.lock, "engine_args": a.engine_args, "lengths": lengths,
+               "positions": a.positions, "k": a.k, "commit": kv_length.COMMIT,
+               "documents": [{k: d[k] for k in ("name", "own", "filler")} for d in docs],
+               "prompts": [{"id": p.id, "n_tokens": len(p.ids)} for p in prompts.prompts], "arms": arms,
+               "hardware": golden.hardware(torch.device("cuda")), "torch": torch.__version__}
+    print(kv_length.table(report))
+    if a.json:
+        pathlib.Path(a.json).parent.mkdir(parents=True, exist_ok=True)
+        pathlib.Path(a.json).write_text(json.dumps(report, indent=1, default=str) + "\n")
+    return 0 if report["passed"] else 1
+
+
 def _constrained(a: argparse.Namespace) -> int:
     from holon.core.assembly import resolve_model
     from holon.core.cli import engine_config, engine_flags
@@ -755,7 +815,22 @@ def main(argv: list[str] | None = None) -> int:
     b.add_argument("--plant", choices=sorted(PLANTS), help="calibration: run with a planted bug (must fail)")
     b.set_defaults(run=_bounded)
 
-    cs = sub.add_parser("constrained", help="grammar with speculation vs without on JSON-schema prompts (M0.5 §5)")
+    kl = sub.add_parser("kv-length", help="q8_0 KV at length: the lock's engine against bf16 KV resident on the same "
+                        "positions behind a growing context (docs/dev/v1-long-context.md acceptance 2(b))")
+    kl.add_argument("--model", required=True, help="a .gguf file, an HF checkpoint directory or hub id")
+    kl.add_argument("--lock", help="start from this lock's engine table and kernel pins (the engine args over it)")
+    kl.add_argument("--engine-args", default="", help="the candidate's engine flags, as for `holon serve` (e.g. "
+                    "`--plugin-options qsa.kv=host`); the reference adds kv.format= (bf16) and qsa.kv=device")
+    kl.add_argument("--prompts", default=str(pathlib.Path(__file__).resolve().parents[1] / "prompts" /
+                                             "v1-long.jsonl"), help="the documents past the source")
+    kl.add_argument("--lengths", type=int, nargs="+", default=list(kv_length.LENGTHS),
+                    help="leading context lengths; the first is the verdict's base")
+    kl.add_argument("--positions", type=int, default=kv_length.POSITIONS, help="scored tokens a document")
+    kl.add_argument("--k", type=int, default=20)
+    kl.add_argument("--json", help="write the machine-readable report here")
+    kl.set_defaults(run=_kv_length)
+
+    cs = sub.add_parser("constrained",help="grammar with speculation vs without on JSON-schema prompts (M0.5 §5)")
     cs.add_argument("--model", required=True, help="HF checkpoint directory or hub id, or a .gguf file")
     cs.add_argument("--jsb", required=True, help="JSONSchemaBench data directory (test parquets)")
     cs.add_argument("--engine-args", default="", help="EngineConfig flags that speculate")
