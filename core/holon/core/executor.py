@@ -146,15 +146,16 @@ class Executor:
                  planners: dict[str, Any], verifier: Any = None, drafter: Any = None,
                  pools: dict[str, Any] | None = None, rewinders: list[Any] = (),
                  sub_planners: dict[str, list[Any]] | None = None, substeps: tuple[int, int] = (0, 0),
-                 namespaces: list[str] = (), verify_widths: tuple[int, ...] = (), verify_tokens: int = 0,
+                 namespaces: list[str] = (), widths: tuple[int, ...] = (), verify_tokens: int = 0,
                  processor: Any = None, shared: list[Any] = ()) -> None:
         """`cfg`: the EngineConfig (sizes, graphs on or off); `pools`: every ledger pool, by name (for MemOps);
         `rewinders`: what rolls back past rejected drafts after each verify (`rewind(ctx)` callables);
         `sub_planners`: per auxiliary state group, one planner per drafter sub-step; `substeps`: how many sub-steps a
         step may have and their widest row (the drafter's declarations); `namespaces`: the auxiliary models';
-        `verify_widths`: the row widths (1 + k) the draft policy may ask for, 1 (k 0: plain decoding) included where it
-        may answer 0, captured as graphs for the buckets whose rows of that width `verify_tokens` holds (a verify
-        step's most tokens; 0: every slot's widest row, `hooks.DeclaresVerifyTokens`); `processor`:
+        `widths`: the row widths (1 + k) the draft policy may ask for, 1 (k 0: plain decoding) included where it may
+        answer 0 (`fit_k` adds it where a bucket holds none of the others), captured as graphs for the buckets whose
+        rows of that width `verify_tokens` holds (a verify step's most tokens; 0: every slot's widest row,
+        `hooks.DeclaresVerifyTokens`); `processor`:
         the logits processor, if one is selected; `shared`: the engine's shared objects, whose step hooks run around
         each launch."""
         self.cfg, self.device, self.model, self.vocab, self.state = cfg, device, model, vocab, state
@@ -164,7 +165,7 @@ class Executor:
         self.rewinders = list(rewinders)
         self.sub_planners, self.substeps = sub_planners or {}, substeps
         self.namespaces = sorted(namespaces, key=len, reverse=True)       # the longest prefix names a group's
-        self.verify_widths = tuple(verify_widths)
+        self.widths = tuple(widths)
         seqs = cfg.max_seqs
         self.verify_tokens = verify_tokens or seqs * (1 + cfg.max_draft_tokens)
         tokens = max(cfg.max_step_tokens, self.verify_tokens)
@@ -204,6 +205,8 @@ class Executor:
         self.graphs = platform.Graphs(device) if cfg.cuda_graphs and device.type == "cuda" else None
         self.graph_misses = 0                    # graphed steps whose key the start did not capture (run eagerly)
         self.buckets = sorted({min(b, seqs) for b in BUCKETS} | {seqs})
+        if any(self.fit_k(b, cfg.max_draft_tokens) == 0 for b in self.buckets):   # plain decoding: `fit_k`'s floor
+            self.widths = tuple(sorted({1, *self.widths}))
         width = 1 + cfg.max_draft_tokens
         self._out_tokens = [platform.pinned_empty(seqs * width, torch.int64, device) for _ in range(2)]
         self._out_accepts = [platform.pinned_empty(seqs, torch.int64, device) for _ in range(2)]
@@ -338,14 +341,18 @@ class Executor:
             self.processor.apply(torch.zeros(r, self.vocab, device=self.device), self.uploader.dev["mask"].view(r, -1),
                                  torch.arange(r, device=self.device))
 
+    def fit_k(self, n: int, k: int) -> int:
+        """The k a step of `n` rows verifies when the policy asks `k`: k where its rows of 1 + k tokens (as captured:
+        a bucket) fit `verify_tokens`, else the widest declared k that does (0: plain decoding)."""
+        rows = next((b for b in self.buckets if b >= n), n)
+        if rows * (1 + k) <= self.verify_tokens:
+            return k
+        return max(w - 1 for w in (1, *self.widths) if w <= 1 + k and rows * w <= self.verify_tokens)
+
     def _graph_widths(self, rows: int) -> list[int]:
-        """The row widths of a bucket's graphs: verify rows of each width past 1 the policy may ask for that the
-        bucket's rows hold (`verify_tokens`), and decode rows wherever a step may take them — the policy may answer 0,
-        or some bucket holds no such width (`Engine._draft_k` falls back to plain decoding there; a prompt's last
-        step, which may have fewer rows than its k was asked for, too)."""
-        def wide(bucket: int) -> list[int]:
-            return [w for w in self.verify_widths if w > 1 and bucket * w <= self.verify_tokens]
-        return [1] * (1 in self.verify_widths or not all(map(wide, self.buckets))) + wide(rows)
+        """The row widths of a bucket's graphs: each a step may take (`widths`) that the bucket's rows hold
+        (`verify_tokens`)."""
+        return [width for width in self.widths if rows * width <= self.verify_tokens]
 
     def _profile_graphs(self) -> platform.Graphs | None:
         """The graphs `capture_graphs` captures, on the profile's pools (`state_memory` drops them after measuring)."""
@@ -465,8 +472,9 @@ class Executor:
         if keys is not None and not hit:
             self.graph_misses += 1
             if self.graph_misses == 1:
-                print("holon: a graphed step's key was not captured at the start: such steps run eagerly "
-                      "(stats: graph_misses)", file=sys.stderr, flush=True)
+                print(f"holon: a graphed step's key was not captured at the start ({len(plan.slots)} rows of width "
+                      f"{width}{'' if width in self.widths else ', a k the draft policy does not declare'}; keys "
+                      f"{keys}): such steps run eagerly (stats: graph_misses)", file=sys.stderr, flush=True)
         out = sampled = accepts = drafts = None
         recorded: list[Logprobs] = []
         # Asynchronous MemOps go to the copy stream; this step waits for the copies landing by it, then the writes.

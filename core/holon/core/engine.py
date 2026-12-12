@@ -259,7 +259,7 @@ class Engine:
                                  verifier, drafter, pools=self.ledger.pools, rewinders=rewinders,
                                  sub_planners=sub_planners, substeps=substeps,
                                  namespaces=[ns for ns, _ in aux.modules] if aux is not None else [],
-                                 verify_widths=self._verify_widths(), verify_tokens=self.verify_tokens,
+                                 widths=self._widths(), verify_tokens=self.verify_tokens,
                                  processor=self.processor,
                                  shared=self.shared + [self.tier] * (self.tier is not None))   # its step hooks
         self.ledger.materialize(cfg.state_memory if cfg.state_memory is not None
@@ -317,7 +317,7 @@ class Engine:
                 mapped=mapped, late=True),
             host_left=lambda: cfg.host_memory - self.ledger.host_bytes() if cfg.clamp_context else None)
 
-    def _verify_widths(self) -> tuple[int, ...]:
+    def _widths(self) -> tuple[int, ...]:
         """The row widths to capture: 1 + each k the policy declares (`ks()`: 0 where it may answer 0), else every k
         from 0 to the maximum; plain decoding without a policy."""
         if self.policy is None:
@@ -338,11 +338,9 @@ class Engine:
         sampled, with logprobs); one the policy's `verify_tokens` would not hold at the step's rows (as captured: a
         bucket) verifies the widest declared k that it holds."""
         k = max(0, min(self.policy.k(seqs), self.cfg.max_draft_tokens))
-        rows = next((b for b in self.executor.buckets if b >= len(seqs)), len(seqs))
-        if rows * (1 + k) <= self.verify_tokens:
-            return k
-        self.spec_counts["clamps"] += 1               # a policy's broken promise, visible in stats() (per call)
-        return max(w - 1 for w in (1, *self.executor.verify_widths) if w <= 1 + k and rows * w <= self.verify_tokens)
+        if (fit := self.executor.fit_k(len(seqs), k)) != k:
+            self.spec_counts["clamps"] += 1           # a policy's broken promise, visible in stats() (per call)
+        return fit
 
     # -- requests -------------------------------------------------------------------------------------------------
     def add(self, token_ids: list[int], params: SamplingParams | None = None, rid: str | None = None,
