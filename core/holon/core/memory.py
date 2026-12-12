@@ -374,16 +374,17 @@ class Ledger:
         sizes = {p.name: p.pref_units if pref_bytes <= budget else p.min_units for p in fixed}
         sizes |= {p.name: p.min_units for p in fills}
         left = budget - sum(sizes[p.name] * p.unit_bytes for p in fixed + fills)
-        # Fill pools grow by priority up to `pref_units` once paged state has its floor; paged state takes the rest.
-        spare = left - sum(max(p.min_units, -(-self.paged_min_tokens // p.tokens_per_unit) + p.has_null)
-                           * p.unit_bytes for p in paged)
+        # Fill pools grow by priority up to `pref_units` once paged state has its floor (in whole units of every paged
+        # pool: tokens a multiple of their lcm); paged state takes the rest.
+        lcm = math.lcm(*(p.tokens_per_unit for p in paged)) if paged else 1
+        floor = -(-self.paged_min_tokens // lcm) * lcm
+        spare = left - sum(max(p.min_units, floor // p.tokens_per_unit + p.has_null) * p.unit_bytes for p in paged)
         for p in fills:
             grow = max(0, min(p.pref_units - p.min_units, spare // p.unit_bytes))
             sizes[p.name] += grow
             spare -= grow * p.unit_bytes
             left -= grow * p.unit_bytes
         if paged:  # equal usable tokens in every paged pool, a whole number of units each, null units on top
-            lcm = math.lcm(*(p.tokens_per_unit for p in paged))
             left -= sum(p.unit_bytes for p in paged if p.has_null)
             tokens = left * lcm // sum(p.unit_bytes * (lcm // p.tokens_per_unit) for p in paged)
             sizes |= {p.name: tokens // p.tokens_per_unit + p.has_null for p in paged}

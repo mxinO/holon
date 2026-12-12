@@ -169,6 +169,13 @@ def test_ledger_splits_fill_pools_by_tokens():
     staging = ledger.plugin_pool("staging", unit_bytes=8, tokens_per_unit=4)
     ledger.materialize(64 * 33 + 8 * 128)
     assert (kv.capacity - 1) * 16 == staging.capacity * 4 == 512
+    # a fill pool beside them keeps a floor every one holds: an odd one, in their lcm (1,009 had left kv 1,008)
+    ledger = Ledger(device=torch.device("cpu"), paged_min_tokens=1009)
+    ledger.plugin_pool("arena", unit_bytes=1, pref_units=1 << 30, fill=True)
+    kv = ledger.request("kv", unit_bytes=64, min_units=2, tokens_per_unit=16, null_unit=True)
+    staging = ledger.plugin_pool("staging", unit_bytes=8, tokens_per_unit=4)
+    ledger.materialize(1 << 20)
+    assert (kv.capacity - 1) * 16 == staging.capacity * 4 == 1024
 
 
 def test_pool_refcounts_and_copy():
