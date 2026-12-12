@@ -276,6 +276,8 @@ class Engine:
         for pool in self.ledger.pools.values():          # fresh segments, so they show the allocator setting
             if pool.buffer is not None and not pool.host:   # (a plugin pool may get no units)
                 platform.check_expandable(pool.buffer)
+        if cfg.state_memory is not None and self.device.type == "cuda":   # (else `state_memory` warmed up: no
+            self.executor.warm_up()                      # step is lent here); nothing compiles while serving (§7.4)
         self.executor.capture_graphs()
         if cfg.loop_core is not None:
             platform.pin_loop(cfg.loop_core)
