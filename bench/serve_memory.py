@@ -9,9 +9,10 @@ is one token (the step budget's plus one) and one adopted from the prefix cache 
 (`prefix_tokens_saved` recorded), stop tokens, JSON and strict-schema constraints greedy and sampled. Records the
 start's graphs, their price and what capturing them grew device use by, the slack, and after each workload the graphs
 captured and the graphed steps run eagerly since the start (`graph_misses`), the least free device memory NVML saw over
-it (sampled every 2 ms) with its margin over the slack and the other processes' device memory (compute and graphics) at
-that moment, a digest of its output tokens, and the replays of each graph key (a tree with `Graphs.replay`), with the
-expert cache's size where there is one.
+it (sampled every 2 ms) with its margin over the slack and the other processes' device memory at that moment (NVML's
+per-process sums, and the device's use: what they miss, a display a user cannot read and the driver's reserve, is the
+difference), what the pools left of the profile's free read (`leftover`), a digest of its output tokens, and the replays
+of each graph key (a tree with `Graphs.replay`), with the expert cache's size where there is one.
 
     python bench/serve_memory.py <model> <out.json> [--prompt 1024 0] [--requests R] [--decode 32] [--sampled] \\
         [--repeat B] [--edge] [--plant NAME] [--keep-width1] [--lock-as-written] [-- <holon serve flags>]
@@ -67,6 +68,7 @@ def main() -> None:
 
     def slack_(self, ledger, free, peak):
         rec["slack"] = slack(self, ledger, free, peak)
+        rec["profile_free"], rec["profile_peak"] = free, peak      # what the pools were sized from
         return rec["slack"]
     Executor.slack = slack_
 
@@ -121,6 +123,8 @@ def run(engine, a: argparse.Namespace, rec: dict) -> bool:
     rec |= {"max_model_len": cfg.max_model_len, "max_seqs": cfg.max_seqs, "pools": engine.ledger.device_bytes(),
             "graphs_at_start": start, "free_at_start": _free(),
             "memory_note": getattr(exe, "memory_note", "")}
+    if "profile_free" in rec:                # what the pools left of the profile's free read beyond its peak and slack
+        rec["leftover"] = rec["profile_free"] - rec["profile_peak"] - rec["slack"] - rec["pools"]
     store = engine.ctx.shared_objects.get("std.moe.offload")
     if store is not None:
         rec["cache_bytes"] = sum((c.size - c.null - c.staging) * c.unit_bytes for c in store.classes.values())
@@ -130,9 +134,12 @@ def run(engine, a: argparse.Namespace, rec: dict) -> bool:
         import pynvml
         pynvml.nvmlInit()
         gpu = pynvml.nvmlDeviceGetHandleByUUID(f"GPU-{torch.cuda.get_device_properties(exe.device).uuid}")
-        others = lambda: sum(p.usedGpuMemory or 0 for get in (pynvml.nvmlDeviceGetComputeRunningProcesses,  # noqa: E731
-                                                              pynvml.nvmlDeviceGetGraphicsRunningProcesses)
-                             for p in get(gpu) if p.pid != os.getpid())   # (a desktop's display: graphics)
+        def others() -> dict[str, int]:      # NVML's per-process sums (None, unreadable, as 0: a root display's),
+            procs = [p for get in (pynvml.nvmlDeviceGetComputeRunningProcesses,     # and the device's use, which
+                                   pynvml.nvmlDeviceGetGraphicsRunningProcesses) for p in get(gpu)]   # holds them all
+            return {"listed": sum(p.usedGpuMemory or 0 for p in procs if p.pid != os.getpid()),
+                    "own": sum(p.usedGpuMemory or 0 for p in procs if p.pid == os.getpid()),
+                    "device_used": pynvml.nvmlDeviceGetMemoryInfo(gpu).used}
         rec["others"] = rec["others_at_least"] = others()
         while not stop.is_set():
             if (free := pynvml.nvmlDeviceGetMemoryInfo(gpu).free) < least[0]:

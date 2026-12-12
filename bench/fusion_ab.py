@@ -107,6 +107,7 @@ def arm(engine: Engine, name: str):
         if engine.executor.graphs is not None:          # the arm's own graphs (the start captures them all)
             engine.executor.graphs = platform.Graphs(engine.executor.device, engine.executor.graphs.stream)
             engine.executor.capture_graphs()
+            assert engine.executor.graphs, f"{name}: no graphs captured (the arm would run eagerly)"
         try:
             yield
         finally:
