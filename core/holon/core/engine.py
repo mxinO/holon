@@ -287,10 +287,10 @@ class Engine:
         if note := self.executor.memory_note:
             print(f"holon: GPU memory: state pools {self.ledger.device_bytes() / 2**30:.2f} GiB = {note}",
                   file=sys.stderr, flush=True)
-        if fit := self.ledger.host_fit:          # (RAM short: what the start took since the budget read, if derived)
+        if fit := self.ledger.host_fit:          # (`ram_short`: the budget left used since the budget read, if derived)
             print(f"holon: host memory: H = {fit['tokens']} tokens: budget left {fit['budget_left'] / 2**30:.2f} GiB, "
-                  f"RAM short {fit['ram_short'] / 2**30:.2f} GiB, tier reserve {fit['reserve'] / 2**30:.2f} GiB",
-                  file=sys.stderr, flush=True)
+                  f"used since the budget read {fit['ram_short'] / 2**30:.2f} GiB, "
+                  f"tier reserve {fit['reserve'] / 2**30:.2f} GiB", file=sys.stderr, flush=True)
         if cfg.clamp_context:
             self._clamp()
         self.state.reset_padding()

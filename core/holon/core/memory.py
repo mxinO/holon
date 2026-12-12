@@ -372,7 +372,7 @@ class Ledger:
                 f"{what}: what the device's paged pools hold")
         for p in pools:
             self._pin(p, units[p.name])
-        if room:              # the budget's bytes left, what the RAM free above the headroom lacks of them, the reserve
+        if room:              # the budget's bytes left, of them used since the budget read (not free now), the reserve
             self.host_fit = {"budget_left": room[0], "ram_short": max(0, room[0] - room[1]),
                              "reserve": self.host_reserve,
                              "tokens": min((units[p.name] - p.has_null) * p.tokens_per_unit for p in pools)}
