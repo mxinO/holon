@@ -815,10 +815,15 @@ the panel before commit).
   phase (38 requests), 8,259 equal; a forced park reloading 548 blocks; evictions and epoch misses by the hundred
   thousand, 0 errors; `select_bound_short` stops the engine. What still scales with the context besides the state
   is the target's two rotary tables and ≈ 23 MiB (no further lever).
-- **The RTX 4090's lever** (coordinator, 2026-12-12): its net at 131,072 after graph-mem's return is ≈ 0.134 GiB,
-  above the ≈ 0.10–0.12 its 1K prefill cell holds (S6b), so its lock takes `qsa.cache_tokens` 24,576 (C = 6,144,
-  −0.091 GiB, net ≈ 0.04); the ladder measures the 32K cells' cost; if they fail there and the floor passes every
-  cell, the floor; if no C passes every cell, escalated before any 33,792 default.
+- **The RTX 4090's lever** (coordinator, 2026-12-12), from the card's own ledger (`holon serve` starts of 6.lock,
+  a748c69c against `56204ff7`, `local/evidence/lc_ledger_rtx-{4090,5080}_2026-12-12.json`): the streamed rung at
+  131,072 holds 0.248 GiB of arena at the default `qsa.cache_tokens` and 0.176 at 24,576 (C = 6,144), so **0.103 /
+  0.031 GiB** net of graph-mem's 148.9 MiB, against the ≈ 0.10–0.12 its 1K prefill cell holds (S6b): the lock takes
+  24,576; the ladder measures the 32K cells' cost; if they fail there and the floor passes every cell, the floor; if
+  no C passes every cell, escalated before any 33,792 default. Nothing pins the arena: the shared tables free one 20
+  MiB allocator segment on both cards (they shared it); on the RTX 4090 (no activation loan) the worst step's
+  transient blocks then map a new segment (peak 544 → 564 MiB), so its resident lock is unchanged; on the RTX 5080
+  (`moe.lend_peak`, the smaller step reserved) the arena takes all 20 MiB.
 - **`holon_judge bounded --lock`** starts from a lock's engine table and kernel pins (the engine args over it), and
   its prefix-off configurations drop a state tier, so a lock's deployment is judged as served.
 - **A load-sensitive plant test:** `test_moe_engine_gathers.py`'s `readahead_slot_reused` [stage, copies, 1]
