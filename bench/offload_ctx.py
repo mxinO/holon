@@ -27,10 +27,11 @@ Engines: `llama` = llama-server (`--server`; its own `timings`: prompt_ms, and p
 first); `freetoken` = FreeToken's offline `LLM` in its own venv (`--python`), timed in process as each token reaches the
 frontend; `strata` = Strata's engine (`--strata`) in its `--serve` mode with raw token ids on stdin, timed in this
 client as each verify window's tokens reach stdout (`--eos-ids 999999`, an id outside the vocabulary, so a request ends
-only at its length; `--prompt-cache 0`; every request must report 0 reused tokens; `--strata-native` a trunk view read
-in place of the model, e.g. Qwen4's `trunk40.gguf`, and `--strata-ple` the PLE table's file when it is not the model's
-second shard); `maya` = Project Maya's engine (`--maya`, GLM-5.3-Flash) in its `--serve` mode, the same raw-id protocol
-as Strata's (`--eos-ids 2147483647`, an id no request produces; `DONE`'s `reused` must be 0); `holon` = Holon's `Engine`
+only at its length; as served: its prompt cache at the engine's serve default, so a cold request's 0 reused tokens is
+checked, not forced; `--strata-native` a trunk view read in place of the model, e.g. Qwen4's `trunk40.gguf`, and
+`--strata-ple` the PLE table's file when it is not the model's second shard); `maya` = Project Maya's engine
+(`--maya`, GLM-5.3-Flash) in its `--serve` mode, the same raw-id protocol as Strata's (`--eos-ids 2147483647`, an id
+no request produces; `DONE`'s `reused` must be 0); `holon` = Holon's `Engine`
 in process (`--holon-python`), stamped as each token reaches the host, configured as served (the prefix cache as its
 lock or `holon serve` sets it: on; no request may reuse another's tokens, checked, not forced; off only for a prefill
 pass, `--prompt-repeats`, whose repeats would reuse themselves), at `--seqs` sequences (default 1; a lock's own
@@ -361,9 +362,11 @@ def strata_worker(a: argparse.Namespace, corpus: list[int] | None) -> dict:
     ple = a.strata_ple or a.model.replace("-00001-of-00002.gguf", "-00002-of-00002.gguf")
     dense = ["--native-dense-gguf", native] if native != a.model else []
     warm, reqs = requests(a, corpus)
-    cache = "6" if any("prefix" in r for r in reqs) else "0"           # pin=N needs 3 or more (St generate.cpp:22231)
+    # As served: the prompt cache at the serve default (6, St generate.cpp:632) on a cold plan; a shared-prefix plan
+    # names 6, as pin=N needs 3 or more (St generate.cpp:22231)
+    cache = ["--prompt-cache", "6"] if any("prefix" in r for r in reqs) else []
     cmd = [*shlex.split(a.wrap), a.server, "--serve", "--native", native, *dense, "--ple-gguf", ple, "--max-context",
-           str(a.ctx), "--eos-ids", str(STRATA_NO_EOS), "--prompt-cache", cache, *shlex.split(a.flags)]
+           str(a.ctx), "--eos-ids", str(STRATA_NO_EOS), *cache, *shlex.split(a.flags)]
     log = open(a.log, "w") if a.log else subprocess.DEVNULL
     engine = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=log, text=True, bufsize=1)
     info = {}
