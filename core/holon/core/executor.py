@@ -152,9 +152,9 @@ class Executor:
         `rewinders`: what rolls back past rejected drafts after each verify (`rewind(ctx)` callables);
         `sub_planners`: per auxiliary state group, one planner per drafter sub-step; `substeps`: how many sub-steps a
         step may have and their widest row (the drafter's declarations); `namespaces`: the auxiliary models';
-        `verify_widths`: the verify-row widths (1 + k) the draft policy may ask for, captured as graphs for the buckets
-        whose rows of that width `verify_tokens` holds (a verify step's most tokens; 0: every slot's widest row,
-        `hooks.DeclaresVerifyTokens`); `processor`:
+        `verify_widths`: the row widths (1 + k) the draft policy may ask for, 1 (k 0: plain decoding) included where it
+        may answer 0, captured as graphs for the buckets whose rows of that width `verify_tokens` holds (a verify
+        step's most tokens; 0: every slot's widest row, `hooks.DeclaresVerifyTokens`); `processor`:
         the logits processor, if one is selected; `shared`: the engine's shared objects, whose step hooks run around
         each launch."""
         self.cfg, self.device, self.model, self.vocab, self.state = cfg, device, model, vocab, state
@@ -339,9 +339,13 @@ class Executor:
                                  torch.arange(r, device=self.device))
 
     def _graph_widths(self, rows: int) -> list[int]:
-        """The row widths of a bucket's graphs: decode rows, and verify rows of each width the policy may ask for that
-        the bucket's rows hold (`verify_tokens`)."""
-        return [width for width in (1, *self.verify_widths) if rows * width <= self.verify_tokens]
+        """The row widths of a bucket's graphs: verify rows of each width past 1 the policy may ask for that the
+        bucket's rows hold (`verify_tokens`), and decode rows wherever a step may take them — the policy may answer 0,
+        or some bucket holds no such width (`Engine._draft_k` falls back to plain decoding there; a prompt's last
+        step, which may have fewer rows than its k was asked for, too)."""
+        def wide(bucket: int) -> list[int]:
+            return [w for w in self.verify_widths if w > 1 and bucket * w <= self.verify_tokens]
+        return [1] * (1 in self.verify_widths or not all(map(wide, self.buckets))) + wide(rows)
 
     def _profile_graphs(self) -> platform.Graphs | None:
         """The graphs `capture_graphs` captures, on the profile's pools (`state_memory` drops them after measuring)."""
@@ -450,7 +454,8 @@ class Executor:
         width = int(plan.n_query.max(initial=1))
         uniform = bool((plan.n_query == width).all() and (plan.n_logits == width).all())   # decode or verify rows
         graphed = (self.graphs is not None and prompt is None and not logprobs        # graphs return tokens only
-                   and uniform and not plan.n_decode and rows <= self.buckets[-1])      # mixed steps run eagerly
+                   and uniform and not plan.n_decode and rows <= self.buckets[-1]       # mixed steps run eagerly, and
+                   and plan.draft_k == width - 1)       # a prompt's last token drafting after it as its prompt does
         if graphed:
             plan = padded(plan, next(b for b in self.buckets if b >= rows), self.state.padding_slot, width)
             exact = np.concatenate([exact, np.ones(len(plan.slots) - rows, dtype=bool)])   # padding: start 0

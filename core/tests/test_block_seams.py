@@ -19,7 +19,9 @@ model uses them:
   each a forward graph and a tail graph per sampler variant, and serving captures nothing. A key part outside the
   contract (true for rows that reach 205–208 tokens only, then false again) is never captured: exactly those steps run
   eagerly, counted. The sum's rewind indexes through a tensor the forward's `prepare_device` allocates; greedy requests
-  (across 64, across 128, past 200) and a seeded top-p one decode the same from the graphs as eagerly.
+  (across 64, across 128, past 200) and a seeded top-p one decode the same from the graphs as eagerly. The GPU run's
+  policy never answers 0, so no width-1 graph is captured (D5), and a prompt whose last step is one token drafts after
+  it eagerly, not as a miss.
 - The planner rule: on the block's path a Slot group without a planner is refused; a mixer's group without one keeps
   today's default planner and says once that its steps run without CUDA graphs.
 """
@@ -39,7 +41,7 @@ from holon_testing.toy_streams import plugin as toy
 
 CUDA = pytest.mark.skipif(not torch.cuda.is_available(), reason="needs a GPU")
 GREEDY = SamplingParams(temperature=0.0, max_tokens=12, ignore_eos=True)
-SPEC = dict(max_draft_tokens=3, plugin_options={"spec.k": "3", "spec.fallback": 2},
+SPEC = dict(max_draft_tokens=3,
             slots={"drafter": "testing.toy_streams", "draft_policy": "std.spec.fixed_k", "verifier": "std.spec.greedy"})
 
 
@@ -120,15 +122,16 @@ def _record(monkeypatch) -> tuple[list, set]:
     return plans, publishes
 
 
-def _run(tiny, device: str, monkeypatch) -> tuple[Engine, list, list[list[int]], dict]:
-    """One engine with prefix caching and speculation: a, then b; the sums' in-step publishes and row lengths
-    recorded."""
+def _run(tiny, device: str, monkeypatch, fallback: int = 2) -> tuple[Engine, list, list[list[int]], dict]:
+    """One engine with prefix caching and speculation (`spec.fallback`: `fallback`): a, then b; the sums' in-step
+    publishes and row lengths recorded."""
     plans, publishes = _record(monkeypatch)
 
     gpu = device == "cuda"
     engine = Engine(EngineConfig(str(tiny), device=device, dtype=torch.bfloat16 if gpu else torch.float32,
                                  page_size=16, max_seqs=3, max_step_tokens=100, max_model_len=320,
-                                 state_memory=None if gpu else 1 << 22, **SPEC))
+                                 state_memory=None if gpu else 1 << 22,
+                                 plugin_options={"spec.k": "3", "spec.fallback": fallback}, **SPEC))
     accepted = []
     observe = engine.policy.observe
     engine.policy.observe = lambda seq, k, n, a: (accepted.append(a), observe(seq, k, n, a))
@@ -230,7 +233,8 @@ def test_streams_and_block_state_from_cuda_graphs(tiny, streams, monkeypatch):
                 band.add(batch.plan.step)
         return meta
     monkeypatch.setattr(toy.SumPlanner, "plan_bounds", reach)
-    engine, out, plans, seen = _run(tiny, "cuda", monkeypatch)
+    engine, out, plans, seen = _run(tiny, "cuda", monkeypatch, fallback=0)     # k 3 always: no width-1 graph
+    assert engine.executor._graph_widths(1) == [4]
     assert len(priced) == len(grown) == 1 and abs(priced[0] - grown[0]) <= 2 << 20, (priced, grown)
     stats = engine.stats()
     assert stats["graphs"] == captures[0] and stats["graph_misses"] == len(band) > 0     # only the band eager
@@ -245,10 +249,12 @@ def test_streams_and_block_state_from_cuda_graphs(tiny, streams, monkeypatch):
     assert engine.executor.drafter.seen == {("run", width, torch.float32), ("tap", width, torch.float32)}
     a, b = _prompts()                     # and from the graphs as eagerly: rows across 64 and 128 tokens, top-p
     top_p = SamplingParams(temperature=1.0, top_p=0.9, seed=7, max_tokens=12, ignore_eos=True)
-    graphed = [engine.generate([p], GREEDY)[0] for p in (a[:60], a[:120])] + engine.generate([a[:150]], top_p)
+    short = (a[:60], a[:120], a[:65])                         # a[:65]: its prompt's last step one token, drafting
+    graphed = [engine.generate([p], GREEDY)[0] for p in short] + engine.generate([a[:150]], top_p)
+    assert engine.stats()["graph_misses"] == len(band)
     engine.executor.graphs = None
     assert [engine.generate([p], GREEDY)[0] for p in (a, b)] == out
-    assert [engine.generate([p], GREEDY)[0] for p in (a[:60], a[:120])] + engine.generate([a[:150]], top_p) == graphed
+    assert [engine.generate([p], GREEDY)[0] for p in short] + engine.generate([a[:150]], top_p) == graphed
     engine.close()
     streams.width = 3                                         # declared 3H, the trunk returns 2H: the profile says so
     with pytest.raises(ValueError, match=r"not the \[T, 192\] torch.float32 the model declares"):

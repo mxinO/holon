@@ -147,7 +147,9 @@ class BuildsPolicy(Protocol):
 
 class DeclaresKs(Protocol):
     def ks(self) -> set[int]:
-        """On a draft policy: the k values `k` may return (the engine captures verify graphs for those)."""
+        """On a draft policy: the k values `k` may return, 0 included if it may answer 0 (plain decoding). The engine
+        captures graphs of those widths only: a k it did not declare runs eagerly (`stats()["graph_misses"]`). Absent:
+        every k from 0 to `max_draft_tokens`."""
 
 
 class DeclaresVerifyTokens(Protocol):

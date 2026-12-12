@@ -318,11 +318,12 @@ class Engine:
             host_left=lambda: cfg.host_memory - self.ledger.host_bytes() if cfg.clamp_context else None)
 
     def _verify_widths(self) -> tuple[int, ...]:
-        """The verify-row widths to capture: 1 + each k the policy declares (`ks()`), else every k up to the maximum."""
+        """The row widths to capture: 1 + each k the policy declares (`ks()`: 0 where it may answer 0), else every k
+        from 0 to the maximum; plain decoding without a policy."""
         if self.policy is None:
-            return ()
-        ks = self.policy.ks() if hasattr(self.policy, "ks") else range(1, self.cfg.max_draft_tokens + 1)
-        return tuple(sorted({1 + k for k in ks if 0 < k <= self.cfg.max_draft_tokens}))
+            return (1,)
+        ks = self.policy.ks() if hasattr(self.policy, "ks") else range(self.cfg.max_draft_tokens + 1)
+        return tuple(sorted({1 + k for k in ks if 0 <= k <= self.cfg.max_draft_tokens}))
 
     def _overflow(self, drafter) -> int:
         """Positions past max_model_len a step may touch: a verify row padded from one below the limit, then what

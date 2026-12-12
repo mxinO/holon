@@ -69,7 +69,7 @@ class CostK:
         return self.wide - 1 if wide / self.cost > self.run(n, 1 + self.narrow) * (1 + MARGIN) else self.narrow
 
     def ks(self) -> set[int]:
-        """The k values this policy may answer (the engine captures a graph per verify width)."""
+        """The k values this policy may answer (the engine captures a graph per width): never 0."""
         return {self.narrow} | ({self.wide - 1} if self.wide else set())
 
     def verify_tokens(self) -> int:
