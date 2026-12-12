@@ -905,6 +905,33 @@ the panel before commit).
   two rows of 1K + 8K decoded, then an unrelated 255,000-token prompt evicting 177 blocks, put its last 4 of 63
   staged steps on SM stores for `kv` and `mtp.kv` (389, 764, 382, 154 runs: decode allocates a 4-token unit at a
   time, the rows interleaved), `idx_raw` all DMA (a 16-token page alone meets the bar).
+- **Staged writes under eviction** (coordinator, 2026-12-12; outcome (B)): the fallback's regime, tested (RTX A5000,
+  the RTX 3090's lock at 262,144 host, `fcd5b315` from a clean archive, no other GPU job). Run 1: two rows of 1,024 +
+  8,192 decoded, then an unrelated 255,000-token prompt evicting 177 blocks: `kv` 4 of its 63 staged steps on SM
+  stores (1,689 runs), `idx_raw` all 63 DMA (528 runs; a 16-token page alone meets the bar), the head's groups as
+  these. Run 2, back to back (16 `kv` units free at its start): two more such rows, their decode evicting 288 of run
+  1's blocks and their prompts' step on SM stores (461 runs), then a second 255,000-token prompt evicting at every
+  step (3,984 blocks): `kv` 4 of 63 on SM stores (2,360 runs), `idx_raw` all DMA (689). Those steps' runs, 389–765
+  (`idx_raw` 104–212), exceed C's bound for a block-aligned pool (⌈chunk / 64⌉ + rows + 2, 67 at 4K) 2–11×;
+  every other step copies one run a group (22 copies, the most 2,332). Their cost against the same chunk on DMA at
+  the nearest depth (the run's 4K DMA steps fitted against depth, residual σ 4–6 ms): run 1 +20, +27, +23 ms and
+  +108 for its last 1,048-token chunk (against run 2's DMA chunk of that size and depth), ≤ 178 ms of a 78.7 s TTFT
+  (0.23%); run 2 +17, +13, +10 and +29 for its first chunk (against run 1's), the decodes' step untimed (≤ 27, the
+  largest 4K excess), ≤ 96 ms of 79.35 s (0.12%): under the 1% fixed before measuring, so left. Why (A, C): decode
+  takes one 4-token KV unit at a time, the rows' interleaved, so an evicted block frees single units and a chunk
+  landing on them writes about a run a unit. Considered and declined (A′, a state kind's opt-in to take a row's
+  units in whole prefix blocks after eviction): (i) the padding is opportunistic and the free list LIFO, so
+  fragments recirculate after any exact fallback; (ii) without ledger slack (max_seqs × (R − 1) units a host pool)
+  1(b)'s schedule diverges from the resident twin's. **A constraint on any padding design (A's blocker):** units
+  placed in a table's columns at or past `real_pages` (the clamp's) outlive the row's release and, through
+  end-of-context verify and lookahead writes, corrupt another row's KV. Latent today, by three invariants: (1)
+  `Engine._clamp` lowers the scheduler's `max_model_len` and the tables' `real_pages` (`StateManager.limit`) in one
+  step; (2) admission and finishing use the clamped limit (`Engine.add` refuses a prompt leaving no room under it,
+  `Scheduler._at_limit` and the commit stop a row at it); (3) no reservation asks more than ⌈min(computed + n, limit)
+  / page⌉ units (`Scheduler._prefill`'s last chunk and `_decode` cap n at the limit, the paged kind's `units_needed`
+  asks ⌈tokens / page⌉ less what the row holds, `StateManager._take` writes them from the row's held count on).
+  **Follow-up:** a core chunked allocator for host-placed paged pools (R-aligned chunks, the `real_pages` cap
+  through the view, ledger slack).
 - **The deep prefill tails' read side** (coordinator, 2026-12-12): not folded into this milestone. The rule fixed
   before measuring folded it in if the long trace's tails of ≥ 100K, device over host TTFT, fell below 0.95 in the
   median round: rounds 0.923, 0.953, 0.952 (ABBA, RTX A5000, the RTX 3090's lock at 262,144 host and device,
