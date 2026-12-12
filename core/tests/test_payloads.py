@@ -678,8 +678,8 @@ def test_host_placed_paged_state_is_pinned_at_each_materialize_to_what_device_co
         assert ledger.host_left() == 8 and Engine._tier_ctx(fitted).host_left() == 16
     tier = ledger.plugin_pool("tier", unit_bytes=1, min_units=1, pref_units=1 << 20, device="host", late=True)
     assert tier.capacity == host_memory - 128 - 8 * units
-    engine = SimpleNamespace(ledger=ledger, cfg=SimpleNamespace(max_model_len=MAX_LEN), sched=SimpleNamespace(),
-                             state=state)
+    engine = SimpleNamespace(ledger=ledger, cfg=SimpleNamespace(max_model_len=MAX_LEN, max_seqs=SLOTS),
+                             sched=SimpleNamespace(), state=state)
     Engine._clamp(engine)
     assert engine.cfg.max_model_len == (40 if bound in ("host", "ram") else MAX_LEN)
     state.reset_padding()

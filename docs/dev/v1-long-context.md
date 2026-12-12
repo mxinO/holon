@@ -867,3 +867,14 @@ the panel before commit).
   host level" line. R at the final pin so far (RTX A5000, the RTX 3090's lock, 262,144 host): 2,619,863,040 and
   2,619,293,696 B in the two 41 GB starts (`fix41`, `fix41b`), and 2.4–2.6 GB of unpinned growth in the three earlier
   starts and two probes (`clamp41`, `clamp44`, `host131k`, `probe96`, `probe96b`): 6(b)'s band, 0.21 GB, is that range.
+- **The RTX 5090's rung** (coordinator, 2026-12-12): at `1922d055` (262,144, host) missed acceptance 4 (1K decode
+  0.937; per pass 0.936 at 1K, 0.976 at 32K) and (262,144, device), the ladder's next rung, passed every cell (decode
+  off 1.001 / 1.018 / 1.014, per pass 0.999 / 1.008 / 1.008, prefill ≥ 0.999; tokens per pass equal). Profiled on the
+  card (10.lock, 4 × 32K drafting as shipped, 4 rows a step in both arms): 12.29 against 11.61 ms a step (+5.9%), of
+  which QSA's cache path 0.55 ms (`_copy` 0.33, `_check` 0.17, `_index` +0.04, `_prepare` 0.01): 4 × 32K active
+  tokens against C = 32,768 a layer miss every step, and a miss is read from mapped host memory by SM loads. Both
+  rungs rerun at the combined head, host then device, the first passing locked; no host-side lever for the RTX 5090
+  in this milestone. **Follow-up lever:** DMA for the miss reads (as the prefill writes now are). A device lock ships
+  its capacity in the start log (`holon: context: the state pools hold N tokens: k of max_seqs … at max_model_len
+  … at once`) and the README states it against host's, `--plugin-options qsa.kv=host` the one flag for more long
+  sequences at once; acceptance 3 and RULER are claimed on the placement the lock ships, streamed 262K reported.

@@ -302,14 +302,19 @@ class Engine:
     def _clamp(self) -> None:
         """Serve at most what the paged pools hold for one request (`clamp_context`; release design D2): after they
         are sized, before graphs are captured (they bake in the length limit). What was built for the requested
-        length (static buffers, block tables, the profile) keeps it."""
+        length (static buffers, block tables, the profile) keeps it. Logs what the pools hold: the tokens and the
+        sequences at full length at once."""
         fits = min(((p.capacity - p.has_null) * p.tokens_per_unit for p in self.ledger.pools.values()
-                    if p.tokens_per_unit), default=self.cfg.max_model_len)
-        if fits < self.cfg.max_model_len:
+                    if p.tokens_per_unit), default=None)
+        if fits is not None and fits < self.cfg.max_model_len:
             print(f"holon: max_model_len {self.cfg.max_model_len} clamped to {fits}, what the state pools hold",
                   file=sys.stderr, flush=True)
             self.cfg.max_model_len = self.sched.max_model_len = fits
             self.state.limit(fits)
+        if fits is not None:
+            full = min(self.cfg.max_seqs, fits // self.cfg.max_model_len)
+            print(f"holon: context: the state pools hold {fits} tokens: {full} of max_seqs {self.cfg.max_seqs} "
+                  f"sequences at max_model_len {self.cfg.max_model_len} at once", file=sys.stderr, flush=True)
 
     def _tier_ctx(self, attach: bool = True) -> types.SimpleNamespace:
         """What the state tier's `attach` gets (`holon.api.TierCtx`); its `host_floor` (before the final materialize)
