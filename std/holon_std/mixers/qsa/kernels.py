@@ -121,11 +121,23 @@ stream reads them.
   is not current, in the covered order, with no copy (its positions this step does not write are past the row's
   length); then `units[l, t]` = the slot of token t's block when current, else −1: the KV write's mirror unit. So a
   decoding row stays all-hit when it opens a block; `ahead` (a drafter's sub-steps) maps the blocks they will write.
-- `qsa_cache@1.resolve(state, layer: int, blocks [T, W] int32, seq [T] int32) -> None`: the entries (t, j) with
-  `seq[t]` ≥ 0 and `blocks[t, j]` ≥ 0 (a selection's output, or every block of a dense row) each name (seq[t],
-  blocks[t, j]). Stamps first (current entries and epoch misses), then claims, in (t, j) order, each entry not current
-  at its turn (so each (row, block) once), copying the host unit `host[l, table[row, block]]` into its slot. After
-  the call every entry's block is current and its slot holds the host unit's bytes.
+- `qsa_cache@1.resolve(state, layer: int, blocks [T, W] int32, seq [T] int32, dense: [R, MB] int32 | None = None)
+  -> None`: the entries (t, j) with `seq[t]` ≥ 0 and `blocks[t, j]` ≥ 0 (a selection's output, or every block of a
+  dense row) each name (seq[t], blocks[t, j]). Stamps first (current entries and epoch misses), then claims, in (t, j)
+  order, each entry not current at its turn (so each (row, block) once), copying the host unit
+  `host[l, table[row, block]]` into its slot. After the call every entry's block is current and its slot holds the host
+  unit's bytes. With `dense` (the dense ops' table, the map's shape): after the call's claims, `dense[row, :W]` =
+  `maps[layer, row, :W]` for every row `seq` names (≥ 0), all-hit calls included; its other rows and columns untouched.
+- `qsa_cache@1.step_meta(state, slots [B] int64, query_start [B + 1] int64, positions [T] int64, write_index [T]
+  int64, page: int, out: StepMeta) -> None`: a step's (or a drafter sub-step's) per-token metadata, written into
+  `out`'s tensors (each T long: [T], [T, W], [L, T]): `seq[t]` = `slots[r]` for the r with query_start[r] ≤ t <
+  query_start[r + 1], −1 past the last; `write_unit[t]`, `write_off[t]` = write_index[t] floor-divided by `page` and its
+  remainder (int64); with `out.blocks` (not None), each token's every block as `qsa_select@1` writes them when a query
+  selects all it sees (its n = (p + 1) // ratio complete blocks ascending, the open block n when (p + 1) % ratio ≠ 0,
+  then −1; W = its width, at least n + 1); with `out.units` (not None), `units[l, t]` = the slot of token t's block
+  (positions[t] // ratio) in layer l when that block is current, else −1 (−1 for a padding token). **State-free:**
+  `seq`, `write_unit`, `write_off` and `blocks` depend only on the arguments, never on `state` (only `units` reads it,
+  and nothing is written to it).
 - `qsa_cache@1.seed(state, layer, staging [S, unit_bytes] uint8, stable [R, MB] int32, seq [n] int32, written [n]
   int32, staged [n] int32, prompt [n] bool) -> None`: a staged step, after its attention. Row i (`seq[i]`, distinct;
   −1 skipped) holds its blocks [0, staged[i]) in staging at `stable[row, block]` and wrote blocks [written[i],
@@ -148,6 +160,16 @@ INDEX, SELECT, ATTEND = "qsa_index@1", "qsa_select@1", "qsa_attend@1"
 INDEX2 = "qsa_index@2"             # with `raw_table` (streamed QSA, D2)
 DSA_INDEX, MLA_ATTEND = "dsa_index@1", "mla_attend@1"
 CACHE = "qsa_cache@1"
+
+
+class StepMeta(NamedTuple):
+    """`qsa_cache@1.step_meta`'s outputs (above): `blocks` and `units` None when not wanted."""
+
+    seq: torch.Tensor
+    write_unit: torch.Tensor
+    write_off: torch.Tensor
+    blocks: torch.Tensor | None = None
+    units: torch.Tensor | None = None
 
 
 class CacheState(NamedTuple):

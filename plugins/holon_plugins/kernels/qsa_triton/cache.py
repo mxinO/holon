@@ -10,7 +10,10 @@ and the lists live on the device; a single-CTA pass keeps (row, block) order whe
   re-read; a fresh entry bids for its map entry (the lowest entry owns it) and lists itself. Each CTA then arrives on a
   device counter; the last to arrive orders the owners ((row, column) order: a sort of the listed few, else a scan of
   every entry), takes their victims, claims, and — when the call copies at most 8 units — copies them itself. The copy
-  launch, a fixed grid over the device count, then has nothing to do (S5c: ≈ 1 µs saved).
+  launch, a fixed grid over the device count, then has nothing to do (S5c: ≈ 1 µs saved). With `dense`, the last CTA
+  then copies the call's rows of the map into the dense table (D15: no launch of its own).
+- `step_meta`: one launch, a token a lane (each token's row by a binary search over `query_start`); `blocks` a row of
+  1,024 lanes a token, `units` every layer's map lookup.
 - `seed`: a single-CTA pass (refresh, then the walk's window: stamps first, claims) listing its copies, then a copy
   launch from staging.
 - `stage`: one launch, each program copying its share of the list from the slot or the host unit; the last program to
@@ -38,6 +41,8 @@ TILE = 1024                      # a single-CTA pass's lanes (prepare, seed)
 PIECE = 512                      # int32 words a copy work item
 COPY_PROGRAMS = 128              # resolve's copy launch (S5b, S5d: 128 × 4 warps)
 BULK_PROGRAMS = 512              # seed's and stage's copies
+META_TOKENS = 128                # step_meta's tokens a CTA
+META_BLOCKS = 1024               # its lanes a token's `blocks` row (W ≤ 1,024)
 
 
 @triton.jit
@@ -150,9 +155,9 @@ def _sorted(blocks, seq, maps, listed, order, total, stride_b, MB, W: tl.constex
 
 @triton.jit
 def _check(blocks, seq, maps, tags, stamps, clock, epoch, table, host, cache, work, listed, order, victims, copies,
-           n_copy, errors, n_entries, stride_b, stride_t, MB, NCTA, W: tl.constexpr, C: tl.constexpr,
+           n_copy, errors, dense, n_entries, stride_b, stride_t, stride_d, MB, NCTA, W: tl.constexpr, C: tl.constexpr,
            CAP: tl.constexpr, BLOCK: tl.constexpr, LIST: tl.constexpr, SPAN: tl.constexpr, WIN: tl.constexpr,
-           GRAN: tl.constexpr, HEAD: tl.constexpr, TAIL: tl.constexpr, FEW: tl.constexpr):
+           GRAN: tl.constexpr, HEAD: tl.constexpr, TAIL: tl.constexpr, FEW: tl.constexpr, DENSE: tl.constexpr):
     """`resolve`'s first launch (module docstring)."""
     now = tl.load(clock) + 1
     x = tl.program_id(0) * BLOCK + tl.arange(0, BLOCK)
@@ -216,6 +221,16 @@ def _check(blocks, seq, maps, tags, stamps, clock, epoch, table, host, cache, wo
             if got < u:
                 tl.atomic_add(errors, u - got)
             u = got
+        if DENSE:                                      # the step's rows of the map into the dense table, every call
+            tl.debug_barrier()                         # (after the claims and withdrawn bids)
+            for e0 in range(0, n_entries, BLOCK):      # entry (t, c): row seq[t]'s column c, at its first token
+                e = e0 + tl.arange(0, BLOCK)
+                t, c = e // W, e % W
+                r = tl.load(seq + t, mask=e < n_entries, other=-1)
+                first = (t == 0) | (tl.load(seq + t - 1, mask=(e < n_entries) & (t > 0), other=-1) != r)
+                m = (e < n_entries) & (r >= 0) & first & (c < MB)
+                row = r.to(tl.int64)
+                tl.store(dense + row * stride_d + c, tl.load(maps + row * MB + c, mask=m, volatile=True), mask=m)
         n = rereads + u
         if FEW:
             if (n > 0) & (n <= FOLD):
@@ -307,6 +322,45 @@ def _prepare(seq, pos, units, maps, tags, stamps, clock, epoch, victims, errors,
         s, own, cur, _, _ = _find(maps, tags, epoch, r, b, r >= 0, MB, C, True)
         tl.store(units + t, tl.where(cur, s, -1), mask=t < T)
     tl.store(clock, now)
+
+
+@triton.jit(do_not_specialize=["T", "B", "TOP"])
+def _step_meta(slots, query_start, positions, write_index, seq, write_unit, write_off, blocks, units, maps, tags, epoch,
+               T, B, TOP, page, stride_b, stride_u, S_MAP, MB, LAYERS: tl.constexpr, C: tl.constexpr,
+               RATIO: tl.constexpr, W: tl.constexpr, BT: tl.constexpr, BW: tl.constexpr, BLOCKS: tl.constexpr,
+               UNITS: tl.constexpr):
+    """`step_meta` (module docstring): TOP the highest power of 2 ≤ B (0 when B is)."""
+    t = tl.program_id(0) * BT + tl.arange(0, BT)
+    ok = t < T
+    r = t * 0                                          # the last row starting at or before t (query_start[0] = 0)
+    step = TOP
+    while step > 0:
+        c = r + step
+        m = ok & (c <= B)
+        r = tl.where(m & (tl.load(query_start + c, mask=m, other=0) <= t), c, r)
+        step = step // 2
+    row = tl.load(slots + r, mask=ok & (r < B), other=-1).to(tl.int32)
+    tl.store(seq + t, row, mask=ok)
+    wi = tl.load(write_index + t, mask=ok, other=0)
+    q = wi // page
+    q = tl.where((wi < 0) & (q * page != wi), q - 1, q)            # floor division (Triton's rounds toward zero)
+    tl.store(write_unit + t, q, mask=ok)
+    tl.store(write_off + t, wi - q * page, mask=ok)
+    if UNITS:
+        b = (tl.load(positions + t, mask=ok, other=0) // RATIO).to(tl.int32)
+        for lay in range(LAYERS):
+            s, _, cur, _, _ = _find(maps + lay * S_MAP, tags + lay * 3 * C, epoch, row, b, ok & (row >= 0), MB, C,
+                                    False)
+            tl.store(units + lay * stride_u + t, tl.where(cur, s, -1), mask=ok)
+    if BLOCKS:
+        j = tl.arange(0, BW)
+        for i in range(BT):
+            ti = tl.program_id(0) * BT + i
+            if ti < T:
+                p1 = tl.load(positions + ti) + 1
+                n = p1 // RATIO
+                v = tl.where(j < n, j, tl.where((j == n) & (p1 % RATIO != 0), n, -1))
+                tl.store(blocks + ti.to(tl.int64) * stride_b + j, v.to(tl.int32), mask=j < W)
 
 
 @triton.jit
@@ -451,17 +505,32 @@ class QsaCache:
                                  state.maps[0].numel(), state.maps.shape[2], self.c, self.ratio, a1, lanes,
                                  self.span, WINDOW, num_warps=4)
 
-    def resolve(self, state, layer: int, blocks, seq) -> None:
+    def resolve(self, state, layer: int, blocks, seq, dense=None) -> None:
         t, w = blocks.shape
         ncta = max(1, triton.cdiv(t * w, CHECK_BLOCK))
         host, cache = _words(state.host[layer]), _words(state.cache[layer])
+        table = state.maps[layer] if dense is None else dense
         _check[(ncta,)](blocks, seq, state.maps[layer], state.tags[layer], state.stamps[layer], state.clock[layer],
                         state.epoch, state.table, host, cache, self.work, self.listed, self.order, self.victims,
-                        self.copies, self.n_copy, self.errors, t * w, blocks.stride(0), state.table.stride(0),
-                        state.maps.shape[2], ncta, w, self.c, self.cap, CHECK_BLOCK, LISTED, self.span, WINDOW,
-                        self.gran, self.head, self.tail, True, num_warps=8)
+                        self.copies, self.n_copy, self.errors, table, t * w, blocks.stride(0), state.table.stride(0),
+                        table.stride(0), state.maps.shape[2], ncta, w, self.c, self.cap, CHECK_BLOCK, LISTED,
+                        self.span, WINDOW, self.gran, self.head, self.tail, True, dense is not None, num_warps=8)
         _copy[(COPY_PROGRAMS,)](host, cache, self.copies, self.n_copy, self.cap, self.gran, PIECE, COPY_PROGRAMS,
                                 num_warps=4)
+
+    def step_meta(self, state, slots, query_start, positions, write_index, page: int, out) -> None:
+        t, b = len(positions), len(slots)
+        blocks, units = out.blocks, out.units
+        if blocks is not None and blocks.shape[1] > META_BLOCKS:
+            raise ValueError(f"qsa_cache@1.step_meta: blocks {blocks.shape[1]} wide, at most {META_BLOCKS}")
+        maps, tags, epoch = (out.seq,) * 3 if units is None else (state.maps, state.tags, state.epoch)
+        _step_meta[(max(1, triton.cdiv(t, META_TOKENS)),)](
+            slots, query_start, positions, write_index, out.seq, out.write_unit, out.write_off,
+            out.seq if blocks is None else blocks, out.seq if units is None else units, maps, tags, epoch, t, b,
+            1 << (b.bit_length() - 1) if b else 0, page, 0 if blocks is None else blocks.stride(0),
+            0 if units is None else units.stride(0), maps[0].numel(), maps.shape[-1], self.layers, self.c, self.ratio,
+            1 if blocks is None else blocks.shape[1], META_TOKENS, META_BLOCKS, blocks is not None,
+            units is not None, num_warps=4)
 
     def seed(self, state, layer: int, staging, stable, seq, written, staged, prompt) -> None:
         _seed[(1,)](seq, written, staged, prompt.view(torch.uint8), len(seq), state.maps[layer], state.tags[layer],

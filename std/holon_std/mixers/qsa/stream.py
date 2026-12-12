@@ -41,7 +41,6 @@ import torch
 from holon.api import Paged, Pages, StateSpec
 
 from . import kernels
-from .reference import all_blocks
 
 MODES = ("device", "host", "auto")
 AUTO_ABOVE = 65_536                   # `auto` streams longer contexts (Strata's threshold on 16 and 24 GB cards)
@@ -282,7 +281,7 @@ class StreamPlanner:
         capacity, reserve = sizes(ctx.options, self.ratio, self.width)
         tokens = max(ctx.options["max_step_tokens"], ctx.options["max_verify_tokens"])
         self.cache = ctx.shared(f"std.mixers.qsa.stream[{self.group}]", lambda c: _Cache(
-            c, kv, capacity, reserve, self.ratio, tokens))
+            c, kv, capacity, reserve, self.ratio, tokens, self.width))
 
     def plan_bounds(self, batch, pages) -> StreamMeta:
         plan = batch.plan
@@ -310,40 +309,24 @@ class StreamPlanner:
             meta.graph_key = (*meta.graph_key, key(meta.handle))
 
     def prepare_device(self, meta: StreamMeta, ctx) -> None:
-        dev, pages = ctx.batch.dev, meta.pages
-        rows = torch.repeat_interleave(torch.arange(len(dev.slots), device=dev.slots.device), dev.query_start.diff(),
-                                       output_size=meta.tokens)
-        meta.seq = dev.slots[rows].to(torch.int32)
-        meta.write_unit, meta.write_off = pages.write_index // pages.page, pages.write_index % pages.page
+        """The step's metadata in one `step_meta` launch (D15): each token's row, host write unit and offset; a dense
+        cached step's blocks; a drafter sub-step's mirror units (what the step's `prepare` mapped ahead). Then the
+        main step's `prepare` (cache path)."""
+        dev = ctx.batch.dev
         subs = ctx.substeps.subs if getattr(ctx, "substeps", None) is not None else ()
         meta.ahead = ctx.substeps.ahead if any(self.group in s.metas for s in subs) else 0
-        if meta.cached:
-            if meta.dense:
-                meta.blocks = all_blocks(dev.positions, self.ratio, self.width)
-            if self.sub:
-                meta.units = mapped(meta.state, meta.seq, dev.positions, self.ratio)
-            else:
-                self.cache.prepare(meta, dev.positions)
+        self.cache.step_meta(meta, dev, blocks=meta.cached and meta.dense, units=meta.cached and self.sub)
+        if meta.cached and not self.sub:
+            self.cache.prepare(meta, dev.positions)
         if meta.kernel is not None and (prepare := getattr(meta.kernel, "prepare", None)) is not None:
             prepare(meta.handle)
-
-
-def mapped(state: kernels.CacheState, seq: torch.Tensor, positions: torch.Tensor, ratio: int) -> torch.Tensor:
-    """[L, T] each token's block's slot where its map entry is current, else −1 (a drafter sub-step's mirror units:
-    the step's `prepare` mapped its blocks ahead)."""
-    row, block = seq.long(), positions // ratio
-    slot = state.maps[:, row, block]                                                    # [L, T]
-    s = slot.clamp(min=0).long()
-    tag = lambda i: state.tags[:, i].gather(1, s)                                      # noqa: E731
-    ok = (slot >= 0) & (row >= 0) & (tag(0) == row) & (tag(1) == block) & (tag(2) == state.epoch[row])
-    return torch.where(ok, slot, -1)
 
 
 class _Cache:
     """One page group's block cache (a shared object: the group's planner and its sub-steps' use it): the
     `qsa_cache@1` instance, its pools and its state."""
 
-    def __init__(self, ctx, kv: StateSpec, capacity: int, reserve: int, ratio: int, tokens: int) -> None:
+    def __init__(self, ctx, kv: StateSpec, capacity: int, reserve: int, ratio: int, tokens: int, width: int) -> None:
         layers, unit = len(kv.layers), kv.shape.unit_bytes // len(kv.layers)
         self.ctx, self.name, self.layers, self.unit, self.c = ctx, kv.group, layers, unit, capacity
         self.first = kv.layers[0]
@@ -354,11 +337,25 @@ class _Cache:
                              pref_units=capacity)
         self.staging = ctx.shared(f"std.mixers.qsa.staging[{unit}]", lambda c: c.pool(
             f"qsa.staging[{unit}]", unit_bytes=unit, tokens_per_unit=ratio))
-        self.units = ctx.static(f"std.mixers.qsa.units[{kv.group}]", (layers, tokens), torch.int32)
+
+        def static(n: str, shape: tuple, dtype=torch.int32) -> torch.Tensor:
+            return ctx.static(f"std.mixers.qsa.{n}[{kv.group}]", shape, dtype)
+        self.units = static("units", (layers, tokens))
+        # `step_meta`'s outputs: one set a group, its main-step and sub-step planners' alike. Safe: a group's
+        # metadata is dead before the next (sub)step's `step_meta` writes it (MTP: the head's `write_kv`, then each
+        # sub-step's forward, in turn). `blocks` only on a dense cached step: at most a verify step's tokens.
+        self.meta = kernels.StepMeta(static("seq", (tokens,)), static("write_unit", (tokens,), torch.int64),
+                                     static("write_off", (tokens,), torch.int64),
+                                     static("blocks", (ctx.options["max_verify_tokens"], width)), self.units)
         self.dma = dma_stats(ctx)
         self._state: tuple | None = None          # maps, tags, stamps, clock, the dense table, the staging table
+        self._views: tuple | None = None          # the cache's and the host KV's device views (`after_materialize`)
 
     def after_materialize(self, ctx) -> None:
+        """After each materialize (the profile's, then the final one, which re-pins the host pools and resizes the
+        device pools): the pools' device views `state()` hands out."""
+        self._views = (self.pool.device_view(torch.uint8, (self.layers, self.c, self.unit)),
+                       self.host.device_view(torch.uint8, (self.layers, self.host.capacity, self.unit)))
         raw = self.ctx.state(self.name.removesuffix("kv") + "idx_raw", self.first)
         mib = lambda p: p.capacity * p.unit_bytes / 2**20                       # noqa: E731
         print(f"holon: std.mixers.qsa streamed {self.name!r}: block cache C {self.c} units a layer "
@@ -377,20 +374,23 @@ class _Cache:
             tags[:, 0] = -1
             self._state = (maps, tags, s("stamps", (self.layers, 2, self.c)), s("clock", (self.layers, 2)),
                            s("att", (rows, cols)), s("stable", (rows, cols)))
-        maps, tags, stamps, clock = self._state[:4]
-        return kernels.CacheState(maps, tags, stamps, clock,
-                                  self.pool.device_view(torch.uint8, (self.layers, self.c, self.unit)),
-                                  self.host.device_view(torch.uint8, (self.layers, self.host.capacity, self.unit)),
-                                  pages.table, pages.epoch)
+        return kernels.CacheState(*self._state[:4], *self._views, pages.table, pages.epoch)
 
     def att(self) -> torch.Tensor:
-        """The dense ops' table (D7): a layer's map copied in before its attention (`dense_table`); its shape the
+        """The dense ops' table (D7): a layer's map's step rows written in by its `resolve` (`dense`); its shape the
         map's, so a dense op plans as over the resident table."""
         return self._state[4]
 
-    def dense_table(self, state: kernels.CacheState, layer: int, width: int) -> None:
-        """Layer `layer`'s map into the dense ops' table: the first `width` columns, all a dense row reads."""
-        self._state[4][:, :width].copy_(state.maps[layer, :, :width])
+    def step_meta(self, meta: StreamMeta, dev, blocks: bool, units: bool) -> None:
+        """`qsa_cache@1.step_meta` into the statics, sliced to the step's tokens."""
+        n, m = meta.tokens, self.meta
+        out = kernels.StepMeta(m.seq[:n], m.write_unit[:n], m.write_off[:n], m.blocks[:n] if blocks else None,
+                               m.units[:, :n] if units else None)
+        self.kernel.step_meta(meta.state, dev.slots, dev.query_start, dev.positions, meta.pages.write_index,
+                              meta.pages.page, out)
+        meta.seq, meta.write_unit, meta.write_off, meta.blocks = out.seq, out.write_unit, out.write_off, out.blocks
+        if units:
+            meta.units = out.units
 
     def prepare(self, meta: StreamMeta, positions: torch.Tensor) -> None:
         meta.units = self.units[:, :meta.tokens]

@@ -514,8 +514,8 @@ class QsaCache(qsa.QsaCache):
         super().prepare(state, *args, **kw)
         qsa.check_map_invariant(state)
 
-    def resolve(self, state, *args) -> None:
-        super().resolve(state, *args)
+    def resolve(self, state, *args, **kw) -> None:
+        super().resolve(state, *args, **kw)
         qsa.check_map_invariant(state)
 
     def seed(self, state, *args) -> None:

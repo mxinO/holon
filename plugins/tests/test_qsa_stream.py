@@ -4,18 +4,19 @@ module-scoped pair of engines at overlap depth 1, drafting with the in-file MTP 
 head's sub-step logits, the drafted tokens and the outputs bitwise equal.
 
 The trace (2 slots, 30-token steps: prompt chunks end mid-block; the block cache at its minimum, so it evicts): a prefix
-hit by slot 1's first request after slot 0's prompt is published (no swap); two concurrent identical prompts (a
-publish swaps a running row's columns); a slot reused, the step after its occupant ends, by a request hitting a third
-request's prefix that differs at block 0 from the occupant's; a preemption; a park through `std.state_tier` of a
-request whose last prompt chunk was published, and its reload. Both engines hold 512 tokens in every paged pool, so
-they schedule alike. The CPU provider asserts the map invariant after every call; after every step each current slot
-of a real row holds its host unit's bytes at the row's computed positions (what a staged step's DMA to the host
-skips, a partial unit's included, breaks it). Before start's `reset_padding()` the profile's steps run on the
-materialized pools and must leave tags on real rows; after it no real row's tag carries its live epoch. Counted > 0:
-evictions, epoch misses whose bytes differ from the host's at a position the row reads, units the tier served,
-prefix tokens saved, publish swaps, the preemption, slots checked against the host, staged steps of either write
-(DMA, SM stores); verify rows accepting none of their drafts and rows accepting some. A streamed start mixing row
-kinds is refused, and `qsa.kv=auto` then stays resident.
+hit by slot 1's first request after slot 0's prompt is published (no swap); two concurrent identical prompts (a publish
+swaps a running row's columns); a slot reused, the step after its occupant ends, by a request hitting a third request's
+prefix that differs at block 0 from the occupant's; a preemption; a park through `std.state_tier` of a request whose
+last prompt chunk was published, and its reload; then two short requests together, alone (dense cached steps, D15, after
+the layers' CLOCKs have diverged). Both engines hold 512 tokens in every paged pool, so they schedule alike. The CPU
+provider asserts the map invariant after every call; after every step each current slot of a real row holds its host
+unit's bytes at the row's computed positions (what a staged step's DMA to the host skips, a partial unit's included,
+breaks it). Before start's `reset_padding()` the profile's steps run on the materialized pools and must leave tags on
+real rows; after it no real row's tag carries its live epoch. Counted > 0: evictions, epoch misses whose bytes differ
+from the host's at a position the row reads, units the tier served, prefix tokens saved, publish swaps, the preemption,
+slots checked against the host, staged steps of either write (DMA, SM stores), dense cached resolves; verify rows
+accepting none of their drafts and rows accepting some. A streamed start mixing row kinds is refused, and `qsa.kv=auto`
+then stays resident.
 """
 import contextlib
 import pathlib
@@ -127,7 +128,7 @@ class _Recorder:
 
     def __init__(self, engine: Engine) -> None:
         self.engine, self.log, self.rids, self.done, self.stale, self.at, self.swaps = engine, [], {}, set(), 0, {}, 0
-        self.states, self.mirrored, self.dma0 = {}, 0, _dma(engine)      # (the counts the profile's steps left)
+        self.states, self.mirrored, self.dense, self.dma0 = {}, 0, 0, _dma(engine)   # (the profile's DMA counts)
         ex, swap = engine.executor, engine.state._swap
 
         def counted(*a):
@@ -189,9 +190,10 @@ class _Recorder:
         return torch.cat(out) if out else torch.zeros(0)
 
     def _checking(self, resolve):
-        def checked(state, layer, blocks, seq):
+        def checked(state, layer, blocks, seq, dense=None):
             self.stale += _stale(self.at["mixer"], state, layer, blocks, seq, self.at["positions"])
-            return resolve(state, layer, blocks, seq)
+            self.dense += dense is not None
+            return resolve(state, layer, blocks, seq, dense=dense)
         return checked
 
     def add(self, name: str, ids: list[int], max_tokens: int) -> None:
@@ -236,7 +238,7 @@ def _trace(runs: list[_Recorder]) -> None:
     """The trace, the first engine's outputs deciding when each event happens, the same for every engine; its
     prompts random ids below the specials, p0 and p1 with PLE's EOS (its window cuts there)."""
     g = torch.Generator().manual_seed(7)
-    p0, p1, p2 = (torch.randint(0, q.ENDOFTEXT, (128,), generator=g).tolist() for _ in range(3))
+    p0, p1, p2, p3 = (torch.randint(0, q.ENDOFTEXT, (128,), generator=g).tolist() for _ in range(4))
     p0[40] = p1[71] = q.ENDOFTEXT
 
     def every(fn):
@@ -244,7 +246,7 @@ def _trace(runs: list[_Recorder]) -> None:
             fn(r)
     every(lambda r: r.add("A", p0[:70], 10))
     events, steps = set(), 0
-    while any(r.engine.has_work() for r in runs) or "W2" not in events:
+    while any(r.engine.has_work() for r in runs) or "D" not in events:
         outs = [r.step() for r in runs]
         steps += 1
         assert all(o == outs[0] for o in outs) and steps < 400, (steps, outs)
@@ -268,6 +270,9 @@ def _trace(runs: list[_Recorder]) -> None:
             events.add("W2")
             every(lambda r: r.engine.state.index.evict("kv", r.engine.state.index.pools["kv"].capacity))
             every(lambda r: r.add("W2", p2[:128] + p0[:9], 6))
+        if "W2" in done and "D" not in events:                      # dense cached steps, the layers' CLOCKs apart
+            events.add("D")
+            every(lambda r: (r.add("D1", p3[:5], 3), r.add("D2", p3[64:70], 4)))
 
 
 def _same(a: list, b: list) -> None:
@@ -300,6 +305,7 @@ def test_streamed_is_bitwise_resident_through_the_trace(traced):
     tier = host.engine.tier.stats()
     assert counts["evictions"] > 0 and host.stale > 0 and tier["loaded_blocks"] > 0 and host.mirrored > 0, (
         counts, host.stale, tier, host.mirrored)
+    assert host.dense > 0                                           # dense cached steps' resolves
     stats = host.engine.stats()
     accepting = {key[1] for key, n in host.engine.spec_counts.items() if isinstance(key, tuple) and n}
     assert stats["prefix_tokens_saved"] > 0 and host.swaps > 0 and stats["preemptions"] > 0, (stats, host.swaps)
@@ -309,7 +315,8 @@ def test_streamed_is_bitwise_resident_through_the_trace(traced):
 
 
 PLANTS = ("no_mirror", "mtp_no_mirror", "no_seed_refresh", "stale_map", "no_epoch", "no_materialize_bump",
-          "select_bound_short", "dma_last_run_kv", "dma_last_run_raw", "dma_no_part", "dma_no_raw_gather")
+          "select_bound_short", "dma_last_run_kv", "dma_last_run_raw", "dma_no_part", "dma_no_raw_gather",
+          "qsa_meta_off_by_one", "qsa_dense_rows_skip")
 
 
 @pytest.mark.slow

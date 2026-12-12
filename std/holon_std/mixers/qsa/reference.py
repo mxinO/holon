@@ -170,7 +170,7 @@ class QsaCache:
         self.layers, self.c, self.ratio, self.reserve = layers, capacity, ratio, reserve
         self.counts = dict(victims=0, evictions=0, rereads=0, copies=0)
 
-    # -- the four methods
+    # -- the methods
     def prepare(self, state, seq, positions, units, ahead: int = 0) -> None:
         with _cpu(state, seq, positions, units) as (st, seq, positions, units):
             seq, positions = seq.tolist(), positions.tolist()
@@ -197,8 +197,8 @@ class QsaCache:
                     units[lay, t] = s if kind == CURRENT else -1
                 st.clock[lay, 0] = now
 
-    def resolve(self, state, layer: int, blocks, seq) -> None:
-        with _cpu(state, blocks, seq) as (st, blocks, seq):
+    def resolve(self, state, layer: int, blocks, seq, dense=None) -> None:
+        with _cpu(state, blocks, seq, dense) as (st, blocks, seq, dense):
             rows = zip(seq.tolist(), blocks.tolist(), strict=True)
             entries = [(r, b) for r, row in rows if r >= 0 for b in row if b >= 0]
             now = self._begin(st, layer)
@@ -207,6 +207,29 @@ class QsaCache:
                 if self._find(st, layer, r, b)[1] != CURRENT:
                     self._claim(st, layer, r, b, now, st.host[layer, int(st.table[r, b])])
             st.clock[layer, 0] = now
+            if dense is not None:
+                width = blocks.shape[1]
+                for r in {r for r in seq.tolist() if r >= 0}:
+                    dense[r, :width] = st.maps[layer, r, :width]
+
+    def step_meta(self, state, slots, query_start, positions, write_index, page: int, out) -> None:
+        t = torch.arange(len(positions), device=query_start.device, dtype=query_start.dtype)
+        r = torch.searchsorted(query_start, t, right=True) - 1            # the last row starting at or before t
+        seq = torch.where(r < len(slots), slots[r.clamp(max=len(slots) - 1)], -1).to(torch.int32)
+        out.seq.copy_(seq)
+        unit = torch.div(write_index, page, rounding_mode="floor")
+        out.write_unit.copy_(unit)
+        out.write_off.copy_(write_index - unit * page)
+        if out.blocks is not None:
+            out.blocks.copy_(all_blocks(positions, self.ratio, out.blocks.shape[1]))
+        if out.units is not None:                  # each token's block's slot where its map entry is current
+            row, block = seq.long(), positions // self.ratio
+            slot = state.maps[:, row.clamp(min=0), block]                                 # [L, T]
+            s = slot.clamp(min=0).long()
+            tag = lambda i: state.tags[:, i].gather(1, s)                                 # noqa: E731
+            ok = (slot >= 0) & (row >= 0) & (tag(0) == row) & (tag(1) == block) & (tag(2) == state.epoch[row.clamp(
+                min=0)])
+            out.units.copy_(torch.where(ok, slot, -1))
 
     def seed(self, state, layer: int, staging, stable, seq, written, staged, prompt) -> None:
         with _cpu(state, staging, stable, seq, written, staged, prompt) as (st, staging, stable, *rows):

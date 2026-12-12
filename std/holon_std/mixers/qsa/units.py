@@ -279,9 +279,8 @@ class QSA(nn.Module):
             q, gate = self.attn.project_and_write(x, ctx, host, (cache, kv.units[layer]))
             blocks = kv.blocks if kv.dense else self._select(iq, pooled, _narrow(meta.pages.table, meta), meta.seq,
                                                              dev.positions)
-            kv.cache.kernel.resolve(state, layer, blocks, kv.seq)
+            kv.cache.kernel.resolve(state, layer, blocks, kv.seq, dense=kv.cache.att() if kv.dense else None)
             if kv.dense:
-                kv.cache.dense_table(state, layer, self.width)
                 return self._gated(x, kv.kernel.run(q, cache, kv.handle), gate)
             o = self._attend(q, cache, blocks, state.maps[layer], kv.seq, dev.positions, gate)
             return self.attn.o_proj(o.reshape(x.shape[0], -1))

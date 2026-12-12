@@ -7,18 +7,21 @@ writes to the host mirrored into prepare's units, a dense or sparse selection wi
 slot, `resolve`, an accept length), staged steps (`stage` of each row's earlier blocks, the chunk's writes mirrored into
 staging, `seed`, some rows not prompts), column swaps and promotes into place (epoch bumps over changed bytes). After
 every call it checks the contract on the oracle's state: the map invariant; every current slot holds its host unit's
-bytes at the row's positions; `resolve`'s entries current with their bytes; `prepare`'s units for every token whose
-block was current or opens; `seed`'s window current; `stage`'s staging bytes. A second instance (Triton) is compared to
+bytes at the row's positions; `resolve`'s entries current with their bytes and its dense table's rows the map's;
+`prepare`'s units for every token whose block was current or opens; `step_meta`'s outputs (each step's and staged
+step's, a zero-length row and a −1 tail in each; its units `prepare`'s); `seed`'s window current; `stage`'s staging
+bytes. A second instance (Triton) is compared to
 it bitwise after every call: maps, tags, stamps, clocks, cache bytes, mirror units, staging.
 
 Cases (1(c)): random sequences at D5's minimum C (so victims are reused under full-cache pressure); reverse-seeded,
 bumped, then a dense resolve (every entry an epoch miss, re-read in place); a stage stamping more than G slots, then a
 seed; `prepare` at a block boundary (no copy, then an all-hit resolve); the hand's next victim a slot the call hands out
-or keeps, for `prepare`, `resolve` and `seed`. Planted faults must fail: a resolve that skips the epoch check (a stale
-read), an epoch miss taking a new victim (two tagged slots for one (row, block)), a claim that can evict a slot stamped
-by the same call. GPU: the Triton cache at the test's shapes and at Qwen4's (4,352-byte units, width 513, C past three
-1,024-slot windows, the sorted and the scanned miss orders, folded and launched copies), and both `prepare` and
-`resolve` replayed from one CUDA graph.
+or keeps, for `prepare`, `resolve` and `seed`; a row at the last position with lookahead. Planted faults must fail: a
+resolve that skips the epoch check (a stale read), an epoch miss taking a new victim (two tagged slots for one (row,
+block)), a claim that can evict a slot stamped by the same call. GPU: the Triton cache at the test's shapes and at
+Qwen4's (4,352-byte units, width 513, C past three 1,024-slot windows, the sorted and the scanned miss orders, folded
+and launched copies, multi-CTA `resolve` and `step_meta` calls), and `prepare`, `step_meta` and `resolve` replayed from
+one CUDA graph.
 """
 from __future__ import annotations
 
@@ -221,26 +224,79 @@ class Sim:
                     assert torch.equal(st.cache[layer, s, :n], self.host[layer, int(self.table[r, b]), :n]), \
                         f"slot {s} ({r}, {b}) stale"
 
+    def step_meta(self, slots: list[int], n_query: list[int], pos: torch.Tensor, blocks: bool, units: bool) -> list:
+        """`step_meta` on every instance over rows `slots` of `n_query` tokens at `pos` (a zero-length row put in at
+        random, two tokens past the last row: the −1 tail), compared bitwise; the oracle's checked against the
+        contract, its state-free outputs also computed without a state. The oracle's outputs, the tail cut."""
+        d, tail, page = self.d, 2, 16
+        at = int(self.rng.integers(len(slots) + 1))
+        slots, n_query = [*slots[:at], self.pad, *slots[at:]], [*n_query[:at], 0, *n_query[at:]]
+        pos = torch.cat([pos, torch.arange(tail)])
+        n = len(pos)
+        args = (torch.tensor(slots), torch.tensor([0, *np.cumsum(n_query)]), pos,
+                torch.from_numpy(self.rng.integers(-40, 4000, n)), page)
+
+        def run(inst, st, dev):
+            out = qk.StepMeta(torch.full((n,), -9, dtype=torch.int32, device=dev),
+                              *(torch.full((n,), -9, device=dev) for _ in range(2)),
+                              torch.full((n, d.width), -9, dtype=torch.int32, device=dev) if blocks else None,
+                              torch.full((d.layers, n), -9, dtype=torch.int32, device=dev) if units else None)
+            inst.step_meta(st, *(a.to(dev) if isinstance(a, torch.Tensor) else a for a in args), out)
+            return [None if x is None else x.cpu() for x in out]
+        outs = [run(inst, st, st.maps.device) for inst, st, _ in self.impls]
+        for out in outs[:-1]:
+            for name, a, b in zip(qk.StepMeta._fields, out, outs[-1], strict=True):
+                assert a is None and b is None or torch.equal(a, b), f"step_meta: {name} differ"
+        seq, unit, off, blk, got = outs[-1]
+        rows = [r for r, k in zip(slots, n_query, strict=True) for _ in range(k)] + [-1] * tail
+        assert seq.tolist() == rows
+        assert unit.tolist() == [w // page for w in args[3].tolist()]
+        assert off.tolist() == [w % page for w in args[3].tolist()]
+        if blocks:
+            for t, p in enumerate(pos.tolist()):
+                k = (p + 1) // RATIO
+                want = [*range(k), *([k] if (p + 1) % RATIO else [])]
+                assert blk[t].tolist() == want + [-1] * (d.width - len(want)), f"step_meta: blocks of {t}"
+        if units:
+            for lay in range(d.layers):
+                want = [int(self.st.maps[lay, r, p // RATIO]) if r >= 0 and self.current(lay, r, p // RATIO) else -1
+                        for r, p in zip(rows, pos.tolist(), strict=True)]
+                assert got[lay].tolist() == want, "step_meta: units"
+        free = run(self.impls[-1][0], None, torch.device("cpu"))[:4] if not units else outs[-1][:4]   # no state
+        assert all(a is None and b is None or torch.equal(a, b) for a, b in zip(free, outs[-1][:4], strict=True))
+        k = n - tail
+        return [seq[:k], unit[:k], off[:k], None if blk is None else blk[:k], None if got is None else got[:, :k]]
+
     def step(self, rows: list[int], t: int, ahead: int = 0, padding: int = 0, hook=None) -> None:
         """A cache-path step: rows of t tokens each from their lengths (and `padding` rows on the padding slot);
-        `hook(layer)` runs before each layer's resolve."""
+        `hook(layer)` runs before each layer's resolve. `step_meta` before `prepare` (its blocks on a dense step) and
+        after it (the units, `prepare`'s); each resolve writes a dense table."""
         d = self.d
         seq = torch.tensor([r for r in rows for _ in range(t)] + [self.pad] * (t * padding), dtype=torch.int32)
         pos = torch.tensor([self.lens[r] + i for r in rows for i in range(t)] + list(range(t)) * padding)
+        limit = {r: self.lens[r] + t for r in rows}
+        dense = max(limit.values()) <= (d.width - 1) * RATIO + RATIO - 1
+        meta = self.step_meta([*rows, *[self.pad] * padding], [t] * (len(rows) + padding), pos, dense, False)
         kept = [[r != self.pad and (p % RATIO == 0 or self.current(lay, r, p // RATIO))
                  for r, p in zip(seq.tolist(), pos.tolist(), strict=True)] for lay in range(d.layers)]
         units = self.call("prepare", seq, pos, torch.full((d.layers, len(seq)), -1, dtype=torch.int32), ahead,
                           outs=(2,))[0]
         got = [u for lay in range(d.layers) for u, k in zip(units[lay].tolist(), kept[lay], strict=True) if k]
         assert min(got, default=0) >= 0, "prepare: a token whose block was current or opens got no unit"
-        limit = {r: self.lens[r] + t for r in rows}
-        dense = max(limit.values()) <= (d.width - 1) * RATIO + RATIO - 1
+        assert torch.equal(self.step_meta([*rows, *[self.pad] * padding], [t] * (len(rows) + padding), pos, False,
+                                          True)[4], units), "step_meta: units not prepare's"
         for lay in range(d.layers):
             self.mirror(lay, units, seq, pos, [self._bytes(self.tok) for _ in seq])
-            sel = ref.all_blocks(pos, RATIO, d.width) if dense else self._select(seq, pos)
+            sel = meta[3] if dense else self._select(seq, pos)
             if hook:
                 hook(lay)
-            self.call("resolve", sel, seq, layer=lay)
+            table = torch.randint(-3, d.capacity, (d.rows, d.columns), dtype=torch.int32,
+                                  generator=torch.Generator().manual_seed(lay))
+            out = self.call("resolve", sel, seq, table, layer=lay, outs=(2,))[0]
+            named = sorted({r for r in seq.tolist() if r >= 0})
+            assert torch.equal(out[named, :d.width], self.st.maps[lay, named, :d.width]), "resolve: dense rows"
+            table[named, :d.width] = out[named, :d.width]
+            assert torch.equal(out, table), "resolve: the dense table's other entries"
             for r, row in zip(seq.tolist(), sel.tolist(), strict=True):
                 for b in (b for b in row if b >= 0):
                     assert self.current(lay, r, b), f"resolve: ({r}, {b}) not current"
@@ -272,6 +328,7 @@ class Sim:
         gather = [(r, b) for r in rows for b in range(-(-old[r] // RATIO))]
         seq = torch.tensor([r for r in rows for _ in range(chunks[r])], dtype=torch.int32)
         pos = torch.tensor([old[r] + i for r in rows for i in range(chunks[r])])
+        self.step_meta(rows, [chunks[r] for r in rows], pos, False, False)
         args = (torch.tensor([r for r in rows], dtype=torch.int32),
                 torch.tensor([old[r] // RATIO for r in rows], dtype=torch.int32),
                 torch.tensor([-(-new[r] // RATIO) for r in rows], dtype=torch.int32),
@@ -388,7 +445,15 @@ def case_hand(sim: Sim) -> None:
     sim.staged({0: 3}, hook=aim(0, 7))
 
 
-CASES = [case_reverse_seeded, case_stage_then_seed, case_boundary, case_hand]
+def case_last_position(sim: Sim) -> None:
+    """A row at the last position (max_model_len − 1) with lookahead, beside a graph padding row: `prepare`'s ahead
+    clamped to the map's columns, `step_meta`'s units at the last block."""
+    sim.new_request(0, prefix=False)
+    sim.staged({0: sim.d.columns * RATIO - 1})
+    sim.step([0], 1, ahead=5, padding=1)
+
+
+CASES = [case_reverse_seeded, case_stage_then_seed, case_boundary, case_hand, case_last_position]
 CASE_DIMS = {case_stage_then_seed: WIDE}
 
 
@@ -494,8 +559,8 @@ def test_triton_qwen4_shapes():
 @GPU
 @pytest.mark.l0
 def test_triton_graph_replay():
-    """`prepare` and both layers' `resolve` captured once, replayed over decode steps whose inputs change in place:
-    bitwise the oracle after every replay."""
+    """`prepare`, `step_meta` (its units) and both layers' `resolve` (a dense table each) captured once, replayed over
+    decode steps whose inputs change in place: bitwise the oracle after every replay."""
     dims = SMALL
     sim = Sim(dims, [triton_cache(dims), provider(dims)], 1)
     for r in (0, 1):
@@ -507,11 +572,16 @@ def test_triton_graph_replay():
     pos = torch.zeros(3, dtype=torch.int64, device="cuda")
     blocks = torch.full((3, dims.width), -1, dtype=torch.int32, device="cuda")
     units = torch.full((dims.layers, 3), -1, dtype=torch.int32, device="cuda")
+    tables = torch.zeros(dims.layers, dims.rows, dims.columns, dtype=torch.int32, device="cuda")
+    args = (seq.long(), torch.arange(4, device="cuda"), pos, pos, RATIO)
+    meta = qk.StepMeta(*(torch.zeros(3, dtype=d, device="cuda") for d in (torch.int32, torch.int64, torch.int64)),
+                       units=torch.zeros(dims.layers, 3, dtype=torch.int32, device="cuda"))
 
     def run():
         inst.prepare(st, seq, pos, units, 3)
+        inst.step_meta(st, *args, meta)
         for lay in range(dims.layers):
-            inst.resolve(st, lay, blocks, seq)
+            inst.resolve(st, lay, blocks, seq, tables[lay])
 
     side = torch.cuda.Stream()
     side.wait_stream(torch.cuda.current_stream())
@@ -531,9 +601,11 @@ def test_triton_graph_replay():
         graph.replay()
         out = torch.full((dims.layers, 3), -1, dtype=torch.int32)
         oracle.prepare(ost, seq.cpu(), p, out, 3)
+        assert torch.equal(units.cpu(), out) and torch.equal(meta.units.cpu(), out)
         for lay in range(dims.layers):
             oracle.resolve(ost, lay, sel, seq.cpu())
-        assert torch.equal(units.cpu(), out)
+            rows = seq.cpu().long()
+            assert torch.equal(tables[lay, rows, :dims.width].cpu(), ost.maps[lay, rows, :dims.width])
         for name, a, b in zip(STATE, st[:5], ost[:5], strict=True):
             assert torch.equal(a.cpu(), b), name
         sim.lens[0] += 1

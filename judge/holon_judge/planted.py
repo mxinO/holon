@@ -321,6 +321,58 @@ def qsa_dma(name: str) -> Iterator[None]:
 
 
 @contextlib.contextmanager
+def qsa_meta_off_by_one() -> Iterator[None]:
+    """Streamed QSA (docs/dev/v1-long-context.md D15): a drafter sub-step's `step_meta` gives, per layer, its first
+    token with a mirror unit (and a next block in the map) the unit of its block + 1 instead (that block's current
+    slot, else −1), so the head's KV lands in another block's slot or nowhere. Reports how often it fired: tokens
+    eagerly, calls in graph captures (a captured one fires on every replay)."""
+    from holon_std.mixers.qsa import stream
+
+    fired, step_meta = collections.Counter(), stream._Cache.step_meta
+
+    def planted(self, meta, dev, blocks: bool, units: bool) -> None:
+        step_meta(self, meta, dev, blocks, units)
+        if not units:
+            return
+        st, u = meta.state, meta.units
+        mb, row = st.maps.shape[2], meta.seq.long()
+        block = dev.positions[:u.shape[1]] // self.host.tokens_per_unit
+        nxt = (block + 1).clamp(max=mb - 1)
+        slot = st.maps[:, row.clamp(min=0), nxt]
+        s = slot.clamp(min=0).long()
+        tag = lambda i: st.tags[:, i].gather(1, s)                                     # noqa: E731
+        current = (slot >= 0) & (row >= 0) & (tag(0) == row) & (tag(1) == nxt) & (tag(2) == st.epoch[row.clamp(
+            min=0)])
+        cand = (u >= 0) & (block + 1 < mb)
+        first = cand & (cand.int().cumsum(1) == 1)
+        u.copy_(torch.where(first, torch.where(current, slot, -1), u))
+        fired[_when()] += 1 if _when() == "captured" else int(first.sum())
+    with mock.patch.object(stream._Cache, "step_meta", planted):
+        yield
+    print(f"plant qsa_meta_off_by_one fired: {dict(fired)}", file=sys.stderr)
+
+
+@contextlib.contextmanager
+def qsa_dense_rows_skip() -> Iterator[None]:
+    """Streamed QSA (D15): a dense cached step's `resolve` of a group's second layer does not write the dense table
+    (it keeps the first layer's map: other slots once the layers' CLOCKs diverge). Any provider. Reports how often it
+    fired."""
+    fired = collections.Counter()
+
+    def planted(self, state, layer, blocks, seq, dense=None, *, _resolve):
+        if dense is not None and layer == 1:
+            fired[_when()] += 1
+            dense = None
+        _resolve(self, state, layer, blocks, seq, dense=dense)
+    with contextlib.ExitStack() as stack:
+        for cls in _qsa_cache_classes():
+            stack.enter_context(mock.patch.object(cls, "resolve", functools.partialmethod(planted,
+                                                                                          _resolve=cls.resolve)))
+        yield
+    print(f"plant qsa_dense_rows_skip fired: {dict(fired)}", file=sys.stderr)
+
+
+@contextlib.contextmanager
 def qsa_pool_rope_last() -> Iterator[None]:
     """QSA (docs/dev/v1-flash-next.md §6.3): every pooled key rotated at its block's last position ratio·b + ratio − 1,
     not
@@ -3684,6 +3736,7 @@ PLANTS: dict[str, Callable[[], contextlib.AbstractContextManager[None]]] = {
     "no_mirror": lambda: qsa_no_mirror(False), "mtp_no_mirror": lambda: qsa_no_mirror(True),
     "no_seed_refresh": qsa_no_seed_refresh, "stale_map": qsa_stale_map, "no_epoch": qsa_no_epoch,
     "no_materialize_bump": no_materialize_bump, "select_bound_short": select_bound_short,
+    "qsa_meta_off_by_one": qsa_meta_off_by_one, "qsa_dense_rows_skip": qsa_dense_rows_skip,
     **{name: functools.partial(qsa_dma, name) for name in ("dma_last_run_kv", "dma_last_run_raw", "dma_no_part",
                                                          "dma_no_raw_gather")},
     # Qwen4-35B-A3B's merged layouts (docs/dev/v1-qwen4-35b.md §4): the LCm tiny model's CPU tests
