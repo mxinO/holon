@@ -260,8 +260,8 @@ class QSA(nn.Module):
         if staged is None:                                 # the cache path: resolve into the cache, read through
             cache = self.attn.kv_view(state.cache[layer])  # the layer's map
             q, gate = self.attn.project_and_write(x, ctx, host, (cache, kv.units[layer]))
-            blocks = (all_blocks(dev.positions, self.ratio, self.width) if kv.dense else
-                      self._select(iq, pooled, _narrow(meta.pages.table, meta), meta.seq, dev.positions))
+            blocks = kv.blocks if kv.dense else self._select(iq, pooled, _narrow(meta.pages.table, meta), meta.seq,
+                                                             dev.positions)
             kv.cache.kernel.resolve(state, layer, blocks, kv.seq)
             if kv.dense:
                 kv.cache.dense_table(state, layer, self.width)

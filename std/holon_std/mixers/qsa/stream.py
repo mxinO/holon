@@ -36,6 +36,7 @@ import torch
 from holon.api import Paged, Pages, StateSpec
 
 from . import kernels
+from .reference import all_blocks
 
 MODES = ("device", "host", "auto")
 AUTO_ABOVE = 65_536                   # `auto` streams longer contexts (Strata's threshold on 16 and 24 GB cards)
@@ -138,6 +139,7 @@ class StreamMeta:
     write_unit: torch.Tensor | None = None
     write_off: torch.Tensor | None = None
     units: torch.Tensor | None = None      # [L, T] each token's mirror unit (cache path, or a staged step's head)
+    blocks: torch.Tensor | None = None     # a dense cached step's blocks (`all_blocks`: once a step, every layer's)
     ahead: int = 0
     prepared: bool = False
 
@@ -206,6 +208,8 @@ class StreamPlanner:
         subs = ctx.substeps.subs if getattr(ctx, "substeps", None) is not None else ()
         meta.ahead = ctx.substeps.ahead if any(self.group in s.metas for s in subs) else 0
         if meta.cached:
+            if meta.dense:
+                meta.blocks = all_blocks(dev.positions, self.ratio, self.width)
             if self.sub:
                 meta.units = mapped(meta.state, meta.seq, dev.positions, self.ratio)
             else:
