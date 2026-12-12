@@ -20,7 +20,7 @@ if TYPE_CHECKING:
     from .model import AuxSpec, BuildCtx, Resolved
     from .quant import QTensor
     from .state import HitLen, MemOp, Payload, PrefixView, SeqView, StateSpec
-    from .tier import EvictionPolicy, StateTier
+    from .tier import EvictionPolicy, StateTier, TierCtx
 
 
 # -- units (built modules) ------------------------------------------------------------------------------------------
@@ -177,6 +177,14 @@ class StateTierPlugin(Protocol):
         """On the `tier` slot's plugin: the engine's tier, built with the engine (it may bind kernel sites here; at
         `attach` only kernels without a workspace, which is planned before the pools materialize; its storage comes at
         `attach`). Required for that slot."""
+
+
+class FloorsHost(Protocol):
+    def host_floor(self, ctx: TierCtx) -> int:
+        """On a state tier: the least host memory its `attach` pins at `ctx` (what it cannot run without), asked before
+        the final materialize, when a deployment fits itself to this machine (`EngineConfig.clamp_context`): the pools'
+        capacities and `identity` are not set yet. Host-placed paged state, pinned first, leaves that much (ABI 1.12;
+        docs/dev/v1-long-context.md acceptance 6(b))."""
 
 
 class EvictionPolicyPlugin(Protocol):

@@ -36,13 +36,13 @@ def tiny(tmp_path_factory):
     return path
 
 
-def _engine(tiny, pages: int, tier: dict | None = None, max_seqs: int = 1) -> Engine:
+def _engine(tiny, pages: int, tier: dict | None = None, max_seqs: int = 1, **cfg) -> Engine:
     """`pages` units of 16 tokens in the KV pool (2 layers × 2 heads × 16 dims × K, V × fp32 = 512 B per token)."""
     options = {f"toy_tier.{k}": v for k, v in (tier or {}).items()}
     return Engine(EngineConfig(str(tiny), device="cpu", dtype=torch.float32, page_size=16, max_seqs=max_seqs,
                                max_step_tokens=64, max_model_len=256, state_memory=pages * 16 * 512,
                                slots={"tier": "testing.toy_tier"} if tier is not None else {},
-                               host_memory=64 << 20 if tier is not None else 0, plugin_options=options))
+                               host_memory=64 << 20 if tier is not None else 0, plugin_options=options, **cfg))
 
 
 def _ask(engine: Engine, prompt: list[int]) -> tuple[list[int], int | None]:
@@ -199,3 +199,14 @@ def test_a_restart_restores_the_index_under_the_same_identity_only(tiny, tmp_pat
 def _with(engine, path):
     engine.cfg.plugin_options["toy_tier.path"] = path
     return engine
+
+
+def test_a_fitted_tier_takes_the_live_ram_the_paged_state_left_it(tiny, monkeypatch):
+    """`holon serve` (clamp_context) where the RAM free above the headroom is below the budget's room: the paged state
+    pinned first leaves the tier's `host_floor`, and the tier's `host_left` is that RAM-side bound — never the budget
+    less the pools, which pinned a multi-GiB tier beside a clamped context (docs/dev/v1-long-context.md 6(b))."""
+    live = 40 << 10
+    monkeypatch.setattr(platform, "host_ram", lambda: ((6 << 30) + live, 32 << 30, "meminfo"))   # headroom 6 GiB
+    engine = _engine(tiny, pages=16, tier={}, clamp_context=True)          # the tier asks 4 × 16 units of 8 KiB
+    floor, held = engine.tier.host_floor(engine._tier_ctx(identity=False)), engine.ledger.host_bytes()
+    assert engine.ledger.host_reserve == floor and floor <= held <= live and len(_ask(engine, [*range(1, 40)])[0]) == 6

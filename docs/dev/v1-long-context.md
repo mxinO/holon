@@ -141,12 +141,14 @@ over its spans.
    262,144 tokens, and (b) runs that lock as is.
 6. **Memory and host RAM.** (a) `holon serve unsloth/Qwen4-35B-A3B-GGUF` with no flag, and with `--max-model-len
    262144`, on each card's desktop serves the context with swap 0; peak VRAM, the pinned bytes per pool, the
-   process's anonymous memory at the budget read (a) and H logged and recorded. (b) RAM-short starts with no flag
-   beyond `--max-model-len 262144`, under a cgroup `MemoryMax` derived from (a)'s log: **clamp row** MemoryMax = a +
-   max(6 GiB, 5%) + the build-time pins + 1.81 GiB (predicted H ≈ 131K): pass if the logged H equals ⌊(budget −
-   pins) / 14,784 B⌋ rounded down to the prefix block; **spill row** 48 GiB: the PLE rows (10.7 GiB) do not fit,
-   spill to the SSD, and the full context is served (36.6 GiB pinned, the tier 2.9–3.9 GiB). Each answers a request,
-   swap 0. (c) The host RAM the live KV pins, measured as the difference of `memory.current − active_file −
+   process's anonymous memory at the budget read (a), what the start took since (R, the engine's `host memory` line)
+   and H logged and recorded. (b) RAM-short starts with no flag beyond `--max-model-len 262144`, under a cgroup
+   `MemoryMax` derived from (a)'s log: **clamp row** MemoryMax = a + R + max(6 GiB, 5%) + the build-time pins + the
+   tier's floor + 1.81 GiB (predicted H ≈ 131K): pass if the logged H equals ⌊(budget − pins − R − the tier's floor)
+   / 14,784 B⌋ rounded down to the prefix block, every term as logged, and the tier holds its floor; **spill row** 48
+   GiB: the PLE rows (10.7 GiB) do not fit, spill to the SSD, and the full context is served (36.6 GiB pinned, the
+   tier what the RAM leaves: 2.9–3.9 GiB less R). Each answers a request, swap 0. (Restated 2026-12-12 with the
+   RAM-short fixes, §11: R was the gap between the fit and H.) (c) The host RAM the live KV pins, measured as the difference of `memory.current − active_file −
    inactive_file` (the formula `platform.host_ram` uses) between a start with `qsa.kv=host` and with `qsa.kv=device`
    at the same small context, equals §7's table within 5%, for `max_seqs` 2 and 4.
 7. **Core.** The seams of §5 proven on the toy kind; the denylist clean; core ≤ 6,000 code lines (5,403 at a748c69c,
@@ -842,3 +844,15 @@ the panel before commit).
   a layer (≤ 100 met); a 256K 4,096-token chunk 112 → 56 ms a layer, **missing ≤ 45** (the bit-exact scores alone
   ≈ 43 ms, instruction-bound): acceptance 3's 256K prefill prediction on the RTX 5090 (1.12–1.14) assumed ≤ 45 and
   is to be read with that; L1 stays the lever. The select workspace stays 32 MiB (a 16 MiB cap cost 6% at 256K).
+- **RAM-short starts** (coordinator, 2026-12-12; serve_memory records, `local/evidence/lc_ram_short_2026-12-12.json`):
+  under a 41 GB cgroup H was 57,472 against a fit of 234,368, and the tier pinned 2.6 GB beside the clamped context.
+  (1) The gap is the start's own memory since the budget read — ≈ 2.4–2.6 GB by the final pin, ≈ 3.0 after the
+  start —, persistent: `malloc_trim` frees 0.02–0.19 GB of it; it is the heap (1.3 GB), two grammar workers (0.4 GB
+  each) and the runtime. The live bound (budget − pins against RAM free − headroom) charged it already; the budget
+  model now names it: the ledger keeps and the engine logs the budget left, R (what the RAM free above the headroom
+  lacks of it), the tier's reserve and H, and 6(b) predicts H from them (`h_fit` in `bench/serve_memory.py`).
+  (2) The tier sized itself from the budget alone: `TierCtx.host_left` is now `Ledger.host_left` (the same RAM-side
+  bound), and host-placed paged state leaves the tier's floor (the optional `host_floor`, ABI 1.12; std's tier: the
+  least bytes giving every pool its floor at its share), so a RAM-short host serves the most context that fits with
+  the tier at its floor. Proven on the toy tier (`core/tests/test_tiers.py`) and the ledger (`test_payloads.py`).
+  Ample-RAM starts: pools unchanged where the tier's option fits beside R.

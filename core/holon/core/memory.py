@@ -226,6 +226,8 @@ class Ledger:
     rows: tuple[int, ...] = ()            # one request's tokens (or the profiled step's rows): a paged pool's minimum
     max_tokens: int = 0                   # max_seqs × max_model_len: the most host-placed paged state holds
     block: int = 1                        # host-placed paged state holds a multiple of this many tokens (the prefix's)
+    host_reserve: int = 0                 # bytes host-placed paged state leaves for host pools pinned after it
+    host_fit: dict[str, int] = dataclasses.field(default_factory=dict)   # what sized it at the last materialize
 
     def paged_units(self, tokens_per_unit: int) -> int:
         """The least units a paged pool holds: `rows`, each in whole units."""
@@ -286,10 +288,14 @@ class Ledger:
     def host_left(self) -> int | None:
         """`BuildCtx.host_left`: the host budget less the host pools, and the RAM available now less the headroom;
         None without a budget."""
-        if self.host_memory:
-            available, total, _ = platform.host_ram()
-            return min(self.host_memory - self.host_bytes(), available - platform.host_headroom(total))
-        return None
+        return min(room) if (room := self._host_room()) else None
+
+    def _host_room(self) -> tuple[int, int] | None:
+        """(the host budget less the host pools, the RAM available now less the headroom); None without a budget."""
+        if not self.host_memory:
+            return None
+        available, total, _ = platform.host_ram()
+        return self.host_memory - self.host_bytes(), available - platform.host_headroom(total)
 
     def request(self, name: str, *, unit_bytes: int, min_units: int, pref_units: int | None = None,
                 tokens_per_unit: int | None = None, segments: int = 1, priority: int = 0, resize: str = "fixed",
@@ -339,13 +345,14 @@ class Ledger:
     def _pin_paged(self, profile: bool) -> None:
         """Host-placed paged pools (`StateSpec.host`), freed and pinned again: at their minimum for the profile, else
         H tokens each — the least of the device's paged pools' tokens (`max_tokens` without one), `max_tokens` and
-        what `host_left()` holds at their bytes a token — (the first two rounded up to `block`, the host's down), plus
-        the null unit."""
+        what `host_left()` less `host_reserve` holds at their bytes a token — (the first two rounded up to `block`, the
+        host's down), plus the null unit. `host_fit` keeps the terms (docs/dev/v1-long-context.md acceptance 6(b))."""
         if not (pools := [p for p in self.pools.values() if p.host and p.tokens_per_unit]):
             return
         for p in pools:
             p._set(0)                             # their own bytes are not what is left
-        units, left = {p.name: p.min_units for p in pools}, self.host_left()
+        room = self._host_room()
+        units, left = {p.name: p.min_units for p in pools}, min(room) - self.host_reserve if room else None
         if not profile:
             tokens = min([(p.capacity - p.has_null) * p.tokens_per_unit for p in self.pools.values()
                           if p.tokens_per_unit and not p.host] + [self.max_tokens])
@@ -358,11 +365,17 @@ class Ledger:
             units = {p.name: tokens // p.tokens_per_unit + p.has_null for p in pools}
         need = sum(p.min_units * p.unit_bytes for p in pools)
         if any(units[p.name] < p.min_units for p in pools) or left is not None and need > left:
-            what = ", ".join(f"{p.name} needs {p.min_units} units" for p in pools)
+            what = ", ".join(f"{p.name} needs {p.min_units} units" for p in pools) + (
+                f" ({self.host_reserve / 2**30:.3f} GiB kept for the host pools pinned after them)"
+                if self.host_reserve else "")
             raise self._short(what, need, left) if left is not None else OutOfUnits(
                 f"{what}: what the device's paged pools hold")
         for p in pools:
             self._pin(p, units[p.name])
+        if room:              # the budget's bytes left, what the RAM free above the headroom lacks of them, the reserve
+            self.host_fit = {"budget_left": room[0], "ram_short": max(0, room[0] - room[1]),
+                             "reserve": self.host_reserve,
+                             "tokens": min((units[p.name] - p.has_null) * p.tokens_per_unit for p in pools)}
 
     def sizes(self, pools: list[Pool], budget: int) -> dict[str, int]:
         fixed = [p for p in pools if p.pref_units is not None and not p.fill]

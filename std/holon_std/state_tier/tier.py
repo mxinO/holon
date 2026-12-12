@@ -172,19 +172,38 @@ class HostTier:
         self.cv = threading.Condition()
 
     # -- attach --------------------------------------------------------------------------------------------------
-    def attach(self, ctx: Any) -> list:
-        self.dev, self.block = dict(ctx.pools), ctx.block
-        pages = {k: p for k, p in self.dev.items() if p.name != k}     # a paged spec's pool, by its spec's name
-        payloads = {k: p for k, p in self.dev.items() if k not in pages}
-        self.pages = set(pages)
+    def _shares(self, ctx: Any) -> tuple[dict, dict, dict, dict]:
+        """(pages, the host bytes' share of each pool, its loads in flight in units, its floor in units)."""
+        pools = dict(ctx.pools)
+        pages = {k: p for k, p in pools.items() if p.name != k}        # a paged spec's pool, by its spec's name
+        payloads = {k: p for k, p in pools.items() if k not in pages}
         lcm = math.lcm(*(p.tokens_per_unit for p in pages.values()))
         per_token = {k: p.unit_bytes * (lcm // p.tokens_per_unit) for k, p in pages.items()}   # bytes per lcm tokens
         share = {k: self.page_share * per_token[k] / sum(per_token.values()) for k in pages}   # as many tokens per spec
         share |= {k: (1 - self.page_share if pages else 1) * p.unit_bytes / sum(
             q.unit_bytes for q in payloads.values()) for k, p in payloads.items()}     # as many units per spec
-        self.per_block = {k: max(1, self.block // p.tokens_per_unit) for k, p in pages.items()}
-        load = {k: ctx.max_model_len // self.block * self.per_block[k] for k in pages} | {k: 1 for k in payloads}
+        per_block = {k: max(1, ctx.block // p.tokens_per_unit) for k, p in pages.items()}
+        load = {k: ctx.max_model_len // ctx.block * per_block[k] for k in pages} | {k: 1 for k in payloads}
         floor = {k: ctx.max_seqs + 1 for k in payloads}             # payload stores are mandatory
+        if self.level is not None:                                   # loads read back into host units
+            floor |= {k: ctx.max_seqs * load[k] for k in pages}
+        return pages, share, load, floor
+
+    def host_floor(self, ctx: Any) -> int:
+        """The least host bytes giving every pool its floor at its share (as `attach` rounds)."""
+        _, share, _, floor = self._shares(ctx)
+        floor = {k: f for k, f in floor.items() if share[k]}       # (a share of 0: refused at attach)
+        need = max((math.ceil(f * ctx.pools[k].unit_bytes / share[k]) for k, f in floor.items()), default=0)
+        while any(need * share[k] // ctx.pools[k].unit_bytes < f for k, f in floor.items()):
+            need += 1                                               # (a float a hair short)
+        return need
+
+    def attach(self, ctx: Any) -> list:
+        self.dev, self.block = dict(ctx.pools), ctx.block
+        pages, share, load, floor = self._shares(ctx)
+        payloads = {k: p for k, p in self.dev.items() if k not in pages}
+        self.pages = set(pages)
+        self.per_block = {k: max(1, self.block // p.tokens_per_unit) for k, p in pages.items()}
         staging = {k: p for k, p in payloads.items() if p.capacity < floor[k]}
         if staging:                       # the device pools a payload is published into before its store (D7, §7)
             raise RuntimeError("state_tier: the payload staging pools are below their demand (max_seqs + 1 = "
@@ -192,11 +211,11 @@ class HostTier:
                                    f"{k} has {p.capacity}, {(floor[k] - p.capacity) * p.unit_bytes} bytes short"
                                    for k, p in staging.items())
                                + "; raise recurrent.checkpoints or give the state pools that much more memory")
-        if self.level is not None:                                   # loads read back into host units
-            floor |= {k: ctx.max_seqs * load[k] for k in pages}
         nbytes = self.host_bytes
         if (left := getattr(ctx, "host_left", lambda: None)()) is not None and left < nbytes:
-            nbytes = max(0, left)        # `holon serve` fits the level to this machine (docs/dev/v1-auto-config.md D1)
+            # `holon serve` fits the level to this machine (docs/dev/v1-auto-config.md D1), at least to its floor, which
+            # the paged state pinned before it left (`host_floor`; the RAM it grew by since only, past the live bound)
+            nbytes = min(nbytes, max(left, self.host_floor(ctx)))
             print(f"holon: state tier host level {self.host_bytes / 2**30:.1f} → {nbytes / 2**30:.1f} GiB (the host "
                   "memory left)", file=sys.stderr, flush=True)
         short = {k: (int(nbytes * share[k] // self.dev[k].unit_bytes), f) for k, f in floor.items()

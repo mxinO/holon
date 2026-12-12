@@ -127,10 +127,15 @@ def test_attach_refuses_a_payload_level_below_the_payloads_in_flight():
     with pytest.raises(OutOfUnits, match=rf"launch with --host-memory {need}\b"):     # kind "memory": no retries
         _bare(host_memory=need - 1)
     # `holon serve` fits the level to the host memory left (docs/dev/v1-auto-config.md D1): smaller, split by its
-    # shares; below its floor (a payload unit per request slot and one more) refused as "memory" too
+    # shares; never below its floor (a payload unit per request slot and one more, at its 0.2 share: 2 × 32 / 0.2
+    # bytes), which the paged state pinned before it left (`host_floor`), within the budget or refused as "memory"
     assert {k: p.capacity for k, p in _bare(left=360)[0].host.items()} == {"kv": 4, "plugin.ckpt": 2}
-    with pytest.raises(OutOfUnits, match="too small for the loads in flight"):
-        _bare(left=200)
+    tier = _bare(left=200)[0]
+    assert {k: p.capacity for k, p in tier.host.items()} == {"kv": 4, "plugin.ckpt": 2}
+    floor = tier.host_floor(types.SimpleNamespace(pools=tier.dev, block=16, max_seqs=1, max_model_len=64))
+    assert floor == 321                                       # (320 × 0.2 < 64 in floats)
+    with pytest.raises(OutOfUnits, match=r"launch with --host-memory 320\b"):
+        _bare(left=200, host_memory=319)
 
 
 def test_page_loads_take_the_lane_and_payload_loads_do_not():

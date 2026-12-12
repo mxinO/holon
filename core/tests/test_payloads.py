@@ -625,18 +625,21 @@ def _upload(state, up):
     ("context", (MAX_LEN,), 1 << 20, 49),    # SLOTS × MAX_LEN = 192 tokens
     ("odd", (MAX_LEN,), 1 << 20, 49),        # 190 tokens asked: rounded up to the block (192), never down
     ("host", (16,), 224, 11),                # (224 − 128 the build-time pool's − 8 the null unit's) / 2 B: 44 → 40
+    ("ram", (16,), 1 << 20, 11),             # (112 the RAM above the headroom − 16 kept − 8) / 2 B: 44 → 40
     ("host", (MAX_LEN,), 224, None)])        # one request does not fit and nothing clamps: the per-pool report
 def test_host_placed_paged_state_is_pinned_at_each_materialize_to_what_device_context_and_host_hold(
-        bound, rows, host_memory, units):
+        bound, rows, host_memory, units, monkeypatch):
     """A host-placed paged spec's pool is mapped host memory, which a toy forward writes and reads through
     `device_view` as it does its device twin's; it is pinned at its minimum for the profile, then again at H tokens —
     the least of the device's paged pools' tokens and max_seqs × max_model_len, rounded up to the prefix block, and
-    what the host budget holds after the build-time host pools, rounded down —, before a tier's pool takes what is
-    left. A plugin pool per token gets the paged pools' tokens. A host short of one request clamps the context (the
-    re-pinned null unit in every row's overflow columns on the device), or is refused with the per-pool report; a
-    host Slot spec too."""
+    what the host budget holds after the build-time host pools, rounded down; where the RAM free above the headroom
+    holds less, that, less the reserve kept for a tier, and the terms recorded (`host_fit`, acceptance 6(b)) —,
+    before a tier's pool takes what is left. A plugin pool per token gets the paged pools' tokens. A host short of one
+    request clamps the context (the re-pinned null unit in every row's overflow columns on the device), or is refused
+    with the per-pool report; a host Slot spec too."""
     from types import SimpleNamespace
 
+    from holon.core import platform
     from holon.core.assembly import _bind
     from holon.core.build import BuildContext
     from holon.core.engine import Engine
@@ -644,8 +647,9 @@ def test_host_placed_paged_state_is_pinned_at_each_materialize_to_what_device_co
     from holon.core.memory import OutOfUnits
     from holon.core.plugins import PluginError, PluginSet, discover
 
+    monkeypatch.setattr(platform, "host_ram", lambda: ((6 << 30) + (112 if bound == "ram" else 1 << 30), 32 << 30, ""))
     ledger = Ledger(torch.device("cpu"), host_memory=host_memory, rows=rows, block=EVERY,
-                    max_tokens=SLOTS * MAX_LEN - 2 * (bound == "odd"))
+                    max_tokens=SLOTS * MAX_LEN - 2 * (bound == "odd"), host_reserve=16 * (bound == "ram"))
     ledger.plugin_pool("toy.host", unit_bytes=64, min_units=2, pref_units=2, device="host")       # at build time
     stage = ledger.plugin_pool("stage", unit_bytes=4, tokens_per_unit=PAGE)                       # 1 B a token
     plugins = PluginSet(discover())
@@ -663,12 +667,14 @@ def test_host_placed_paged_state_is_pinned_at_each_materialize_to_what_device_co
     assert far.pool.host and far.pool.mapped and far.pool.capacity - 1 == ledger.paged_units(PAGE) == stage.min_units
     ledger.materialize(3 * (100 if bound == "device" else 1000))    # the device: 3 B a token (near, stage)
     assert far.pool.capacity == units and stage.capacity == near.pool.capacity - 1      # the paged pools' tokens
+    assert bound != "ram" or ledger.host_fit == {"budget_left": host_memory - 128, "ram_short": host_memory - 240,
+                                                 "reserve": 16, "tokens": 40}
     tier = ledger.plugin_pool("tier", unit_bytes=1, min_units=1, pref_units=1 << 20, device="host", late=True)
     assert tier.capacity == host_memory - 128 - 8 * units
     engine = SimpleNamespace(ledger=ledger, cfg=SimpleNamespace(max_model_len=MAX_LEN), sched=SimpleNamespace(),
                              state=state)
     Engine._clamp(engine)
-    assert engine.cfg.max_model_len == (40 if bound == "host" else MAX_LEN)
+    assert engine.cfg.max_model_len == (40 if bound in ("host", "ram") else MAX_LEN)
     state.reset_padding()
     _upload(state, Uploader(torch.device("cpu"), state.upload_fields(SLOTS, 8)))
     table = state.tables["far"]

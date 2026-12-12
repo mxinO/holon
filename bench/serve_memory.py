@@ -16,8 +16,9 @@ of each graph key (a tree with `Graphs.replay`), with the expert cache's size wh
 
 Host memory (docs/dev/v1-long-context.md acceptance 6): the budget read `holon serve` logs (available, total, headroom),
 each ledger pool, the host bytes pinned before host-placed paged state (`host_pins`; the tier's after it), H (their
-tokens), and what (budget − pins − their null units) holds at their bytes a token, rounded down to the prefix block
-(`h_fit`; `h_cap` the device's paged tokens or max_seqs × max_model_len, rounded up to the block; `h_ok`: H is the
+tokens), and what (budget − pins − what the RAM free above the headroom lacks of it then − the tier's reserve − their
+null units) holds at their bytes a token, rounded down to the prefix block (`h_fit`, from the terms the engine logs:
+`host_fit`; `h_cap` the device's paged tokens or max_seqs × max_model_len, rounded up to the block; `h_ok`: H is the
 lesser, 6(b)'s check where `h_fit` is); the context served and whether it was clamped; this cgroup's
 (v2) memory.current less its file pages (`platform.host_ram`'s formula), swap and memory.max at the budget read, before
 the build and after the start; peak VRAM (torch's reserved; NVML's per-process `own`).
@@ -174,7 +175,9 @@ def _host(engine, rec: dict) -> None:
     if not paged or "host" not in rec:
         return
     per_token = sum(fractions.Fraction(p.unit_bytes, p.tokens_per_unit) for p in paged)     # their bytes a token
-    held = rec["host"]["budget"] - rec["host_pins"] - sum(p.unit_bytes for p in paged if p.has_null)
+    fit = rec["host_fit"] = dict(ledger.host_fit)        # what this start took since the budget read; the reserve
+    held = rec["host"]["budget"] - rec["host_pins"] - fit["ram_short"] - fit["reserve"] - sum(
+        p.unit_bytes for p in paged if p.has_null)
     cap = min([(p.capacity - p.has_null) * p.tokens_per_unit for p in ledger.pools.values()
                if p.tokens_per_unit and not p.host] + [ledger.max_tokens])       # the bounds besides the host's
     rec |= {"h": min((p.capacity - p.has_null) * p.tokens_per_unit for p in paged), "bytes_per_token": float(per_token),
