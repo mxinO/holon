@@ -62,9 +62,8 @@ The contract this relies on, for kernel plugins: a JIT kernel's specialization m
 (`== 1`, `% 16`, other), and with whether the step is mixed; on the row count's own thresholds independently of the
 token count; on its decode rows' count in any way, independently of the other counts; on a row's reach only where
 the planner's decode or verify graph key changes with it (`GraphKeyed`: a prefill path switches with reach only where
-that key does); and not on a
-pool's size (the warm-up runs on the minimum pools: no capacity-derived int argument, and views stay 16-byte aligned
-at any size).
+that key does); and not on a pool's size (the warm-up runs on the minimum pools: no capacity-derived int argument,
+and views stay 16-byte aligned at any size).
 
 Why not `do_not_specialize`: it would take `== 1` and the alignment specializations from the decode graphs' kernels
 too (slower code, and maybe different bits), needs one edit per kernel and plugin, and misses specializations that
@@ -124,7 +123,8 @@ the drafter's sub-steps, sampling), ≈ 0.75 s per 4,096-token step. Shapes of a
 tokens 4.9 s, 129 to 1,024 tokens 8.0 s, more 12.0 s. The families at every row count grow with `max_seqs` and the
 widths: at 24 sequences with mixed steps, 101 shapes in 55 s (a first cut, with mixed steps' decode rows of each
 class beside every count, took 89 s; the contract does not need it). On an empty cache, hc `_mix_rows` dominates: its
-`t` is a constexpr from 2 to 16, 33 variants and 85 s of the 139 s of compiles (`_topk` 7 s, `_attend` 6 s next).
+`t` is a constexpr from 2 to 16, 33 variants and 85 s of the start's 139 s of compiles (profile, warm-up and capture
+together; `_topk` 7 s, `_attend` 6 s next).
 `warm_up` runs before the context clamp, so after one it may warm reach regimes serving no longer reaches: time only.
 
 Levers not taken here (decisions above this branch): skip the warm-up when a marker written by an earlier start that
