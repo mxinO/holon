@@ -292,16 +292,23 @@ def qsa_dma(name: str) -> Iterator[None]:
     """Streamed QSA (docs/dev/v1-long-context.md §11, the staged step's DMA to the host): `dma_last_run_kv` (the KV
     copies drop their last run) and `dma_last_run_raw` (the raw index keys' do), so those host units keep what they
     held; `dma_no_part` (a write without attention stages none of the blocks begun before it writes into them, so
-    their earlier tokens reach the host as the staging region held them). Reports how often it fired."""
+    their earlier tokens reach the host as the staging region held them); `dma_no_raw_gather` (the raw keys' first
+    pages written from mid-page are not gathered from the host first, so their earlier keys reach the host as the
+    scratch held them). Reports how often it fired."""
     from holon_std.mixers.qsa import stream
 
     fired = collections.Counter()
-    target, method = (stream.RawPlanner, "_staged") if name == "dma_last_run_raw" else (stream._Cache, "staging_plan")
+    raw = name in ("dma_last_run_raw", "dma_no_raw_gather")
+    target, method = (stream.RawPlanner, "_staged") if raw else (stream._Cache, "staging_plan")
     plan = getattr(target, method)
 
     def planted(self, *a):
         staged = plan(self, *a)
-        if staged is not None and staged.runs is not None and len(staged.runs):
+        if name == "dma_no_raw_gather":
+            if staged is not None and staged.gathered:
+                fired[_when()] += 1
+                staged.src, staged.dst, staged.gathered = staged.src[:0], staged.dst[:0], 0
+        elif staged is not None and staged.runs is not None and len(staged.runs):
             fired[_when()] += 1
             if name == "dma_no_part":
                 staged.part = tuple(t[:0] for t in staged.part)
@@ -3677,7 +3684,8 @@ PLANTS: dict[str, Callable[[], contextlib.AbstractContextManager[None]]] = {
     "no_mirror": lambda: qsa_no_mirror(False), "mtp_no_mirror": lambda: qsa_no_mirror(True),
     "no_seed_refresh": qsa_no_seed_refresh, "stale_map": qsa_stale_map, "no_epoch": qsa_no_epoch,
     "no_materialize_bump": no_materialize_bump, "select_bound_short": select_bound_short,
-    **{name: functools.partial(qsa_dma, name) for name in ("dma_last_run_kv", "dma_last_run_raw", "dma_no_part")},
+    **{name: functools.partial(qsa_dma, name) for name in ("dma_last_run_kv", "dma_last_run_raw", "dma_no_part",
+                                                         "dma_no_raw_gather")},
     # Qwen4-35B-A3B's merged layouts (docs/dev/v1-qwen4-35b.md §4): the LCm tiny model's CPU tests
     "gdn_ba_swapped": gdn_ba_swapped, "gdn_z_heads_untiled": gdn_z_heads_untiled,
     "mtp_eh_halves_swapped": mtp_eh_halves_swapped,

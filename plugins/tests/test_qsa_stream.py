@@ -89,6 +89,11 @@ def _profiled(seen: dict):
         executor_mod.Executor.__init__, state_mod.StateManager.reset_padding = init, reset
 
 
+def _dma(engine: Engine) -> dict[str, int]:
+    return {k.removeprefix("std.mixers.qsa.dma."): n for k, n in engine.stats().items()
+            if k.startswith("std.mixers.qsa.dma.")}
+
+
 def _build(model: pathlib.Path, mode: str, budget: int | None = None) -> tuple[Engine, int]:
     """An engine whose paged state pools hold `TOKENS` tokens each (`budget`: their bytes, else probed), the profile
     run before start's `reset_padding()`; its tags then checked: some on real rows before, none current after."""
@@ -122,7 +127,7 @@ class _Recorder:
 
     def __init__(self, engine: Engine) -> None:
         self.engine, self.log, self.rids, self.done, self.stale, self.at, self.swaps = engine, [], {}, set(), 0, {}, 0
-        self.states, self.mirrored = {}, 0
+        self.states, self.mirrored, self.dma0 = {}, 0, _dma(engine)      # (the counts the profile's steps left)
         ex, swap = engine.executor, engine.state._swap
 
         def counted(*a):
@@ -299,12 +304,12 @@ def test_streamed_is_bitwise_resident_through_the_trace(traced):
     accepting = {key[1] for key, n in host.engine.spec_counts.items() if isinstance(key, tuple) and n}
     assert stats["prefix_tokens_saved"] > 0 and host.swaps > 0 and stats["preemptions"] > 0, (stats, host.swaps)
     assert 0 in accepting and max(accepting) > 0, stats             # drafts rejected and accepted
-    dma = {k.removeprefix("std.mixers.qsa.dma."): n for k, n in stats.items() if k.startswith("std.mixers.qsa.dma.")}
+    dma = {k: n - host.dma0.get(k, 0) for k, n in _dma(host.engine).items()}            # the trace's own steps
     assert all(dma[f"{g}.{k}_steps"] for g in ("kv", "idx_raw") for k in ("dma", "sm")) and dma["mtp.kv.dma_steps"], dma
 
 
 PLANTS = ("no_mirror", "mtp_no_mirror", "no_seed_refresh", "stale_map", "no_epoch", "no_materialize_bump",
-          "select_bound_short", "dma_last_run_kv", "dma_last_run_raw", "dma_no_part")
+          "select_bound_short", "dma_last_run_kv", "dma_last_run_raw", "dma_no_part", "dma_no_raw_gather")
 
 
 @pytest.mark.slow

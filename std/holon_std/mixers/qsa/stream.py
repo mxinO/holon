@@ -173,7 +173,7 @@ class RawPlanner:
                                                                             + 2 * ctx.options["max_seqs"], unit),
                                   torch.uint8, shared=True)
         self.table: torch.Tensor | None = None
-        self.stats = dma_stats(ctx)
+        self.dma = dma_stats(ctx)
 
     def plan_bounds(self, batch, pages) -> RawMeta:
         meta = RawMeta(pages)
@@ -195,7 +195,7 @@ class RawPlanner:
         row = np.repeat(np.arange(len(slots)), count)
         col = first[row] + np.arange(int(offset[-1])) - offset[row]
         units, dst = np.unique(pages.host_table[slots[row], col], return_inverse=True)
-        copies = self.stats.runs(self.name, units, np.arange(len(units)), int(n.sum()), len(units) <= len(self.scratch))
+        copies = self.dma.runs(self.name, units, np.arange(len(units)), int(n.sum()), len(units) <= len(self.scratch))
         if copies is None:
             return None
         mid = offset[:-1][(count > 0) & (start % page != 0)]          # each such row's first page
@@ -355,7 +355,7 @@ class _Cache:
         self.staging = ctx.shared(f"std.mixers.qsa.staging[{unit}]", lambda c: c.pool(
             f"qsa.staging[{unit}]", unit_bytes=unit, tokens_per_unit=ratio))
         self.units = ctx.static(f"std.mixers.qsa.units[{kv.group}]", (layers, tokens), torch.int32)
-        self.stats = dma_stats(ctx)
+        self.dma = dma_stats(ctx)
         self._state: tuple | None = None          # maps, tags, stamps, clock, the dense table, the staging table
 
     def after_materialize(self, ctx) -> None:
@@ -419,7 +419,7 @@ class _Cache:
         position = start[tokens] + np.arange(int(n.sum())) - np.repeat(np.cumsum(n) - n, n)
         unit2 = dst[first[tokens] + position // ratio]
         local = np.unique(unit2)                     # the units written (ascending, so their host units too)
-        copies = self.stats.runs(self.name, units[local], local, len(unit2))
+        copies = self.dma.runs(self.name, units[local], local, len(unit2))
         part = gather[block[gather] >= (start // ratio)[row[gather]]]
         cols = table.shape[1]
         parts = [slots[row] * cols + block, dst, slots[row[gather]], block[gather], dst[gather], unit2, slots,
