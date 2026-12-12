@@ -92,6 +92,17 @@ def step_kind(plan, limit: int) -> tuple[bool, tuple | None]:
     return dense, ((len(lens), lens[0], dense) if uniform else None)
 
 
+def upload(parts: list[np.ndarray], device) -> list[torch.Tensor]:
+    """The lists as int32 views of one copy to the device, each starting 16-byte aligned: Triton specialises a pointer
+    on its alignment, so lists at a step's own offsets would compile kernel variants while serving."""
+    at = np.concatenate([[0], np.cumsum([-(-len(p) // 4) * 4 for p in parts])])
+    flat = np.zeros(int(at[-1]), dtype=np.int32)
+    for a, p in zip(at, parts, strict=False):
+        flat[a:a + len(p)] = p
+    out = torch.as_tensor(flat).to(device, non_blocking=True)
+    return [out[a:a + len(p)] for a, p in zip(at, parts, strict=False)]
+
+
 def runs(host: np.ndarray, local: np.ndarray) -> np.ndarray:
     """[n, 3] (host unit, local unit, units): the maximal runs of `host` (ascending, distinct) whose `local` units
     ascend with them by one."""
@@ -199,8 +210,7 @@ class RawPlanner:
             return None
         mid = offset[:-1][(count > 0) & (start % page != 0)]          # each such row's first page
         parts = [slots[row] * cols + col, dst, units[dst[mid]], dst[mid]]
-        flat = torch.as_tensor(np.concatenate(parts).astype(np.int32)).to(self.table.device, non_blocking=True)
-        index, value, src, gather = flat.split([len(p) for p in parts])
+        index, value, src, gather = upload(parts, self.table.device)
         self.table.view(-1).index_copy_(0, index.long(), value)
         return RawStaged(self.scratch, self.table, src.long(), gather.long(), len(mid), copies)
 
@@ -384,6 +394,7 @@ class _Cache:
     def step_meta(self, meta: StreamMeta, dev, blocks: bool, units: bool) -> None:
         """`qsa_cache@1.step_meta` into the statics, sliced to the step's tokens."""
         n, m = meta.tokens, self.meta
+        assert not blocks or n <= len(m.blocks), (n, len(m.blocks))       # (the kernel writes it unbounded)
         out = kernels.StepMeta(m.seq[:n], m.write_unit[:n], m.write_off[:n], m.blocks[:n] if blocks else None,
                                m.units[:, :n] if units else None)
         self.kernel.step_meta(meta.state, dev.slots, dev.query_start, dev.positions, meta.pages.write_index,
@@ -424,9 +435,7 @@ class _Cache:
         cols = table.shape[1]
         parts = [slots[row] * cols + block, dst, slots[row[gather]], block[gather], dst[gather], unit2, slots,
                  start // ratio, reads, (plan.n_logits < plan.n_query), slots[row[part]], block[part], dst[part]]
-        lens = [len(p) for p in parts]
-        flat = torch.as_tensor(np.concatenate(parts).astype(np.int32)).to(table.device, non_blocking=True)
-        index, value, seq, blocks, dst_, unit2_, rows, written, staged, prompt, *part_ = flat.split(lens)
+        index, value, seq, blocks, dst_, unit2_, rows, written, staged, prompt, *part_ = upload(parts, table.device)
         table.view(-1).index_copy_(0, index.long(), value)
         return Staged(self.staging.device_view(torch.uint8, (self.staging.capacity, self.unit)), table, seq, blocks,
                       dst_, unit2_, rows, written, staged, prompt != 0, copies, tuple(part_))

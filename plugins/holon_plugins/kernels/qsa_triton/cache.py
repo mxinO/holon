@@ -153,11 +153,12 @@ def _sorted(blocks, seq, maps, listed, order, total, stride_b, MB, W: tl.constex
     return tl.sum(kept.to(tl.int32), 0)
 
 
-@triton.jit
+@triton.jit(do_not_specialize=["n_entries", "NCTA"])
 def _check(blocks, seq, maps, tags, stamps, clock, epoch, table, host, cache, work, listed, order, victims, copies,
            n_copy, errors, dense, n_entries, stride_b, stride_t, stride_d, MB, NCTA, W: tl.constexpr, C: tl.constexpr,
            CAP: tl.constexpr, BLOCK: tl.constexpr, LIST: tl.constexpr, SPAN: tl.constexpr, WIN: tl.constexpr,
-           GRAN: tl.constexpr, HEAD: tl.constexpr, TAIL: tl.constexpr, FEW: tl.constexpr, DENSE: tl.constexpr):
+           GRAN: tl.constexpr, HEAD: tl.constexpr, TAIL: tl.constexpr, FEW: tl.constexpr, DENSE: tl.constexpr,
+           BW: tl.constexpr):
     """`resolve`'s first launch (module docstring)."""
     now = tl.load(clock) + 1
     x = tl.program_id(0) * BLOCK + tl.arange(0, BLOCK)
@@ -222,15 +223,16 @@ def _check(blocks, seq, maps, tags, stamps, clock, epoch, table, host, cache, wo
                 tl.atomic_add(errors, u - got)
             u = got
         if DENSE:                                      # the step's rows of the map into the dense table, every call
-            tl.debug_barrier()                         # (after the claims and withdrawn bids)
-            for e0 in range(0, n_entries, BLOCK):      # entry (t, c): row seq[t]'s column c, at its first token
-                e = e0 + tl.arange(0, BLOCK)
-                t, c = e // W, e % W
-                r = tl.load(seq + t, mask=e < n_entries, other=-1)
-                first = (t == 0) | (tl.load(seq + t - 1, mask=(e < n_entries) & (t > 0), other=-1) != r)
-                m = (e < n_entries) & (r >= 0) & first & (c < MB)
-                row = r.to(tl.int64)
-                tl.store(dense + row * stride_d + c, tl.load(maps + row * MB + c, mask=m, volatile=True), mask=m)
+            tl.debug_barrier()                         # (after the claims and withdrawn bids): a row at its first token
+            j = tl.arange(0, BW)
+            jm = (j < W) & (j < MB)
+            prev = n_entries * 0 - 1
+            for t in range(0, n_entries // W):
+                rt = tl.load(seq + t)
+                if (rt >= 0) & (rt != prev):
+                    row = rt.to(tl.int64)
+                    tl.store(dense + row * stride_d + j, tl.load(maps + row * MB + j, mask=jm, volatile=True), mask=jm)
+                prev = rt
         n = rereads + u
         if FEW:
             if (n > 0) & (n <= FOLD):
@@ -270,7 +272,7 @@ def _covered(seq, pos, t, j, T, ahead, MB, RATIO: tl.constexpr):
     return r, b.to(tl.int32), ok & ((j > 0) | (p % RATIO == 0)), ok
 
 
-@triton.jit
+@triton.jit(do_not_specialize=["T", "ahead", "S_MAP"])
 def _prepare(seq, pos, units, maps, tags, stamps, clock, epoch, victims, errors, T, ahead, stride_u, S_MAP, MB,
              C: tl.constexpr, RATIO: tl.constexpr, A1: tl.constexpr, LANES: tl.constexpr, SPAN: tl.constexpr,
              WIN: tl.constexpr):
@@ -324,7 +326,7 @@ def _prepare(seq, pos, units, maps, tags, stamps, clock, epoch, victims, errors,
     tl.store(clock, now)
 
 
-@triton.jit(do_not_specialize=["T", "B", "TOP"])
+@triton.jit(do_not_specialize=["T", "B", "TOP", "stride_b", "stride_u", "S_MAP", "MB"])
 def _step_meta(slots, query_start, positions, write_index, seq, write_unit, write_off, blocks, units, maps, tags, epoch,
                T, B, TOP, page, stride_b, stride_u, S_MAP, MB, LAYERS: tl.constexpr, C: tl.constexpr,
                RATIO: tl.constexpr, W: tl.constexpr, BT: tl.constexpr, BW: tl.constexpr, BLOCKS: tl.constexpr,
@@ -354,13 +356,13 @@ def _step_meta(slots, query_start, positions, write_index, seq, write_unit, writ
             tl.store(units + lay * stride_u + t, tl.where(cur, s, -1), mask=ok)
     if BLOCKS:
         j = tl.arange(0, BW)
-        for i in range(BT):
-            ti = tl.program_id(0) * BT + i
-            if ti < T:
-                p1 = tl.load(positions + ti) + 1
-                n = p1 // RATIO
-                v = tl.where(j < n, j, tl.where((j == n) & (p1 % RATIO != 0), n, -1))
-                tl.store(blocks + ti.to(tl.int64) * stride_b + j, v.to(tl.int32), mask=j < W)
+        t0 = tl.program_id(0) * BT
+        for i in range(0, tl.minimum(BT, T - t0)):
+            ti = t0 + i
+            p1 = tl.load(positions + ti) + 1
+            n = p1 // RATIO
+            v = tl.where(j < n, j, tl.where((j == n) & (p1 % RATIO != 0), n, -1))
+            tl.store(blocks + ti.to(tl.int64) * stride_b + j, v.to(tl.int32), mask=j < W)
 
 
 @triton.jit
@@ -374,7 +376,7 @@ def _walk(maps, tags, epoch, r, w, e, b0, lane, walked, budget, MB, C: tl.conste
     return b, s, own, cur, walk, walk & (walked + tl.cumsum(k, 0) - k < budget)
 
 
-@triton.jit
+@triton.jit(do_not_specialize=["n"])
 def _seed(seq, written, staged, prompt, n, maps, tags, stamps, clock, epoch, stable, stride_s, copies, n_copy,
           victims, errors, budget0, MB, C: tl.constexpr, CAP: tl.constexpr, TILE_: tl.constexpr,
           SPAN: tl.constexpr, WIN: tl.constexpr):
@@ -444,7 +446,7 @@ def _seed(seq, written, staged, prompt, n, maps, tags, stamps, clock, epoch, sta
     tl.store(clock, now)
 
 
-@triton.jit
+@triton.jit(do_not_specialize=["N"])
 def _stage(seq, blocks, dst, N, maps, tags, stamps, clock, epoch, table, stride_t, host, cache, staging, work, MB,
            C: tl.constexpr, GRAN: tl.constexpr, PIECE_: tl.constexpr, NPROG: tl.constexpr):
     """`stage`: each listed block's unit into staging, from its slot when current (stamped), else from the host."""
@@ -510,11 +512,14 @@ class QsaCache:
         ncta = max(1, triton.cdiv(t * w, CHECK_BLOCK))
         host, cache = _words(state.host[layer]), _words(state.cache[layer])
         table = state.maps[layer] if dense is None else dense
+        if dense is not None and w > META_BLOCKS:
+            raise ValueError(f"qsa_cache@1.resolve: a dense table of {w} columns a row, at most {META_BLOCKS}")
         _check[(ncta,)](blocks, seq, state.maps[layer], state.tags[layer], state.stamps[layer], state.clock[layer],
                         state.epoch, state.table, host, cache, self.work, self.listed, self.order, self.victims,
                         self.copies, self.n_copy, self.errors, table, t * w, blocks.stride(0), state.table.stride(0),
                         table.stride(0), state.maps.shape[2], ncta, w, self.c, self.cap, CHECK_BLOCK, LISTED,
-                        self.span, WINDOW, self.gran, self.head, self.tail, True, dense is not None, num_warps=8)
+                        self.span, WINDOW, self.gran, self.head, self.tail, True, dense is not None, META_BLOCKS,
+                        num_warps=8)
         _copy[(COPY_PROGRAMS,)](host, cache, self.copies, self.n_copy, self.cap, self.gran, PIECE, COPY_PROGRAMS,
                                 num_warps=4)
 
@@ -524,11 +529,12 @@ class QsaCache:
         if blocks is not None and blocks.shape[1] > META_BLOCKS:
             raise ValueError(f"qsa_cache@1.step_meta: blocks {blocks.shape[1]} wide, at most {META_BLOCKS}")
         maps, tags, epoch = (out.seq,) * 3 if units is None else (state.maps, state.tags, state.epoch)
+        s_map, mb = (1, 1) if units is None else (maps[0].numel(), maps.shape[-1])
         _step_meta[(max(1, triton.cdiv(t, META_TOKENS)),)](
             slots, query_start, positions, write_index, out.seq, out.write_unit, out.write_off,
             out.seq if blocks is None else blocks, out.seq if units is None else units, maps, tags, epoch, t, b,
             1 << (b.bit_length() - 1) if b else 0, page, 0 if blocks is None else blocks.stride(0),
-            0 if units is None else units.stride(0), maps[0].numel(), maps.shape[-1], self.layers, self.c, self.ratio,
+            0 if units is None else units.stride(0), s_map, mb, self.layers, self.c, self.ratio,
             1 if blocks is None else blocks.shape[1], META_TOKENS, META_BLOCKS, blocks is not None,
             units is not None, num_warps=4)
 
