@@ -19,6 +19,7 @@ accepting none of their drafts and rows accepting some. A streamed start mixing 
 then stays resident.
 """
 import contextlib
+import gc
 import pathlib
 import types
 
@@ -31,6 +32,7 @@ from holon.core.engine import Engine, EngineConfig
 from holon.core.plugins import PluginError
 from holon_std.mixers.qsa import stream, units
 from holon_testing import qwen4exp_files as q
+from torch.multiprocessing.reductions import StorageWeakRef
 
 TOKENS = 512                                    # every paged pool's (the host KV's cap: max_seqs × max_model_len)
 
@@ -66,7 +68,8 @@ def _caches(engine: Engine) -> list:
 @contextlib.contextmanager
 def _profiled(seen: dict):
     """Run the profile's steps on the materialized pools before start's `reset_padding()` (CPU engines skip it), and
-    note the real rows' tags they left (`seen["tags"]`)."""
+    note the real rows' tags they left (`seen["tags"]`); then free and size the pools again, as a GPU's start does,
+    noting how many of the streamed caches' old buffers outlived the free (`seen["kept"]`)."""
     init, reset, holder = executor_mod.Executor.__init__, state_mod.StateManager.reset_padding, {}
 
     def keep(self, *a, **kw):
@@ -81,6 +84,13 @@ def _profiled(seen: dict):
             caches = {id(p.cache): p.cache for p in ex.planners.values() if isinstance(p, stream.StreamPlanner)}
             seen["tags"] = sum(int(((tags := c._state[1][:, 0]) >= 0).logical_and(tags < ex.cfg.max_seqs).sum())
                                for c in caches.values() if c._state is not None)
+            if caches:                    # then as a GPU's start: freed, the free memory read, sized again
+                ledger = next(iter(caches.values())).ctx.ledger
+                old = [StorageWeakRef(p.buffer.untyped_storage()) for c in caches.values() for p in (c.pool, c.staging)]
+                ledger.free()
+                gc.collect()
+                seen["kept"] = sum(not r.expired() for r in old)      # what a view kept past the free read
+                ledger.materialize(ex.cfg.state_memory)
         reset(self)
 
     executor_mod.Executor.__init__, state_mod.StateManager.reset_padding = keep, profiled
@@ -109,7 +119,7 @@ def _build(model: pathlib.Path, mode: str, budget: int | None = None) -> tuple[E
         if p.tokens_per_unit and p.name.startswith("state."):
             assert (p.capacity - p.has_null) * p.tokens_per_unit == TOKENS, (p.name, p.capacity)
     if mode == "host":
-        assert seen["tags"] > 0                                     # the profile left tags on real rows …
+        assert seen["tags"] > 0 and seen["kept"] == 0               # the profile left tags on real rows …
         for cache in _caches(engine):
             tags = cache._state[1]
             real = (tags[:, 0] >= 0) & (tags[:, 0] < engine.cfg.max_seqs)

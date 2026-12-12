@@ -41,6 +41,7 @@ class Pool:
         self._set(0)
 
     def _set(self, capacity: int) -> None:
+        self._views: dict[tuple, torch.Tensor] = {}       # `device_view`'s, gone with the buffer they view
         self.capacity = capacity
         nbytes = capacity * self.unit_bytes
         self.buffer = (None if not nbytes else platform.host_memory(nbytes, self.device, self.mapped) if self.host
@@ -78,10 +79,15 @@ class Pool:
         return self.buffer.view(dtype).view(shape)
 
     def device_view(self, dtype: torch.dtype, shape: tuple[int, ...]) -> torch.Tensor:
-        """`view` on the device: a mapped host pool's alias of its buffer, a device pool's buffer."""
-        if self.host and not self.mapped:
-            raise ValueError(f"pool {self.name!r} is a host pool the device cannot address (mapped=False)")
-        return (self._alias if self.host else self.buffer).view(dtype).view(shape)
+        """`view` on the device: a mapped host pool's alias of its buffer, a device pool's buffer. Made once a buffer
+        and (dtype, shape), so a per-step caller pays a lookup; a new or released buffer drops them, so no view
+        outlives it. Callers share the tensor: none changes its metadata in place (`set_`, `resize_`, `as_strided_`,
+        `.data =`)."""
+        if (view := self._views.get((dtype, shape))) is None:
+            if self.host and not self.mapped:
+                raise ValueError(f"pool {self.name!r} is a host pool the device cannot address (mapped=False)")
+            view = self._views[dtype, shape] = (self._alias if self.host else self.buffer).view(dtype).view(shape)
+        return view
 
     def alloc(self, n: int) -> np.ndarray:
         if n > len(self._free):

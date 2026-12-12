@@ -380,13 +380,8 @@ class _Cache:
                                      static("blocks", (ctx.options["max_verify_tokens"], width)), self.units)
         self.dma = dma_stats(ctx)
         self._state: tuple | None = None          # maps, tags, stamps, clock, the dense table, the staging table
-        self._views: tuple | None = None          # the cache's and the host KV's device views (`after_materialize`)
 
     def after_materialize(self, ctx) -> None:
-        """After each materialize (the profile's, then the final one, which re-pins the host pools and resizes the
-        device pools): the pools' device views `state()` hands out."""
-        self._views = (self.pool.device_view(torch.uint8, (self.layers, self.c, self.unit)),
-                       self.host.device_view(torch.uint8, (self.layers, self.host.capacity, self.unit)))
         raw = self.ctx.state(self.name.removesuffix("kv") + "idx_raw", self.first)
         mib = lambda p: p.capacity * p.unit_bytes / 2**20                       # noqa: E731
         print(f"holon: std.mixers.qsa streamed {self.name!r}: block cache C {self.c} units a layer "
@@ -396,7 +391,7 @@ class _Cache:
 
     def state(self, pages) -> kernels.CacheState:
         """`qsa_cache@1`'s state over the step's table and epochs (its tensors made at the first step: the table's
-        shape is the core's)."""
+        shape is the core's; the pools' views theirs, made once a buffer, so none keeps a freed one)."""
         if self._state is None:
             rows, cols = pages.table.shape
             s = lambda n, shape: self.ctx.static(f"std.mixers.qsa.{n}[{self.name}]", shape, torch.int32)  # noqa: E731
@@ -405,7 +400,9 @@ class _Cache:
             tags[:, 0] = -1
             self._state = (maps, tags, s("stamps", (self.layers, 2, self.c)), s("clock", (self.layers, 2)),
                            s("att", (rows, cols)), s("stable", (rows, cols)))
-        return kernels.CacheState(*self._state[:4], *self._views, pages.table, pages.epoch)
+        cache = self.pool.device_view(torch.uint8, (self.layers, self.c, self.unit))
+        host = self.host.device_view(torch.uint8, (self.layers, self.host.capacity, self.unit))
+        return kernels.CacheState(*self._state[:4], cache, host, pages.table, pages.epoch)
 
     def att(self) -> torch.Tensor:
         """The dense ops' table (D7): a layer's map's step rows written in by its `resolve` (`dense`); its shape the

@@ -25,6 +25,7 @@ from holon.core.engine import Engine, EngineConfig
 from holon.core.memory import Copies, Ledger, OutOfUnits, run_mem_ops
 from holon.core.plugins import PluginError, PluginSet, discover
 from holon_testing.ref_kernels.kernels import RMSNorm
+from torch.multiprocessing.reductions import StorageWeakRef
 
 UNIT = 64                              # bytes per unit of the toy's pools
 CUDA = pytest.mark.skipif(not torch.cuda.is_available(), reason="needs a GPU")
@@ -247,7 +248,8 @@ def test_fill_pools_grow_by_priority_past_the_paged_floor(budget, sizes):
 def test_units_demoted_to_host_and_back_are_bitwise_and_a_late_copy_stalls_its_step(device):
     """S2: MemOps between device and host pools (two segments a unit) on the copy stream — after a step's work,
     without blocking the host, landing by a later step's launch, which waits for a late copy rather than reading what
-    was there; the mapped host pool's device alias is its memory; it is released with its last user."""
+    was there; the mapped host pool's device alias is its memory; it is released with its last user; a pool's device
+    views, made once a buffer, keep none past a free."""
     device = torch.device(device)
     cuda = device.type == "cuda"
     ledger = Ledger(device, host_memory=1 << 20)
@@ -286,7 +288,16 @@ def test_units_demoted_to_host_and_back_are_bitwise_and_a_late_copy_stalls_its_s
         copies.add([host_to_host], 3)
     with pytest.raises(ValueError, match="two host pools"):
         run_mem_ops([dataclasses.replace(host_to_host, after=None)], ledger.pools, "pre_forward")
-    del ledger, host, dev, units, copies                    # dropped, not closed
+    del units                     # a pool's device views: made once a buffer, none keeping one it no longer has
+    assert dev.device_view(torch.uint8, (2, 4, 2048)) is dev.device_view(torch.uint8, (2, 4, 2048))
+    old = StorageWeakRef(dev.buffer.untyped_storage()), StorageWeakRef(host.buffer.untyped_storage())
+    ledger.free()                                           # as after the profile: the device pools' buffers go
+    gc.collect()
+    assert old[0].expired() and not old[1].expired()
+    ledger.free(host=True)                                  # as at close: the host pools' too
+    gc.collect()
+    assert old[1].expired()
+    del ledger, host, dev, copies                           # dropped, not closed
     gc.collect()
     platform.host_memory(2 * 4096, device, mapped=True)     # registers, mostly at the same pages: unregistered first
 
