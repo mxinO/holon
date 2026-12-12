@@ -69,17 +69,27 @@ def configure_allocator(device: torch.device) -> None:
     """Expandable segments: freed memory is reused across allocation sizes, so long-running mixes of large prefill
     activations and graph pools do not fragment the budget the ledger computed. Set in process (a launcher's
     PYTORCH_CUDA_ALLOC_CONF works too) and checked here, as torch offers no getter and its API for it is private: a
-    probe larger than any free block of the process's earlier segments must land in an expandable one. Memory a
-    caller allocated before the engine keeps its segments, and a small pool may take a hole in one: memory the ledger
+    probe larger than any hole of the process's earlier segments must land in an expandable one. Memory a caller
+    allocated before the engine keeps its segments, and a small pool may take a hole in one: memory the ledger
     counted as used, so no fragmentation of its budget."""
     if device.type != "cuda":
         return
     torch._C._accelerator_setAllocatorSettings("expandable_segments:True")
     index = device.index if device.index is not None else torch.cuda.current_device()
-    segments = [s for s in torch.cuda.memory_snapshot() if s["device"] == index]
-    hole = max((b["size"] for s in segments if not s.get("is_expandable") for b in s["blocks"]
-                if b["state"] == "inactive"), default=0)
-    probe = torch.empty(hole + (2 << 20), dtype=torch.uint8, device=device)
+    hole = 0                    # a run of blocks not held: free, or pending a free the probe's malloc completes
+    for s in torch.cuda.memory_snapshot():
+        if s["device"] == index and not s.get("is_expandable"):
+            run = 0
+            for b in s["blocks"]:                          # (in address order)
+                run = 0 if b["state"] == "active_allocated" else run + b["size"]
+                hole = max(hole, run)
+    try:
+        probe = torch.empty(hole + (2 << 20), dtype=torch.uint8, device=device)
+    except torch.OutOfMemoryError as e:
+        raise RuntimeError(f"checking the CUDA allocator setting needs {(hole >> 20) + 2} MiB past the largest hole "
+                           "in CUDA memory allocated before the engine; free that memory (torch.cuda.empty_cache() "
+                           "after releasing its tensors) or set PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True "
+                           "before it is allocated") from e
     address = probe.data_ptr()
     expandable = next(s for s in torch.cuda.memory_snapshot()
                       if s["address"] <= address < s["address"] + s["total_size"]).get("is_expandable")
