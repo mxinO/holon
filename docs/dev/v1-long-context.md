@@ -116,10 +116,17 @@ over its spans.
    **drafting as shipped: ms per verify pass** (tokens per pass reported), **prefill** tok/s. **Pass if, in the
    median round, every context's decode ratio ≥ 0.98, per-pass ratio (current / new) ≥ 0.98 and prefill ratio ≥ 0.97
    on the card; fail if some context is below in every round;** else 3 more rounds. (Bars confirmed by the
-   coordinator, 2026-12-11, option A.) **The context each lock serves is the first rung of D12's ladder that
-   passes.** Predicted (§6, §7; panel C's per-layer budgets with x = 6–8 µs): the RTX 3090 at (131,072, host); the
+   coordinator, 2026-12-11, option A.) **Baseline** (coordinator, 2026-12-12, set before S6b's verdicts): "the
+   current lock" is each card's lock at a748c69c, the main users run; the candidate is this branch's lock after its
+   rebase onto `mxinO/graph-mem`, so the expert cache graph-mem returns (≈ +265 MiB on the offload cards, A5000
+   estimate) pays for the streamed rungs; not a graph-mem-only lock. **The context each lock serves is the first rung
+   of D12's ladder that passes;** the goal is ≥ 131,072 on every card: a card that cannot reach it with graph-mem's
+   memory and the VRAM levers (a smaller block cache, rotary tables sized to the context, staging lent from the
+   arena) is escalated with its numbers before its lock defaults to 33,792. Predicted (§6, §7; panel C's per-layer budgets with x = 6–8 µs): the RTX 3090 at (131,072, host); the
    RTX 4090 and 5080 borderline at (131,072, host), else (33,792, device); the RTX 5090 borderline at (262,144, host),
-   else (262,144, device). Step 0's S5c and S6 replace these with measured costs before the ladder runs.
+   else (262,144, device). Step 0's S5c and S6 replace these with measured costs before the ladder runs (S6's
+   side-process arms cannot see below ≈ 1 GiB of arena lost: S6b holds 0.15 / 0.23 / 0.34 / 0.41 / 0.60 GiB in
+   process, the rungs gross and net of graph-mem's return).
    **Reported, not gated** (a cost the user chooses, for the README): the same cells streamed at 262K on every card.
 5. **Agent work.** (a) The agents milestone's trace (`bench/agent_bench.py`, its protocol, 3 ABBA rounds), new lock
    against current lock: per phase the decode ratio and the TTFT-sum ratio (current / new): **pass if, in the median
