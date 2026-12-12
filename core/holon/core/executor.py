@@ -161,17 +161,15 @@ def warm_counts(limit: int) -> list[int]:
     return sorted(c for c in counts if 0 < c <= limit)
 
 
-def warm_shapes(tokens: int, seqs: int, longest: int, mixed: bool = False) -> list[list[int]]:
+def warm_shapes(tokens: int, seqs: int, longest: int) -> list[list[int]]:
     """The start's warm-up steps (`Executor.warm_up`), each as its rows' token counts: every count `warm_counts` gives
-    up to `tokens` in one row, in two and in sixteen (a row count of each class; `mixed`, where all rows but the last
-    may decode, in three and seventeen too: their decode rows of each class), the extra rows a token each and a row
+    up to `tokens` in one row, in two and in sixteen (a row count of each class), the extra rows a token each and a row
     past `longest` tokens split as `profile_rows` does, where `seqs` rows hold it; and every row count up to `seqs` of a
     token each."""
     def split(t: int) -> list[int]:
         return [longest] * (t // longest) + [t % longest] * bool(t % longest)
-    rows = (1, 2, 3, 16, 17) if mixed else (1, 2, 16)
-    shapes = [[1] * (r - 1) + split(t - r + 1) for t in warm_counts(tokens) for r in rows if r <= t]
-    return [s for s in shapes if len(s) <= seqs] + [[1] * r for r in range(2, seqs + 1) if r not in rows]
+    shapes = [[1] * (r - 1) + split(t - r + 1) for t in warm_counts(tokens) for r in (1, 2, 16) if r <= t]
+    return [s for s in shapes if len(s) <= seqs] + [[1] * r for r in range(3, seqs + 1) if r != 16]
 
 
 def _meta_keys(ctx: StepContext) -> tuple[list, list]:
@@ -412,7 +410,7 @@ class Executor:
                  for b in self.state.bound if b.spec.in_step and isinstance(b.spec.shape, Slot)]
         self.sampler.admit(pad, _VARIANTS[0])           # (a key `_regimes` plans reads a variant)
         regimes = self._regimes()
-        for i, rows in enumerate(warm_shapes(cfg.max_step_tokens, cfg.max_seqs, cfg.max_model_len, bool(mixing))):
+        for i, rows in enumerate(warm_shapes(cfg.max_step_tokens, cfg.max_seqs, cfg.max_model_len)):
             n, last = np.array(rows, dtype=np.int32), rows[-1]
             publish = [InStepPublish(len(n) - 1, spec, (last - 1) // grid * grid, Payload((unit,), pool))
                        for spec, grid, pool, unit in grids if last > grid]

@@ -219,9 +219,9 @@ def _cls(n: int) -> tuple[int, int]:
                          ids=["drafting", "mixed"])
 def test_the_start_warms_every_step_shape_serving_takes(tiny, streams, monkeypatch, kw):
     """Nothing compiles while serving (design §7.4): the block's running sum stands for a JIT kernel, keyed as Triton
-    specializes it — by its step's token count, row count and decode rows (`_cls`), whether a row reaches past 64
-    and past 128 tokens (the planner's graph keys say so, as QSA's dense or sparse path past its limit) and whether it
-    fills a checkpoint in-step. Every key prompts of each length to past two step budgets take — one at a time, three
+    specializes it — by its step's token count and row count (`_cls`), whether it is mixed, whether a row reaches past
+    64 and past 128 tokens (the planner's graph keys say so, as QSA's dense or sparse path past its limit) and whether
+    it fills a checkpoint in-step. Every key prompts of each length to past two step budgets take — one at a time, three
     at once, a prefix hit leaving one token, rows reaching past 128, verify or mixed steps — was taken at start."""
     plan_bounds, forward = toy.SumPlanner.plan_bounds, toy.RunningSum.forward
     keys = []
@@ -236,7 +236,7 @@ def test_the_start_warms_every_step_shape_serving_takes(tiny, streams, monkeypat
     def keyed(self, x, ctx):
         plan, meta = ctx.batch.plan, ctx.meta(self.spec)
         far = int((plan.start_upper + plan.n_query).max())
-        keys.append((_cls(len(x)), _cls(len(plan.n_query))[0], _cls(plan.n_decode)[0], far > 64, far > 128,
+        keys.append((_cls(len(x)), _cls(len(plan.n_query))[0], plan.n_decode > 0, far > 64, far > 128,
                      meta.publish is not None))
         return forward(self, x, ctx)
     monkeypatch.setattr(toy.SumPlanner, "plan_bounds", reach)
