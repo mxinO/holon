@@ -178,7 +178,9 @@ class QkRopeKv:
 
     def __init__(self, ctx, *, rotary_dim: int, max_positions: int, cos_sin: str, eps: float, offset: float,
                  **facts) -> None:
-        self.table = ctx.static(cos_sin, (max_positions, rotary_dim), torch.float32)
+        self.table = ctx.static(cos_sin, (max_positions, rotary_dim), torch.float32, shared=True)
+        if float(self.table[0, 0]) != 1.0:     # cos 0: the rope unit (built first) filled it, not an unshared asker
+            raise ValueError(f"attention.qk_rope_kv: the table {cos_sin!r} is not filled (rope@1: asked for shared)")
         self.args = {"eps": eps, "offset": offset, "rotary_dim": rotary_dim}
 
     def __call__(self, q, k, v, positions, q_weight, k_weight, kv, unit, off, mirror=None) -> torch.Tensor:

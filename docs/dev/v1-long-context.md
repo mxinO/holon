@@ -1,6 +1,7 @@
 # v1 — Long context: Qwen4-35B-A3B at its native 262,144 tokens with the KV streamed from host RAM
 
-Status: **design rev 7, panel-clean** (2026-12-12), after the challenge panel's seventh round (A correctness against the
+Status: **design rev 8** (2026-12-12): rev 7 panel-clean after the challenge panel's seventh round; rev 8 adds D8's
+work bound (panels B and C, §10) (A correctness against the
 code, B architecture and generality, C numerics, performance, memory and testability; §10) and spikes S1b, S4, S5, S5b, S5c and
 the Strata S-long smoke. §1–§9 are the design and its predictions, fixed before any bar is measured; §10 the review
 log; §11 the record. Kernel paths: `qsa_triton` is `plugins/holon_plugins/kernels/qsa_triton/kernel.py`; spike
@@ -38,7 +39,8 @@ over its spans.
    on a publish that swaps a running row's columns, and on a promote into place (the row's own units, bytes loaded
    over them), and on nothing else; a bump followed by a large step and then a small step reaches the device (the
    two uploaders); after the clamp and a re-pin a row's overflow columns read the null unit on the device.
-   (b) CPU, tiny Qwen4 (`testing/holon_testing/qwen4exp_files.py`; one module-scoped pair of engines, one trace):
+   (b) CPU, tiny Qwen4 (`qwen4exp_files.random_gguf` in `testing/holon_testing/qwen4exp_files.py`, built in the
+   test, so it never skips: `pytest -m "" plugins/tests/test_qsa_stream.py`; one module-scoped pair of engines, one trace):
    `qsa.kv=host` against `qsa.kv=device` (D7) — **every step's drafted tokens, logits (bitwise) and outputs equal** —
    — the MTP head's sub-step logits included — at overlap depth 1, through prefix hits, two concurrent identical
    prompts (the publish swap), MTP drafting, a preemption, a park and a reload through `std.state_tier` of a request
@@ -429,6 +431,16 @@ table, 512-row workspaces 17 → 135 MB). Changes, every one leaving each query'
   program; decode rows of more than 8,192 blocks split over programs with a shared histogram, then one compaction in
   block order), ties to the lower block as today;
 - the resolve's check (D5) reads the top-k's output in place.
+- **Rev 8, the work bound:** a key-less (eager) step hands `qsa_select@1` a view of the idx table cut to the columns
+  its rows reach (`max(start_upper + n_query)` tokens, rounded up to 16 columns, 64 blocks), so a short prompt in a
+  131K–262K table is not sized by the whole table; graph-keyed steps (never captured otherwise, `executor.py:388-390`)
+  keep the full table. No contract change: `@1` states that the table covers every row's positions and its width may
+  size the work, never the bits (a `longest` keyword would have needed `@2`, panel B). The Triton provider clamps
+  every row to the table's last position (no read or write past the row, the table or the workspace) and counts a
+  row past it in an optional `error` counter, which QSA watches through the commit's telemetry (`ObservesCommits`: no
+  sync of its own; a per-call check cost 2–8% of a 1K prompt step): a nonzero count stops the engine at that step's
+  commit. The CPU reference asserts the precondition. The plant `select_bound_short` (the rows' columns less one)
+  fails 1(b); L0 `test_select_past_table` (memcheck clean).
 Targets: 256K decode select 399 → ≤ 100 µs (scores ≈ 70 µs at the A5000's bandwidth, top-k ≤ 30); a 256K prompt
 chunk 114 → ≤ 45 ms a layer. Tensor-core scores change bits (lever L1). `kernels.qsa_triton` is shared with
 Flash-Next: its 32K decode check (with and without MTP) runs at step 3's close.
@@ -758,6 +770,43 @@ GiB on the offload locks, 4 on the RTX 5090; headroom max(6 GiB, 5%)):
 | 99 | C minor | Acceptance 3's stale S5d clause | Removed |
 | 100 | A minor | Machine topology and RAM size in tracked text | Reworded: first-touch placement; "the card's desktop" |
 
+**Rev 7 → rev 8** (panels B and C on D8's work bound, 2026-12-12; coordinator: a change to a published `@1` goes to
+the panel before commit).
+
+| # | Reviewer, severity | Finding | Resolution |
+|---|---|---|---|
+| 101 | B major | A `longest` keyword on `qsa_select@1` changes a plugin-implemented signature (`docs/design.md` §4.5; `kv_write@2`, `qsa_index@2` precedents) and breaks `qsa_select_shift`'s 5-argument wrapper | No keyword: the idx table narrowed to the step's columns (a view); `@1`'s precondition stated |
+| 102 | B minor | Why the bound is safe to drop on graph-keyed steps | Comment on `IndexMeta.cols`: key-less steps are never captured |
+| 103 | B nit | Keyword-only in the text, positional in the provider | Moot (no keyword) |
+| 104 | C major | A table narrower than a row's blocks corrupts silently on the GPU (stores masked by n, not the width; reads past the row) and no GPU test sees it (both 1(d) arms share the planner) | Rows clamped to the table; an `error` counter watched at commit (no extra sync); the reference asserts; L0 case one column short; plant `select_bound_short` |
+| 105 | C minor | The reference's assertion covered padding tokens | Moot (no keyword; the reference indexes the narrowed table) |
+| 106 | C minor | Workspace rows misaligned at odd widths | Width rounded up to 64 blocks |
+| 107 | B minor | `BuildCtx.static(shared=)`'s rule unstated; QSA's table name lacks its length | The API docstring states the three conditions; QSA's name carries `max_model_len` |
+| 108 | B minor | An unshared `rope@1` filler leaves the fused kernel's root table zero | `rope@1`: every asker asks for it shared; `qk_rope_kv` refuses an unfilled table at build |
+| 109 | B minor | `error`: not a static; a copy a site a step; over-specified; an untracked `check()` | A static, one a model (target and head: two copies a step; each watched once; not `shared`, as it is written after the build); the selection of a row past the table unspecified; `check()` removed |
+
 ## 11. Record
 
-(empty)
+- **Stage 1, the 35B on the RTX A5000** (both modes start; host 131,072 equals device 131,072 byte for byte): the
+  arena at (33,792, device) 18.512 GiB, (131,072, device) 16.948, (131,072, host) 18.194, (262,144, host) 17.747, so
+  the streamed rungs' net cost against today's lock is **0.318 GiB at 131,072 and 0.765 at 262,144** (§7 predicted
+  0.23 / 0.60). The ledger's QSA state matches §7; the rest is statics scaling with `max_model_len` (the MTP head
+  built a second copy of each rotary table) and +0.05 GiB of peak. Host pinned 41.21 / 43.02 GiB against 39.41.
+- **Shared statics** (ABI 1.12, core): `BuildCtx.static(..., shared=True)` gives every namespace one buffer for a
+  table its name and parameters determine; the rotary tables (`rope@1`'s named table, QSA's `cos_sin`) are shared,
+  so the draft head no longer duplicates them (≈ 64 MiB at 131,072, 128 at 262,144). Proven on the toy kind
+  (`core/tests/test_plugins.py`). QSA's and gqa's tables differ in bits (≤ 1.2e-7) and stay separate.
+- **S6b** (today's locks, VRAM held in process; `local/evidence/lc_s6b_rtx-{4090,5080,3090}_2026-12-12.json`): the
+  arena lost equals the hold. Only the RTX 4090's 1K prefill misses at small holds (0.964 at 0.14 GiB, ≈ 0.95 at
+  0.22, 0.92 at 0.33); the RTX 5080 meets every cell to 0.34 GiB, the RTX 3090 to 0.60. Net of graph-mem's return
+  and stage 1's cost (before shared statics): RTX 3090 +0.17 / +0.39 / +0.61 GiB at 131K / 196K / 262K, RTX 4090
+  +0.17 at 131K, RTX 5080 +0.23 / +0.46. **Restated acceptance 4 rungs:** RTX 3090 (196,608 or 262,144, host); RTX
+  5080 (131,072, host); RTX 4090 (131,072, host) only with a lever (shared statics, then `qsa.cache_tokens` 24,576
+  (−0.091 GiB) or its floor (−0.18), then staging lent from the arena (a design addendum and the panel first));
+  RTX 5090 unchanged.
+- **Odd lengths:** the paged pools are sized for the context rounded up to the prefix block, so a `max_model_len`
+  that is not a multiple of 64 is served as asked (65,409 had clamped to 65,408; `core/tests/test_payloads.py`).
+- **D8** (`local/evidence/lc_d8_rtx-a5000_2026-12-12.json`): bit-equal; 256K decode at T = 1 395–435 → 84–90 µs
+  a layer (≤ 100 met); a 256K 4,096-token chunk 112 → 56 ms a layer, **missing ≤ 45** (the bit-exact scores alone
+  ≈ 43 ms, instruction-bound): acceptance 3's 256K prefill prediction on the RTX 5090 (1.12–1.14) assumed ≤ 45 and
+  is to be read with that; L1 stays the lever. The select workspace stays 32 MiB (a 16 MiB cap cost 6% at 256K).

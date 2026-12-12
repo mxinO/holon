@@ -35,22 +35,16 @@ class Select:
     def __init__(self, ctx, *, heads: int, head_dim: int, ratio: int, budget: int, page: int,
                  head_weights: bool = False) -> None:
         self.ratio, self.budget = ratio, budget
-        self.error = torch.zeros(1, dtype=torch.int32, device=ctx.device)   # rows past their table, counted on device
+        self.error = ctx.static("qsa_triton.select.error", (1,), torch.int32)   # rows past their table, counted on
+        #                                                         device; one a model (one copy a step each)
         tail = str(ctx.options.get("plugins", {}).get(TOPK_TAIL, "off"))
         if tail not in ("off", "on"):
             raise ValueError(f"kernels.qsa_triton: {TOPK_TAIL} {tail!r}: off or on")
 
     def __call__(self, q, pooled, table, seq, positions, w=None):
         """The table's width sizes the work (`kernel.qsa_select`): a caller narrows it to its rows' blocks. A row past
-        it is counted in `error` on device (graph-safe, no sync), for `check`."""
+        it is counted in `error` on device (graph-safe, no sync; the unit reads it at commit, D8 rev 8)."""
         return qsa_select(q, pooled, table, seq, positions, self.ratio, self.budget, SUB_BATCH, w, self.error)
-
-    def check(self) -> None:
-        """Raise if a call since the last check had a row past its table (one sync: a caller checks once a step, where
-        it syncs anyway; a check a call cost 27–62 µs a layer on an RTX A5000's prompt steps, D8 rev 8)."""
-        if self.error.item():
-            self.error.zero_()
-            raise RuntimeError("qsa_select: a row past the table's width")
 
 
 class Attend:

@@ -39,6 +39,35 @@ def _call_pages(query_start: torch.Tensor, positions: torch.Tensor, page: int):
     seq = torch.repeat_interleave(torch.arange(rows, device=positions.device), lens).to(torch.int32)
     return rows * pages, table, seq, table[seq.long(), positions // page].long(), positions % page
 
+def _narrow(table: torch.Tensor, meta) -> torch.Tensor:
+    """The idx table cut to the step's columns (a view): `qsa_select@1`'s work follows the table's width, never its
+    bits (docs/dev/v1-long-context.md D8, rev 8)."""
+    return table if meta.cols is None else table[:, :meta.cols]
+
+
+class _SelectErrors:
+    """`qsa_select@1`'s optional `error` counters (rows past their table, D8 rev 8), each distinct one once (a provider
+    may share one across sites), copied to the host with each step's tokens (no sync of their own): a nonzero count
+    stops the engine at that step's commit."""
+
+    def __init__(self) -> None:
+        self.telemetry: dict[str, torch.Tensor] = {}
+
+    def after_commit(self, step, telemetry) -> None:
+        if bad := {site: int(n.sum()) for site, n in telemetry.items() if int(n.sum())}:
+            raise RuntimeError(f"qsa_select: rows past the idx table's width (a planner bug), by the counter's first "
+                               f"site: {bad}")
+
+
+def _watched(ctx, select, site: str):
+    """`select`, its `error` counter (where its provider keeps one) watched at every commit, under its first site."""
+    if (error := getattr(select, "error", None)) is not None:
+        telemetry = ctx.shared("std.mixers.qsa.select_errors", lambda root: _SelectErrors()).telemetry
+        if all(v is not error for v in telemetry.values()):
+            telemetry[site] = error
+    return select
+
+
 @dataclasses.dataclass(eq=False)
 class IndexMeta:
     """One step's indexer metadata for every QSA layer: the idx pages, whether the step attends densely, and (from
@@ -48,6 +77,8 @@ class IndexMeta:
     dense: bool
     tokens: int
     graph_key: Any
+    cols: int | None = None          # the idx table's columns the rows reach (key-less steps, which are never
+    #                                  captured, executor.py:388-390; None: the full table, as a graph's)
     seq: torch.Tensor | None = None
 
 
@@ -59,7 +90,11 @@ class IndexPlanner:
 
     def plan_bounds(self, batch, pages) -> IndexMeta:
         dense, key = stream.step_kind(batch.plan, self.limit)             # a key: decode, or verify of one width
-        return IndexMeta(pages, dense, int(batch.plan.n_query.sum()), None if key is None else ("qsa", *key))
+        cols = None
+        if key is None:   # the rows' reach (start_upper bounds each start), in 16 columns: 64 blocks, whole score tiles
+            reach = int((batch.plan.start_upper + batch.plan.n_query).max(initial=0))
+            cols = min(pages.table.shape[1], -(-reach // (16 * pages.page)) * 16)
+        return IndexMeta(pages, dense, int(batch.plan.n_query.sum()), None if key is None else ("qsa", *key), cols)
 
     def prepare_device(self, meta: IndexMeta, ctx) -> None:
         dev = ctx.batch.dev
@@ -123,7 +158,8 @@ class QSA(nn.Module):
         self.index_rope = ctx.unit(rope, head_dim=index_head_dim)
         rotary, theta = rope.param("rotary_dim") or index_head_dim, rope.param("theta")
         positions = ctx.options.get("max_model_len", 8192)
-        self.cos_sin = ctx.static(f"std.mixers.qsa.cos_sin[{rotary},{theta}]", (positions, rotary), torch.float32)
+        self.cos_sin = ctx.static(f"std.mixers.qsa.cos_sin[{rotary},{theta},{positions}]", (positions, rotary),
+                                  torch.float32, shared=True)          # the MTP head's too: the same bytes
         with torch.device("cpu"):                                     # (a build runs under the meta device)
             self.cos_sin.copy_(cos_sin(positions, rotary, theta))     # the pooled keys' rotation (rope@1's table)
         dtype, site = str(ctx.dtype).removeprefix("torch."), f"std.mixers.qsa[layer={layer}]"
@@ -136,7 +172,7 @@ class QSA(nn.Module):
         index = kernels.INDEX2 if self.streamed else kernels.INDEX
         self._index = ctx.select_kernel(index, site=site, **facts).impl(ctx, **facts)
         facts = {"heads": index_heads, "head_dim": index_head_dim, "ratio": ratio, "budget": budget, "page": page}
-        self._select = ctx.select_kernel(kernels.SELECT, site=site, **facts).impl(ctx, **facts)
+        self._select = _watched(ctx, ctx.select_kernel(kernels.SELECT, site=site, **facts).impl(ctx, **facts), site)
         kv_dtype = {"kv.hnd.q8_0": "q8_0", "kv.hnd.fp8": "float8_e4m3fn"}.get(layout, dtype)
         self.width = kernels.width(budget, ratio)
         facts = {"heads": heads, "kv_heads": kv_heads, "head_dim": head_dim, "ratio": ratio, "width": self.width,
@@ -200,7 +236,7 @@ class QSA(nn.Module):
             return self.attn(x, ctx)
         kv = self.attn.kv_layer()
         q, gate = self.attn.project_and_write(x, ctx, kv)
-        blocks = self._select(iq, pooled, table, meta.seq, dev.positions)
+        blocks = self._select(iq, pooled, _narrow(table, meta), meta.seq, dev.positions)
         o = self._attend(q, kv, blocks, ctx.meta("kv").pages.table, meta.seq, dev.positions, gate)
         return self.attn.o_proj(o.reshape(x.shape[0], -1))
 
@@ -225,7 +261,7 @@ class QSA(nn.Module):
             cache = self.attn.kv_view(state.cache[layer])  # the layer's map
             q, gate = self.attn.project_and_write(x, ctx, host, (cache, kv.units[layer]))
             blocks = (all_blocks(dev.positions, self.ratio, self.width) if kv.dense else
-                      self._select(iq, pooled, meta.pages.table, meta.seq, dev.positions))
+                      self._select(iq, pooled, _narrow(meta.pages.table, meta), meta.seq, dev.positions))
             kv.cache.kernel.resolve(state, layer, blocks, kv.seq)
             if kv.dense:
                 kv.cache.dense_table(state, layer, self.width)
@@ -238,7 +274,7 @@ class QSA(nn.Module):
         if kv.dense:
             out = self._gated(x, kv.kernel.run(q, region, kv.handle), gate)
         else:
-            blocks = self._select(iq, pooled, meta.pages.table, meta.seq, dev.positions)
+            blocks = self._select(iq, pooled, _narrow(meta.pages.table, meta), meta.seq, dev.positions)
             o = self._attend(q, region, blocks, staged.table, kv.seq, dev.positions, gate)
             out = self.attn.o_proj(o.reshape(x.shape[0], -1))
         kv.cache.kernel.seed(state, layer, staged.buffer, staged.table, staged.rows, staged.written, staged.staged,
@@ -361,7 +397,7 @@ class DSAMLA(nn.Module):
         self._index = ctx.select_kernel(kernels.DSA_INDEX, site=site, **facts).impl(ctx, **facts)
         facts = {"heads": index_heads, "head_dim": index_head_dim, "ratio": ratio, "budget": budget, "page": page,
                  "head_weights": True}
-        self._select = ctx.select_kernel(kernels.SELECT, site=site, **facts).impl(ctx, **facts)
+        self._select = _watched(ctx, ctx.select_kernel(kernels.SELECT, site=site, **facts).impl(ctx, **facts), site)
         facts = {"heads": heads, "latent": kv_lora, "ratio": ratio, "width": self.width, "page": page,
                  "scale": self.scale, "q_dtype": "float32", "kv_dtype": dtype}       # (q̃ f32, D5)
         self._attend = ctx.select_kernel(kernels.MLA_ATTEND, site=site, **facts).impl(ctx, **facts)
@@ -427,7 +463,7 @@ class DSAMLA(nn.Module):
         raw, gates, pooled = self._idx_layer()
         self._index(k, gate, raw, gates, pooled, self.ape, meta.pages.table, meta.seq, dev.positions)
         blocks = (all_blocks(dev.positions, self.ratio, self.width) if meta.dense else
-                  self._select(iq, pooled, meta.pages.table, meta.seq, dev.positions, w))
+                  self._select(iq, pooled, _narrow(meta.pages.table, meta), meta.seq, dev.positions, w))
         table, step = latent_meta.pages.table, self.rows or len(x)
         if step >= len(x):
             return self._attention(q_r, kv, blocks, table, meta.seq, dev.positions)

@@ -4,7 +4,7 @@ version = "1.0.0"
 entry = "plugin:Plugin"
 slot = "unit"
 license = "Apache-2.0"
-core_abi = ">=1.5,<2.0"            # BuildCtx.unit_class
+core_abi = ">=1.12,<2.0"           # host-placed state, per-token pools, shared statics (v1-long-context)
 
 [resources]
 provides = ["op.qsa_index@2", "op.qsa_select@1", "op.qsa_attend@1", "unit.std.mixers.qsa@1", "op.dsa_index@1",

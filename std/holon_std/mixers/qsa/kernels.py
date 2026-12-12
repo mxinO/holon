@@ -38,8 +38,12 @@ padding token, which reads nothing and writes nothing), and `positions` [T] int6
   to the lower block (D2's rule); written ascending, then the open block n when there is one, then −1. A query with
   n ≤ budget / ratio thus selects every block (dense). Rows of padding tokens are all −1. Score workspaces are
   sub-batched (at most 512 queries per pass). **Shape-invariant:** a query's scores, and so its selection, are the same
-  bits alone and inside any call, whatever its other rows and their number. Facts: heads, head_dim, ratio, budget,
-  page[, head_weights].
+  bits alone and inside any call, whatever its other rows and their number, and whatever the table's width:
+  `table` covers every row's positions (a caller may hand a narrower view), and its width may size the work, never
+  the bits (docs/dev/v1-long-context.md D8, rev 8). A provider may keep `error`, a `BuildCtx.static` int32 [1] (one
+  a model may serve all its sites) it adds 1 to for each row past the table, whose selection is then unspecified,
+  never reading past the table; the unit stops the engine at the step's commit when it is nonzero. Facts: heads,
+  head_dim, ratio, budget, page[, head_weights].
 - `qsa_attend@1` (prefill, decode and verify rows alike): instance `(q [T, Hq, D], kv, blocks, table, seq, positions,
   gate [T, Hq, D] | None) -> [T, Hq, D]` of q's dtype: per query, softmax(q k^T / √D) v over exactly the tokens of its
   `blocks` (all `ratio` of a complete block; the open block's up to p), kv heads shared by Hq / Hkv query heads,
@@ -125,7 +129,7 @@ stream reads them.
 - `qsa_cache@1.seed(state, layer, staging [S, unit_bytes] uint8, stable [R, MB] int32, seq [n] int32, written [n]
   int32, staged [n] int32, prompt [n] bool) -> None`: a staged step, after its attention. Row i (`seq[i]`, distinct;
   −1 skipped) holds its blocks [0, staged[i]) in staging at `stable[row, block]` and wrote blocks [written[i],
-  staged[i]) this step. (1) **Refresh**: every written block that is current is stamped and copied from staging into
+  staged[i]) this step. (1) **Refresh**: every written block that is current is stamped and copied out of staging into
   its slot (no claim); f such blocks. (2) The **walk**: the prompt rows' (`prompt[i]`) blocks [0, staged[i]) not
   refreshed, rows in order, each row's newest first; its **window** is its first max(0, C − G − f) blocks (so the
   call's stamps stay within C − G). Stamps first (the window's current blocks and epoch misses), then claims, in walk

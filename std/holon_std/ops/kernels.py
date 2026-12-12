@@ -6,7 +6,9 @@
   place (callers pass tensors they no longer need). Facts as rmsnorm.
 - `rope@1`: instance `(q [T, Hq, D], k [T, Hk, D], positions [T]) -> (q, k)`, neox (half-split) rotation of the first
   `rotary_dim` dims; may rotate in place; Hk may be 0 (only q rotated). Facts: head_dim, rotary_dim, theta,
-  max_positions, dtype. An instance may name the table it rotates with, `cos_sin`: a static buffer (`BuildCtx.static`)
+  max_positions, dtype. An instance may name the table it rotates with, `cos_sin`: a shared static buffer
+  (`BuildCtx.static(..., shared=True)`: one an engine, the draft head's too; every asker of the named table, the
+  instance that fills it and fused kernels that read it alike, asks for it shared)
   [max_positions, rotary_dim] float32 holding, per position p, cos(p · θ_i) for i < rotary_dim / 2, then sin(p · θ_i),
   θ_i = theta^(−2i / rotary_dim) (the reference's angles); fused kernels read it (the unit's `fusion_facts`,
   docs/dev/m07-perf.md D3).

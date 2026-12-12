@@ -476,6 +476,8 @@ class QsaSelect:
         self.ratio, self.budget = ratio, budget
 
     def __call__(self, q, pooled, table, seq, positions, w=None):
+        real = seq >= 0                                     # `table` covers every row's positions (padding aside)
+        assert (positions[real] < table.shape[1] * pooled.shape[1] * self.ratio).all(), "a row past the table"
         return qsa.qsa_select(q, pooled, table, seq, positions, self.ratio, self.budget, w)
 
 

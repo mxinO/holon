@@ -255,7 +255,8 @@ def test_streamed_is_bitwise_resident_through_the_trace(traced):
     assert 0 in accepting and max(accepting) > 0, stats             # drafts rejected and accepted
 
 
-PLANTS = ("no_mirror", "mtp_no_mirror", "no_seed_refresh", "stale_map", "no_epoch", "no_materialize_bump")
+PLANTS = ("no_mirror", "mtp_no_mirror", "no_seed_refresh", "stale_map", "no_epoch", "no_materialize_bump",
+          "select_bound_short")
 
 
 @pytest.mark.slow

@@ -269,7 +269,7 @@ def test_select_bits_d8(d8_table, t):
 def test_select_past_table(d8_table, t):
     """D8 rev 8: a table one column too narrow for a sequence's last rows (39,999 blocks, 3 past the table's; T = 3: the
     call's last row, one query a program; T = 19: two past and two within in one shared score program, then a shorter
-    sequence's) is counted on device and raised by the provider's check, and nothing leaves a row, the table or the
+    sequence's) is counted in the provider's `error` on device, and nothing leaves a row, the table or the
     workspace: the scores (relu and head weights) into a workspace with guard columns that stay NaN, every row's bits
     a748c69c's at its position clamped to the table's last (past rows: no open block), the selections the same."""
     table, pooled = d8_table
@@ -293,13 +293,14 @@ def test_select_past_table(d8_table, t):
         assert int(error) == int((pos >= limit).sum()) == (1 if t == 3 else 2)
         assert torch.equal(ours, frozen.qsa_select(q, pooled, table, seq, clamped, RATIO, BUDGET, 512, w))
     kernel = _kernel(qsa_kernels.SELECT, heads=HI, head_dim=DK, ratio=RATIO, budget=BUDGET, page=PAGE)
+    kernel.error.zero_()
     kernel(q, pooled, narrow, seq, pos)
-    with pytest.raises(RuntimeError, match="past the table's width"):
-        kernel.check()
+    assert int(kernel.error) == int((pos >= limit).sum())
+    kernel.error.zero_()
     fits = table[:, :10000]                              # the width that holds them: no error, a748c69c's bits
     assert torch.equal(kernel(q, pooled, fits, seq, pos), frozen.qsa_select(q, pooled, table, seq, pos, RATIO,
                                                                              BUDGET, 512))
-    kernel.check()
+    assert int(kernel.error) == 0
 
 
 @pytest.mark.parametrize("weighted", [False, True], ids=["relu", "weights"])

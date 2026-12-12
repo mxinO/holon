@@ -151,8 +151,8 @@ def test_the_payload_share_gives_each_payload_pool_as_many_units():
     assert tier.host["plugin.ckpt"].capacity == tier.host["plugin.ckpt2"].capacity == 2
 
 
-@pytest.mark.parametrize("device", ["cpu", pytest.param("cuda", marks=pytest.mark.skipif(
-    not torch.cuda.is_available(), reason="no GPU"))])
+@pytest.mark.parametrize("device", ["cpu", pytest.param("cuda", marks=[pytest.mark.l0, pytest.mark.skipif(
+    not torch.cuda.is_available(), reason="no GPU")])])
 def test_a_host_placed_page_4_spec_holds_the_tokens_of_a_page_16_one_and_copies_host_to_host(device):
     """docs/dev/v1-long-context.md D10: the page share is split by bytes a token, so a page-4 spec in host memory
     holds as many tokens as the page-16 one (an equal-units split gave it a quarter), with a load's reserve of 4 units

@@ -268,6 +268,26 @@ def no_materialize_bump() -> Iterator[None]:
 
 
 @contextlib.contextmanager
+def select_bound_short() -> Iterator[None]:
+    """QSA (docs/dev/v1-long-context.md D8, rev 8): the eager steps' idx table narrowed one column too far, so the
+    selection's table stops short of the longest rows' last blocks (`qsa_select@1`'s precondition broken). Reports
+    how often it fired."""
+    from holon_std.mixers.qsa import units
+
+    fired, bounds = collections.Counter(), units.IndexPlanner.plan_bounds
+
+    def planted(self, batch, pages):
+        meta = bounds(self, batch, pages)
+        if meta.cols is not None:                               # the columns the rows reach, less one, unrounded
+            fired["eager"] += 1
+            meta.cols = -(-int((batch.plan.start_upper + batch.plan.n_query).max(initial=0)) // pages.page) - 1
+        return meta
+    with mock.patch.object(units.IndexPlanner, "plan_bounds", planted):
+        yield
+    print(f"plant select_bound_short fired: {dict(fired)}", file=sys.stderr)
+
+
+@contextlib.contextmanager
 def qsa_pool_rope_last() -> Iterator[None]:
     """QSA (docs/dev/v1-flash-next.md §6.3): every pooled key rotated at its block's last position ratio·b + ratio − 1,
     not
@@ -3630,7 +3650,7 @@ PLANTS: dict[str, Callable[[], contextlib.AbstractContextManager[None]]] = {
     "mtp_stream0": mtp_stream0, "linear_rows_swap": linear_rows_swap,
     "no_mirror": lambda: qsa_no_mirror(False), "mtp_no_mirror": lambda: qsa_no_mirror(True),
     "no_seed_refresh": qsa_no_seed_refresh, "stale_map": qsa_stale_map, "no_epoch": qsa_no_epoch,
-    "no_materialize_bump": no_materialize_bump,
+    "no_materialize_bump": no_materialize_bump, "select_bound_short": select_bound_short,
     # Qwen4-35B-A3B's merged layouts (docs/dev/v1-qwen4-35b.md §4): the LCm tiny model's CPU tests
     "gdn_ba_swapped": gdn_ba_swapped, "gdn_z_heads_untiled": gdn_z_heads_untiled,
     "mtp_eh_halves_swapped": mtp_eh_halves_swapped,
