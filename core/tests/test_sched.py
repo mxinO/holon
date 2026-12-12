@@ -163,6 +163,12 @@ def test_ledger_splits_fill_pools_by_tokens():
     assert (slot.capacity, kv.capacity, idx.capacity) == (4, 32, 8)  # 512 tokens each
     with pytest.raises(OutOfUnits, match="kv"):
         ledger.materialize(400 + 64)
+    # equal tokens are usable tokens: null units on top (a per-token pool has none, docs/dev/v1-long-context.md)
+    ledger = Ledger(device=torch.device("cpu"))
+    kv = ledger.request("kv", unit_bytes=64, min_units=2, tokens_per_unit=16, null_unit=True)
+    staging = ledger.plugin_pool("staging", unit_bytes=8, tokens_per_unit=4)
+    ledger.materialize(64 * 33 + 8 * 128)
+    assert (kv.capacity - 1) * 16 == staging.capacity * 4 == 512
 
 
 def test_pool_refcounts_and_copy():

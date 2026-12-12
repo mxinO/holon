@@ -659,7 +659,7 @@ def test_host_placed_paged_state_is_pinned_at_each_materialize_to_what_device_co
     ledger.materialize(None)
     assert far.pool.host and far.pool.mapped and far.pool.capacity - 1 == ledger.paged_units(PAGE) == stage.min_units
     ledger.materialize(3 * (100 if bound == "device" else 1000))    # the device: 3 B a token (near, stage)
-    assert far.pool.capacity == units and stage.capacity == near.pool.capacity          # the paged pools' tokens
+    assert far.pool.capacity == units and stage.capacity == near.pool.capacity - 1      # the paged pools' tokens
     tier = ledger.plugin_pool("tier", unit_bytes=1, min_units=1, pref_units=1 << 20, device="host", late=True)
     assert tier.capacity == host_memory - 128 - 8 * units
     engine = SimpleNamespace(ledger=ledger, cfg=SimpleNamespace(max_model_len=MAX_LEN), sched=SimpleNamespace(),

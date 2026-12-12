@@ -379,10 +379,11 @@ class Ledger:
             sizes[p.name] += grow
             spare -= grow * p.unit_bytes
             left -= grow * p.unit_bytes
-        if paged:  # equal tokens in every paged pool, a whole number of units each
+        if paged:  # equal usable tokens in every paged pool, a whole number of units each, null units on top
             lcm = math.lcm(*(p.tokens_per_unit for p in paged))
+            left -= sum(p.unit_bytes for p in paged if p.has_null)
             tokens = left * lcm // sum(p.unit_bytes * (lcm // p.tokens_per_unit) for p in paged)
-            sizes |= {p.name: tokens // p.tokens_per_unit for p in paged}
+            sizes |= {p.name: tokens // p.tokens_per_unit + p.has_null for p in paged}
         return sizes
 
     def free(self, host: bool = False) -> None:
