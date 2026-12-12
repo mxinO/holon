@@ -63,11 +63,106 @@ unit its raw keys [page, Dk] and gates [page, Dk] (model dtype) and pooled keys 
   `softmax(scale · q · cᵀ) · c` over exactly the tokens of its `blocks` (as `qsa_attend@1`'s), in float32, one rounding;
   `scale` the fact (1 / √(the query-key head dim)). A padding token's output is 0. Facts: heads, latent, ratio, width,
   page, scale, q_dtype, kv_dtype.
+
+**The block cache** (docs/dev/v1-long-context.md D5, D6; streamed QSA: the authoritative KV in a mapped host pool of
+`ratio`-token units, so a block is a unit and every copy below is a whole unit of `unit_bytes` bytes, whatever the KV
+layout). `qsa_cache@1`'s state is QSA's, one `CacheState` per page group of L layers (`layer` below: the index within
+the group), every tensor on the device:
+
+- `maps` [L, R, MB] int32, R = max_seqs + 1 table rows, MB the `kv` table's columns: `maps[l, row, block]` → a cache
+  slot or −1. **The attention reads `maps[l]` as its page table** (page = `ratio`) and `cache[l]` as its pool.
+- `tags` [L, 3, C] int32: per slot its (row, block, epoch); row −1: empty (the initial state).
+- `stamps` [L, 2, C] int32: per slot the last call value that stamped it, and its reference bit (0 / 1).
+- `clock` [L, 2] int32: the layer's call counter and its CLOCK hand.
+- `cache` [L, C, unit_bytes] uint8: the slots, a segmented pool's buffer (one segment a layer).
+- `host` [L, U, unit_bytes] uint8: the `kv` pool's device view (`Pool.device_view`; one segment a layer).
+- `table` [R, MB] int32: the `kv` page table (host units; page `ratio`, so block b is column b).
+- `epoch` [R] int32: each row's epoch (the core's `Pages.epoch`).
+
+`cache_state` builds the first four in their initial state. Terms: a (row, block) is **current** when its map entry
+names a slot whose tag is (row, block, epoch[row]); an **epoch miss** when it names a slot tagged (row, block) at
+another epoch; **fresh** otherwise. A slot is **stamped** by a call when its stamp equals the call's value; stamping
+also sets its reference bit.
+
+**The map invariant**, kept by every call (the CPU provider asserts it after each): `maps[l, row, block]` is −1 or a
+slot whose tag holds (row, block) at some epoch, and each (row, block) has at most one tagged slot. Hence a stale entry
+(a row's next request, a re-pointed or loaded column: every such change bumps the row's epoch) is an epoch miss, never
+a wrong read.
+
+**Every call** takes a fresh value of its layer's counter (`clock[l, 0] + 1`, wrapping; `prepare`: every layer's) and
+**stamps first**: before its first claim it stamps every slot it will use or keep — its current blocks' slots and the
+slots its epoch misses will be re-claimed into — so no claim of the same call can take them. **A claim** of a (row,
+block) that is not current: an epoch miss keeps its slot; a fresh one takes a **victim**: second-chance CLOCK, the hand
+passing slots stamped by this call untouched, clearing set reference bits as it passes, and stopping after the first
+slot with neither, which it takes (the next search starts after it). The callers' caps guarantee an unstamped slot, so
+two sweeps find one. The claim reads the victim's tag at claim time and clears the victim's old entry `maps[l, r', b']`
+**only if it still names the victim** (then sets the new entry): the conditional clear. A claimed slot is tagged (row,
+block, epoch[row]) and stamped. Claims run in the order each method gives, one at a time as far as any result shows.
+
+Instance facts: `layers` (L), `capacity` (C), `unit_bytes` (a multiple of 16), `ratio`, `reserve` (G: the most
+distinct blocks one `resolve` call can name, D5's (the most query tokens of a cache-path step) × width; C > G). Every
+method is fixed-shape (its grid follows its arguments' shapes) and graph-safe (state, counts and lists on the device,
+no host sync); a provider may keep per-instance device scratch. A call's copies land before the next kernel on the
+stream reads them.
+
+- `qsa_cache@1.prepare(state, seq [T] int32, positions [T] int64, units [L, T] int32, ahead: int = 0) -> None`: every
+  layer at once, before the forward's KV writes. `seq` and `positions` as the addressing above (each sequence's
+  tokens consecutive and in position order; −1: padding). The call **covers**, per row, each token's block, then
+  after the row's last token (at p) the blocks starting in (p, p + `ahead`]; a covered block is **claimable** when its
+  first position is a token's position or past the row's last. Stamps first, then claims every claimable block that
+  is not current, in the covered order, with no copy (its positions this step does not write are past the row's
+  length); then `units[l, t]` = the slot of token t's block when current, else −1: the KV write's mirror unit. So a
+  decoding row stays all-hit when it opens a block; `ahead` (a drafter's sub-steps) maps the blocks they will write.
+- `qsa_cache@1.resolve(state, layer: int, blocks [T, W] int32, seq [T] int32) -> None`: the entries (t, j) with
+  `seq[t]` ≥ 0 and `blocks[t, j]` ≥ 0 (a selection's output, or every block of a dense row) each name (seq[t],
+  blocks[t, j]). Stamps first (current entries and epoch misses), then claims, in (t, j) order, each entry not current
+  at its turn (so each (row, block) once), copying the host unit `host[l, table[row, block]]` into its slot. After
+  the call every entry's block is current and its slot holds the host unit's bytes.
+- `qsa_cache@1.seed(state, layer, staging [S, unit_bytes] uint8, stable [R, MB] int32, seq [n] int32, written [n]
+  int32, staged [n] int32, prompt [n] bool) -> None`: a staged step, after its attention. Row i (`seq[i]`, distinct;
+  −1 skipped) holds its blocks [0, staged[i]) in staging at `stable[row, block]` and wrote blocks [written[i],
+  staged[i]) this step. (1) **Refresh**: every written block that is current is stamped and copied from staging into
+  its slot (no claim); f such blocks. (2) The **walk**: the prompt rows' (`prompt[i]`) blocks [0, staged[i]) not
+  refreshed, rows in order, each row's newest first; its **window** is its first max(0, C − G − f) blocks (so the
+  call's stamps stay within C − G). Stamps first (the window's current blocks and epoch misses), then claims, in walk
+  order, every window block not current, copying its staging unit.
+- `qsa_cache@1.stage(state, layer, staging, seq [N] int32, blocks [N] int32, dst [N] int32) -> None`: before a staged
+  step's forward, `staging[dst[i]]` = the (seq[i], blocks[i]) block's bytes: its slot's when current (stamped), else
+  the host unit's; entries with −1 skipped; no claims. The `dst` distinct.
 """
 from __future__ import annotations
 
+from typing import NamedTuple
+
+import torch
+
 INDEX, SELECT, ATTEND = "qsa_index@1", "qsa_select@1", "qsa_attend@1"
 DSA_INDEX, MLA_ATTEND = "dsa_index@1", "mla_attend@1"
+CACHE = "qsa_cache@1"
+
+
+class CacheState(NamedTuple):
+    """`qsa_cache@1`'s tensors for one page group (above)."""
+
+    maps: torch.Tensor
+    tags: torch.Tensor
+    stamps: torch.Tensor
+    clock: torch.Tensor
+    cache: torch.Tensor
+    host: torch.Tensor
+    table: torch.Tensor
+    epoch: torch.Tensor
+
+
+def cache_state(cache: torch.Tensor, host: torch.Tensor, table: torch.Tensor, epoch: torch.Tensor) -> CacheState:
+    """A group's state in its initial form (maps −1, tags empty, stamps, reference bits and clocks 0), on `cache`'s
+    device: `cache` [L, C, unit_bytes], `host` [L, U, unit_bytes], `table` [R, MB], `epoch` [R]."""
+    layers, capacity, _ = cache.shape
+    i32 = dict(dtype=torch.int32, device=cache.device)
+    tags = torch.zeros(layers, 3, capacity, **i32)
+    tags[:, 0] = -1
+    return CacheState(torch.full((layers, *table.shape), -1, **i32), tags, torch.zeros(layers, 2, capacity, **i32),
+                      torch.zeros(layers, 2, **i32), cache, host, table, epoch)
 
 
 def width(budget: int, ratio: int) -> int:

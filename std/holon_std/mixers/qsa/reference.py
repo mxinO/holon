@@ -154,3 +154,187 @@ def qsa_attend(q: torch.Tensor, kv, blocks: torch.Tensor, table: torch.Tensor, s
         o = torch.einsum("hn,nhd->hd", scores.softmax(-1), v)
         out[t] = (o if gate is None else o * torch.sigmoid(gate[t].float())).to(q.dtype)   # padding rows stay 0
     return out
+
+
+class QsaCache:
+    """`qsa_cache@1`'s oracle (`kernels.py`, docs/dev/v1-long-context.md D5): one claim at a time, in each method's
+    order. It runs on CPU tensors in place (any other device: through a CPU copy written back). `counts`: claims that
+    took a victim, victims that held a block (evictions), epoch misses re-claimed in place, and units copied."""
+
+    def __init__(self, ctx=None, *, layers: int, capacity: int, unit_bytes: int, ratio: int, reserve: int) -> None:
+        if unit_bytes % 16 or capacity <= reserve:
+            raise ValueError(f"qsa_cache@1: unit_bytes {unit_bytes} (a multiple of 16), capacity {capacity} > "
+                             f"reserve {reserve}")
+        self.layers, self.c, self.ratio, self.reserve = layers, capacity, ratio, reserve
+        self.counts = dict(victims=0, evictions=0, rereads=0, copies=0)
+
+    # -- the four methods
+    def prepare(self, state, seq, positions, units, ahead: int = 0) -> None:
+        with _cpu(state, seq, positions, units) as (st, seq, positions, units):
+            seq, positions = seq.tolist(), positions.tolist()
+            mb = st.maps.shape[2]
+            covered = []                                       # (row, block, claimable), in the covered order
+            for t, (r, p) in enumerate(zip(seq, positions, strict=True)):
+                if r < 0:
+                    continue
+                covered.append((r, p // self.ratio, p % self.ratio == 0))
+                if t == len(seq) - 1 or seq[t + 1] != r:       # the row's last token
+                    end = min((p + ahead) // self.ratio + 1, mb)
+                    covered += [(r, b, True) for b in range(p // self.ratio + 1, end)]
+            for lay in range(self.layers):
+                now = self._begin(st, lay)
+                for r, b, claim in covered:
+                    s, kind = self._find(st, lay, r, b)
+                    if kind == CURRENT or kind == OWN and claim:
+                        self._stamp(st, lay, s, now)
+                for r, b, claim in covered:
+                    if claim and self._find(st, lay, r, b)[1] != CURRENT:
+                        self._claim(st, lay, r, b, now)
+                for t, (r, p) in enumerate(zip(seq, positions, strict=True)):
+                    s, kind = self._find(st, lay, r, p // self.ratio) if r >= 0 else (-1, None)
+                    units[lay, t] = s if kind == CURRENT else -1
+                st.clock[lay, 0] = now
+
+    def resolve(self, state, layer: int, blocks, seq) -> None:
+        with _cpu(state, blocks, seq) as (st, blocks, seq):
+            rows = zip(seq.tolist(), blocks.tolist(), strict=True)
+            entries = [(r, b) for r, row in rows if r >= 0 for b in row if b >= 0]
+            now = self._begin(st, layer)
+            self._stamp_first(st, layer, entries, now)
+            for r, b in entries:
+                if self._find(st, layer, r, b)[1] != CURRENT:
+                    self._claim(st, layer, r, b, now, st.host[layer, int(st.table[r, b])])
+            st.clock[layer, 0] = now
+
+    def seed(self, state, layer: int, staging, stable, seq, written, staged, prompt) -> None:
+        with _cpu(state, staging, stable, seq, written, staged, prompt) as (st, staging, stable, *rows):
+            now = self._begin(st, layer)
+            rows = [row for row in zip(*(x.tolist() for x in rows), strict=True) if row[0] >= 0]
+            fresh = set()                                      # the refreshed blocks
+            for r, w, n, _ in rows:
+                for b in range(w, n):
+                    s, kind = self._find(st, layer, r, b)
+                    if kind == CURRENT:
+                        self._stamp(st, layer, s, now)
+                        self._copy(st.cache[layer, s], staging[int(stable[r, b])])
+                        fresh.add((r, b))
+            budget = max(0, self.c - self.reserve - len(fresh))
+            walk = [(r, b) for r, _, n, p in rows if p for b in range(n - 1, -1, -1) if (r, b) not in fresh]
+            window = walk[:budget]
+            self._stamp_first(st, layer, window, now)
+            for r, b in window:
+                if self._find(st, layer, r, b)[1] != CURRENT:
+                    self._claim(st, layer, r, b, now, staging[int(stable[r, b])])
+            st.clock[layer, 0] = now
+
+    def stage(self, state, layer: int, staging, seq, blocks, dst) -> None:
+        with _cpu(state, staging, seq, blocks, dst) as (st, staging, seq, blocks, dst):
+            now = self._begin(st, layer)
+            for r, b, d in zip(seq.tolist(), blocks.tolist(), dst.tolist(), strict=True):
+                if r < 0 or b < 0:
+                    continue
+                s, kind = self._find(st, layer, r, b)
+                if kind == CURRENT:
+                    self._stamp(st, layer, s, now)
+                    self._copy(staging[d], st.cache[layer, s])
+                else:
+                    self._copy(staging[d], st.host[layer, int(st.table[r, b])])
+            st.clock[layer, 0] = now
+
+    # -- the rules
+    @staticmethod
+    def _begin(st, layer: int) -> int:
+        return (int(st.clock[layer, 0]) + 1 + 2 ** 31) % 2 ** 32 - 2 ** 31         # int32, wrapping
+
+    @staticmethod
+    def _find(st, layer: int, r: int, b: int) -> tuple[int, str | None]:
+        """(the slot `maps` names, CURRENT / OWN (an epoch miss) / None (fresh))."""
+        s = int(st.maps[layer, r, b])
+        if s < 0 or int(st.tags[layer, 0, s]) != r or int(st.tags[layer, 1, s]) != b:
+            return s, None
+        return s, CURRENT if int(st.tags[layer, 2, s]) == int(st.epoch[r]) else OWN
+
+    @staticmethod
+    def _stamp(st, layer: int, s: int, now: int) -> None:
+        st.stamps[layer, 0, s], st.stamps[layer, 1, s] = now, 1
+
+    def _stamp_first(self, st, layer: int, blocks, now: int) -> None:
+        for r, b in blocks:
+            s, kind = self._find(st, layer, r, b)
+            if kind is not None:
+                self._stamp(st, layer, s, now)
+
+    def _victim(self, st, layer: int, now: int) -> int:
+        stamps, clock = st.stamps[layer], st.clock[layer]
+        for _ in range(2 * self.c + 1):
+            h = int(clock[1])
+            clock[1] = (h + 1) % self.c
+            if int(stamps[0, h]) == now:
+                continue
+            if int(stamps[1, h]):
+                stamps[1, h] = 0
+                continue
+            return h
+        raise RuntimeError("qsa_cache@1: no unstamped slot (a caller exceeded its cap)")
+
+    def _claim(self, st, layer: int, r: int, b: int, now: int, src=None) -> None:
+        s, kind = self._find(st, layer, r, b)
+        if kind == OWN:
+            self.counts["rereads"] += 1
+        else:
+            s = self._victim(st, layer, now)
+            self.counts["victims"] += 1
+            r0, b0 = int(st.tags[layer, 0, s]), int(st.tags[layer, 1, s])
+            if r0 >= 0:
+                self.counts["evictions"] += 1
+                if int(st.maps[layer, r0, b0]) == s:                 # the conditional clear
+                    st.maps[layer, r0, b0] = -1
+            st.maps[layer, r, b] = s
+        st.tags[layer, :, s] = (r, b, int(st.epoch[r]))
+        self._stamp(st, layer, s, now)
+        if src is not None:
+            self._copy(st.cache[layer, s], src)
+
+    def _copy(self, dst, src) -> None:
+        dst[...] = src
+        self.counts["copies"] += 1
+
+
+CURRENT, OWN = "current", "own"
+
+
+def check_map_invariant(state) -> None:
+    """Raises AssertionError where `qsa_cache@1`'s map invariant fails: a map entry naming a slot not tagged with its
+    (row, block), or a (row, block) with two tagged slots."""
+    maps, tags = state.maps.cpu(), state.tags.cpu()
+    for lay in range(len(maps)):
+        rows, blocks = torch.nonzero(maps[lay] >= 0, as_tuple=True)
+        slots = maps[lay, rows, blocks].long()
+        wrong = (tags[lay, 0, slots] != rows) | (tags[lay, 1, slots] != blocks)
+        if wrong.any():
+            i = int(wrong.nonzero()[0, 0])
+            raise AssertionError(f"qsa_cache@1, layer {lay}: map ({int(rows[i])}, {int(blocks[i])}) names slot "
+                                 f"{int(slots[i])}, tagged {tags[lay, :2, slots[i]].tolist()}")
+        tagged = tags[lay, 0] >= 0
+        keys = tags[lay, 0, tagged].long() * maps.shape[2] + tags[lay, 1, tagged]
+        if len(keys.unique()) != len(keys):
+            raise AssertionError(f"qsa_cache@1, layer {lay}: a (row, block) with two tagged slots")
+
+
+class _cpu:
+    """The arguments as numpy views of CPU tensors for the body (fast scalar access), written back to their device
+    after it (a CPU tensor is used in place)."""
+
+    def __init__(self, state, *args) -> None:
+        self.state, self.args = state, args
+
+    def __enter__(self):
+        self.moved = [(t, t.cpu()) for t in (*self.state, *self.args) if isinstance(t, torch.Tensor)]
+        cpu = {id(t): c.numpy() for t, c in self.moved}
+        st = type(self.state)(*(cpu[id(t)] for t in self.state))
+        return (st, *(cpu.get(id(a), a) for a in self.args))
+
+    def __exit__(self, *exc) -> None:
+        for t, c in self.moved:
+            if c is not t:
+                t.copy_(c)

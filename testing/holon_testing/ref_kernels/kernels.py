@@ -505,6 +505,26 @@ class QsaAttend:
         return qsa.qsa_attend(q, kv, blocks, table, seq, positions, gate, self.ratio)
 
 
+class QsaCache(qsa.QsaCache):
+    """`qsa_cache@1`: the oracle, asserting the map invariant after every call (docs/dev/v1-long-context.md D5)."""
+
+    def prepare(self, state, *args, **kw) -> None:
+        super().prepare(state, *args, **kw)
+        qsa.check_map_invariant(state)
+
+    def resolve(self, state, *args) -> None:
+        super().resolve(state, *args)
+        qsa.check_map_invariant(state)
+
+    def seed(self, state, *args) -> None:
+        super().seed(state, *args)
+        qsa.check_map_invariant(state)
+
+    def stage(self, state, *args) -> None:
+        super().stage(state, *args)
+        qsa.check_map_invariant(state)
+
+
 class PleRows:
     def __init__(self, ctx, *, ngram: int, heads_per_ngram: int, eos: int) -> None:
         self.facts = ngram, heads_per_ngram, eos
@@ -534,5 +554,6 @@ BY_OP = {"rmsnorm": RMSNorm, "add_rmsnorm": AddRMSNorm, "rope": Rope, "silu_mul"
          "gdn_rewind": GDNRewind, "kv_write": KvWrite, "hc_gr_mix": HcMix, "hc_gr_combine": HcCombine,
          "hc_mhc_mix": HcMhcMix, "hc_mhc_writeback": HcMhcWriteback,
          "qsa_index": QsaIndex, "qsa_select": QsaSelect,
-         "dsa_index": DsaIndex, "mla_attend": MlaAttend, "qsa_attend": QsaAttend, "qwen4_exp.ple_rows": PleRows,
+         "dsa_index": DsaIndex, "mla_attend": MlaAttend, "qsa_attend": QsaAttend, "qsa_cache": QsaCache,
+         "qwen4_exp.ple_rows": PleRows,
          "qwen4_exp.ple_block": PleBlock}
