@@ -272,6 +272,7 @@ protocol Pool() required, implemented by core
   capacity: int
   num_free: int
   host: bool
+  tokens_per_unit: int | None
 protocol PrefixView() required, implemented by core
   payload(self, block: 'int') -> 'Payload | None'
   blocks(self, upto: 'int') -> 'int'
