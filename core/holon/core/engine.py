@@ -304,15 +304,16 @@ class Engine:
         are sized, before graphs are captured (they bake in the length limit). What was built for the requested
         length (static buffers, block tables, the profile) keeps it. Logs what the pools hold: the tokens and the
         sequences at full length at once."""
-        fits = min(((p.capacity - p.has_null) * p.tokens_per_unit for p in self.ledger.pools.values()
-                    if p.tokens_per_unit), default=None)
+        paged = [p for p in self.ledger.pools.values() if p.tokens_per_unit]
+        fits = min(((p.capacity - p.has_null) * p.tokens_per_unit for p in paged), default=None)
         if fits is not None and fits < self.cfg.max_model_len:
             print(f"holon: max_model_len {self.cfg.max_model_len} clamped to {fits}, what the state pools hold",
                   file=sys.stderr, flush=True)
             self.cfg.max_model_len = self.sched.max_model_len = fits
             self.state.limit(fits)
         if fits is not None:
-            full = min(self.cfg.max_seqs, fits // self.cfg.max_model_len)
+            full = min(self.cfg.max_seqs, *((p.capacity - p.has_null) // -(-self.cfg.max_model_len // p.tokens_per_unit)
+                                            for p in paged))          # a sequence takes whole units of each pool
             print(f"holon: context: the state pools hold {fits} tokens: {full} of max_seqs {self.cfg.max_seqs} "
                   f"sequences at max_model_len {self.cfg.max_model_len} at once", file=sys.stderr, flush=True)
 
