@@ -513,7 +513,10 @@ class Engine:
             out |= {f"{plugin}.{key}": n for key, n in o.stats().items()}
         for name, o in self.ctx.shared_objects.items():       # shared objects with counters (`Reports`)
             if callable(getattr(o, "stats", None)):
-                out |= {f"{name}.{key}": n for key, n in o.stats().items()}
+                mine = {f"{name}.{key}": n for key, n in o.stats().items()}
+                if clash := sorted(mine.keys() & out.keys()):
+                    raise RuntimeError(f"stats: shared object {name!r} reports {clash}, which another reporter does")
+                out |= mine
         return out
 
     def generate(self, prompts: list[list[int]], params: SamplingParams | None = None) -> list[list[int]]:

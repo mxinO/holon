@@ -154,7 +154,11 @@ def test_shared_objects_live_with_the_engine_and_edit_at_launch_c_plus_2(tiny, d
     assert {c: toy.observed[c][:2] for c in steps} == want
     decode = {toy.observed[c][2] for c in steps[-4:]}
     assert len(decode) == 1 and decode.pop() > 0                  # zeroed every step: no step counts another's
-    assert engine.stats()["tests.toy.commits"] == len(steps)          # a shared object's counters (`Reports`)
+    assert engine.stats()["tests.toy.commits"] == len(steps)          # a shared object's counters (`Reports`) …
+    engine.ctx.shared_objects["tests"] = types.SimpleNamespace(stats=lambda: {"toy.commits": 0})
+    with pytest.raises(RuntimeError, match=r"reports \['tests.toy.commits'\]"):
+        engine.stats()                                                # … whose names another's never shadow
+    del engine.ctx.shared_objects["tests"]
     if device == "cuda":
         assert engine.stats()["graphs"] > 0
     with pytest.raises(PluginError, match="its hooks would not run"):
