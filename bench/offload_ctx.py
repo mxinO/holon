@@ -31,8 +31,10 @@ only at its length; `--prompt-cache 0`; every request must report 0 reused token
 in place of the model, e.g. Qwen4's `trunk40.gguf`, and `--strata-ple` the PLE table's file when it is not the model's
 second shard); `maya` = Project Maya's engine (`--maya`, GLM-5.3-Flash) in its `--serve` mode, the same raw-id protocol
 as Strata's (`--eos-ids 2147483647`, an id no request produces; `DONE`'s `reused` must be 0); `holon` = Holon's `Engine`
-in process (`--holon-python`), stamped as each token reaches the host, prefix cache off, at `--seqs` sequences
-(default 1; a lock's own `max_seqs` keeps its verify envelope, hence its expert cache), its stamps recorded: `compare`
+in process (`--holon-python`), stamped as each token reaches the host, configured as served (the prefix cache as its
+lock or `holon serve` sets it: on; no request may reuse another's tokens, checked, not forced; off only for a prefill
+pass, `--prompt-repeats`, whose repeats would reuse themselves), at `--seqs` sequences (default 1; a lock's own
+`max_seqs` keeps its verify envelope, hence its expert cache), its stamps recorded: `compare`
 pairs two Holon arms over the tokens both emitted alike (greedy outputs of two drafters may part where a verify
 width's last bits move an argmax). An arm's flags are the engine's
 own command-line flags (FreeToken's parsed by its `parse_args`, so its CLI defaults apply; Holon's by `holon serve`'s,
@@ -240,7 +242,7 @@ def timed(reqs: list[dict], request, block: int = 1) -> dict:
         need = r.get("prefix", 0) // block * block
         if not r.get("prime") and (res["reused"] < need if "prefix" in r else res["reused"]):
             raise RuntimeError(f"request {r['key']}: {res['reused']} tokens reused, " + (
-                f"under its prefix's {need}: the prefix cache missed" if "prefix" in r else "with caches off"))
+                f"under its prefix's {need}: the prefix cache missed" if "prefix" in r else "a cold request's"))
         if not r.get("prime"):
             out[r["key"]] = res
     return out
@@ -503,8 +505,10 @@ def _maya_stat(line: str) -> dict:
 
 
 def holon_worker(a: argparse.Namespace, corpus: list[int] | None) -> dict:
-    """Holon's `Engine` in process (as milestone X's context spike did), a stamp as each token reaches the host; prefix
-    cache off, so no request reuses another's tokens (on with `--shared-prefix`'s requests)."""
+    """Holon's `Engine` in process (as milestone X's context spike did), a stamp as each token reaches the host; the
+    prefix cache as served (the lock's, else serve's default: on; `timed` checks that no cold request reuses another's
+    tokens), on with `--shared-prefix`'s requests, off for a prefill pass (`--prompt-repeats`: a repeat would reuse
+    itself)."""
     import dataclasses
 
     import torch
@@ -534,8 +538,8 @@ def holon_worker(a: argparse.Namespace, corpus: list[int] | None) -> dict:
             {"host_memory": budget} if budget is not None else {}) | given
     warm, reqs = requests(a, corpus)
     cfg = EngineConfig(model=a.model, **{k: v for k, v in given.items() if v != "auto"})   # the context: --ctx
-    engine = Engine(dataclasses.replace(cfg, max_seqs=a.seqs, max_model_len=a.ctx,
-                                        prefix_cache=any("prefix" in r for r in reqs)))
+    prefix = any("prefix" in r for r in reqs) or cfg.prefix_cache and not a.prompt_repeats
+    engine = Engine(dataclasses.replace(cfg, max_seqs=a.seqs, max_model_len=a.ctx, prefix_cache=prefix))
     ctx = fitted(engine.cfg.max_model_len, a)
     gc.collect()
     gc.freeze()             # as the served engine's process (`ipc.serve`): no full collection over startup's objects
@@ -851,7 +855,8 @@ def main() -> None:
             p.add_argument("--contexts", type=int, nargs="+", default=[1024, 4096, 32768])
         p.add_argument("--ctx", type=int, default=33792, help="context each engine allocates (KV) for every run")
         p.add_argument("--prompt-repeats", type=int, default=0, help="Holon: after the timed requests, each prompt "
-                       "this many more times alone at one token (`prompt_ms`; `compare` takes their median)")
+                       "this many more times alone at one token (`prompt_ms`; `compare` takes their median); the "
+                       "prefix cache off")
         p.add_argument("--seqs", type=int, default=1, help="Holon: the engine's max_seqs (a lock's own keeps its "
                        "verify envelope, hence its expert cache: docs/dev/v1-qwen4-lookup.md D5)")
         if p is w:
