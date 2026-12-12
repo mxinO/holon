@@ -1,7 +1,8 @@
 """std.state_tier's host level (docs/dev/v1-kv-tiers.md §5) on a bare tier over CPU pools: leaf-first page eviction, the
 admission options, payload stores that always succeed, nothing being loaded evicted before `loaded`, the H2D lane and
 the clock, the payload share, the host units' fences and per-key records, a load ordered after the store that wrote
-its host units (on deferred copy streams), and a reused host unit waiting for its readers (on recording streams).
+its host units (on deferred copy streams), a reused host unit waiting for its readers (on recording streams), and a
+host-placed page-4 spec beside a page-16 one (also on the GPU's copy kernel).
 Tier invariance on a hybrid model through this host level is the judge's (`judge/tests/test_judge_tiers.py`,
 `holon_judge tiers`)."""
 import types
@@ -11,9 +12,13 @@ import pytest
 import torch
 from holon.api import BlockRecord, Payload
 from holon.core import platform
+from holon.core.build import BuildContext
 from holon.core.memory import Ledger
+from holon.core.plugins import PluginSet, discover
 from holon_judge.deferred import Deferred
 from holon_std.state_tier.tier import HostTier
+
+PREBUILT = ("state_copy",)  # the GPU case's copy kernel, built if missing (conftest)
 
 
 class _Done:
@@ -24,25 +29,33 @@ class _Done:
 
 
 def _bare(admit: str = "publish", pages: int = 6, payloads: int = 3, stall: int = 0, wide: bool = False,
-          stream=None, max_seqs: int = 1, host_memory: int = 1 << 20, left: int | None = None):
+          stream=None, max_seqs: int = 1, host_memory: int = 1 << 20, left: int | None = None, idx: bool = False,
+          device: str = "cpu"):
     """A host level over one 2-segment page pool and one payload pool (`wide`: and one of twice its unit), room for
-    `pages` blocks and `payloads` units of the first payload pool's size; its copy streams from `stream`."""
-    ledger = Ledger(torch.device("cpu"), host_memory=host_memory)
+    `pages` blocks and `payloads` units of the first payload pool's size; its copy streams from `stream` (`idx`: and a
+    host-placed page-4 spec of twice kv's bytes a token, within the same page bytes). On "cuda" its copies run the
+    installed `state_copy@1` kernel, else the oracle."""
+    ledger = Ledger(torch.device(device), host_memory=host_memory)
+    kernels = BuildContext(PluginSet(discover()), torch.device(device)) if device != "cpu" else None
     kv = ledger.request("state.kv", unit_bytes=64, segments=2, min_units=16, tokens_per_unit=16)
     ckpt = ledger.plugin_pool("ckpt", unit_bytes=32, min_units=4, pref_units=4)
     pools = {"kv": kv, "plugin.ckpt": ckpt} | ({"plugin.ckpt2": ledger.plugin_pool(
-        "ckpt2", unit_bytes=64, min_units=2, pref_units=2)} if wide else {})
+        "ckpt2", unit_bytes=64, min_units=2, pref_units=2)} if wide else {}) | ({"idx": ledger.request(
+            "state.idx", unit_bytes=32, segments=2, min_units=32, tokens_per_unit=4, null_unit=True, host=True,
+            mapped=True)} if idx else {})
     ledger.materialize(None)
     for p in pools.values():
         p.buffer.copy_(torch.arange(p.buffer.numel(), dtype=torch.uint8))
-    total = pages * 64 + payloads * 32
-    tier = HostTier(types.SimpleNamespace(options={"page_size": 16, "plugins": {
+    total, seen = pages * 64 + payloads * 32, []                 # the copy op's facts the tier asked for
+    tier = HostTier(types.SimpleNamespace(options={"plugins": {
         "state_tier.host.bytes": str(total), "state_tier.host.pages": str(pages * 64 / total),
         "state_tier.host.admit": admit, "state_tier.step_cost": "1,0,0", "state_tier.stall_bytes": str(stall)}},
-        candidates=lambda op, facts: []))
+        candidates=lambda op, facts: seen.append(facts) or (kernels.candidates(op, facts) if kernels else []),
+        select_kernel=getattr(kernels, "select_kernel", None), fingerprint=getattr(kernels, "fingerprint", None),
+        seen=seen))
     tier.attach(types.SimpleNamespace(
         pools=pools, block=16, max_seqs=max_seqs, max_model_len=64,
-        stream=stream or (lambda: platform.Stream(torch.device("cpu"))),
+        stream=stream or (lambda: platform.Stream(torch.device(device))),
         host_pool=lambda name, *, unit_bytes, segments, units, mapped=False: ledger.plugin_pool(
             name, unit_bytes=unit_bytes, segments=segments, min_units=units, pref_units=units, device="host",
             mapped=mapped, late=True), host_left=lambda: left))
@@ -136,6 +149,28 @@ def test_page_loads_take_the_lane_and_payload_loads_do_not():
 def test_the_payload_share_gives_each_payload_pool_as_many_units():
     tier, _, _ = _bare(payloads=6, wide=True)
     assert tier.host["plugin.ckpt"].capacity == tier.host["plugin.ckpt2"].capacity == 2
+
+
+@pytest.mark.parametrize("device", ["cpu", pytest.param("cuda", marks=pytest.mark.skipif(
+    not torch.cuda.is_available(), reason="no GPU"))])
+def test_a_host_placed_page_4_spec_holds_the_tokens_of_a_page_16_one_and_copies_host_to_host(device):
+    """docs/dev/v1-long-context.md D10: the page share is split by bytes a token, so a page-4 spec in host memory
+    holds as many tokens as the page-16 one (an equal-units split gave it a quarter), with a load's reserve of 4 units
+    a block; its copies run between the pools' device views by DMA (on the GPU, the installed kernel, which takes
+    device tensors only), and a park and a reload round-trip its bytes."""
+    tier, kv, _ = _bare(idx=True, device=device)
+    idx = tier.dev["idx"]
+    assert {k: tier.host[k].capacity * p.tokens_per_unit for k, p in tier.dev.items() if k in tier.pages} == {
+        "kv": 32, "idx": 32}
+    assert tier.reserve["idx"] == 4 * tier.reserve["kv"] == 64 // 4
+    assert [f for f in tier.ctx.seen if f["chunk"] == 16] == [{"direction": d, "chunk": 16, "copy": "dma"}
+                                                              for d in ("h2d", "d2h")]
+    assert all("copy" not in f for f in tier.ctx.seen if f["chunk"] != 16)       # device pools: as today
+    tier.store([BlockRecord(1, None, (1,), {"kv": (0,), "idx": (0, 1, 2, 3)}, {})], [], True)   # parked
+    before = idx.units()[:, [9, 4, 7, 8]].clone()
+    tier.load([1], {"kv": [5], "idx": [9, 4, 7, 8]}, [], []).synchronize()                    # reloaded
+    assert torch.equal(idx.units()[:, [9, 4, 7, 8]], idx.units()[:, :4]) and not torch.equal(before, idx.units()[:, :4])
+    assert torch.equal(kv.units()[:, 5], kv.units()[:, 0])
 
 
 def test_host_units_keep_one_fence_per_source_and_keys_leave_no_records():

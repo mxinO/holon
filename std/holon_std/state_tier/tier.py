@@ -4,12 +4,14 @@ and optionally on one `Level` below that (`state_tier.levels`: the built-in `ssd
 slot `tier`'s plugin.
 
 Storage. One mapped host pool per device pool it copies: a paged spec's pages, a kind's payloads. `host.bytes` is
-split between pages (`host.pages`, a share) and payloads, each part over its pools by their unit bytes, so every paged
-spec, and every payload spec, gets as many units. Page host pools mirror the device's layer-major shape, or are
+split between pages (`host.pages`, a share) and payloads; pages over their pools by bytes a token (unit bytes / tokens
+a unit), so every paged spec holds as many tokens, whatever its page (docs/dev/v1-long-context.md D10); payloads by
+unit bytes, so every payload spec gets as many units. Page host pools mirror the device's layer-major shape, or are
 unit-major (one segment per unit, one iovec) when a level is configured (D10); payload host pools keep the kind's own
-shape, so its adopt MemOps stay S2-legal. Copies are whole units, row by row (`state_copy@1`, kernels.py): loads on one
-copy stream, stores on another, so a store queued ahead never delays a load. The level gets the same split of its own
-bytes.
+shape, so its adopt MemOps stay S2-legal. Copies are whole units, row by row (`state_copy@1`, kernels.py), between the
+pools' device views: loads on one copy stream, stores on another, so a store queued ahead never delays a load. A
+host-placed spec's pool (`Pool.host`) is host memory too: its copies are host-to-host, by DMA. The level gets the same
+split of its own bytes.
 
 Decisions (the determinism contract, holon.api.tier): every placement, refusal and eviction is a function of the
 calls received and the step hooks, never of when a copy or an I/O job lands. Pages are evicted least recently used
@@ -55,6 +57,7 @@ from __future__ import annotations
 
 import collections
 import dataclasses
+import math
 import re
 import sys
 import threading
@@ -120,7 +123,7 @@ class HostTier:
     def __init__(self, ctx: Any) -> None:
         opts = ctx.options.get("plugins", {})
         get = lambda key, default: opts.get(f"state_tier.{key}", default)      # noqa: E731
-        self.ctx, self.page_size = ctx, ctx.options.get("page_size", 16)
+        self.ctx = ctx
         self.host_bytes, self.page_share = nbytes(get("host.bytes", "8GiB")), float(get("host.pages", "0.25"))
         admit = str(get("host.admit", "publish"))
         if not (admit in ("publish", "evict") or re.fullmatch(r"hit:[1-9]\d*", admit)):
@@ -174,11 +177,12 @@ class HostTier:
         pages = {k: p for k, p in self.dev.items() if p.name != k}     # a paged spec's pool, by its spec's name
         payloads = {k: p for k, p in self.dev.items() if k not in pages}
         self.pages = set(pages)
-        share = {k: self.page_share * p.unit_bytes / sum(q.unit_bytes for q in pages.values())
-                 for k, p in pages.items()}
+        lcm = math.lcm(*(p.tokens_per_unit for p in pages.values()))
+        per_token = {k: p.unit_bytes * (lcm // p.tokens_per_unit) for k, p in pages.items()}   # bytes per lcm tokens
+        share = {k: self.page_share * per_token[k] / sum(per_token.values()) for k in pages}   # as many tokens per spec
         share |= {k: (1 - self.page_share if pages else 1) * p.unit_bytes / sum(
             q.unit_bytes for q in payloads.values()) for k, p in payloads.items()}     # as many units per spec
-        self.per_block = {k: max(1, self.block // self.page_size) for k in pages}
+        self.per_block = {k: max(1, self.block // p.tokens_per_unit) for k, p in pages.items()}
         load = {k: ctx.max_model_len // self.block * self.per_block[k] for k in pages} | {k: 1 for k in payloads}
         floor = {k: ctx.max_seqs + 1 for k in payloads}             # payload stores are mandatory
         staging = {k: p for k, p in payloads.items() if p.capacity < floor[k]}
@@ -243,6 +247,8 @@ class HostTier:
 
     def _bind(self, name: str, pool: Any, direction: str):
         facts = {"direction": direction, "chunk": pool.unit_bytes // pool.segments}
+        if pool.host:                     # a host-placed spec's pool (`Pool.host`): host-to-host copies, by DMA (D10)
+            facts["copy"] = "dma"
         if not self.ctx.candidates(STATE_COPY, facts):
             return state_copy                                   # the oracle: correct everywhere, only slower
         return self.ctx.select_kernel(STATE_COPY, site=f"std.state_tier.{name}.{direction}", **facts).impl(
@@ -684,7 +690,7 @@ class HostTier:
             dev, host = self.dev[name], self.host[name]
             dev_rows = self._rows(dev, [u for pair in pairs for u in pair[0]], False)
             host_rows = self._rows(dev, [u for pair in pairs for u in pair[1]], name in self.unit_major, host.capacity)
-            d, h = self._view(dev, dev.segments, False), self._view(host, dev.segments, True)
+            d, h = self._view(dev, dev.segments), self._view(host, dev.segments)
             if direction == "h2d":
                 self.op[name, direction](h, host_rows, d, dev_rows)
             else:
@@ -698,6 +704,7 @@ class HostTier:
         return torch.from_numpy(rows.ravel())
 
     @staticmethod
-    def _view(pool: Any, segments: int, host: bool) -> torch.Tensor:
-        shape = (segments * pool.capacity, pool.unit_bytes // segments)
-        return pool.device_view(torch.uint8, shape) if host else pool.view(torch.uint8, shape)
+    def _view(pool: Any, segments: int) -> torch.Tensor:
+        """The pool's buffer on the device: a device pool's own, a mapped host pool's alias (a host-placed spec's
+        too, D10)."""
+        return pool.device_view(torch.uint8, (segments * pool.capacity, pool.unit_bytes // segments))
