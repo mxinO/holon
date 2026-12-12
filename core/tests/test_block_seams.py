@@ -27,6 +27,8 @@ model uses them:
 """
 import dataclasses
 import re
+import subprocess
+import sys
 import types
 
 import pytest
@@ -203,6 +205,29 @@ def test_block_state_through_a_state_tier(tiny, streams):
     assert cached == 192 and engine.tier.counts["loaded_blocks"] > 0
     assert out + [tokens] == _reference(engine, [a, b], "cpu")
     engine.close()
+
+
+@CUDA
+def test_graphs_leave_no_segment_in_their_pool():
+    """What a library makes once per stream (cuBLAS's workspace) is made by the warm-up, on the capture's stream: made
+    inside the capture, it would hold its pool's segment after the graphs are dropped, past their price (D1). In a
+    process of its own: clearing the workspaces would free those other engines' graphs still point to."""
+    body = """
+import torch
+from holon.core import platform
+platform.configure_allocator(torch.device("cuda"))
+torch._C._cuda_clearCublasWorkspaces()   # (torch 2.11: the next matmul on each stream makes its workspace again)
+a = torch.ones(64, 64, device="cuda")
+graphs = platform.Graphs(a.device)
+pool = graphs._pool
+graphs.capture("matmul", lambda: a @ a, keep=False)
+del graphs
+torch.cuda.synchronize()
+torch.cuda.empty_cache()
+print([s["total_size"] for s in torch.cuda.memory_snapshot() if s["segment_pool_id"] == pool])
+"""
+    out = subprocess.run([sys.executable, "-c", body], capture_output=True, text=True, check=True).stdout
+    assert out.split() == ["[]"], out
 
 
 @CUDA

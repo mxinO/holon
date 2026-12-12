@@ -356,7 +356,7 @@ class Executor:
 
     def _profile_graphs(self) -> platform.Graphs | None:
         """The graphs `capture_graphs` captures, on the profile's pools (`state_memory` drops them after measuring)."""
-        graphs, self.graphs = self.graphs, platform.Graphs(self.device)
+        graphs, self.graphs = self.graphs, platform.Graphs(self.device, self.graphs.stream)   # (one stream: D1)
         try:
             return self.graphs if self._capture() else None
         finally:

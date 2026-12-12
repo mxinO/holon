@@ -105,7 +105,7 @@ def arm(engine: Engine, name: str):
         if "q8_1" not in on:
             stack.enter_context(mock.patch.object(ggml.QLinear, "prepare_input", lambda self, x: ggml.Prepared(x)))
         if engine.executor.graphs is not None:          # the arm's own graphs (the start captures them all)
-            engine.executor.graphs = platform.Graphs(engine.executor.device)
+            engine.executor.graphs = platform.Graphs(engine.executor.device, engine.executor.graphs.stream)
             engine.executor.capture_graphs()
         try:
             yield

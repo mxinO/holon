@@ -356,11 +356,18 @@ class no_host_sync:  # noqa: N801 — used as a context manager
 class Graphs:
     """Captured CUDA graphs by key, sharing one memory pool. `capture` runs its function once eagerly (a warm-up:
     kernel compilation, allocator growth), then captures it; `replay` replays it. Outputs live in the shared pool, so
-    read them before the next replay."""
+    read them before the next replay. Captures run on `stream` (default: one from torch's per-device pool), their
+    warm-ups too: what a library creates once per stream (a cuBLAS workspace) is then made by a warm-up, outside any
+    graph pool — made inside one, it would hold that pool's segment for good, past the graphs' price
+    (docs/dev/v1-graph-mem.md D1). Graphs that replace others (the start's, the profile's) pass theirs on, so nothing is
+    made again. The graphs use what the warm-ups made for as long as they live: a warm-up's allocation must be kept as
+    long, or freed only after the default stream waits for the capture stream (expandable segments unmap a freed
+    block after its own stream only)."""
 
-    def __init__(self, device: torch.device) -> None:
+    def __init__(self, device: torch.device, stream: torch.cuda.Stream | None = None) -> None:
         self._graphs: dict[object, tuple[torch.cuda.CUDAGraph, object]] = {}
         self._pool = torch.cuda.graph_pool_handle()
+        self.stream = stream if stream is not None else torch.cuda.Stream(device)
 
     def __len__(self) -> int:
         return len(self._graphs)
@@ -372,9 +379,12 @@ class Graphs:
         """Capture `fn` under `key`, replay it once (capturing runs nothing: its outputs then hold its values, and the
         graph is uploaded now) and return its outputs; `keep` False: `replay` returns None, and their memory goes back
         to the pool for later captures once the caller drops them."""
-        fn()
+        self.stream.wait_stream(torch.cuda.current_stream())
+        with torch.cuda.stream(self.stream):
+            fn()
+        torch.cuda.current_stream().wait_stream(self.stream)
         graph = torch.cuda.CUDAGraph()
-        with torch.cuda.graph(graph, pool=self._pool):
+        with torch.cuda.graph(graph, pool=self._pool, stream=self.stream):
             out = fn()
         graph.replay()
         self._graphs[key] = (graph, out if keep else None)
