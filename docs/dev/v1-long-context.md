@@ -826,6 +826,11 @@ the panel before commit).
   (`moe.lend_peak`, the smaller step reserved) the arena takes all 20 MiB.
 - **`holon_judge bounded --lock`** starts from a lock's engine table and kernel pins (the engine args over it), and
   its prefix-off configurations drop a state tier, so a lock's deployment is judged as served.
+- **RULER's stop rule** (2(a), lead and coordinator, 2026-12-12, before any real run): a reply that reaches the
+  harness's own answer cap (`finish_reason` "length") is part of the benchmark, scored as the harness scores it, the
+  same for both engines; the run stops on a refused sample (a status other than 200, or no usage), a finish other
+  than "stop" or "length", or a prompt under 0.9 × the task's nominal length (the engine cut it). The runner is
+  `judge/nel/run_ruler.py`; the container reads only a dedicated directory of its inputs and outputs.
 - **A load-sensitive plant test:** `test_moe_engine_gathers.py`'s `readahead_slot_reused` [stage, copies, 1]
   passed its plant unseen once in a 4-GPU sharded run (TMPDIR unset) and passes alone; it fails deterministically
   with the test temp directory on a network file system (on `main` too). The close run shows it passing with TMPDIR
