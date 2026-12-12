@@ -10,11 +10,16 @@ context.
   out: views of one segment per unit (raw keys, then pooled; units strided), as `std.mixers.qsa@1`'s `_idx_layer`.
 - `qsa_select@1`, exactly equal to the oracle where its float32 scores have no near-ties: pooled keys drawn from six
   vectors, one of them zero, so every boundary is a large tie that D2's lower-block rule decides, a tie at ReLU's 0.0
-  among them (asserted). Rows: 32K-token queries (8,192 blocks, and 8,195 and 8,448: past the kernel's in-register
-  row; with `qsa.topk_tail` its second tile, here the table's 33,792 tokens), queries just above, at and below the
-  budget, open blocks, padding. With continuous keys, a valid top-k of the oracle's
-  scores within float32 rounding. Shape invariance (B-1): a query's scores and selection are the same bits alone and
-  in a 128-row call; sub-batching changes no bit.
+  among them (asserted). Rows: 32K-token queries (8,192 blocks, and 8,195 and 8,448: past one top-k program's
+  8,192, split in two; the table's 33,792 tokens), queries just above, at and below the budget, open blocks,
+  padding. With continuous keys, a valid top-k of the oracle's scores within float32 rounding. Shape invariance
+  (B-1): a query's scores and selection are the same bits alone and in a 128-row call; sub-batching and the
+  caller's length bound change no bit.
+- D8 (docs/dev/v1-long-context.md, acceptance 1(c)): `qsa_select@1`'s scores and selections bit-equal to the kernel
+  as of a748c69c (`fixtures/qsa_select_a748c69c.py`, frozen) on every case above and in a 65,536-block table: rows of
+  8,193–16,384 and 65,000 blocks at T = 1, 3, 12, 19 and 4,096, the score programs' tiles of 4 mixing sequences,
+  padding rows, lengths and the call's end (T = 19); ties at the k-th score spanning the split programs' boundaries
+  (a positive tie; with head weights, ReLU-zero ties); a bound within the budget, which skips the scores.
 - `qsa_attend@1` for prefill, decode and verify rows (sparse past 2,051 tokens, dense below, padding) in bf16 and fp16,
   and from the q8_0 and fp8 caches (fp8 from sm_89), within the attention budget of test_attention_kernels against the
   oracle reading the same stored cache, with and without the output gate (a strided view, as gqa's gated q layout
@@ -34,6 +39,7 @@ from holon_std.mixers.gqa import reference as gqa
 from holon_std.mixers.qsa import kernels as qsa_kernels
 from holon_std.mixers.qsa import reference as ref
 
+from .fixtures import qsa_select_a748c69c as frozen
 from .test_attention_kv_quant import empty_cache, fp8_device, usage
 
 pytestmark = [pytest.mark.l0, pytest.mark.skipif(not torch.cuda.is_available(), reason="needs a GPU")]
@@ -104,8 +110,8 @@ def test_index(k_dtype):
 SELECT_ROWS = [(2, 32 * 1024 - 1, 3), (3, 32 * 1024 + 12, 1), (5, 2048, 1), (1, 2047, 2), (4, 2043, 1), (7, 100, 2),
                (-1, 0, 2), (6, 0, 1), (0, 2052, 4), (5, 33791, 1), (1, 2400, 1)]
 SELECT_LEN = 33792        # the table's tokens (8,448 blocks): an engine's at --max-model-len 33792 (Qwen4's, FN's)
-# 8,192 blocks from registers, 8,195 and 8,448 re-read per round (or a tail tile); at 600 blocks the k-th score is
-# ReLU's 0.0, tied many times
+# 8,192 blocks in one top-k program, 8,195 and 8,448 split in two (today's kernel: re-read per round, or a tail tile);
+# at 600 blocks the k-th score is ReLU's 0.0, tied many times
 
 
 def _pooled(table: torch.Tensor, palette: int | None, seed: int) -> torch.Tensor:
@@ -144,7 +150,13 @@ def test_select_ties():
     assert torch.equal(ours, oracle)
     small = qsa_kernel.qsa_select(*args, RATIO, BUDGET, sub_batch=3)
     assert torch.equal(small.cpu(), ours)
-    assert torch.equal(qsa_kernel.qsa_select(*args, RATIO, BUDGET, 512, tail=True).cpu(), ours)   # qsa.topk_tail
+    assert torch.equal(qsa_kernel.qsa_select(*args, RATIO, BUDGET, 512, longest=SELECT_LEN).cpu(), ours)
+    limit = qsa_kernels.dense_limit(BUDGET, RATIO)                 # a bound within the budget: nothing scored
+    short = args[4] < limit
+    shorts = [args[0][short], *args[1:3], args[3][short], args[4][short]]
+    assert torch.equal(qsa_kernel.qsa_select(*shorts, RATIO, BUDGET, 512, longest=limit).cpu(), ours[short.cpu()])
+    for tail in (False, True):                                                     # a748c69c's, qsa.topk_tail off, on
+        assert torch.equal(frozen.qsa_select(*args, RATIO, BUDGET, 512, tail=tail).cpu(), ours)
     seq, pos = _addresses(SELECT_ROWS)                   # a boundary tie at 0.0 occurs, many keys deep
     k, t = BUDGET // RATIO, len(seq) - 1
     scores = _oracle_scores(q[t], pooled, table, int(seq[t]), (int(pos[t]) + 1) // RATIO).sort(descending=True).values
@@ -162,7 +174,9 @@ def test_select_shape_invariant():
     width = table.shape[1] * PAGE // RATIO
     together = torch.full((128, width), float("nan"), device="cuda")
     qsa_kernel.scores(q, pooled, table, seq, pos, RATIO, together)
+    _assert_frozen_scores(q, pooled, table, seq, pos, together)
     blocks = qsa_kernel.qsa_select(q, pooled, table, seq, pos, RATIO, BUDGET, 512)
+    assert torch.equal(blocks, frozen.qsa_select(q, pooled, table, seq, pos, RATIO, BUDGET, 512))
     for t in range(0, 128, 9):
         alone = torch.full((1, width), float("nan"), device="cuda")
         qsa_kernel.scores(q[t:t + 1], pooled, table, seq[t:t + 1], pos[t:t + 1], RATIO, alone)
@@ -173,7 +187,8 @@ def test_select_shape_invariant():
 
 
 def test_select_continuous():
-    ours, oracle, (q, pooled, table), _ = _select(palette=None, seed=1)
+    ours, oracle, (q, pooled, table), args = _select(palette=None, seed=1)
+    assert torch.equal(frozen.qsa_select(*args, RATIO, BUDGET, 512).cpu(), ours)
     seq, pos = _addresses(SELECT_ROWS)
     top = BUDGET // RATIO
     for t in range(len(seq)):
@@ -188,6 +203,84 @@ def test_select_continuous():
             mask[chosen] = True
             assert scores[mask].min() >= scores[~mask].max() - 1e-5 * scores.abs().max()
             assert len(set(chosen.tolist()) ^ set(oracle[t, :k].tolist())) <= 4    # near-ties only
+
+
+def _assert_frozen_scores(q, pooled, table, seq, pos, ours: torch.Tensor) -> None:
+    """`ours` (NaN where unwritten) holds a748c69c's score bits."""
+    theirs = torch.full_like(ours, float("nan"))
+    frozen.scores(q, pooled, table, seq, pos, RATIO, theirs)
+    assert torch.equal(ours.view(torch.int32), theirs.view(torch.int32))
+
+
+D8_BLOCKS = 65536         # a 65,536-block table: 262,144 tokens
+# per T, (slot, first position, tokens): rows of 8,193–16,384 and 65,000 blocks (the top-k split in 2–8 parts); past
+# 16 queries the score programs take 4: of one sequence, with padding ([4, 4, 4, −1], [2, 2, 2, −1]) or past the
+# call's end ([1, 1, 1, ·], T = 19), or mixing sequences and lengths ([7, 7, 3, 3], [5, 6, 6, 0])
+D8_ROWS = {1: [(0, 65000 * RATIO + 1, 1)],
+           3: [(1, 8193 * RATIO - 1, 2), (-1, 0, 1)],
+           12: [(3, 12000 * RATIO - 2, 4), (4, 16384 * RATIO - 3, 3), (-1, 0, 1), (5, 2100, 1), (6, 2044, 3)],
+           19: [(2, 8200 * RATIO, 15), (-1, 0, 1), (1, 9000 * RATIO, 3)],
+           4096: [(7, 9000 * RATIO, 4086), (3, 12000 * RATIO - 2, 2), (4, 16384 * RATIO - 3, 3), (-1, 0, 1),
+                  (5, 2100, 1), (6, 2044, 2), (0, D8_BLOCKS * RATIO - 1, 1)]}
+
+
+@pytest.fixture(scope="module")
+def d8_table():
+    """A 65,536-block table of SLOTS rows and continuous pooled keys (256 MiB), on the GPU."""
+    table = _table(D8_BLOCKS * RATIO, 8).cuda()
+    pooled = torch.randn(int(table.max()) + 1, PAGE // RATIO, DK, generator=torch.Generator("cuda").manual_seed(8),
+                         device="cuda")
+    yield table, pooled
+    del table, pooled
+    torch.cuda.empty_cache()
+
+
+@pytest.mark.parametrize("t", sorted(D8_ROWS))
+def test_select_bits_d8(d8_table, t):
+    """D8: scores (every block of every row) and selections bit-equal to a748c69c's, with no length bound (a graph's)
+    and with the step's, through the provider."""
+    table, pooled = d8_table
+    seq, pos = (x.cuda() for x in _addresses(D8_ROWS[t]))
+    assert len(seq) == t
+    q = torch.randn(t, HI, DK, generator=torch.Generator("cuda").manual_seed(t), device="cuda").bfloat16()
+    ours = torch.full((t, D8_BLOCKS), float("nan"), device="cuda")
+    qsa_kernel.scores(q.float() if t > qsa_kernel.FEW_QUERIES else q, pooled, table, seq, pos, RATIO, ours)
+    _assert_frozen_scores(q, pooled, table, seq, pos, ours)
+    del ours
+    theirs = frozen.qsa_select(q, pooled, table, seq, pos, RATIO, BUDGET, 512)
+    kernel = _kernel(qsa_kernels.SELECT, heads=HI, head_dim=DK, ratio=RATIO, budget=BUDGET, page=PAGE)
+    assert torch.equal(kernel(q, pooled, table, seq, pos), theirs)
+    assert torch.equal(kernel(q, pooled, table, seq, pos, longest=int(pos.max()) + 1), theirs)
+
+
+@pytest.mark.parametrize("weighted", [False, True], ids=["relu", "weights"])
+def test_select_bits_d8_ties(weighted):
+    """D8: the k-th score tied across the top-k's split parts (every 8,192 blocks): keys v · c_b, v and q positive.
+    Unsigned: c = 2 every 160th block, 1 every 100th, else 0, so a 65,000-block row takes ≈ 106 of the v blocks, from
+    two parts; with head weights −1 (every score ≤ 0): c = 1 but 0 every 80th block and −1 every 80th from the 40th
+    (all dots clipped by ReLU, as the zero keys'), so the ReLU-zero ties fill the 512 from three parts."""
+    lengths = (8193, 16384, 65000)                       # blocks; one slot each
+    g = torch.Generator("cuda").manual_seed(9)
+    table = _table(D8_BLOCKS * RATIO, 9)[: len(lengths)].cuda()
+    b = torch.arange(D8_BLOCKS, device="cuda")
+    if weighted:
+        c = torch.where(b % 80 == 7, 0.0, torch.where(b % 80 == 47, -1.0, 1.0))
+    else:
+        c = torch.where(b % 160 == 3, 2.0, torch.where(b % 100 == 7, 1.0, 0.0))
+    pooled = torch.zeros(int(table.max()) + 1, PAGE // RATIO, DK, device="cuda")
+    v = torch.rand(DK, generator=g, device="cuda") + 0.1
+    for slot in range(len(lengths)):
+        pooled[table[slot, b * RATIO // PAGE].long(), b % (PAGE // RATIO)] = c[:, None] * v
+    seq, pos = (x.cuda() for x in _addresses([(s, n * RATIO - 1, 1) for s, n in enumerate(lengths)]))
+    q = (torch.rand(len(seq), HI, DK, generator=g, device="cuda") + 0.1).bfloat16()
+    w = -torch.ones(len(seq), HI, device="cuda") if weighted else None
+    theirs = frozen.qsa_select(q, pooled, table, seq, pos, RATIO, BUDGET, 512, w)
+    assert torch.equal(qsa_kernel.qsa_select(q, pooled, table, seq, pos, RATIO, BUDGET, 512, w), theirs)
+    tie = c <= 0 if weighted else c == 1                  # the blocks scoring the k-th score
+    chosen = theirs[-1, :BUDGET // RATIO].long()          # the 65,000-block row's
+    tied, parts, tile = chosen[tie[chosen]], 3 if weighted else 2, qsa_kernel.TOPK_TILE
+    assert len(tied) < int(tie[:lengths[-1]].sum()) and tied.min() < tile
+    assert (parts - 1) * tile <= tied.max() < parts * tile
 
 
 # batches by the splits of the selected tokens their shape gives (32 for decode, ... 1 for prefill)

@@ -14,7 +14,7 @@ from .kernel import qsa_attend, qsa_index, qsa_select
 INDEX, SELECT, ATTEND = "qsa_index", "qsa_select", "qsa_attend"
 DSA_INDEX, MLA_ATTEND = "dsa_index", "mla_attend"
 SUB_BATCH = 512
-TOPK_TAIL = "qsa.topk_tail"   # the selection's long rows in registers (plugin.toml); off: the locks' path
+TOPK_TAIL = "qsa.topk_tail"   # accepted for the locks that set it; no effect since D8's top-k (plugin.toml)
 LAYOUTS = ("kv.hnd", "kv.hnd.fp8", "kv.hnd.q8_0")
 
 
@@ -34,10 +34,11 @@ class Select:
         tail = str(ctx.options.get("plugins", {}).get(TOPK_TAIL, "off"))
         if tail not in ("off", "on"):
             raise ValueError(f"kernels.qsa_triton: {TOPK_TAIL} {tail!r}: off or on")
-        self.tail = tail == "on"
 
-    def __call__(self, q, pooled, table, seq, positions, w=None):
-        return qsa_select(q, pooled, table, seq, positions, self.ratio, self.budget, SUB_BATCH, w, self.tail)
+    def __call__(self, q, pooled, table, seq, positions, w=None, longest: int | None = None):
+        """`longest`: a host-known bound on the rows' lengths, which sizes the work (`kernel.qsa_select`); the same
+        selection without it."""
+        return qsa_select(q, pooled, table, seq, positions, self.ratio, self.budget, SUB_BATCH, w, longest)
 
 
 class Attend:
