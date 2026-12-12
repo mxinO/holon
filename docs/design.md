@@ -1046,8 +1046,9 @@ def step(self):                                                         # Engine
     unblock()                                       # requests whose logits processor became ready may be scheduled
     if prev has a constrained row: commit(prev)     # its next mask needs that row's tokens (A′, M0.5 D2)
     plan = self.scheduler.schedule()                # CPU; skips constrained Seqs with a row in flight, and BLOCKED
-    launch(plan)    # GPU (one graph for decode/verify): prepare → model → logits → mask (logits processor, rows
-                    # filled on the host at launch) → Sampler|Verifier → store → rewind (device) → drafter
+    launch(plan)    # GPU (two graphs for decode/verify, §7.4): the forward — prepare → model → logits —, then the
+                    # tail — mask (logits processor, rows filled on the host at launch) → Sampler|Verifier → store →
+                    # rewind (device) → drafter
     commit(prev)                                    # CPU, while the step runs
     self.inflight = plan
 
@@ -1055,8 +1056,8 @@ def commit(step):                                                       # CPU af
     processor.commit (may fail the request); finish/stop/stream; observe drafts; deferred frees; control requests
 ```
 
-The design's forward/sample split (`launch_forward` → commit N−1 → host input → `launch_sample`, two graphs per
-step) is not built: a constrained Seq (one whose logits a processor masks from its committed tokens) runs at depth 0
+The split's two graphs are built (§7.4, v1 graph memory), launched back to back; the host input between them
+(`launch_forward` → commit N−1 → host input → `launch_sample`) is not built: a constrained Seq (one whose logits a processor masks from its committed tokens) runs at depth 0
 inside depth-1 steps instead, and the split is built only if M0.5 D2's measurement asks for it (its seam is
 sketched there).
 
@@ -1103,7 +1104,7 @@ while it has a row in flight or while it is `BLOCKED` (its processor not ready).
 step first whenever it holds a constrained row, so constrained Seqs decode every step and that step's other rows lose
 their overlap (D2's A′, chosen by measurement; the variant that left the Seq out of the step was removed). A
 manifest-declared per-plugin depth (`max_depth`) was removed unread: the gate comes from the processor's
-`open`. Device-side `rewind` runs inside the step's graph, right after the Sampler/Verifier, so the next step's
+`open`. Device-side `rewind` runs inside the step's tail graph (the tail rule: `holon.api.decoding`), right after the Sampler/Verifier, so the next step's
 device inputs (`DEVICE_LAST`) are already consistent.
 
 ### 7.4 CUDA graphs
@@ -1197,7 +1198,7 @@ verification (v2).
   - `Drafter` (`drafter` slot; MTP, DFlash, GPU n-gram; EAGLE-3 and draft models later): built against a
     `TargetView` (the target's shared `embed`/`norm`/`lm_head`, its checkpoint, its model plugin's `draft_head`);
     `admit(slot, history)` at admission; `run(ctx, h)` after **every** step's sample stage with the trunk's output, in
-    the step's graph: it writes its own state for the step's tokens, then `SeqTable.draft_tokens` and `n_draft` for
+    the step's tail graph (the tail rule: `holon.api.decoding`): it writes its own state for the step's tokens, then `SeqTable.draft_tokens` and `n_draft` for
     the rows that sampled. It may build **auxiliary models** (`BuildCtx.aux_model`: units in a child context whose
     state names, pools, tables and planners live under a namespace, with options of its own — `planner.device_lens`
     for a model that only runs as sub-steps; `StepCtx.view(namespace)` at step time), open its own checkpoint

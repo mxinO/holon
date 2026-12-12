@@ -79,7 +79,8 @@ branch against `main` (`a748c69c`) on the same card and day.
 **Stop rule (owner).** If D4 breaks byte-identity, or the measured cache gain comes in under +100 MiB, stop and
 report before going further.
 
-**Ruling on acceptance 1 at the RTX 5080 (coordinator, 2026-12-12, after measuring).**
+**Ruling on acceptance 1 at the RTX 5080 (coordinator, 2026-12-12, after measuring; the coordinator relays it to the
+owner, under the owner's stop rule).**
 - **Measured:** the RTX 5080's Qwen4 lock gains +79 MiB of expert cache (and +91 in a second start; starts vary by
   ±12 MiB). That is under the +100 MiB bar. The RTX 3090 gains +155 MiB and the RTX 4090 +149 MiB.
 - **Ruling:** accepted. The +100 MiB figure was an estimate of the gain, not a guard against regression. The branch
@@ -91,6 +92,9 @@ report before going further.
     leaves less of a non-graph peak to count twice.
 - **Everything else on the 5080 passes:** no capture or miss while serving, least free ≥ the slack, and digests equal
   to `main`'s.
+- **The RTX 5090** (its bar: pools ≥ `main`'s) gains +79 to +98 MiB of pools over its serve-check starts, above its
+  bar but under the +150–270 MiB predicted. `main`'s profile peak there is 1,461 MiB against the branch's 1,354:
+  §6 overestimated `main`'s double count on the hybrid lock.
 
 **Ruling on acceptance 6 at the RTX 5090 (coordinator, 2026-12-12): option (a), after a time-boxed search for a
 local fix.**
@@ -111,11 +115,12 @@ local fix.**
   - So the 20 MiB is fragmentation in the default stream's segments under the branch's start layout. It is not an
     unprofiled allocation.
   - The start then varies the margin by up to ±16 MiB.
-- **Status:** a pre-existing undercount of the activation profile, because the profile does not measure the
-  allocator's fragmentation at the layout serving starts from. `main`'s double count used to cover it. It is no local
+- **Status:** a pre-existing undercount of the activation profile. `platform.peak_memory` counts the allocator's
+  mapping from an emptied cache on the profile's minimum pools, not on the layout serving starts from. The mechanism
+  is old; the 20 MiB is the branch's layout, and another lock may measure more or less. `main`'s double count used to cover it. It is no local
   fix with a test.
-- **Follow-up:** profile the worst step on the served layout (after the pools and the graphs), or add a
-  fragmentation allowance to the slack.
+- **Follow-up:** profile the worst step on the served layout (after the pools and the graphs), or add a measured
+  fragmentation allowance to the slack (here at least 20 MiB, plus the start's spread).
 - **Records:** `local/tmp/graph-mem/cards/out/rtx-5090/inv/` and `inv2/`.
 
 ## 2. What the code does today (`main`)
@@ -418,26 +423,29 @@ serving and the least free memory under the slack (S1d); for D5, the plant `k_ze
   alignment- or order-dependent cause → recorded, left as a follow-up). Until then a GPU test must not compare a
   single sampled row's tokens over a vocabulary past 65K across runs (panel A rev 4 nit 2; the toy's vocabulary and
   multi-row tests are deterministic).
-- **Follow-up: a second source of run-to-run differences, upstream of the sampler** (found on the cards, 2026-12-12,
-  pre-existing). The serve check was run twice per tree on the RTX 4090 and 5090, and on the A5000 with the RTX 3090
-  lock. It recorded a digest per request. A third arm ran the branch twice with the single-row scan made
-  deterministic: one row scanned as two.
-  - **Every differing request has a fixed seed.** Seed 1 at temperature 1, top-p 0.9, or seed *i* in the main legs.
-    A greedy request differs only where the request batched with it also differs.
+- **Follow-up: a second source of run-to-run differences, in grammar-constrained requests** (found on the cards,
+  2026-12-12, pre-existing). The serve check was run twice per tree on the RTX 4090 and 5090, and on the A5000 with the
+  RTX 3090 lock. It recorded a digest per request, mapped here onto the edge leg's order (`bench/serve_memory.py`). A
+  third arm ran the branch twice with the single-row scan made deterministic: one row scanned as two.
+  - **Every differing request has a fixed seed** (seed 1 at temperature 1 and top-p 0.9, or seed *i* in the main
+    legs), or is greedy and batched with one.
   - **The scan explains the full-context leg.** Its sampled request differs between the branch's two runs on the
     RTX 5090. Under the deterministic scan it is identical in both runs, on the RTX 5090 and on the 4090.
-  - **It does not explain the edge leg.**
-    - RTX 4090: the first pair differs in 4 of 6 runs, under the deterministic scan too. That pair is a greedy
-      one-token reply batched with a sampled two-token reply, on random 200-token prompts. A greedy argmax moving
-      means the logits moved, so the source is upstream of the sampler.
-    - RTX 5090: the deterministic arm's last pair differs between its two runs.
-    - A5000: `main`'s two runs differ in the stop-token pair.
+  - **Every other difference is in a grammar-constrained pair**, across 18 runs on three cards, under the
+    deterministic scan too. On the RTX 4090 it is the JSON-object pair, both its greedy and its sampled request. On
+    the RTX 5090 it is the JSON-object pair in one of `main`'s runs and the strict-schema pair in one deterministic
+    run. On the A5000 it is both pairs in one of `main`'s runs. No unconstrained request moved. A greedy request
+    moving means its logits moved, so this source is upstream of the sampler.
   - **`main` has both sources:** `main` against `main` on the RTX 5090 and the A5000, and the same two digests on
     both trees on the 4090.
-  - **Next step:** find the kernel whose bits differ between processes on a near-tie prompt. Candidates, none
-    checked: a timing-dependent path in the expert store (which experts are resident when a step runs), and a
-    timing-dependent draft. Until then, two processes reproduce a seeded request's tokens only up to these two
-    sources.
+  - **Likely cause (unchecked): grammar compile timing.** xgrammar compiles and vets a grammar on background threads
+    (`plugins/holon_plugins/grammar/xgrammar/plugin.py`), and the engine holds a constrained request until its
+    processor is ready (`core/holon/core/engine.py`'s `_blocked`). So the step that admits each request of a pair
+    depends on wall-clock time, the batches' shapes change with it, and a near-tie argmax can flip.
+  - **Next step:** record each request's admission step across runs, or wait for the processor to be ready before
+    adding the pair.
+  - **Until then:** two processes reproduce a seeded request's tokens up to the scan's last bits, and a constrained
+    request's up to its admission timing.
   - Records: `local/tmp/graph-mem/cards/out/<class>/inv/` and `local/tmp/graph-mem/diag/edge86/`.
 - **Accepted gap: no CI test of a real drafter's crossing key or of rule 3** (panel C rev 3 m3, rev 4 minor 4): the
   toy drafter has no sub-steps and the tiny Qwen4 has no CUDA kernel (§5). A change to `_reach`, `_graph_key` or
