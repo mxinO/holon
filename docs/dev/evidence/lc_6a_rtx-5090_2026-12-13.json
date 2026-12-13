@@ -1,0 +1,265 @@
+{
+ "what": "acceptance 6(a) and the real-serve check, Qwen4-35B-A3B on the RTX 5090",
+ "gpu": "NVIDIA GeForce RTX 5090",
+ "head": "fb03def47cdbe8bd8736c1ab058553e7b84e1cd8",
+ "checkout": "clean (empty porcelain but untracked plans/ locks)",
+ "lock": "unsloth/Qwen4-35B-A3B-GGUF/Qwen4-35B-A3B-UD-Q4_K_XL@1de1def5050b865f rtx-5090/cu130-torch2.11/12.lock: (262144, device), state tier 8 GiB",
+ "measuring_cap": "as large as the RAM, no swap",
+ "bare_id_pin_lines": [
+  "holon: unsloth/Qwen4-35B-A3B-GGUF: revision 85a51187d937d87d799be9a10fa30732ee31432c (2026-12-04 05:25:36+00:00), unsloth/Qwen4-35B-A3B-GGUF/Qwen4-35B-A3B-UD-Q4_K_XL@1de1def5050b865f's lock",
+  "holon: unsloth/Qwen4-35B-A3B-GGUF -> unsloth/Qwen4-35B-A3B-GGUF/Qwen4-35B-A3B-UD-Q4_K_XL, this card's lock",
+  "holon: starting from this card's 12.lock"
+ ],
+ "method": "bench/serve_memory.py with holon serve's configuration per row, one request of 262,080 ids, 32 decoded",
+ "rows": {
+  "noflag": {
+   "row": "holon serve unsloth/Qwen4-35B-A3B-GGUF (no flag)",
+   "head_line_revision": "85a51187",
+   "context_line": "context: the state pools hold 316288 tokens: 1 of max_seqs 4 sequences at max_model_len 262144 at once",
+   "clamped": false,
+   "swap": {
+    "vm_swap_bytes": 0,
+    "swap_current_bytes": 0,
+    "swap_device": "none"
+   },
+   "request": {
+    "prompt_ids": 262080,
+    "decoded": 32,
+    "tokens_digest": "d479523cb91c6771",
+    "seconds": 20.37
+   },
+   "peak_vram": {
+    "process_nvml_bytes": 32893829120,
+    "process_nvml_mib": 31370.0,
+    "torch_peak_reserved_bytes": 32057065472
+   },
+   "host_pins_gib": {
+    "plugin.tiered.rows.token_embd": 0.266,
+    "plugin.tiered.rows.ple": 10.729,
+    "plugin.state_tier.kv": 2.688,
+    "plugin.state_tier.idx": 0.949,
+    "plugin.state_tier.mtp.kv": 0.269,
+    "plugin.state_tier.mtp.idx": 0.095,
+    "plugin.state_tier.plugin.conv_state.checkpoints": 0.091,
+    "plugin.state_tier.plugin.ssm_state.checkpoints": 3.867,
+    "plugin.state_tier.plugin.ple.history.checkpoints": 0.0,
+    "plugin.state_tier.plugin.ple.conv.checkpoints": 0.018
+   },
+   "host_pins_total_gib": {
+    "build_time": 10.995,
+    "state_tier": 7.976
+   },
+   "anon_bytes": {
+    "at_budget_read": 641228800,
+    "at_final_pin": 14993620992,
+    "after_start": 23591800832
+   },
+   "dirty_writeback_max_bytes": 16384,
+   "least_free_measurement": {
+    "least_free_bytes": 790429696,
+    "slack_bytes": 797317530,
+    "margin_bytes": -6887834,
+    "note": "measurement only; the dip is inside torch's reserved (lc_lowfree), closed as graph-mem's mechanism"
+   },
+   "graphs": {
+    "at_start": 44,
+    "captured_while_serving": 0,
+    "capture_growth_bytes": 176160768,
+    "priced_bytes": 176160768
+   },
+   "R_H": "device KV: no host KV pool sized, so the engine logs no R/H line"
+  },
+  "len262144": {
+   "row": "--max-model-len 262144",
+   "head_line_revision": "85a51187",
+   "context_line": "context: the state pools hold 316288 tokens: 1 of max_seqs 4 sequences at max_model_len 262144 at once",
+   "clamped": false,
+   "swap": {
+    "vm_swap_bytes": 0,
+    "swap_current_bytes": 0,
+    "swap_device": "none"
+   },
+   "request": {
+    "prompt_ids": 262080,
+    "decoded": 32,
+    "tokens_digest": "d479523cb91c6771",
+    "seconds": 20.47
+   },
+   "peak_vram": {
+    "process_nvml_bytes": 32893829120,
+    "process_nvml_mib": 31370.0,
+    "torch_peak_reserved_bytes": 32057065472
+   },
+   "host_pins_gib": {
+    "plugin.tiered.rows.token_embd": 0.266,
+    "plugin.tiered.rows.ple": 10.729,
+    "plugin.state_tier.kv": 2.688,
+    "plugin.state_tier.idx": 0.949,
+    "plugin.state_tier.mtp.kv": 0.269,
+    "plugin.state_tier.mtp.idx": 0.095,
+    "plugin.state_tier.plugin.conv_state.checkpoints": 0.091,
+    "plugin.state_tier.plugin.ssm_state.checkpoints": 3.867,
+    "plugin.state_tier.plugin.ple.history.checkpoints": 0.0,
+    "plugin.state_tier.plugin.ple.conv.checkpoints": 0.018
+   },
+   "host_pins_total_gib": {
+    "build_time": 10.995,
+    "state_tier": 7.976
+   },
+   "anon_bytes": {
+    "at_budget_read": 642195456,
+    "at_final_pin": 15268196352,
+    "after_start": 23859572736
+   },
+   "dirty_writeback_max_bytes": 12288,
+   "least_free_measurement": {
+    "least_free_bytes": 790429696,
+    "slack_bytes": 797317530,
+    "margin_bytes": -6887834,
+    "note": "measurement only; the dip is inside torch's reserved (lc_lowfree), closed as graph-mem's mechanism"
+   },
+   "graphs": {
+    "at_start": 44,
+    "captured_while_serving": 0,
+    "capture_growth_bytes": 176160768,
+    "priced_bytes": 176160768
+   },
+   "R_H": "device KV: no host KV pool sized, so the engine logs no R/H line"
+  },
+  "tierhost": {
+   "row": "--plugin-options qsa.kv=host (host opt-in)",
+   "head_line_revision": "85a51187",
+   "context_line": "context: the state pools hold 1048576 tokens: 4 of max_seqs 4 sequences at max_model_len 262144 at once",
+   "clamped": false,
+   "swap": {
+    "vm_swap_bytes": 0,
+    "swap_current_bytes": 0,
+    "swap_device": "none"
+   },
+   "request": {
+    "prompt_ids": 262080,
+    "decoded": 32,
+    "tokens_digest": "d479523cb91c6771",
+    "seconds": 21.2
+   },
+   "peak_vram": {
+    "process_nvml_bytes": 32879149056,
+    "process_nvml_mib": 31356.0,
+    "torch_peak_reserved_bytes": 32040288256
+   },
+   "host_pins_gib": {
+    "state.kv": 10.625,
+    "state.idx_raw": 2.5,
+    "plugin.tiered.rows.token_embd": 0.266,
+    "plugin.tiered.rows.ple": 10.729,
+    "state.mtp.kv": 1.063,
+    "state.mtp.idx_raw": 0.25,
+    "plugin.state_tier.kv": 2.688,
+    "plugin.state_tier.idx": 0.316,
+    "plugin.state_tier.idx_raw": 0.632,
+    "plugin.state_tier.mtp.kv": 0.269,
+    "plugin.state_tier.mtp.idx": 0.032,
+    "plugin.state_tier.mtp.idx_raw": 0.063,
+    "plugin.state_tier.plugin.conv_state.checkpoints": 0.091,
+    "plugin.state_tier.plugin.ssm_state.checkpoints": 3.867,
+    "plugin.state_tier.plugin.ple.history.checkpoints": 0.0,
+    "plugin.state_tier.plugin.ple.conv.checkpoints": 0.018
+   },
+   "host_pins_total_gib": {
+    "build_time": 10.995,
+    "state_tier": 7.976
+   },
+   "anon_bytes": {
+    "at_budget_read": 641626112,
+    "at_final_pin": 30856912896,
+    "after_start": 39452008448
+   },
+   "dirty_writeback_max_bytes": 12288,
+   "least_free_measurement": {
+    "least_free_bytes": 775749632,
+    "slack_bytes": 795220378,
+    "margin_bytes": -19470746,
+    "note": "measurement only; the dip is inside torch's reserved (lc_lowfree), closed as graph-mem's mechanism"
+   },
+   "graphs": {
+    "at_start": 44,
+    "captured_while_serving": 0,
+    "capture_growth_bytes": 176160768,
+    "priced_bytes": 176160768
+   },
+   "R_H": {
+    "line": "host memory: H = 1048576 tokens: used since the budget read 2.68 GiB, tier reserve 0.30 GiB",
+    "H": 1048576,
+    "h_cap": 1048576,
+    "h_ok": true,
+    "bytes_per_token": 14784.0,
+    "block": 64
+   }
+  }
+ },
+ "host_ram_drop_serving_long_trace": {
+  "source": "acceptance 5(b)'s long agent trace at this head and lock (bench/agent_bench.py host_drop: free RAM before the start minus its minimum over the start, warm-up and long phases), per Holon round",
+  "rounds": [
+   {
+    "round": 0,
+    "drop_mib": 23523,
+    "peak_rss_mib": 24718,
+    "peak_vram_mib": 31570
+   },
+   {
+    "round": 1,
+    "drop_mib": 23685,
+    "peak_rss_mib": 24517,
+    "peak_vram_mib": 31570
+   },
+   {
+    "round": 2,
+    "drop_mib": 23710,
+    "peak_rss_mib": 24519,
+    "peak_vram_mib": 31572
+   }
+  ],
+  "range_gib": [
+   22.97,
+   23.15
+  ]
+ },
+ "pinned_figure": {
+  "gib": 18.97,
+  "split": "PLE + token embeddings 10.995 + state tier 7.976"
+ },
+ "real_serve": {
+  "how": "holon serve, no flag (bare id, the pin lines above), 3K then two cold 32K, 64 tokens out each",
+  "requests": [
+   {
+    "name": "3k",
+    "prompt": 3072,
+    "ttft_s": 0.615,
+    "prefill_tps": 4992.2,
+    "decode_tps": 828.3,
+    "cached_tokens": 0
+   },
+   {
+    "name": "32k_a",
+    "prompt": 32768,
+    "ttft_s": 2.423,
+    "prefill_tps": 13522.9,
+    "decode_tps": 330.1,
+    "cached_tokens": 0
+   },
+   {
+    "name": "32k_b",
+    "prompt": 32768,
+    "ttft_s": 2.076,
+    "prefill_tps": 15786.4,
+    "decode_tps": 314.1,
+    "cached_tokens": 0
+   }
+  ]
+ },
+ "verdict": {
+  "serves the context with swap 0": "met on all three rows",
+  "peak VRAM, pins per pool, anon at the budget read, R and H logged and recorded": "met (R/H on the host row; device rows size no host KV)",
+  "final": "the coordinator's"
+ }
+}

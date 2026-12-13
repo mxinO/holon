@@ -1,0 +1,140 @@
+{
+ "what": "RULER 2(a) carry: output-token digests, MTP on, greedy, one request each of 131,072 and 253,952 random prompt ids (seed 0), 1,024 decoded",
+ "gpu": "NVIDIA GeForce RTX 5090",
+ "date": "2026-12-13",
+ "head": "fb03def47cdbe8bd8736c1ab058553e7b84e1cd8",
+ "configs": {
+  "device": "holon serve's configuration for the bare repo id (revision 85a51187 pinned, logged): 12.lock (262144, device)",
+  "host": "the same + --plugin-options qsa.kv=host (the RULER serves' placement), 85a51187 through the pin",
+  "file_8d": "12.lock forced + qsa.kv=host, the explicit 85a51187 shard-1 path (launcher control)",
+  "file_a0": "12.lock forced + qsa.kv=host, the explicit 3260a77d shard-1 path (blob a0; control only, never a claimed row)"
+ },
+ "runs": {
+  "device": {
+   "max_model_len": 262144,
+   "runs": [
+    {
+     "prompt": 131072,
+     "requests": 1,
+     "seconds": 11.111460097992676,
+     "tokens": "2800408e817aa44a",
+     "captured": 0,
+     "misses": 0,
+     "least_free": 792526848,
+     "margin": -4790682
+    },
+    {
+     "prompt": 253952,
+     "requests": 1,
+     "seconds": 22.09176250800374,
+     "tokens": "1a3e0c1c2b8416e9",
+     "captured": 0,
+     "misses": 0,
+     "least_free": 792526848,
+     "margin": -4790682
+    }
+   ],
+   "slack": 797317530,
+   "serve_check": [
+    "serve check: FAIL: 0 graphs captured and 0 steps eager while serving; least free 756 MiB against a slack of 760 MiB; capture grew 168.0 MiB, priced 168.0; 42 of 44 graphs never replayed"
+   ]
+  },
+  "host": {
+   "max_model_len": 262144,
+   "runs": [
+    {
+     "prompt": 131072,
+     "requests": 1,
+     "seconds": 11.410162803993444,
+     "tokens": "2800408e817aa44a",
+     "captured": 0,
+     "misses": 0,
+     "least_free": 779943936,
+     "margin": -15276442
+    },
+    {
+     "prompt": 253952,
+     "requests": 1,
+     "seconds": 22.583411519008223,
+     "tokens": "1a3e0c1c2b8416e9",
+     "captured": 0,
+     "misses": 0,
+     "least_free": 779943936,
+     "margin": -15276442
+    }
+   ],
+   "slack": 795220378,
+   "serve_check": [
+    "serve check: FAIL: 0 graphs captured and 0 steps eager while serving; least free 744 MiB against a slack of 758 MiB; capture grew 168.0 MiB, priced 168.0; 42 of 44 graphs never replayed"
+   ]
+  },
+  "file_8d": {
+   "max_model_len": 262144,
+   "runs": [
+    {
+     "prompt": 131072,
+     "requests": 1,
+     "seconds": 11.405095604000962,
+     "tokens": "2800408e817aa44a",
+     "captured": 0,
+     "misses": 0,
+     "least_free": 779943936,
+     "margin": -15276442
+    },
+    {
+     "prompt": 253952,
+     "requests": 1,
+     "seconds": 22.654702289000852,
+     "tokens": "1a3e0c1c2b8416e9",
+     "captured": 0,
+     "misses": 0,
+     "least_free": 779943936,
+     "margin": -15276442
+    }
+   ],
+   "slack": 795220378,
+   "serve_check": [
+    "serve check: FAIL: 0 graphs captured and 0 steps eager while serving; least free 744 MiB against a slack of 758 MiB; capture grew 168.0 MiB, priced 168.0; 42 of 44 graphs never replayed"
+   ]
+  },
+  "file_a0": {
+   "max_model_len": 262144,
+   "runs": [
+    {
+     "prompt": 131072,
+     "requests": 1,
+     "seconds": 11.39021780701296,
+     "tokens": "2800408e817aa44a",
+     "captured": 0,
+     "misses": 0,
+     "least_free": 767361024,
+     "margin": -26601063
+    },
+    {
+     "prompt": 253952,
+     "requests": 1,
+     "seconds": 22.52972476699506,
+     "tokens": "1a3e0c1c2b8416e9",
+     "captured": 0,
+     "misses": 0,
+     "least_free": 767361024,
+     "margin": -26601063
+    }
+   ],
+   "slack": 793962087,
+   "serve_check": [
+    "serve check: FAIL: 0 graphs captured and 0 steps eager while serving; least free 732 MiB against a slack of 757 MiB; capture grew 168.0 MiB, priced 168.0; 42 of 44 graphs never replayed"
+   ]
+  }
+ },
+ "comparisons": {
+  "device_vs_host": "EQUAL",
+  "pinned_host_vs_explicit_8d": "EQUAL",
+  "a0_vs_8d": "EQUAL"
+ },
+ "digests": {
+  "131072": "2800408e817aa44a",
+  "253952": "1a3e0c1c2b8416e9"
+ },
+ "serve_check_note": "every run's serve check FAILS on least free memory only: 0 graphs captured, 0 eager steps while serving; least free 4.6 MiB (device), 14.6 MiB (host, file_8d), 25.4 MiB (file_a0) below the slack (~758 MiB)"
+}

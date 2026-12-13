@@ -1,0 +1,49 @@
+{
+ "what": "start-only memory terms, no request: 9.lock (rtx-3090) at max_model_len 131072, qsa.kv=host, default C (8192), MTP on, uncontended",
+ "gpu": "RTX A5000",
+ "date": "2026-12-12",
+ "cause": "b1b49180's _Cache._views (built in after_materialize) kept the profile's block-cache buffers (kv 340 MiB + mtp 34 MiB) past ledger.free(), so the free read and the pools were 0.379 GiB short",
+ "fix": "a5a8fea8: Pool.device_view memoized per buffer, cleared in _set; _Cache.state() asks the pool each call (+0.34 us a state() call: 0.416 against 0.076 us stored, measured on the pool class)",
+ "bitwise": "1K + MTP 256 dense path at the fix: tokens dda1253c2cd31733, logits bd7b66ea7f460565 (261 rows), host 131072 and device 33792, graph_misses 0, as at 3b4e4adf",
+ "runs": [
+  {
+   "sha": "37b7b481",
+   "porcelain": "",
+   "note": "before D15",
+   "profile_free": 21962162176,
+   "profile_peak": 664797184,
+   "slack": 268435456,
+   "graph_price": 92274688,
+   "pools_device": 21028927584,
+   "expert_cache_bytes": 19564134400,
+   "slots": 18728,
+   "free_at_start": 835452928
+  },
+  {
+   "sha": "d19654aa",
+   "porcelain": "",
+   "note": "D15 head, views stored after materialize",
+   "profile_free": 21555314688,
+   "profile_peak": 664797184,
+   "slack": 268435456,
+   "graph_price": 92274688,
+   "pools_device": 20622080096,
+   "expert_cache_bytes": 19157295104,
+   "slots": 18338,
+   "free_at_start": 1225523200
+  },
+  {
+   "sha": "a5a8fea8",
+   "porcelain": "",
+   "note": "the fix: e80eb3b0 plus its diff, identical to a5a8fea8's",
+   "profile_free": 21974745088,
+   "profile_peak": 664797184,
+   "slack": 268435456,
+   "graph_price": 92274688,
+   "pools_device": 21041510496,
+   "expert_cache_bytes": 19577020416,
+   "slots": 18740,
+   "free_at_start": 848035840
+  }
+ ]
+}

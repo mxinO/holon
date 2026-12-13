@@ -1,0 +1,5286 @@
+{
+ "what": "acceptance 4 claimed rows, as served, final head (v1-long-context.md §1.4)",
+ "gpu": "NVIDIA GeForce RTX 5090",
+ "date": "2026-12-13",
+ "head": "fb03def47cdbe8bd8736c1ab058553e7b84e1cd8",
+ "baseline_head": "a748c69c9836bb57e66734e631b6e50ee61aa569",
+ "checkouts": "clean (git status --porcelain empty but for the untracked 5090 locks the builder commits) at start and end of every item",
+ "model": "unsloth/Qwen4-35B-A3B-GGUF UD-Q4_K_XL, hub revision 85a51187 (file @1de1def5050b865f), explicit path",
+ "protocol": "offload_ctx ABBA, 3 rounds, --ctx 33792 --seqs 4, each arm its own ctx; every process's untimed warm-up the first 32,768 ids of qwen4-long's 253952/2 (256 generated); per-tree Triton caches, the baseline's pre-warmed (an untimed A-only pass of the four plans), the candidate's fresh; clocks screened before and after each item; drop penalty per the coordinator's 2026-12-13 ruling",
+ "clock_screens": {
+  "before": {
+   "tok_s": 762.7,
+   "sm_mhz": {
+    "p10": 2820.0,
+    "p50": 2857.0,
+    "p90": 2880.0
+   },
+   "slowdown_share": 0.0,
+   "power_cap_share": 0.51,
+   "steady": true
+  },
+  "after_off_off_short": {
+   "tok_s": 761.0,
+   "sm_mhz": {
+    "p10": 2820.0,
+    "p50": 2827.0,
+    "p90": 2872.0
+   },
+   "slowdown_share": 0.0,
+   "power_cap_share": 0.767,
+   "steady": true
+  },
+  "after_mtp_mtp_short": {
+   "tok_s": 762.3,
+   "sm_mhz": {
+    "p10": 2820.0,
+    "p50": 2850.0,
+    "p90": 2880.0
+   },
+   "slowdown_share": 0.0,
+   "power_cap_share": 0.758,
+   "steady": true
+  },
+  "after_off_off_32k": {
+   "tok_s": 762.0,
+   "sm_mhz": {
+    "p10": 2820.0,
+    "p50": 2827.0,
+    "p90": 2872.0
+   },
+   "slowdown_share": 0.005,
+   "power_cap_share": 0.754,
+   "steady": true
+  },
+  "after_mtp_mtp_32k": {
+   "tok_s": 761.9,
+   "sm_mhz": {
+    "p10": 2820.0,
+    "p50": 2842.0,
+    "p90": 2872.0
+   },
+   "slowdown_share": 0.005,
+   "power_cap_share": 0.787,
+   "steady": true
+  }
+ },
+ "triton_cache_writes_in_timed_spans": 0,
+ "candidate_compile_calls_in_timed_spans": "disk hits only (0 cache writes): round 2's span 1024/0, both rows, C_device and C_host, 1 each",
+ "tier_sizes": {
+  "A (a748c69c 9.lock)": "state_tier.host.bytes 4GiB",
+  "C (fb03def4 12.lock)": "state_tier.host.bytes 8GiB, state_tier.host.pages 0.5"
+ },
+ "drop_penalty": {
+  "off 1024": {
+   "in_run": {
+    "decode_tps": null,
+    "mpp": null
+   },
+   "preview": 0.003,
+   "used": {
+    "decode_tps": 0.003,
+    "mpp": 0.003,
+    "prefill_tps": 0.003
+   },
+   "source": {
+    "decode_tps": "preview",
+    "mpp": "preview",
+    "prefill_tps": "the decode estimate"
+   }
+  },
+  "off 4096": {
+   "in_run": {
+    "decode_tps": null,
+    "mpp": null
+   },
+   "preview": 0.003,
+   "used": {
+    "decode_tps": 0.003,
+    "mpp": 0.003,
+    "prefill_tps": 0.003
+   },
+   "source": {
+    "decode_tps": "preview",
+    "mpp": "preview",
+    "prefill_tps": "the decode estimate"
+   }
+  },
+  "off 32768": {
+   "in_run": {
+    "decode_tps": 0.00059,
+    "mpp": 0.0006
+   },
+   "preview": 0.003,
+   "used": {
+    "decode_tps": 0.003,
+    "mpp": 0.003,
+    "prefill_tps": 0.003
+   },
+   "source": {
+    "decode_tps": "preview",
+    "mpp": "preview",
+    "prefill_tps": "the decode estimate"
+   }
+  },
+  "mtp 1024": {
+   "in_run": {
+    "decode_tps": null,
+    "mpp": null
+   },
+   "preview": 0.003,
+   "used": {
+    "decode_tps": 0.003,
+    "mpp": 0.003,
+    "prefill_tps": 0.003
+   },
+   "source": {
+    "decode_tps": "preview",
+    "mpp": "preview",
+    "prefill_tps": "the decode estimate"
+   }
+  },
+  "mtp 4096": {
+   "in_run": {
+    "decode_tps": -0.08712,
+    "mpp": -0.05585
+   },
+   "preview": 0.003,
+   "used": {
+    "decode_tps": 0.003,
+    "mpp": 0.003,
+    "prefill_tps": 0.003
+   },
+   "source": {
+    "decode_tps": "preview",
+    "mpp": "preview",
+    "prefill_tps": "the decode estimate"
+   }
+  },
+  "mtp 32768": {
+   "in_run": {
+    "decode_tps": -0.09422,
+    "mpp": -0.13215
+   },
+   "preview": 0.003,
+   "used": {
+    "decode_tps": 0.003,
+    "mpp": 0.003,
+    "prefill_tps": 0.003
+   },
+   "source": {
+    "decode_tps": "preview",
+    "mpp": "preview",
+    "prefill_tps": "the decode estimate"
+   }
+  }
+ },
+ "tier_page_drops": {
+  "per_request_mismatches": {
+   "out_mtp_mtp_32k r0 32768/1": {
+    "A": 509,
+    "C_device": 0,
+    "C_host": 0
+   },
+   "out_mtp_mtp_32k r0 32768/2": {
+    "A": 516,
+    "C_device": 0,
+    "C_host": 0
+   },
+   "out_mtp_mtp_32k r0 32768/3": {
+    "A": 516,
+    "C_device": 0,
+    "C_host": 0
+   },
+   "out_mtp_mtp_32k r0 32768/4": {
+    "A": 515,
+    "C_device": 0,
+    "C_host": 0
+   },
+   "out_mtp_mtp_32k r0 32768/5": {
+    "A": 515,
+    "C_device": 0,
+    "C_host": 0
+   },
+   "out_mtp_mtp_32k r0 32768/6": {
+    "A": 516,
+    "C_device": 0,
+    "C_host": 0
+   },
+   "out_mtp_mtp_32k r0 32768/7": {
+    "A": 516,
+    "C_device": 495,
+    "C_host": 495
+   },
+   "out_mtp_mtp_32k r1 32768/1": {
+    "C_host": 0,
+    "C_device": 0,
+    "A": 509
+   },
+   "out_mtp_mtp_32k r1 32768/2": {
+    "C_host": 0,
+    "C_device": 0,
+    "A": 516
+   },
+   "out_mtp_mtp_32k r1 32768/3": {
+    "C_host": 0,
+    "C_device": 0,
+    "A": 516
+   },
+   "out_mtp_mtp_32k r1 32768/4": {
+    "C_host": 0,
+    "C_device": 0,
+    "A": 515
+   },
+   "out_mtp_mtp_32k r1 32768/5": {
+    "C_host": 0,
+    "C_device": 0,
+    "A": 515
+   },
+   "out_mtp_mtp_32k r1 32768/6": {
+    "C_host": 0,
+    "C_device": 0,
+    "A": 516
+   },
+   "out_mtp_mtp_32k r1 32768/7": {
+    "C_host": 495,
+    "C_device": 495,
+    "A": 516
+   },
+   "out_mtp_mtp_32k r2 32768/1": {
+    "A": 509,
+    "C_device": 0,
+    "C_host": 0
+   },
+   "out_mtp_mtp_32k r2 32768/2": {
+    "A": 516,
+    "C_device": 0,
+    "C_host": 0
+   },
+   "out_mtp_mtp_32k r2 32768/3": {
+    "A": 516,
+    "C_device": 0,
+    "C_host": 0
+   },
+   "out_mtp_mtp_32k r2 32768/4": {
+    "A": 515,
+    "C_device": 0,
+    "C_host": 0
+   },
+   "out_mtp_mtp_32k r2 32768/5": {
+    "A": 515,
+    "C_device": 0,
+    "C_host": 0
+   },
+   "out_mtp_mtp_32k r2 32768/6": {
+    "A": 516,
+    "C_device": 0,
+    "C_host": 0
+   },
+   "out_mtp_mtp_32k r2 32768/7": {
+    "A": 516,
+    "C_device": 495,
+    "C_host": 495
+   },
+   "out_mtp_mtp_short r0 4096/5": {
+    "A": 44,
+    "C_device": 0,
+    "C_host": 0
+   },
+   "out_mtp_mtp_short r0 4096/6": {
+    "A": 68,
+    "C_device": 0,
+    "C_host": 0
+   },
+   "out_mtp_mtp_short r0 4096/7": {
+    "A": 68,
+    "C_device": 0,
+    "C_host": 0
+   },
+   "out_mtp_mtp_short r1 4096/5": {
+    "C_host": 0,
+    "C_device": 0,
+    "A": 44
+   },
+   "out_mtp_mtp_short r1 4096/6": {
+    "C_host": 0,
+    "C_device": 0,
+    "A": 68
+   },
+   "out_mtp_mtp_short r1 4096/7": {
+    "C_host": 0,
+    "C_device": 0,
+    "A": 68
+   },
+   "out_mtp_mtp_short r2 4096/5": {
+    "A": 44,
+    "C_device": 0,
+    "C_host": 0
+   },
+   "out_mtp_mtp_short r2 4096/6": {
+    "A": 68,
+    "C_device": 0,
+    "C_host": 0
+   },
+   "out_mtp_mtp_short r2 4096/7": {
+    "A": 68,
+    "C_device": 0,
+    "C_host": 0
+   },
+   "out_off_off_32k r0 32768/1": {
+    "A": 406,
+    "C_device": 0,
+    "C_host": 0
+   },
+   "out_off_off_32k r0 32768/2": {
+    "A": 515,
+    "C_device": 0,
+    "C_host": 0
+   },
+   "out_off_off_32k r0 32768/3": {
+    "A": 515,
+    "C_device": 0,
+    "C_host": 0
+   },
+   "out_off_off_32k r0 32768/4": {
+    "A": 515,
+    "C_device": 0,
+    "C_host": 0
+   },
+   "out_off_off_32k r0 32768/5": {
+    "A": 515,
+    "C_device": 0,
+    "C_host": 0
+   },
+   "out_off_off_32k r1 32768/1": {
+    "C_host": 0,
+    "C_device": 0,
+    "A": 406
+   },
+   "out_off_off_32k r1 32768/2": {
+    "C_host": 0,
+    "C_device": 0,
+    "A": 515
+   },
+   "out_off_off_32k r1 32768/3": {
+    "C_host": 0,
+    "C_device": 0,
+    "A": 515
+   },
+   "out_off_off_32k r1 32768/4": {
+    "C_host": 0,
+    "C_device": 0,
+    "A": 515
+   },
+   "out_off_off_32k r1 32768/5": {
+    "C_host": 0,
+    "C_device": 0,
+    "A": 515
+   },
+   "out_off_off_32k r2 32768/1": {
+    "A": 406,
+    "C_device": 0,
+    "C_host": 0
+   },
+   "out_off_off_32k r2 32768/2": {
+    "A": 515,
+    "C_device": 0,
+    "C_host": 0
+   },
+   "out_off_off_32k r2 32768/3": {
+    "A": 515,
+    "C_device": 0,
+    "C_host": 0
+   },
+   "out_off_off_32k r2 32768/4": {
+    "A": 515,
+    "C_device": 0,
+    "C_host": 0
+   },
+   "out_off_off_32k r2 32768/5": {
+    "A": 515,
+    "C_device": 0,
+    "C_host": 0
+   }
+  },
+  "per_span": {
+   "out_mtp_mtp_32k r0 32768/0": {
+    "A": 0,
+    "C_device": 0,
+    "C_host": 0
+   },
+   "out_mtp_mtp_32k r0 32768/1": {
+    "A": 509,
+    "C_device": 0,
+    "C_host": 0
+   },
+   "out_mtp_mtp_32k r0 32768/2": {
+    "A": 516,
+    "C_device": 0,
+    "C_host": 0
+   },
+   "out_mtp_mtp_32k r0 32768/3": {
+    "A": 516,
+    "C_device": 0,
+    "C_host": 0
+   },
+   "out_mtp_mtp_32k r0 32768/4": {
+    "A": 515,
+    "C_device": 0,
+    "C_host": 0
+   },
+   "out_mtp_mtp_32k r0 32768/5": {
+    "A": 515,
+    "C_device": 0,
+    "C_host": 0
+   },
+   "out_mtp_mtp_32k r0 32768/6": {
+    "A": 516,
+    "C_device": 0,
+    "C_host": 0
+   },
+   "out_mtp_mtp_32k r0 32768/7": {
+    "A": 516,
+    "C_device": 495,
+    "C_host": 495
+   },
+   "out_mtp_mtp_32k r1 32768/0": {
+    "C_host": 0,
+    "C_device": 0,
+    "A": 0
+   },
+   "out_mtp_mtp_32k r1 32768/1": {
+    "C_host": 0,
+    "C_device": 0,
+    "A": 509
+   },
+   "out_mtp_mtp_32k r1 32768/2": {
+    "C_host": 0,
+    "C_device": 0,
+    "A": 516
+   },
+   "out_mtp_mtp_32k r1 32768/3": {
+    "C_host": 0,
+    "C_device": 0,
+    "A": 516
+   },
+   "out_mtp_mtp_32k r1 32768/4": {
+    "C_host": 0,
+    "C_device": 0,
+    "A": 515
+   },
+   "out_mtp_mtp_32k r1 32768/5": {
+    "C_host": 0,
+    "C_device": 0,
+    "A": 515
+   },
+   "out_mtp_mtp_32k r1 32768/6": {
+    "C_host": 0,
+    "C_device": 0,
+    "A": 516
+   },
+   "out_mtp_mtp_32k r1 32768/7": {
+    "C_host": 495,
+    "C_device": 495,
+    "A": 516
+   },
+   "out_mtp_mtp_32k r2 32768/0": {
+    "A": 0,
+    "C_device": 0,
+    "C_host": 0
+   },
+   "out_mtp_mtp_32k r2 32768/1": {
+    "A": 509,
+    "C_device": 0,
+    "C_host": 0
+   },
+   "out_mtp_mtp_32k r2 32768/2": {
+    "A": 516,
+    "C_device": 0,
+    "C_host": 0
+   },
+   "out_mtp_mtp_32k r2 32768/3": {
+    "A": 516,
+    "C_device": 0,
+    "C_host": 0
+   },
+   "out_mtp_mtp_32k r2 32768/4": {
+    "A": 515,
+    "C_device": 0,
+    "C_host": 0
+   },
+   "out_mtp_mtp_32k r2 32768/5": {
+    "A": 515,
+    "C_device": 0,
+    "C_host": 0
+   },
+   "out_mtp_mtp_32k r2 32768/6": {
+    "A": 516,
+    "C_device": 0,
+    "C_host": 0
+   },
+   "out_mtp_mtp_32k r2 32768/7": {
+    "A": 516,
+    "C_device": 495,
+    "C_host": 495
+   },
+   "out_mtp_mtp_short r0 1024/0": {
+    "A": 0,
+    "C_device": 0,
+    "C_host": 0
+   },
+   "out_mtp_mtp_short r0 1024/1": {
+    "A": 0,
+    "C_device": 0,
+    "C_host": 0
+   },
+   "out_mtp_mtp_short r0 1024/2": {
+    "A": 0,
+    "C_device": 0,
+    "C_host": 0
+   },
+   "out_mtp_mtp_short r0 1024/3": {
+    "A": 0,
+    "C_device": 0,
+    "C_host": 0
+   },
+   "out_mtp_mtp_short r0 1024/4": {
+    "A": 0,
+    "C_device": 0,
+    "C_host": 0
+   },
+   "out_mtp_mtp_short r0 1024/5": {
+    "A": 0,
+    "C_device": 0,
+    "C_host": 0
+   },
+   "out_mtp_mtp_short r0 1024/6": {
+    "A": 0,
+    "C_device": 0,
+    "C_host": 0
+   },
+   "out_mtp_mtp_short r0 1024/7": {
+    "A": 0,
+    "C_device": 0,
+    "C_host": 0
+   },
+   "out_mtp_mtp_short r0 4096/0": {
+    "A": 0,
+    "C_device": 0,
+    "C_host": 0
+   },
+   "out_mtp_mtp_short r0 4096/1": {
+    "A": 0,
+    "C_device": 0,
+    "C_host": 0
+   },
+   "out_mtp_mtp_short r0 4096/2": {
+    "A": 0,
+    "C_device": 0,
+    "C_host": 0
+   },
+   "out_mtp_mtp_short r0 4096/3": {
+    "A": 0,
+    "C_device": 0,
+    "C_host": 0
+   },
+   "out_mtp_mtp_short r0 4096/4": {
+    "A": 0,
+    "C_device": 0,
+    "C_host": 0
+   },
+   "out_mtp_mtp_short r0 4096/5": {
+    "A": 44,
+    "C_device": 0,
+    "C_host": 0
+   },
+   "out_mtp_mtp_short r0 4096/6": {
+    "A": 68,
+    "C_device": 0,
+    "C_host": 0
+   },
+   "out_mtp_mtp_short r0 4096/7": {
+    "A": 68,
+    "C_device": 0,
+    "C_host": 0
+   },
+   "out_mtp_mtp_short r1 1024/0": {
+    "C_host": 0,
+    "C_device": 0,
+    "A": 0
+   },
+   "out_mtp_mtp_short r1 1024/1": {
+    "C_host": 0,
+    "C_device": 0,
+    "A": 0
+   },
+   "out_mtp_mtp_short r1 1024/2": {
+    "C_host": 0,
+    "C_device": 0,
+    "A": 0
+   },
+   "out_mtp_mtp_short r1 1024/3": {
+    "C_host": 0,
+    "C_device": 0,
+    "A": 0
+   },
+   "out_mtp_mtp_short r1 1024/4": {
+    "C_host": 0,
+    "C_device": 0,
+    "A": 0
+   },
+   "out_mtp_mtp_short r1 1024/5": {
+    "C_host": 0,
+    "C_device": 0,
+    "A": 0
+   },
+   "out_mtp_mtp_short r1 1024/6": {
+    "C_host": 0,
+    "C_device": 0,
+    "A": 0
+   },
+   "out_mtp_mtp_short r1 1024/7": {
+    "C_host": 0,
+    "C_device": 0,
+    "A": 0
+   },
+   "out_mtp_mtp_short r1 4096/0": {
+    "C_host": 0,
+    "C_device": 0,
+    "A": 0
+   },
+   "out_mtp_mtp_short r1 4096/1": {
+    "C_host": 0,
+    "C_device": 0,
+    "A": 0
+   },
+   "out_mtp_mtp_short r1 4096/2": {
+    "C_host": 0,
+    "C_device": 0,
+    "A": 0
+   },
+   "out_mtp_mtp_short r1 4096/3": {
+    "C_host": 0,
+    "C_device": 0,
+    "A": 0
+   },
+   "out_mtp_mtp_short r1 4096/4": {
+    "C_host": 0,
+    "C_device": 0,
+    "A": 0
+   },
+   "out_mtp_mtp_short r1 4096/5": {
+    "C_host": 0,
+    "C_device": 0,
+    "A": 44
+   },
+   "out_mtp_mtp_short r1 4096/6": {
+    "C_host": 0,
+    "C_device": 0,
+    "A": 68
+   },
+   "out_mtp_mtp_short r1 4096/7": {
+    "C_host": 0,
+    "C_device": 0,
+    "A": 68
+   },
+   "out_mtp_mtp_short r2 1024/0": {
+    "A": 0,
+    "C_device": 0,
+    "C_host": 0
+   },
+   "out_mtp_mtp_short r2 1024/1": {
+    "A": 0,
+    "C_device": 0,
+    "C_host": 0
+   },
+   "out_mtp_mtp_short r2 1024/2": {
+    "A": 0,
+    "C_device": 0,
+    "C_host": 0
+   },
+   "out_mtp_mtp_short r2 1024/3": {
+    "A": 0,
+    "C_device": 0,
+    "C_host": 0
+   },
+   "out_mtp_mtp_short r2 1024/4": {
+    "A": 0,
+    "C_device": 0,
+    "C_host": 0
+   },
+   "out_mtp_mtp_short r2 1024/5": {
+    "A": 0,
+    "C_device": 0,
+    "C_host": 0
+   },
+   "out_mtp_mtp_short r2 1024/6": {
+    "A": 0,
+    "C_device": 0,
+    "C_host": 0
+   },
+   "out_mtp_mtp_short r2 1024/7": {
+    "A": 0,
+    "C_device": 0,
+    "C_host": 0
+   },
+   "out_mtp_mtp_short r2 4096/0": {
+    "A": 0,
+    "C_device": 0,
+    "C_host": 0
+   },
+   "out_mtp_mtp_short r2 4096/1": {
+    "A": 0,
+    "C_device": 0,
+    "C_host": 0
+   },
+   "out_mtp_mtp_short r2 4096/2": {
+    "A": 0,
+    "C_device": 0,
+    "C_host": 0
+   },
+   "out_mtp_mtp_short r2 4096/3": {
+    "A": 0,
+    "C_device": 0,
+    "C_host": 0
+   },
+   "out_mtp_mtp_short r2 4096/4": {
+    "A": 0,
+    "C_device": 0,
+    "C_host": 0
+   },
+   "out_mtp_mtp_short r2 4096/5": {
+    "A": 44,
+    "C_device": 0,
+    "C_host": 0
+   },
+   "out_mtp_mtp_short r2 4096/6": {
+    "A": 68,
+    "C_device": 0,
+    "C_host": 0
+   },
+   "out_mtp_mtp_short r2 4096/7": {
+    "A": 68,
+    "C_device": 0,
+    "C_host": 0
+   },
+   "out_off_off_32k r0 32768/0": {
+    "A": 0,
+    "C_device": 0,
+    "C_host": 0
+   },
+   "out_off_off_32k r0 32768/1": {
+    "A": 406,
+    "C_device": 0,
+    "C_host": 0
+   },
+   "out_off_off_32k r0 32768/2": {
+    "A": 515,
+    "C_device": 0,
+    "C_host": 0
+   },
+   "out_off_off_32k r0 32768/3": {
+    "A": 515,
+    "C_device": 0,
+    "C_host": 0
+   },
+   "out_off_off_32k r0 32768/4": {
+    "A": 515,
+    "C_device": 0,
+    "C_host": 0
+   },
+   "out_off_off_32k r0 32768/5": {
+    "A": 515,
+    "C_device": 0,
+    "C_host": 0
+   },
+   "out_off_off_32k r1 32768/0": {
+    "C_host": 0,
+    "C_device": 0,
+    "A": 0
+   },
+   "out_off_off_32k r1 32768/1": {
+    "C_host": 0,
+    "C_device": 0,
+    "A": 406
+   },
+   "out_off_off_32k r1 32768/2": {
+    "C_host": 0,
+    "C_device": 0,
+    "A": 515
+   },
+   "out_off_off_32k r1 32768/3": {
+    "C_host": 0,
+    "C_device": 0,
+    "A": 515
+   },
+   "out_off_off_32k r1 32768/4": {
+    "C_host": 0,
+    "C_device": 0,
+    "A": 515
+   },
+   "out_off_off_32k r1 32768/5": {
+    "C_host": 0,
+    "C_device": 0,
+    "A": 515
+   },
+   "out_off_off_32k r2 32768/0": {
+    "A": 0,
+    "C_device": 0,
+    "C_host": 0
+   },
+   "out_off_off_32k r2 32768/1": {
+    "A": 406,
+    "C_device": 0,
+    "C_host": 0
+   },
+   "out_off_off_32k r2 32768/2": {
+    "A": 515,
+    "C_device": 0,
+    "C_host": 0
+   },
+   "out_off_off_32k r2 32768/3": {
+    "A": 515,
+    "C_device": 0,
+    "C_host": 0
+   },
+   "out_off_off_32k r2 32768/4": {
+    "A": 515,
+    "C_device": 0,
+    "C_host": 0
+   },
+   "out_off_off_32k r2 32768/5": {
+    "A": 515,
+    "C_device": 0,
+    "C_host": 0
+   },
+   "out_off_off_short r0 1024/0": {
+    "A": 0,
+    "C_device": 0,
+    "C_host": 0
+   },
+   "out_off_off_short r0 1024/1": {
+    "A": 0,
+    "C_device": 0,
+    "C_host": 0
+   },
+   "out_off_off_short r0 1024/2": {
+    "A": 0,
+    "C_device": 0,
+    "C_host": 0
+   },
+   "out_off_off_short r0 1024/3": {
+    "A": 0,
+    "C_device": 0,
+    "C_host": 0
+   },
+   "out_off_off_short r0 1024/4": {
+    "A": 0,
+    "C_device": 0,
+    "C_host": 0
+   },
+   "out_off_off_short r0 1024/5": {
+    "A": 0,
+    "C_device": 0,
+    "C_host": 0
+   },
+   "out_off_off_short r0 4096/0": {
+    "A": 0,
+    "C_device": 0,
+    "C_host": 0
+   },
+   "out_off_off_short r0 4096/1": {
+    "A": 0,
+    "C_device": 0,
+    "C_host": 0
+   },
+   "out_off_off_short r0 4096/2": {
+    "A": 0,
+    "C_device": 0,
+    "C_host": 0
+   },
+   "out_off_off_short r0 4096/3": {
+    "A": 0,
+    "C_device": 0,
+    "C_host": 0
+   },
+   "out_off_off_short r0 4096/4": {
+    "A": 0,
+    "C_device": 0,
+    "C_host": 0
+   },
+   "out_off_off_short r0 4096/5": {
+    "A": 0,
+    "C_device": 0,
+    "C_host": 0
+   },
+   "out_off_off_short r1 1024/0": {
+    "C_host": 0,
+    "C_device": 0,
+    "A": 0
+   },
+   "out_off_off_short r1 1024/1": {
+    "C_host": 0,
+    "C_device": 0,
+    "A": 0
+   },
+   "out_off_off_short r1 1024/2": {
+    "C_host": 0,
+    "C_device": 0,
+    "A": 0
+   },
+   "out_off_off_short r1 1024/3": {
+    "C_host": 0,
+    "C_device": 0,
+    "A": 0
+   },
+   "out_off_off_short r1 1024/4": {
+    "C_host": 0,
+    "C_device": 0,
+    "A": 0
+   },
+   "out_off_off_short r1 1024/5": {
+    "C_host": 0,
+    "C_device": 0,
+    "A": 0
+   },
+   "out_off_off_short r1 4096/0": {
+    "C_host": 0,
+    "C_device": 0,
+    "A": 0
+   },
+   "out_off_off_short r1 4096/1": {
+    "C_host": 0,
+    "C_device": 0,
+    "A": 0
+   },
+   "out_off_off_short r1 4096/2": {
+    "C_host": 0,
+    "C_device": 0,
+    "A": 0
+   },
+   "out_off_off_short r1 4096/3": {
+    "C_host": 0,
+    "C_device": 0,
+    "A": 0
+   },
+   "out_off_off_short r1 4096/4": {
+    "C_host": 0,
+    "C_device": 0,
+    "A": 0
+   },
+   "out_off_off_short r1 4096/5": {
+    "C_host": 0,
+    "C_device": 0,
+    "A": 0
+   },
+   "out_off_off_short r2 1024/0": {
+    "A": 0,
+    "C_device": 0,
+    "C_host": 0
+   },
+   "out_off_off_short r2 1024/1": {
+    "A": 0,
+    "C_device": 0,
+    "C_host": 0
+   },
+   "out_off_off_short r2 1024/2": {
+    "A": 0,
+    "C_device": 0,
+    "C_host": 0
+   },
+   "out_off_off_short r2 1024/3": {
+    "A": 0,
+    "C_device": 0,
+    "C_host": 0
+   },
+   "out_off_off_short r2 1024/4": {
+    "A": 0,
+    "C_device": 0,
+    "C_host": 0
+   },
+   "out_off_off_short r2 1024/5": {
+    "A": 0,
+    "C_device": 0,
+    "C_host": 0
+   },
+   "out_off_off_short r2 4096/0": {
+    "A": 0,
+    "C_device": 0,
+    "C_host": 0
+   },
+   "out_off_off_short r2 4096/1": {
+    "A": 0,
+    "C_device": 0,
+    "C_host": 0
+   },
+   "out_off_off_short r2 4096/2": {
+    "A": 0,
+    "C_device": 0,
+    "C_host": 0
+   },
+   "out_off_off_short r2 4096/3": {
+    "A": 0,
+    "C_device": 0,
+    "C_host": 0
+   },
+   "out_off_off_short r2 4096/4": {
+    "A": 0,
+    "C_device": 0,
+    "C_host": 0
+   },
+   "out_off_off_short r2 4096/5": {
+    "A": 0,
+    "C_device": 0,
+    "C_host": 0
+   }
+  },
+  "main_vs_alone": {},
+  "in_run_without_vs_with": {
+   "out_mtp_mtp_32k A": {
+    "without": {
+     "spans": 3,
+     "prefill_tps": 15613.2476,
+     "decode_tps": 353.6333,
+     "mpp": 7.0009
+    },
+    "with": {
+     "spans": 21,
+     "prefill_tps": 15436.6038,
+     "decode_tps": 386.9526,
+     "mpp": 6.0779
+    }
+   },
+   "out_mtp_mtp_32k C_device": {
+    "without": {
+     "spans": 21,
+     "prefill_tps": 15692.0483,
+     "decode_tps": 396.0392,
+     "mpp": 6.014
+    },
+    "with": {
+     "spans": 3,
+     "prefill_tps": 13302.3062,
+     "decode_tps": 371.4537,
+     "mpp": 6.0751
+    }
+   },
+   "out_mtp_mtp_32k C_host": {
+    "without": {
+     "spans": 21,
+     "prefill_tps": 13073.7323,
+     "decode_tps": 386.9239,
+     "mpp": 6.1549
+    },
+    "with": {
+     "spans": 3,
+     "prefill_tps": 12819.8727,
+     "decode_tps": 364.3904,
+     "mpp": 6.1929
+    }
+   },
+   "out_mtp_mtp_short A": {
+    "without": {
+     "spans": 39,
+     "prefill_tps": 14095.7786,
+     "decode_tps": 361.7964,
+     "mpp": 5.7874
+    },
+    "with": {
+     "spans": 9,
+     "prefill_tps": 16297.8457,
+     "decode_tps": 389.494,
+     "mpp": 5.8992
+    }
+   },
+   "out_off_off_32k A": {
+    "without": {
+     "spans": 3,
+     "prefill_tps": 15877.7274,
+     "decode_tps": 261.7201,
+     "mpp": 3.8209
+    },
+    "with": {
+     "spans": 15,
+     "prefill_tps": 15721.8388,
+     "decode_tps": 261.583,
+     "mpp": 3.8229
+    }
+   }
+  }
+ },
+ "method": "final/acc4/<dir>/out_<row>_<plan>/ (one offload_ctx run each: A = a748c69c's 9.lock, C_device = fb03def4's 12.lock as served, C_host = the same with qsa.kv=host; ABBA rounds): per arm-round and timed request the hook's moved counters (ladder_stats.arm_round); an arm-round with an eviction in a timed request is void (EVICT=tier: any of the device index's drops, evict_stores, the tier's evicted_pages; EVICT=index: the device index's drops and evict_stores only), and one with a Triton cache write in a timed request (final/hook's counter) is void (compile() calls, in-process first uses that a disk hit also makes, recorded per request); a round counts only with both arms valid. Per row, context and round the spans of every run of that cell are pooled and the value is the median over them of the paired ratio: decode (off row) C/A tok/s, per pass (mtp row) A/C ms per verify pass (ms per pass = (last stamp - first stamp) / (distinct stamps - 1)), prefill (each row) C/A tok/s; tokens per pass reported. Pass if in the median round every context's decode >= 0.98, per pass >= 0.98, prefill >= 0.97; fail if some context is below in every round; else more rounds (within 0.003 of a bar: the repetition protocol). Prints a summary; writes final/acc4/<dir>/evidence.json. Local, untracked.",
+ "evict_mode": "index",
+ "runs": [
+  "out_mtp_mtp_32k",
+  "out_mtp_mtp_short",
+  "out_off_off_32k",
+  "out_off_off_short"
+ ],
+ "verdict": {
+  "C_device": "pass",
+  "C_host": "fail"
+ },
+ "cells": {
+  "C_device off decode 1024": {
+   "round_medians_adjusted": {
+    "0": 1.0009,
+    "1": 0.9998,
+    "2": 0.9999
+   },
+   "round_medians_raw": {
+    "0": 1.0009,
+    "1": 0.9998,
+    "2": 0.9999
+   },
+   "spans": {
+    "0": 6,
+    "1": 6,
+    "2": 6
+   },
+   "median_round": 0.9999,
+   "median_round_raw": 0.9999,
+   "penalty": 0.003,
+   "bar": 0.98,
+   "verdict": "pass"
+  },
+  "C_device off prefill 1024": {
+   "round_medians_adjusted": {
+    "0": 0.9999,
+    "1": 0.9979,
+    "2": 1.0022
+   },
+   "round_medians_raw": {
+    "0": 0.9999,
+    "1": 0.9979,
+    "2": 1.0022
+   },
+   "spans": {
+    "0": 6,
+    "1": 6,
+    "2": 6
+   },
+   "median_round": 0.9999,
+   "median_round_raw": 0.9999,
+   "penalty": 0.003,
+   "bar": 0.97,
+   "verdict": "pass"
+  },
+  "C_device off decode 4096": {
+   "round_medians_adjusted": {
+    "0": 1.019,
+    "1": 1.019,
+    "2": 1.0182
+   },
+   "round_medians_raw": {
+    "0": 1.019,
+    "1": 1.019,
+    "2": 1.0182
+   },
+   "spans": {
+    "0": 6,
+    "1": 6,
+    "2": 6
+   },
+   "median_round": 1.019,
+   "median_round_raw": 1.019,
+   "penalty": 0.003,
+   "bar": 0.98,
+   "verdict": "pass"
+  },
+  "C_device off prefill 4096": {
+   "round_medians_adjusted": {
+    "0": 1.0076,
+    "1": 1.001,
+    "2": 1.0097
+   },
+   "round_medians_raw": {
+    "0": 1.0076,
+    "1": 1.001,
+    "2": 1.0097
+   },
+   "spans": {
+    "0": 6,
+    "1": 6,
+    "2": 6
+   },
+   "median_round": 1.0076,
+   "median_round_raw": 1.0076,
+   "penalty": 0.003,
+   "bar": 0.97,
+   "verdict": "pass"
+  },
+  "C_device off decode 32768": {
+   "round_medians_adjusted": {
+    "0": 1.0113,
+    "1": 1.0113,
+    "2": 1.0112
+   },
+   "round_medians_raw": {
+    "0": 1.0142,
+    "1": 1.0144,
+    "2": 1.0142
+   },
+   "spans": {
+    "0": 6,
+    "1": 6,
+    "2": 6
+   },
+   "median_round": 1.0113,
+   "median_round_raw": 1.0142,
+   "penalty": 0.003,
+   "bar": 0.98,
+   "verdict": "pass"
+  },
+  "C_device off prefill 32768": {
+   "round_medians_adjusted": {
+    "0": 1.012,
+    "1": 1.0049,
+    "2": 1.0121
+   },
+   "round_medians_raw": {
+    "0": 1.015,
+    "1": 1.0079,
+    "2": 1.0151
+   },
+   "spans": {
+    "0": 6,
+    "1": 6,
+    "2": 6
+   },
+   "median_round": 1.012,
+   "median_round_raw": 1.015,
+   "penalty": 0.003,
+   "bar": 0.97,
+   "verdict": "pass"
+  },
+  "C_host off decode 1024": {
+   "round_medians_adjusted": {
+    "0": 0.9846,
+    "1": 0.985,
+    "2": 0.9862
+   },
+   "round_medians_raw": {
+    "0": 0.9846,
+    "1": 0.985,
+    "2": 0.9862
+   },
+   "spans": {
+    "0": 6,
+    "1": 6,
+    "2": 6
+   },
+   "median_round": 0.985,
+   "median_round_raw": 0.985,
+   "penalty": 0.003,
+   "bar": 0.98,
+   "verdict": "pass"
+  },
+  "C_host off prefill 1024": {
+   "round_medians_adjusted": {
+    "0": 0.9788,
+    "1": 0.98,
+    "2": 0.9792
+   },
+   "round_medians_raw": {
+    "0": 0.9788,
+    "1": 0.98,
+    "2": 0.9792
+   },
+   "spans": {
+    "0": 6,
+    "1": 6,
+    "2": 6
+   },
+   "median_round": 0.9792,
+   "median_round_raw": 0.9792,
+   "penalty": 0.003,
+   "bar": 0.97,
+   "verdict": "pass"
+  },
+  "C_host off decode 4096": {
+   "round_medians_adjusted": {
+    "0": 1.0076,
+    "1": 1.0083,
+    "2": 1.0085
+   },
+   "round_medians_raw": {
+    "0": 1.0076,
+    "1": 1.0083,
+    "2": 1.0085
+   },
+   "spans": {
+    "0": 6,
+    "1": 6,
+    "2": 6
+   },
+   "median_round": 1.0083,
+   "median_round_raw": 1.0083,
+   "penalty": 0.003,
+   "bar": 0.98,
+   "verdict": "pass"
+  },
+  "C_host off prefill 4096": {
+   "round_medians_adjusted": {
+    "0": 0.988,
+    "1": 0.9856,
+    "2": 0.9937
+   },
+   "round_medians_raw": {
+    "0": 0.988,
+    "1": 0.9856,
+    "2": 0.9937
+   },
+   "spans": {
+    "0": 6,
+    "1": 6,
+    "2": 6
+   },
+   "median_round": 0.988,
+   "median_round_raw": 0.988,
+   "penalty": 0.003,
+   "bar": 0.97,
+   "verdict": "pass"
+  },
+  "C_host off decode 32768": {
+   "round_medians_adjusted": {
+    "0": 0.9968,
+    "1": 0.9976,
+    "2": 0.9972
+   },
+   "round_medians_raw": {
+    "0": 0.9996,
+    "1": 1.0003,
+    "2": 0.9995
+   },
+   "spans": {
+    "0": 6,
+    "1": 6,
+    "2": 6
+   },
+   "median_round": 0.9972,
+   "median_round_raw": 0.9996,
+   "penalty": 0.003,
+   "bar": 0.98,
+   "verdict": "pass"
+  },
+  "C_host off prefill 32768": {
+   "round_medians_adjusted": {
+    "0": 0.9999,
+    "1": 0.9958,
+    "2": 1.0006
+   },
+   "round_medians_raw": {
+    "0": 1.0029,
+    "1": 0.9988,
+    "2": 1.0034
+   },
+   "spans": {
+    "0": 6,
+    "1": 6,
+    "2": 6
+   },
+   "median_round": 0.9999,
+   "median_round_raw": 1.0029,
+   "penalty": 0.003,
+   "bar": 0.97,
+   "verdict": "pass"
+  },
+  "C_device mtp per_pass 1024": {
+   "round_medians_adjusted": {
+    "0": 0.9989,
+    "1": 0.998,
+    "2": 0.9993
+   },
+   "round_medians_raw": {
+    "0": 0.9989,
+    "1": 0.998,
+    "2": 0.9993
+   },
+   "spans": {
+    "0": 8,
+    "1": 8,
+    "2": 8
+   },
+   "median_round": 0.9989,
+   "median_round_raw": 0.9989,
+   "penalty": 0.003,
+   "bar": 0.98,
+   "tokens_per_pass_median": {
+    "A": 2.174,
+    "C": 2.174
+   },
+   "verdict": "pass"
+  },
+  "C_device mtp prefill 1024": {
+   "round_medians_adjusted": {
+    "0": 0.9993,
+    "1": 0.9966,
+    "2": 0.9995
+   },
+   "round_medians_raw": {
+    "0": 0.9993,
+    "1": 0.9966,
+    "2": 0.9995
+   },
+   "spans": {
+    "0": 8,
+    "1": 8,
+    "2": 8
+   },
+   "median_round": 0.9993,
+   "median_round_raw": 0.9993,
+   "penalty": 0.003,
+   "bar": 0.97,
+   "verdict": "pass"
+  },
+  "C_device mtp decode 1024": {
+   "round_medians_adjusted": {
+    "0": 0.9989,
+    "1": 0.998,
+    "2": 0.9993
+   },
+   "round_medians_raw": {
+    "0": 0.9989,
+    "1": 0.998,
+    "2": 0.9993
+   },
+   "spans": {
+    "0": 8,
+    "1": 8,
+    "2": 8
+   },
+   "median_round": 0.9989,
+   "median_round_raw": 0.9989,
+   "penalty": 0.003,
+   "bar": null
+  },
+  "C_device mtp per_pass 4096": {
+   "round_medians_adjusted": {
+    "0": 1.0081,
+    "1": 1.0044,
+    "2": 1.0073
+   },
+   "round_medians_raw": {
+    "0": 1.0082,
+    "1": 1.0056,
+    "2": 1.0083
+   },
+   "spans": {
+    "0": 8,
+    "1": 8,
+    "2": 8
+   },
+   "median_round": 1.0073,
+   "median_round_raw": 1.0082,
+   "penalty": 0.003,
+   "bar": 0.98,
+   "tokens_per_pass_median": {
+    "A": 2.368,
+    "C": 2.368
+   },
+   "verdict": "pass"
+  },
+  "C_device mtp prefill 4096": {
+   "round_medians_adjusted": {
+    "0": 1.0089,
+    "1": 1.0012,
+    "2": 1.0101
+   },
+   "round_medians_raw": {
+    "0": 1.0089,
+    "1": 1.0012,
+    "2": 1.0101
+   },
+   "spans": {
+    "0": 8,
+    "1": 8,
+    "2": 8
+   },
+   "median_round": 1.0089,
+   "median_round_raw": 1.0089,
+   "penalty": 0.003,
+   "bar": 0.97,
+   "verdict": "pass"
+  },
+  "C_device mtp decode 4096": {
+   "round_medians_adjusted": {
+    "0": 1.0081,
+    "1": 1.0044,
+    "2": 1.0073
+   },
+   "round_medians_raw": {
+    "0": 1.0082,
+    "1": 1.0056,
+    "2": 1.0083
+   },
+   "spans": {
+    "0": 8,
+    "1": 8,
+    "2": 8
+   },
+   "median_round": 1.0073,
+   "median_round_raw": 1.0082,
+   "penalty": 0.003,
+   "bar": null
+  },
+  "C_device mtp per_pass 32768": {
+   "round_medians_adjusted": {
+    "0": 1.0081,
+    "1": 1.0076,
+    "2": 1.0086
+   },
+   "round_medians_raw": {
+    "0": 1.0111,
+    "1": 1.0106,
+    "2": 1.0116
+   },
+   "spans": {
+    "0": 8,
+    "1": 8,
+    "2": 8
+   },
+   "median_round": 1.0081,
+   "median_round_raw": 1.0111,
+   "penalty": 0.003,
+   "bar": 0.98,
+   "tokens_per_pass_median": {
+    "A": 2.373,
+    "C": 2.373
+   },
+   "verdict": "pass"
+  },
+  "C_device mtp prefill 32768": {
+   "round_medians_adjusted": {
+    "0": 1.0124,
+    "1": 1.0063,
+    "2": 1.0137
+   },
+   "round_medians_raw": {
+    "0": 1.0154,
+    "1": 1.0094,
+    "2": 1.0166
+   },
+   "spans": {
+    "0": 8,
+    "1": 8,
+    "2": 8
+   },
+   "median_round": 1.0124,
+   "median_round_raw": 1.0154,
+   "penalty": 0.003,
+   "bar": 0.97,
+   "verdict": "pass"
+  },
+  "C_device mtp decode 32768": {
+   "round_medians_adjusted": {
+    "0": 1.008,
+    "1": 1.0076,
+    "2": 1.0086
+   },
+   "round_medians_raw": {
+    "0": 1.0111,
+    "1": 1.0106,
+    "2": 1.0116
+   },
+   "spans": {
+    "0": 8,
+    "1": 8,
+    "2": 8
+   },
+   "median_round": 1.008,
+   "median_round_raw": 1.0111,
+   "penalty": 0.003,
+   "bar": null
+  },
+  "C_host mtp per_pass 1024": {
+   "round_medians_adjusted": {
+    "0": 0.9802,
+    "1": 0.98,
+    "2": 0.9817
+   },
+   "round_medians_raw": {
+    "0": 0.9802,
+    "1": 0.98,
+    "2": 0.9817
+   },
+   "spans": {
+    "0": 8,
+    "1": 8,
+    "2": 8
+   },
+   "median_round": 0.9802,
+   "median_round_raw": 0.9802,
+   "penalty": 0.003,
+   "bar": 0.98,
+   "tokens_per_pass_median": {
+    "A": 2.174,
+    "C": 2.174
+   },
+   "verdict": "within 0.003 of the bar: repetition protocol"
+  },
+  "C_host mtp prefill 1024": {
+   "round_medians_adjusted": {
+    "0": 0.9696,
+    "1": 0.9698,
+    "2": 0.9704
+   },
+   "round_medians_raw": {
+    "0": 0.9696,
+    "1": 0.9698,
+    "2": 0.9704
+   },
+   "spans": {
+    "0": 8,
+    "1": 8,
+    "2": 8
+   },
+   "median_round": 0.9698,
+   "median_round_raw": 0.9698,
+   "penalty": 0.003,
+   "bar": 0.97,
+   "verdict": "within 0.003 of the bar: repetition protocol"
+  },
+  "C_host mtp decode 1024": {
+   "round_medians_adjusted": {
+    "0": 0.9802,
+    "1": 0.98,
+    "2": 0.9817
+   },
+   "round_medians_raw": {
+    "0": 0.9802,
+    "1": 0.98,
+    "2": 0.9817
+   },
+   "spans": {
+    "0": 8,
+    "1": 8,
+    "2": 8
+   },
+   "median_round": 0.9802,
+   "median_round_raw": 0.9802,
+   "penalty": 0.003,
+   "bar": null
+  },
+  "C_host mtp per_pass 4096": {
+   "round_medians_adjusted": {
+    "0": 0.9951,
+    "1": 0.9931,
+    "2": 0.9949
+   },
+   "round_medians_raw": {
+    "0": 0.9951,
+    "1": 0.9931,
+    "2": 0.9949
+   },
+   "spans": {
+    "0": 8,
+    "1": 8,
+    "2": 8
+   },
+   "median_round": 0.9949,
+   "median_round_raw": 0.9949,
+   "penalty": 0.003,
+   "bar": 0.98,
+   "tokens_per_pass_median": {
+    "A": 2.368,
+    "C": 2.368
+   },
+   "verdict": "pass"
+  },
+  "C_host mtp prefill 4096": {
+   "round_medians_adjusted": {
+    "0": 0.9848,
+    "1": 0.9827,
+    "2": 0.9872
+   },
+   "round_medians_raw": {
+    "0": 0.9848,
+    "1": 0.9827,
+    "2": 0.9872
+   },
+   "spans": {
+    "0": 8,
+    "1": 8,
+    "2": 8
+   },
+   "median_round": 0.9848,
+   "median_round_raw": 0.9848,
+   "penalty": 0.003,
+   "bar": 0.97,
+   "verdict": "pass"
+  },
+  "C_host mtp decode 4096": {
+   "round_medians_adjusted": {
+    "0": 0.9951,
+    "1": 0.9931,
+    "2": 0.9949
+   },
+   "round_medians_raw": {
+    "0": 0.9951,
+    "1": 0.9931,
+    "2": 0.9949
+   },
+   "spans": {
+    "0": 8,
+    "1": 8,
+    "2": 8
+   },
+   "median_round": 0.9949,
+   "median_round_raw": 0.9949,
+   "penalty": 0.003,
+   "bar": null
+  },
+  "C_host mtp per_pass 32768": {
+   "round_medians_adjusted": {
+    "0": 0.9863,
+    "1": 0.986,
+    "2": 0.9868
+   },
+   "round_medians_raw": {
+    "0": 0.9893,
+    "1": 0.989,
+    "2": 0.9897
+   },
+   "spans": {
+    "0": 8,
+    "1": 8,
+    "2": 8
+   },
+   "median_round": 0.9863,
+   "median_round_raw": 0.9893,
+   "penalty": 0.003,
+   "bar": 0.98,
+   "tokens_per_pass_median": {
+    "A": 2.373,
+    "C": 2.373
+   },
+   "verdict": "pass"
+  },
+  "C_host mtp prefill 32768": {
+   "round_medians_adjusted": {
+    "0": 0.913,
+    "1": 0.9084,
+    "2": 0.9121
+   },
+   "round_medians_raw": {
+    "0": 0.9157,
+    "1": 0.9112,
+    "2": 0.9149
+   },
+   "spans": {
+    "0": 8,
+    "1": 8,
+    "2": 8
+   },
+   "median_round": 0.9121,
+   "median_round_raw": 0.9149,
+   "penalty": 0.003,
+   "bar": 0.97,
+   "verdict": "fail"
+  },
+  "C_host mtp decode 32768": {
+   "round_medians_adjusted": {
+    "0": 0.9863,
+    "1": 0.986,
+    "2": 0.9868
+   },
+   "round_medians_raw": {
+    "0": 0.9893,
+    "1": 0.989,
+    "2": 0.9897
+   },
+   "spans": {
+    "0": 8,
+    "1": 8,
+    "2": 8
+   },
+   "median_round": 0.9863,
+   "median_round_raw": 0.9893,
+   "penalty": 0.003,
+   "bar": null
+  }
+ },
+ "void_arm_rounds": [],
+ "errors": {},
+ "max_model_len": {
+  "out_mtp_mtp_32k r0 A": 33792,
+  "out_mtp_mtp_32k r0 C_device": 262144,
+  "out_mtp_mtp_32k r0 C_host": 262144,
+  "out_mtp_mtp_32k r1 C_host": 262144,
+  "out_mtp_mtp_32k r1 C_device": 262144,
+  "out_mtp_mtp_32k r1 A": 33792,
+  "out_mtp_mtp_32k r2 A": 33792,
+  "out_mtp_mtp_32k r2 C_device": 262144,
+  "out_mtp_mtp_32k r2 C_host": 262144,
+  "out_mtp_mtp_short r0 A": 33792,
+  "out_mtp_mtp_short r0 C_device": 262144,
+  "out_mtp_mtp_short r0 C_host": 262144,
+  "out_mtp_mtp_short r1 C_host": 262144,
+  "out_mtp_mtp_short r1 C_device": 262144,
+  "out_mtp_mtp_short r1 A": 33792,
+  "out_mtp_mtp_short r2 A": 33792,
+  "out_mtp_mtp_short r2 C_device": 262144,
+  "out_mtp_mtp_short r2 C_host": 262144,
+  "out_off_off_32k r0 A": 33792,
+  "out_off_off_32k r0 C_device": 262144,
+  "out_off_off_32k r0 C_host": 262144,
+  "out_off_off_32k r1 C_host": 262144,
+  "out_off_off_32k r1 C_device": 262144,
+  "out_off_off_32k r1 A": 33792,
+  "out_off_off_32k r2 A": 33792,
+  "out_off_off_32k r2 C_device": 262144,
+  "out_off_off_32k r2 C_host": 262144,
+  "out_off_off_short r0 A": 33792,
+  "out_off_off_short r0 C_device": 262144,
+  "out_off_off_short r0 C_host": 262144,
+  "out_off_off_short r1 C_host": 262144,
+  "out_off_off_short r1 C_device": 262144,
+  "out_off_off_short r1 A": 33792,
+  "out_off_off_short r2 A": 33792,
+  "out_off_off_short r2 C_device": 262144,
+  "out_off_off_short r2 C_host": 262144
+ },
+ "arms": {
+  "off": [
+   {
+    "name": "A",
+    "engine": "holon",
+    "lock": "plans/unsloth/Qwen4-35B-A3B-GGUF/Qwen4-35B-A3B-UD-Q4_K_XL@1de1def5050b865f/rtx-5090/cu130-torch2.11/9.lock",
+    "ctx": 33792,
+    "seqs": 4,
+    "flags": "--auto --max-draft-tokens 0",
+    "lock_sha256": "0dcaab0ce5207cd72a7ef1747ec61ce259da2a06ca44a1e47977a9c713fae1eb"
+   },
+   {
+    "name": "C_device",
+    "engine": "holon",
+    "lock": "plans/unsloth/Qwen4-35B-A3B-GGUF/Qwen4-35B-A3B-UD-Q4_K_XL@1de1def5050b865f/rtx-5090/cu130-torch2.11/12.lock",
+    "ctx": 262144,
+    "seqs": 4,
+    "flags": "--auto --max-draft-tokens 0",
+    "lock_sha256": "9b7ad5fc620fab571e4e65698ef826739665e923d6d467f54a8c864ca186c739"
+   },
+   {
+    "name": "C_host",
+    "engine": "holon",
+    "lock": "plans/unsloth/Qwen4-35B-A3B-GGUF/Qwen4-35B-A3B-UD-Q4_K_XL@1de1def5050b865f/rtx-5090/cu130-torch2.11/12.lock",
+    "ctx": 262144,
+    "seqs": 4,
+    "flags": "--auto --max-draft-tokens 0 --plugin-options qsa.kv=host",
+    "lock_sha256": "9b7ad5fc620fab571e4e65698ef826739665e923d6d467f54a8c864ca186c739"
+   }
+  ],
+  "mtp": [
+   {
+    "name": "A",
+    "engine": "holon",
+    "lock": "plans/unsloth/Qwen4-35B-A3B-GGUF/Qwen4-35B-A3B-UD-Q4_K_XL@1de1def5050b865f/rtx-5090/cu130-torch2.11/9.lock",
+    "ctx": 33792,
+    "seqs": 4,
+    "flags": "--auto",
+    "lock_sha256": "0dcaab0ce5207cd72a7ef1747ec61ce259da2a06ca44a1e47977a9c713fae1eb"
+   },
+   {
+    "name": "C_device",
+    "engine": "holon",
+    "lock": "plans/unsloth/Qwen4-35B-A3B-GGUF/Qwen4-35B-A3B-UD-Q4_K_XL@1de1def5050b865f/rtx-5090/cu130-torch2.11/12.lock",
+    "ctx": 262144,
+    "seqs": 4,
+    "flags": "--auto",
+    "lock_sha256": "9b7ad5fc620fab571e4e65698ef826739665e923d6d467f54a8c864ca186c739"
+   },
+   {
+    "name": "C_host",
+    "engine": "holon",
+    "lock": "plans/unsloth/Qwen4-35B-A3B-GGUF/Qwen4-35B-A3B-UD-Q4_K_XL@1de1def5050b865f/rtx-5090/cu130-torch2.11/12.lock",
+    "ctx": 262144,
+    "seqs": 4,
+    "flags": "--auto --plugin-options qsa.kv=host",
+    "lock_sha256": "9b7ad5fc620fab571e4e65698ef826739665e923d6d467f54a8c864ca186c739"
+   }
+  ]
+ },
+ "per_request": {
+  "out_mtp_mtp_32k r0 A": [
+   {
+    "key": "32768/0",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 515,
+    "tier.page_stores": 515,
+    "tier.payload_stores": 4,
+    "triton_compiles": 2
+   },
+   {
+    "key": "32768/1",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 515,
+    "tier.page_stores": 515,
+    "tier.payload_stores": 4,
+    "tier.evicted_pages": 509
+   },
+   {
+    "key": "32768/2",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 516,
+    "tier.page_stores": 516,
+    "tier.payload_stores": 4,
+    "tier.evicted_pages": 516
+   },
+   {
+    "key": "32768/3",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 516,
+    "tier.page_stores": 516,
+    "tier.payload_stores": 4,
+    "tier.evicted_pages": 516
+   },
+   {
+    "key": "32768/4",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 515,
+    "tier.page_stores": 515,
+    "tier.payload_stores": 4,
+    "tier.evicted_pages": 515
+   },
+   {
+    "key": "32768/5",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 515,
+    "tier.page_stores": 515,
+    "tier.payload_stores": 4,
+    "tier.evicted_pages": 515
+   },
+   {
+    "key": "32768/6",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 516,
+    "tier.page_stores": 516,
+    "tier.payload_stores": 4,
+    "tier.evicted_pages": 516
+   },
+   {
+    "key": "32768/7",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 516,
+    "tier.page_stores": 516,
+    "tier.payload_stores": 4,
+    "tier.evicted_pages": 516
+   }
+  ],
+  "out_mtp_mtp_32k r0 C_device": [
+   {
+    "key": "32768/0",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 515,
+    "tier.page_stores": 515,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "32768/1",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 515,
+    "tier.page_stores": 515,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "32768/2",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 516,
+    "tier.page_stores": 516,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "32768/3",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 516,
+    "tier.page_stores": 516,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "32768/4",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 515,
+    "tier.page_stores": 515,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "32768/5",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 515,
+    "tier.page_stores": 515,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "32768/6",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 516,
+    "tier.page_stores": 516,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "32768/7",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 516,
+    "tier.page_stores": 516,
+    "tier.payload_stores": 4,
+    "tier.evicted_pages": 495
+   }
+  ],
+  "out_mtp_mtp_32k r0 C_host": [
+   {
+    "key": "32768/0",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 515,
+    "tier.page_stores": 515,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "32768/1",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 515,
+    "tier.page_stores": 515,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "32768/2",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 516,
+    "tier.page_stores": 516,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "32768/3",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 516,
+    "tier.page_stores": 516,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "32768/4",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 515,
+    "tier.page_stores": 515,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "32768/5",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 515,
+    "tier.page_stores": 515,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "32768/6",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 516,
+    "tier.page_stores": 516,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "32768/7",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 516,
+    "tier.page_stores": 516,
+    "tier.payload_stores": 4,
+    "tier.evicted_pages": 495
+   }
+  ],
+  "out_mtp_mtp_32k r1 C_host": [
+   {
+    "key": "32768/0",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 515,
+    "tier.page_stores": 515,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "32768/1",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 515,
+    "tier.page_stores": 515,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "32768/2",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 516,
+    "tier.page_stores": 516,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "32768/3",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 516,
+    "tier.page_stores": 516,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "32768/4",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 515,
+    "tier.page_stores": 515,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "32768/5",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 515,
+    "tier.page_stores": 515,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "32768/6",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 516,
+    "tier.page_stores": 516,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "32768/7",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 516,
+    "tier.page_stores": 516,
+    "tier.payload_stores": 4,
+    "tier.evicted_pages": 495
+   }
+  ],
+  "out_mtp_mtp_32k r1 C_device": [
+   {
+    "key": "32768/0",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 515,
+    "tier.page_stores": 515,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "32768/1",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 515,
+    "tier.page_stores": 515,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "32768/2",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 516,
+    "tier.page_stores": 516,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "32768/3",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 516,
+    "tier.page_stores": 516,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "32768/4",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 515,
+    "tier.page_stores": 515,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "32768/5",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 515,
+    "tier.page_stores": 515,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "32768/6",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 516,
+    "tier.page_stores": 516,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "32768/7",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 516,
+    "tier.page_stores": 516,
+    "tier.payload_stores": 4,
+    "tier.evicted_pages": 495
+   }
+  ],
+  "out_mtp_mtp_32k r1 A": [
+   {
+    "key": "32768/0",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 515,
+    "tier.page_stores": 515,
+    "tier.payload_stores": 4,
+    "triton_compiles": 2
+   },
+   {
+    "key": "32768/1",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 515,
+    "tier.page_stores": 515,
+    "tier.payload_stores": 4,
+    "tier.evicted_pages": 509
+   },
+   {
+    "key": "32768/2",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 516,
+    "tier.page_stores": 516,
+    "tier.payload_stores": 4,
+    "tier.evicted_pages": 516
+   },
+   {
+    "key": "32768/3",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 516,
+    "tier.page_stores": 516,
+    "tier.payload_stores": 4,
+    "tier.evicted_pages": 516
+   },
+   {
+    "key": "32768/4",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 515,
+    "tier.page_stores": 515,
+    "tier.payload_stores": 4,
+    "tier.evicted_pages": 515
+   },
+   {
+    "key": "32768/5",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 515,
+    "tier.page_stores": 515,
+    "tier.payload_stores": 4,
+    "tier.evicted_pages": 515
+   },
+   {
+    "key": "32768/6",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 516,
+    "tier.page_stores": 516,
+    "tier.payload_stores": 4,
+    "tier.evicted_pages": 516
+   },
+   {
+    "key": "32768/7",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 516,
+    "tier.page_stores": 516,
+    "tier.payload_stores": 4,
+    "tier.evicted_pages": 516
+   }
+  ],
+  "out_mtp_mtp_32k r2 A": [
+   {
+    "key": "32768/0",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 515,
+    "tier.page_stores": 515,
+    "tier.payload_stores": 4,
+    "triton_compiles": 2
+   },
+   {
+    "key": "32768/1",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 515,
+    "tier.page_stores": 515,
+    "tier.payload_stores": 4,
+    "tier.evicted_pages": 509
+   },
+   {
+    "key": "32768/2",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 516,
+    "tier.page_stores": 516,
+    "tier.payload_stores": 4,
+    "tier.evicted_pages": 516
+   },
+   {
+    "key": "32768/3",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 516,
+    "tier.page_stores": 516,
+    "tier.payload_stores": 4,
+    "tier.evicted_pages": 516
+   },
+   {
+    "key": "32768/4",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 515,
+    "tier.page_stores": 515,
+    "tier.payload_stores": 4,
+    "tier.evicted_pages": 515
+   },
+   {
+    "key": "32768/5",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 515,
+    "tier.page_stores": 515,
+    "tier.payload_stores": 4,
+    "tier.evicted_pages": 515
+   },
+   {
+    "key": "32768/6",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 516,
+    "tier.page_stores": 516,
+    "tier.payload_stores": 4,
+    "tier.evicted_pages": 516
+   },
+   {
+    "key": "32768/7",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 516,
+    "tier.page_stores": 516,
+    "tier.payload_stores": 4,
+    "tier.evicted_pages": 516
+   }
+  ],
+  "out_mtp_mtp_32k r2 C_device": [
+   {
+    "key": "32768/0",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 515,
+    "tier.page_stores": 515,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "32768/1",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 515,
+    "tier.page_stores": 515,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "32768/2",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 516,
+    "tier.page_stores": 516,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "32768/3",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 516,
+    "tier.page_stores": 516,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "32768/4",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 515,
+    "tier.page_stores": 515,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "32768/5",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 515,
+    "tier.page_stores": 515,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "32768/6",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 516,
+    "tier.page_stores": 516,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "32768/7",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 516,
+    "tier.page_stores": 516,
+    "tier.payload_stores": 4,
+    "tier.evicted_pages": 495
+   }
+  ],
+  "out_mtp_mtp_32k r2 C_host": [
+   {
+    "key": "32768/0",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 515,
+    "tier.page_stores": 515,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "32768/1",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 515,
+    "tier.page_stores": 515,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "32768/2",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 516,
+    "tier.page_stores": 516,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "32768/3",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 516,
+    "tier.page_stores": 516,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "32768/4",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 515,
+    "tier.page_stores": 515,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "32768/5",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 515,
+    "tier.page_stores": 515,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "32768/6",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 516,
+    "tier.page_stores": 516,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "32768/7",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 516,
+    "tier.page_stores": 516,
+    "tier.payload_stores": 4,
+    "tier.evicted_pages": 495
+   }
+  ],
+  "out_mtp_mtp_short r0 A": [
+   {
+    "key": "1024/0",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 20,
+    "tier.page_stores": 20,
+    "tier.payload_stores": 4,
+    "triton_compiles": 1
+   },
+   {
+    "key": "1024/1",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 20,
+    "tier.page_stores": 20,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "1024/2",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 20,
+    "tier.page_stores": 20,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "1024/3",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 20,
+    "tier.page_stores": 20,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "1024/4",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 20,
+    "tier.page_stores": 20,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "1024/5",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 19,
+    "tier.page_stores": 19,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "1024/6",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 20,
+    "tier.page_stores": 20,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "1024/7",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 19,
+    "tier.page_stores": 19,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "4096/0",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 67,
+    "tier.page_stores": 67,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "4096/1",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 68,
+    "tier.page_stores": 68,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "4096/2",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 68,
+    "tier.page_stores": 68,
+    "tier.payload_stores": 4,
+    "triton_compiles": 2
+   },
+   {
+    "key": "4096/3",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 68,
+    "tier.page_stores": 68,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "4096/4",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 68,
+    "tier.page_stores": 68,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "4096/5",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 68,
+    "tier.page_stores": 68,
+    "tier.payload_stores": 4,
+    "tier.evicted_pages": 44
+   },
+   {
+    "key": "4096/6",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 68,
+    "tier.page_stores": 68,
+    "tier.payload_stores": 4,
+    "tier.evicted_pages": 68
+   },
+   {
+    "key": "4096/7",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 68,
+    "tier.page_stores": 68,
+    "tier.payload_stores": 4,
+    "tier.evicted_pages": 68
+   }
+  ],
+  "out_mtp_mtp_short r0 C_device": [
+   {
+    "key": "1024/0",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 20,
+    "tier.page_stores": 20,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "1024/1",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 20,
+    "tier.page_stores": 20,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "1024/2",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 20,
+    "tier.page_stores": 20,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "1024/3",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 20,
+    "tier.page_stores": 20,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "1024/4",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 20,
+    "tier.page_stores": 20,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "1024/5",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 19,
+    "tier.page_stores": 19,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "1024/6",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 20,
+    "tier.page_stores": 20,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "1024/7",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 19,
+    "tier.page_stores": 19,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "4096/0",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 67,
+    "tier.page_stores": 67,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "4096/1",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 68,
+    "tier.page_stores": 68,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "4096/2",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 68,
+    "tier.page_stores": 68,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "4096/3",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 68,
+    "tier.page_stores": 68,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "4096/4",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 68,
+    "tier.page_stores": 68,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "4096/5",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 68,
+    "tier.page_stores": 68,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "4096/6",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 68,
+    "tier.page_stores": 68,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "4096/7",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 68,
+    "tier.page_stores": 68,
+    "tier.payload_stores": 4
+   }
+  ],
+  "out_mtp_mtp_short r0 C_host": [
+   {
+    "key": "1024/0",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 20,
+    "tier.page_stores": 20,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "1024/1",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 20,
+    "tier.page_stores": 20,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "1024/2",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 20,
+    "tier.page_stores": 20,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "1024/3",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 20,
+    "tier.page_stores": 20,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "1024/4",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 20,
+    "tier.page_stores": 20,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "1024/5",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 19,
+    "tier.page_stores": 19,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "1024/6",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 20,
+    "tier.page_stores": 20,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "1024/7",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 19,
+    "tier.page_stores": 19,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "4096/0",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 67,
+    "tier.page_stores": 67,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "4096/1",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 68,
+    "tier.page_stores": 68,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "4096/2",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 68,
+    "tier.page_stores": 68,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "4096/3",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 68,
+    "tier.page_stores": 68,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "4096/4",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 68,
+    "tier.page_stores": 68,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "4096/5",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 68,
+    "tier.page_stores": 68,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "4096/6",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 68,
+    "tier.page_stores": 68,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "4096/7",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 68,
+    "tier.page_stores": 68,
+    "tier.payload_stores": 4
+   }
+  ],
+  "out_mtp_mtp_short r1 C_host": [
+   {
+    "key": "1024/0",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 20,
+    "tier.page_stores": 20,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "1024/1",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 20,
+    "tier.page_stores": 20,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "1024/2",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 20,
+    "tier.page_stores": 20,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "1024/3",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 20,
+    "tier.page_stores": 20,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "1024/4",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 20,
+    "tier.page_stores": 20,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "1024/5",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 19,
+    "tier.page_stores": 19,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "1024/6",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 20,
+    "tier.page_stores": 20,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "1024/7",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 19,
+    "tier.page_stores": 19,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "4096/0",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 67,
+    "tier.page_stores": 67,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "4096/1",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 68,
+    "tier.page_stores": 68,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "4096/2",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 68,
+    "tier.page_stores": 68,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "4096/3",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 68,
+    "tier.page_stores": 68,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "4096/4",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 68,
+    "tier.page_stores": 68,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "4096/5",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 68,
+    "tier.page_stores": 68,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "4096/6",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 68,
+    "tier.page_stores": 68,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "4096/7",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 68,
+    "tier.page_stores": 68,
+    "tier.payload_stores": 4
+   }
+  ],
+  "out_mtp_mtp_short r1 C_device": [
+   {
+    "key": "1024/0",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 20,
+    "tier.page_stores": 20,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "1024/1",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 20,
+    "tier.page_stores": 20,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "1024/2",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 20,
+    "tier.page_stores": 20,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "1024/3",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 20,
+    "tier.page_stores": 20,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "1024/4",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 20,
+    "tier.page_stores": 20,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "1024/5",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 19,
+    "tier.page_stores": 19,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "1024/6",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 20,
+    "tier.page_stores": 20,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "1024/7",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 19,
+    "tier.page_stores": 19,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "4096/0",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 67,
+    "tier.page_stores": 67,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "4096/1",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 68,
+    "tier.page_stores": 68,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "4096/2",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 68,
+    "tier.page_stores": 68,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "4096/3",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 68,
+    "tier.page_stores": 68,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "4096/4",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 68,
+    "tier.page_stores": 68,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "4096/5",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 68,
+    "tier.page_stores": 68,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "4096/6",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 68,
+    "tier.page_stores": 68,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "4096/7",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 68,
+    "tier.page_stores": 68,
+    "tier.payload_stores": 4
+   }
+  ],
+  "out_mtp_mtp_short r1 A": [
+   {
+    "key": "1024/0",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 20,
+    "tier.page_stores": 20,
+    "tier.payload_stores": 4,
+    "triton_compiles": 1
+   },
+   {
+    "key": "1024/1",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 20,
+    "tier.page_stores": 20,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "1024/2",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 20,
+    "tier.page_stores": 20,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "1024/3",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 20,
+    "tier.page_stores": 20,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "1024/4",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 20,
+    "tier.page_stores": 20,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "1024/5",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 19,
+    "tier.page_stores": 19,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "1024/6",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 20,
+    "tier.page_stores": 20,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "1024/7",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 19,
+    "tier.page_stores": 19,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "4096/0",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 67,
+    "tier.page_stores": 67,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "4096/1",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 68,
+    "tier.page_stores": 68,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "4096/2",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 68,
+    "tier.page_stores": 68,
+    "tier.payload_stores": 4,
+    "triton_compiles": 2
+   },
+   {
+    "key": "4096/3",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 68,
+    "tier.page_stores": 68,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "4096/4",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 68,
+    "tier.page_stores": 68,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "4096/5",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 68,
+    "tier.page_stores": 68,
+    "tier.payload_stores": 4,
+    "tier.evicted_pages": 44
+   },
+   {
+    "key": "4096/6",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 68,
+    "tier.page_stores": 68,
+    "tier.payload_stores": 4,
+    "tier.evicted_pages": 68
+   },
+   {
+    "key": "4096/7",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 68,
+    "tier.page_stores": 68,
+    "tier.payload_stores": 4,
+    "tier.evicted_pages": 68
+   }
+  ],
+  "out_mtp_mtp_short r2 A": [
+   {
+    "key": "1024/0",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 20,
+    "tier.page_stores": 20,
+    "tier.payload_stores": 4,
+    "triton_compiles": 1
+   },
+   {
+    "key": "1024/1",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 20,
+    "tier.page_stores": 20,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "1024/2",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 20,
+    "tier.page_stores": 20,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "1024/3",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 20,
+    "tier.page_stores": 20,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "1024/4",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 20,
+    "tier.page_stores": 20,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "1024/5",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 19,
+    "tier.page_stores": 19,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "1024/6",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 20,
+    "tier.page_stores": 20,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "1024/7",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 19,
+    "tier.page_stores": 19,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "4096/0",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 67,
+    "tier.page_stores": 67,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "4096/1",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 68,
+    "tier.page_stores": 68,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "4096/2",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 68,
+    "tier.page_stores": 68,
+    "tier.payload_stores": 4,
+    "triton_compiles": 2
+   },
+   {
+    "key": "4096/3",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 68,
+    "tier.page_stores": 68,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "4096/4",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 68,
+    "tier.page_stores": 68,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "4096/5",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 68,
+    "tier.page_stores": 68,
+    "tier.payload_stores": 4,
+    "tier.evicted_pages": 44
+   },
+   {
+    "key": "4096/6",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 68,
+    "tier.page_stores": 68,
+    "tier.payload_stores": 4,
+    "tier.evicted_pages": 68
+   },
+   {
+    "key": "4096/7",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 68,
+    "tier.page_stores": 68,
+    "tier.payload_stores": 4,
+    "tier.evicted_pages": 68
+   }
+  ],
+  "out_mtp_mtp_short r2 C_device": [
+   {
+    "key": "1024/0",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 20,
+    "tier.page_stores": 20,
+    "tier.payload_stores": 4,
+    "triton_compiles": 1
+   },
+   {
+    "key": "1024/1",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 20,
+    "tier.page_stores": 20,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "1024/2",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 20,
+    "tier.page_stores": 20,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "1024/3",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 20,
+    "tier.page_stores": 20,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "1024/4",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 20,
+    "tier.page_stores": 20,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "1024/5",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 19,
+    "tier.page_stores": 19,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "1024/6",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 20,
+    "tier.page_stores": 20,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "1024/7",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 19,
+    "tier.page_stores": 19,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "4096/0",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 67,
+    "tier.page_stores": 67,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "4096/1",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 68,
+    "tier.page_stores": 68,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "4096/2",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 68,
+    "tier.page_stores": 68,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "4096/3",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 68,
+    "tier.page_stores": 68,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "4096/4",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 68,
+    "tier.page_stores": 68,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "4096/5",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 68,
+    "tier.page_stores": 68,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "4096/6",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 68,
+    "tier.page_stores": 68,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "4096/7",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 68,
+    "tier.page_stores": 68,
+    "tier.payload_stores": 4
+   }
+  ],
+  "out_mtp_mtp_short r2 C_host": [
+   {
+    "key": "1024/0",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 20,
+    "tier.page_stores": 20,
+    "tier.payload_stores": 4,
+    "triton_compiles": 1
+   },
+   {
+    "key": "1024/1",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 20,
+    "tier.page_stores": 20,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "1024/2",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 20,
+    "tier.page_stores": 20,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "1024/3",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 20,
+    "tier.page_stores": 20,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "1024/4",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 20,
+    "tier.page_stores": 20,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "1024/5",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 19,
+    "tier.page_stores": 19,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "1024/6",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 20,
+    "tier.page_stores": 20,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "1024/7",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 19,
+    "tier.page_stores": 19,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "4096/0",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 67,
+    "tier.page_stores": 67,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "4096/1",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 68,
+    "tier.page_stores": 68,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "4096/2",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 68,
+    "tier.page_stores": 68,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "4096/3",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 68,
+    "tier.page_stores": 68,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "4096/4",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 68,
+    "tier.page_stores": 68,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "4096/5",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 68,
+    "tier.page_stores": 68,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "4096/6",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 68,
+    "tier.page_stores": 68,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "4096/7",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 68,
+    "tier.page_stores": 68,
+    "tier.payload_stores": 4
+   }
+  ],
+  "out_off_off_32k r0 A": [
+   {
+    "key": "32768/0",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 515,
+    "tier.page_stores": 515,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "32768/1",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 515,
+    "tier.page_stores": 515,
+    "tier.payload_stores": 4,
+    "tier.evicted_pages": 406
+   },
+   {
+    "key": "32768/2",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 515,
+    "tier.page_stores": 515,
+    "tier.payload_stores": 4,
+    "tier.evicted_pages": 515
+   },
+   {
+    "key": "32768/3",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 515,
+    "tier.page_stores": 515,
+    "tier.payload_stores": 4,
+    "tier.evicted_pages": 515
+   },
+   {
+    "key": "32768/4",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 515,
+    "tier.page_stores": 515,
+    "tier.payload_stores": 4,
+    "tier.evicted_pages": 515
+   },
+   {
+    "key": "32768/5",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 515,
+    "tier.page_stores": 515,
+    "tier.payload_stores": 4,
+    "tier.evicted_pages": 515
+   }
+  ],
+  "out_off_off_32k r0 C_device": [
+   {
+    "key": "32768/0",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 515,
+    "tier.page_stores": 515,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "32768/1",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 515,
+    "tier.page_stores": 515,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "32768/2",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 515,
+    "tier.page_stores": 515,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "32768/3",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 515,
+    "tier.page_stores": 515,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "32768/4",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 515,
+    "tier.page_stores": 515,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "32768/5",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 515,
+    "tier.page_stores": 515,
+    "tier.payload_stores": 4
+   }
+  ],
+  "out_off_off_32k r0 C_host": [
+   {
+    "key": "32768/0",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 515,
+    "tier.page_stores": 515,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "32768/1",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 515,
+    "tier.page_stores": 515,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "32768/2",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 515,
+    "tier.page_stores": 515,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "32768/3",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 515,
+    "tier.page_stores": 515,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "32768/4",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 515,
+    "tier.page_stores": 515,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "32768/5",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 515,
+    "tier.page_stores": 515,
+    "tier.payload_stores": 4
+   }
+  ],
+  "out_off_off_32k r1 C_host": [
+   {
+    "key": "32768/0",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 515,
+    "tier.page_stores": 515,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "32768/1",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 515,
+    "tier.page_stores": 515,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "32768/2",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 515,
+    "tier.page_stores": 515,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "32768/3",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 515,
+    "tier.page_stores": 515,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "32768/4",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 515,
+    "tier.page_stores": 515,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "32768/5",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 515,
+    "tier.page_stores": 515,
+    "tier.payload_stores": 4
+   }
+  ],
+  "out_off_off_32k r1 C_device": [
+   {
+    "key": "32768/0",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 515,
+    "tier.page_stores": 515,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "32768/1",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 515,
+    "tier.page_stores": 515,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "32768/2",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 515,
+    "tier.page_stores": 515,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "32768/3",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 515,
+    "tier.page_stores": 515,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "32768/4",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 515,
+    "tier.page_stores": 515,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "32768/5",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 515,
+    "tier.page_stores": 515,
+    "tier.payload_stores": 4
+   }
+  ],
+  "out_off_off_32k r1 A": [
+   {
+    "key": "32768/0",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 515,
+    "tier.page_stores": 515,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "32768/1",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 515,
+    "tier.page_stores": 515,
+    "tier.payload_stores": 4,
+    "tier.evicted_pages": 406
+   },
+   {
+    "key": "32768/2",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 515,
+    "tier.page_stores": 515,
+    "tier.payload_stores": 4,
+    "tier.evicted_pages": 515
+   },
+   {
+    "key": "32768/3",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 515,
+    "tier.page_stores": 515,
+    "tier.payload_stores": 4,
+    "tier.evicted_pages": 515
+   },
+   {
+    "key": "32768/4",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 515,
+    "tier.page_stores": 515,
+    "tier.payload_stores": 4,
+    "tier.evicted_pages": 515
+   },
+   {
+    "key": "32768/5",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 515,
+    "tier.page_stores": 515,
+    "tier.payload_stores": 4,
+    "tier.evicted_pages": 515
+   }
+  ],
+  "out_off_off_32k r2 A": [
+   {
+    "key": "32768/0",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 515,
+    "tier.page_stores": 515,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "32768/1",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 515,
+    "tier.page_stores": 515,
+    "tier.payload_stores": 4,
+    "tier.evicted_pages": 406
+   },
+   {
+    "key": "32768/2",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 515,
+    "tier.page_stores": 515,
+    "tier.payload_stores": 4,
+    "tier.evicted_pages": 515
+   },
+   {
+    "key": "32768/3",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 515,
+    "tier.page_stores": 515,
+    "tier.payload_stores": 4,
+    "tier.evicted_pages": 515
+   },
+   {
+    "key": "32768/4",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 515,
+    "tier.page_stores": 515,
+    "tier.payload_stores": 4,
+    "tier.evicted_pages": 515
+   },
+   {
+    "key": "32768/5",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 515,
+    "tier.page_stores": 515,
+    "tier.payload_stores": 4,
+    "tier.evicted_pages": 515
+   }
+  ],
+  "out_off_off_32k r2 C_device": [
+   {
+    "key": "32768/0",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 515,
+    "tier.page_stores": 515,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "32768/1",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 515,
+    "tier.page_stores": 515,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "32768/2",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 515,
+    "tier.page_stores": 515,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "32768/3",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 515,
+    "tier.page_stores": 515,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "32768/4",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 515,
+    "tier.page_stores": 515,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "32768/5",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 515,
+    "tier.page_stores": 515,
+    "tier.payload_stores": 4
+   }
+  ],
+  "out_off_off_32k r2 C_host": [
+   {
+    "key": "32768/0",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 515,
+    "tier.page_stores": 515,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "32768/1",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 515,
+    "tier.page_stores": 515,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "32768/2",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 515,
+    "tier.page_stores": 515,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "32768/3",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 515,
+    "tier.page_stores": 515,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "32768/4",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 515,
+    "tier.page_stores": 515,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "32768/5",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 515,
+    "tier.page_stores": 515,
+    "tier.payload_stores": 4
+   }
+  ],
+  "out_off_off_short r0 A": [
+   {
+    "key": "1024/0",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 19,
+    "tier.page_stores": 19,
+    "tier.payload_stores": 4,
+    "triton_compiles": 1
+   },
+   {
+    "key": "1024/1",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 19,
+    "tier.page_stores": 19,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "1024/2",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 19,
+    "tier.page_stores": 19,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "1024/3",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 19,
+    "tier.page_stores": 19,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "1024/4",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 19,
+    "tier.page_stores": 19,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "1024/5",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 19,
+    "tier.page_stores": 19,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "4096/0",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 67,
+    "tier.page_stores": 67,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "4096/1",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 67,
+    "tier.page_stores": 67,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "4096/2",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 67,
+    "tier.page_stores": 67,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "4096/3",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 67,
+    "tier.page_stores": 67,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "4096/4",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 67,
+    "tier.page_stores": 67,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "4096/5",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 67,
+    "tier.page_stores": 67,
+    "tier.payload_stores": 4
+   }
+  ],
+  "out_off_off_short r0 C_device": [
+   {
+    "key": "1024/0",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 19,
+    "tier.page_stores": 19,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "1024/1",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 19,
+    "tier.page_stores": 19,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "1024/2",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 19,
+    "tier.page_stores": 19,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "1024/3",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 19,
+    "tier.page_stores": 19,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "1024/4",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 19,
+    "tier.page_stores": 19,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "1024/5",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 19,
+    "tier.page_stores": 19,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "4096/0",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 67,
+    "tier.page_stores": 67,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "4096/1",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 67,
+    "tier.page_stores": 67,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "4096/2",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 67,
+    "tier.page_stores": 67,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "4096/3",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 67,
+    "tier.page_stores": 67,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "4096/4",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 67,
+    "tier.page_stores": 67,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "4096/5",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 67,
+    "tier.page_stores": 67,
+    "tier.payload_stores": 4
+   }
+  ],
+  "out_off_off_short r0 C_host": [
+   {
+    "key": "1024/0",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 19,
+    "tier.page_stores": 19,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "1024/1",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 19,
+    "tier.page_stores": 19,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "1024/2",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 19,
+    "tier.page_stores": 19,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "1024/3",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 19,
+    "tier.page_stores": 19,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "1024/4",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 19,
+    "tier.page_stores": 19,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "1024/5",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 19,
+    "tier.page_stores": 19,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "4096/0",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 67,
+    "tier.page_stores": 67,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "4096/1",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 67,
+    "tier.page_stores": 67,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "4096/2",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 67,
+    "tier.page_stores": 67,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "4096/3",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 67,
+    "tier.page_stores": 67,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "4096/4",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 67,
+    "tier.page_stores": 67,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "4096/5",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 67,
+    "tier.page_stores": 67,
+    "tier.payload_stores": 4
+   }
+  ],
+  "out_off_off_short r1 C_host": [
+   {
+    "key": "1024/0",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 19,
+    "tier.page_stores": 19,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "1024/1",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 19,
+    "tier.page_stores": 19,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "1024/2",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 19,
+    "tier.page_stores": 19,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "1024/3",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 19,
+    "tier.page_stores": 19,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "1024/4",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 19,
+    "tier.page_stores": 19,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "1024/5",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 19,
+    "tier.page_stores": 19,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "4096/0",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 67,
+    "tier.page_stores": 67,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "4096/1",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 67,
+    "tier.page_stores": 67,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "4096/2",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 67,
+    "tier.page_stores": 67,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "4096/3",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 67,
+    "tier.page_stores": 67,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "4096/4",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 67,
+    "tier.page_stores": 67,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "4096/5",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 67,
+    "tier.page_stores": 67,
+    "tier.payload_stores": 4
+   }
+  ],
+  "out_off_off_short r1 C_device": [
+   {
+    "key": "1024/0",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 19,
+    "tier.page_stores": 19,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "1024/1",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 19,
+    "tier.page_stores": 19,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "1024/2",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 19,
+    "tier.page_stores": 19,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "1024/3",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 19,
+    "tier.page_stores": 19,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "1024/4",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 19,
+    "tier.page_stores": 19,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "1024/5",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 19,
+    "tier.page_stores": 19,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "4096/0",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 67,
+    "tier.page_stores": 67,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "4096/1",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 67,
+    "tier.page_stores": 67,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "4096/2",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 67,
+    "tier.page_stores": 67,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "4096/3",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 67,
+    "tier.page_stores": 67,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "4096/4",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 67,
+    "tier.page_stores": 67,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "4096/5",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 67,
+    "tier.page_stores": 67,
+    "tier.payload_stores": 4
+   }
+  ],
+  "out_off_off_short r1 A": [
+   {
+    "key": "1024/0",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 19,
+    "tier.page_stores": 19,
+    "tier.payload_stores": 4,
+    "triton_compiles": 1
+   },
+   {
+    "key": "1024/1",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 19,
+    "tier.page_stores": 19,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "1024/2",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 19,
+    "tier.page_stores": 19,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "1024/3",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 19,
+    "tier.page_stores": 19,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "1024/4",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 19,
+    "tier.page_stores": 19,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "1024/5",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 19,
+    "tier.page_stores": 19,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "4096/0",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 67,
+    "tier.page_stores": 67,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "4096/1",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 67,
+    "tier.page_stores": 67,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "4096/2",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 67,
+    "tier.page_stores": 67,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "4096/3",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 67,
+    "tier.page_stores": 67,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "4096/4",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 67,
+    "tier.page_stores": 67,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "4096/5",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 67,
+    "tier.page_stores": 67,
+    "tier.payload_stores": 4
+   }
+  ],
+  "out_off_off_short r2 A": [
+   {
+    "key": "1024/0",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 19,
+    "tier.page_stores": 19,
+    "tier.payload_stores": 4,
+    "triton_compiles": 1
+   },
+   {
+    "key": "1024/1",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 19,
+    "tier.page_stores": 19,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "1024/2",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 19,
+    "tier.page_stores": 19,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "1024/3",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 19,
+    "tier.page_stores": 19,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "1024/4",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 19,
+    "tier.page_stores": 19,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "1024/5",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 19,
+    "tier.page_stores": 19,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "4096/0",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 67,
+    "tier.page_stores": 67,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "4096/1",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 67,
+    "tier.page_stores": 67,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "4096/2",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 67,
+    "tier.page_stores": 67,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "4096/3",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 67,
+    "tier.page_stores": 67,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "4096/4",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 67,
+    "tier.page_stores": 67,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "4096/5",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 67,
+    "tier.page_stores": 67,
+    "tier.payload_stores": 4
+   }
+  ],
+  "out_off_off_short r2 C_device": [
+   {
+    "key": "1024/0",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 19,
+    "tier.page_stores": 19,
+    "tier.payload_stores": 4,
+    "triton_compiles": 1
+   },
+   {
+    "key": "1024/1",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 19,
+    "tier.page_stores": 19,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "1024/2",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 19,
+    "tier.page_stores": 19,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "1024/3",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 19,
+    "tier.page_stores": 19,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "1024/4",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 19,
+    "tier.page_stores": 19,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "1024/5",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 19,
+    "tier.page_stores": 19,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "4096/0",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 67,
+    "tier.page_stores": 67,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "4096/1",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 67,
+    "tier.page_stores": 67,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "4096/2",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 67,
+    "tier.page_stores": 67,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "4096/3",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 67,
+    "tier.page_stores": 67,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "4096/4",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 67,
+    "tier.page_stores": 67,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "4096/5",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 67,
+    "tier.page_stores": 67,
+    "tier.payload_stores": 4
+   }
+  ],
+  "out_off_off_short r2 C_host": [
+   {
+    "key": "1024/0",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 19,
+    "tier.page_stores": 19,
+    "tier.payload_stores": 4,
+    "triton_compiles": 1
+   },
+   {
+    "key": "1024/1",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 19,
+    "tier.page_stores": 19,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "1024/2",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 19,
+    "tier.page_stores": 19,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "1024/3",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 19,
+    "tier.page_stores": 19,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "1024/4",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 19,
+    "tier.page_stores": 19,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "1024/5",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 19,
+    "tier.page_stores": 19,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "4096/0",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 67,
+    "tier.page_stores": 67,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "4096/1",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 67,
+    "tier.page_stores": 67,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "4096/2",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 67,
+    "tier.page_stores": 67,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "4096/3",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 67,
+    "tier.page_stores": 67,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "4096/4",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 67,
+    "tier.page_stores": 67,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "4096/5",
+    "reused": 0,
+    "evicted": false,
+    "cached_blocks": 67,
+    "tier.page_stores": 67,
+    "tier.payload_stores": 4
+   }
+  ]
+ },
+ "host_opt_in_row": {
+  "status": "reported, not gated (§1.4: the streamed-at-262K cells are a cost the user chooses); no extra rounds (lead ruling)",
+  "cells": {
+   "C_host off decode 1024": {
+    "median_round_adjusted": 0.985,
+    "rounds_adjusted": {
+     "0": 0.9846,
+     "1": 0.985,
+     "2": 0.9862
+    },
+    "median_round_raw": 0.985,
+    "rounds_raw": {
+     "0": 0.9846,
+     "1": 0.985,
+     "2": 0.9862
+    }
+   },
+   "C_host off prefill 1024": {
+    "median_round_adjusted": 0.9792,
+    "rounds_adjusted": {
+     "0": 0.9788,
+     "1": 0.98,
+     "2": 0.9792
+    },
+    "median_round_raw": 0.9792,
+    "rounds_raw": {
+     "0": 0.9788,
+     "1": 0.98,
+     "2": 0.9792
+    }
+   },
+   "C_host off decode 4096": {
+    "median_round_adjusted": 1.0083,
+    "rounds_adjusted": {
+     "0": 1.0076,
+     "1": 1.0083,
+     "2": 1.0085
+    },
+    "median_round_raw": 1.0083,
+    "rounds_raw": {
+     "0": 1.0076,
+     "1": 1.0083,
+     "2": 1.0085
+    }
+   },
+   "C_host off prefill 4096": {
+    "median_round_adjusted": 0.988,
+    "rounds_adjusted": {
+     "0": 0.988,
+     "1": 0.9856,
+     "2": 0.9937
+    },
+    "median_round_raw": 0.988,
+    "rounds_raw": {
+     "0": 0.988,
+     "1": 0.9856,
+     "2": 0.9937
+    }
+   },
+   "C_host off decode 32768": {
+    "median_round_adjusted": 0.9972,
+    "rounds_adjusted": {
+     "0": 0.9968,
+     "1": 0.9976,
+     "2": 0.9972
+    },
+    "median_round_raw": 0.9996,
+    "rounds_raw": {
+     "0": 0.9996,
+     "1": 1.0003,
+     "2": 0.9995
+    }
+   },
+   "C_host off prefill 32768": {
+    "median_round_adjusted": 0.9999,
+    "rounds_adjusted": {
+     "0": 0.9999,
+     "1": 0.9958,
+     "2": 1.0006
+    },
+    "median_round_raw": 1.0029,
+    "rounds_raw": {
+     "0": 1.0029,
+     "1": 0.9988,
+     "2": 1.0034
+    }
+   },
+   "C_host mtp per_pass 1024": {
+    "median_round_adjusted": 0.9802,
+    "rounds_adjusted": {
+     "0": 0.9802,
+     "1": 0.98,
+     "2": 0.9817
+    },
+    "median_round_raw": 0.9802,
+    "rounds_raw": {
+     "0": 0.9802,
+     "1": 0.98,
+     "2": 0.9817
+    }
+   },
+   "C_host mtp prefill 1024": {
+    "median_round_adjusted": 0.9698,
+    "rounds_adjusted": {
+     "0": 0.9696,
+     "1": 0.9698,
+     "2": 0.9704
+    },
+    "median_round_raw": 0.9698,
+    "rounds_raw": {
+     "0": 0.9696,
+     "1": 0.9698,
+     "2": 0.9704
+    }
+   },
+   "C_host mtp decode 1024": {
+    "median_round_adjusted": 0.9802,
+    "rounds_adjusted": {
+     "0": 0.9802,
+     "1": 0.98,
+     "2": 0.9817
+    },
+    "median_round_raw": 0.9802,
+    "rounds_raw": {
+     "0": 0.9802,
+     "1": 0.98,
+     "2": 0.9817
+    }
+   },
+   "C_host mtp per_pass 4096": {
+    "median_round_adjusted": 0.9949,
+    "rounds_adjusted": {
+     "0": 0.9951,
+     "1": 0.9931,
+     "2": 0.9949
+    },
+    "median_round_raw": 0.9949,
+    "rounds_raw": {
+     "0": 0.9951,
+     "1": 0.9931,
+     "2": 0.9949
+    }
+   },
+   "C_host mtp prefill 4096": {
+    "median_round_adjusted": 0.9848,
+    "rounds_adjusted": {
+     "0": 0.9848,
+     "1": 0.9827,
+     "2": 0.9872
+    },
+    "median_round_raw": 0.9848,
+    "rounds_raw": {
+     "0": 0.9848,
+     "1": 0.9827,
+     "2": 0.9872
+    }
+   },
+   "C_host mtp decode 4096": {
+    "median_round_adjusted": 0.9949,
+    "rounds_adjusted": {
+     "0": 0.9951,
+     "1": 0.9931,
+     "2": 0.9949
+    },
+    "median_round_raw": 0.9949,
+    "rounds_raw": {
+     "0": 0.9951,
+     "1": 0.9931,
+     "2": 0.9949
+    }
+   },
+   "C_host mtp per_pass 32768": {
+    "median_round_adjusted": 0.9863,
+    "rounds_adjusted": {
+     "0": 0.9863,
+     "1": 0.986,
+     "2": 0.9868
+    },
+    "median_round_raw": 0.9893,
+    "rounds_raw": {
+     "0": 0.9893,
+     "1": 0.989,
+     "2": 0.9897
+    }
+   },
+   "C_host mtp prefill 32768": {
+    "median_round_adjusted": 0.9121,
+    "rounds_adjusted": {
+     "0": 0.913,
+     "1": 0.9084,
+     "2": 0.9121
+    },
+    "median_round_raw": 0.9149,
+    "rounds_raw": {
+     "0": 0.9157,
+     "1": 0.9112,
+     "2": 0.9149
+    }
+   },
+   "C_host mtp decode 32768": {
+    "median_round_adjusted": 0.9863,
+    "rounds_adjusted": {
+     "0": 0.9863,
+     "1": 0.986,
+     "2": 0.9868
+    },
+    "median_round_raw": 0.9893,
+    "rounds_raw": {
+     "0": 0.9893,
+     "1": 0.989,
+     "2": 0.9897
+    }
+   }
+  },
+  "flag": "MTP 32K prefill 0.912 adjusted (raw 0.915): the known host+MTP 32K prefill cost",
+  "per_span_split": "every round, C_host spans 32768/2, /3, /4, /6, /7 prefill at about 12.6-13.1K tok/s against about 15.4-15.7K for spans /0, /1, /5 and for C_device; qsa kv / idx_raw / mtp.kv dma_steps and dma_runs are 4 in every host span (slow or fast) and 0 on device, tier page_stores 515/516 on both: neither explains the slow spans; stats() exposes no DMA bytes or stage host reads vs hits"
+ },
+ "verdict_note": "C_device (12.lock as served): PASS on the adjusted ratios (raw kept beside); C_host: reported"
+}

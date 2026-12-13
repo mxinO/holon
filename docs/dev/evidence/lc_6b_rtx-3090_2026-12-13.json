@@ -1,0 +1,111 @@
+{
+ "what": "acceptance 6(b) (docs/dev/v1-long-context.md §1 item 6(b)), the restated spill row on an RTX 3090 with its own lock, --max-model-len 262144 and no other flag, a memory limit and no swap, the checkpoint staged on local SSD",
+ "gpu": "NVIDIA GeForce RTX 3090",
+ "head": "fb03def47cdbe8bd8736c1ab058553e7b84e1cd8",
+ "lock": {
+  "path": "plans/unsloth/Qwen4-35B-A3B-GGUF/Qwen4-35B-A3B-UD-Q4_K_XL@1de1def5050b865f/rtx-3090/cu130-torch2.11/11.lock",
+  "sha256": "586292ceaae1e25ce16f4c66a6a9e0f209fd4b04b8720dfcbe6ef64eeb05be8b",
+  "borrowed": false
+ },
+ "model": "unsloth/Qwen4-35B-A3B-GGUF:UD-Q4_K_XL, revision 85a51187 (every start's pin line; shard 1 blob 8d), identity @1de1def5050b865f",
+ "storage": {
+  "where": "a checkpoint staged on local SSD",
+  "model_plugin_class": "ssd",
+  "sha256_vs_lfs_oids": {
+   "shard 1": "c70ce391c1a6bb46… match",
+   "shard 2": "419b93856e79a6f2… match"
+  },
+  "note": "one measuring attempt void before any build: the staged checkpoint's identity did not resolve to the lock's; restaged without recopying, identity @1de1def5050b865f"
+ },
+ "checks_every_run": "the memory limit in force at the start and the end, no swap (swap used 0 at the start, the end and every one-second sample), oom kills 0; the pin line (revision 85a51187, the RTX 3090's 11.lock, shard 1 blob 8d from the staged checkpoint) in every start log",
+ "measuring_start": {
+  "command": "python bench/serve_memory.py unsloth/Qwen4-35B-A3B-GGUF:UD-Q4_K_XL <out.json> --prompt 1024 --requests 1 --decode 32 -- --max-model-len 262144",
+  "cap": "an ample cap, read by the engine as its budget source",
+  "a_bytes": 393248768,
+  "R_a_bytes": 2590695424,
+  "R_a_gib": 2.413,
+  "build_time_pins_bytes": 33750921216,
+  "build_time_pins_gib": 31.433,
+  "pins_parts_bytes": {
+   "plugin.tiered.rows.token_embd": 286064640,
+   "plugin.tiered.rows.ple": 11520258048,
+   "experts (aux included)": 21944598528
+  },
+  "ple_gib": 10.729,
+  "tier_payload_floor_bytes": 194052144,
+  "tier_pins_bytes": 8564090656,
+  "H": 262144,
+  "clamped": false,
+  "bytes_per_token": 14784.0,
+  "request": {
+   "prompt_ids": 1024,
+   "decoded": 32,
+   "tokens_digest": "9586f787f5cfcdf5"
+  },
+  "serve_check": "pass",
+  "swap_used": 0,
+  "swap_samples": 82,
+  "oom_kill": 0
+ },
+ "spill_row": {
+  "window": {
+   "formula": "(pins - PLE) + R + floor + full-context KV (262,144 x 14,784 + 92,928 B) <= budget < pins + R + floor, at the midpoint",
+   "lower_bytes": 28891040560,
+   "upper_bytes_exclusive": 36535668784,
+   "width_bytes": 7644628224,
+   "midpoint_bytes": 32713354672,
+   "desk_check": "with the PLE spilled the pins are token_embd and every expert (aux included); lower bound 3.82 GB below the midpoint: moe.ram=fit holds every expert, so the spill entry with the drafter fits; with the PLE held the need is the upper bound, above the budget: the lock refused"
+  },
+  "cap_formula": "the midpoint + a + headroom (6 GiB; 5% would be 1.84 GiB)",
+  "arithmetic": "32713354672 + 393248768 + 6442450944 = 39549054384 B, rounded up to a whole MiB: 39549140992 B",
+  "cap_gib": 36.83,
+  "how": "holon serve unsloth/Qwen4-35B-A3B-GGUF:UD-Q4_K_XL --max-model-len 262144 (supervised: a memory refusal rolls back through the lock's history), one request reproducing serve_memory's (seed-0 1,024 ids in [100, 30000), greedy, 32 tokens, ignore_eos, return_token_ids), digest sha256(json([ids]))[:16]; one attempt",
+  "starts": [
+   {
+    "config": "3 of 3, the lock",
+    "outcome": "refused by the engine's own host-budget check (OutOfUnits): host memory 30.467 GiB too small: plugin.tiered.pinned.down.q5_k.2048x512 needs 360448 units (2.750 GiB), 2.300 GiB left; plugin.tiered.rows.token_embd holds 248320 units (0.266 GiB); plugin.tiered.rows.ple holds 160003584 units (10.729 GiB); plugin.tiered.pinned.gate_up.q5_k.1024x2048 holds 720896 units (5.500 GiB); plugin.tiered.pinned.down.q6_k.2048x512 holds 645120 units (4.922 GiB); plugin.tiered.pinned.gate_up.q4_k.1024x2048 holds 884736 units (6.750 GiB)"
+   },
+   {
+    "config": "2 of 3, the spill with the drafter",
+    "spill": "rows.place=ple:ssd,token_embd:host (the model plugin's PLE spill: the PLE table read from the checkpoint on local SSD); moe.tiers=std.tiered.pinned@1,std.tiered.gguf_direct@1, moe.ram=fit (std's); no state tier",
+    "drafter": "drafters.mtp, spec.k 2 (speculation on)",
+    "outcome": "served: moe.ram=fit every expert in RAM, the PLE on SSD",
+    "budget_gib": 30.467,
+    "a_gib_from_budget_line": 0.366,
+    "pins_after_spill_bytes": 22230663168,
+    "budget_left_gib": 9.74,
+    "R_gib": 3.04,
+    "tier_reserve_gib": 0.0,
+    "tier_pins_bytes": 0,
+    "H": 262144,
+    "clamped": false,
+    "bytes_per_token": "14,784, the measuring start's (holon serve does not log it; the same drafter)",
+    "logging_check": "budget 30.467 GiB - pins 20.704 GiB = 9.76 GiB, the log's budget left 9.74 GiB within 0.03 GiB (the spill's I/O pools); left 9.74 - R 3.04 - tier 0.0 = 6.7 GiB >= the full-context KV 3.61 GiB: H = max_model_len 262,144"
+   }
+  ],
+  "request": {
+   "prompt_ids": 1024,
+   "decoded": 32,
+   "finish": "length",
+   "tokens_digest": "9586f787f5cfcdf5"
+  },
+  "peak_memory_gib": 31.22,
+  "peak_anon_gib": 30.73,
+  "swap_used": 0,
+  "swap_samples": 147,
+  "oom_kill": 0,
+  "killed_by_signal": false,
+  "serve_exit": 0,
+  "bars": {
+   "lock start refused by the engine's own check, not killed": "yes (oom kills 0 across the run, no SIGKILL)",
+   "its refusal names the PLE": "yes (plugin.tiered.rows.ple holds 10.729 GiB)",
+   "rollback lands on the spill entry with the drafter": "yes (2 of 3; drafters.mtp, spec.k 2)",
+   "PLE placed on SSD": "yes (rows.place ple:ssd)",
+   "H 262144, the logged terms adding up": "yes",
+   "same digest as the measuring start": "yes (9586f787f5cfcdf5)",
+   "no swap": "yes"
+  },
+  "verdict": "pass"
+ },
+ "date": "2026-12-13"
+}

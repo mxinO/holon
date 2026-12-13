@@ -1,0 +1,203 @@
+{
+ "task": "long-context step 6, acceptance 8 (3090 and 5080): the Qwen4-35B-A3B lock through `holon_tools tune` at the card's rung (qsa.kv explicit), snapshot x3, verdicts first; the lead's standalone L2 in the reference form (`holon_judge score --reference`, v1-qwen4-35b.md D15a) at the candidate's exact flags before --approve; then `holon_tools propagate` (snapshot x3, no --approve) of the class's other outdated locks; `check_locks.py --release`",
+ "date": "2026-12-13",
+ "head": "f192ce12e82ea85fda3131694e3b424ad2552219 (clean detached checkout per card)",
+ "model": "unsloth/Qwen4-35B-A3B-GGUF@85a51187 (the locked checkpoint, @1de1def5050b865f), pinned explicitly",
+ "tune_command": "python -m holon_tools tune <gguf> [--approve] --reference <v1-qwen3_5-reference> <v1-long-reference> --prompts judge/prompts/v1-qwen3_5.jsonl --snapshot-runs 3 <9.lock [engine] as flags> --max-model-len <rung> --plugin-options ... qsa.kv=host --memory-fraction 0 --host-memory <serve's auto budget>",
+ "l2_command": "python -m holon_judge score --model <gguf> --prompts judge/prompts/<set>.jsonl --engine-args \"<the same flags>\" --reference judge/goldens/qwen4-35b-a3b-ud-q4_k_xl/<set>-reference.safetensors",
+ "cards": {
+  "NVIDIA GeForce RTX 3090": {
+   "rung": "(262144, host), C default",
+   "tune_from": "9.lock",
+   "verdict_run": {
+    "verdict": "approve",
+    "snapshot": "trace byte-identical over 3 runs, but not only code changed (engine max_model_len 33792 -> 262144, plugin_options + qsa.kv=host; unit source hashes; site kernel identities, no provider moved)",
+    "l2_in_tune": "none (the trace is byte-identical: tune inherits [judged])"
+   },
+   "standalone_l2_reference_form": {
+    "v1-qwen3_5": {
+     "n": 33372,
+     "top1": "91.619%",
+     "top1_conf": "92.995%",
+     "kl_p50": "3.60e-03",
+     "kl_p99": "1.72e+00",
+     "kl_max": "1.32e+01",
+     "dppl": "-0.032% ± 0.425%",
+     "budgets": {
+      "top1": "≥87.684%",
+      "kl_p50": "≤1.04e-02",
+      "kl_p99": "≤2.96e+00",
+      "dppl": "≤+2.115%"
+     },
+     "verdict": "PASS"
+    },
+    "v1-long": {
+     "n": 122907,
+     "top1": "86.578%",
+     "top1_conf": "88.093%",
+     "kl_p50": "1.86e-02",
+     "kl_p99": "2.64e+00",
+     "kl_max": "1.79e+01",
+     "dppl": "-0.182% ± 0.650%",
+     "budgets": {
+      "top1": "≥77.471%",
+      "kl_p50": "≤4.32e-02",
+      "kl_p99": "≤5.15e+00",
+      "dppl": "≤+2.911%"
+     },
+     "verdict": "PASS"
+    }
+   },
+   "approve_run": {
+    "verdict": "approve",
+    "wrote": "plans/unsloth/Qwen4-35B-A3B-GGUF/Qwen4-35B-A3B-UD-Q4_K_XL@1de1def5050b865f/rtx-3090/cu130-torch2.11/10.lock"
+   },
+   "lock": {
+    "file": "plans/unsloth/Qwen4-35B-A3B-GGUF/Qwen4-35B-A3B-UD-Q4_K_XL@1de1def5050b865f/rtx-3090/cu130-torch2.11/10.lock",
+    "sha256": "0661a15355a164af863c6a070d2e4363afe72a13992af02995d7902ff249e378",
+    "digest": "sha256:ac898c44f6b9691e5b58afb9e34fa05bb56882e13517fb6042899c32583f56b7",
+    "plan_id": "sha256:00f4a07f847c10b08ce453c6b0f597a17c64ddacc767f9b39a9f5cce92b14830",
+    "max_model_len": 262144,
+    "trace": "sha256:8c50f1c6b33d965b9a6b78a415051aa2a7d42a65e4536fdfc01daac0a3f4b12a"
+   },
+   "propagation": [
+    {
+     "lock": "27b-ud-q4_k_m",
+     "from": "24.lock",
+     "verdict": "advance",
+     "after": "25.lock"
+    },
+    {
+     "lock": "8b-bf16",
+     "from": "21.lock",
+     "verdict": "advance",
+     "after": "22.lock"
+    },
+    {
+     "lock": "8b-q4_k_m",
+     "from": "22.lock",
+     "verdict": "advance",
+     "after": "23.lock"
+    },
+    {
+     "lock": "30b-q4_k_m",
+     "from": "23.lock",
+     "verdict": "advance",
+     "after": "24.lock"
+    }
+   ]
+  },
+  "NVIDIA GeForce RTX 5080": {
+   "rung": "(196608, host), C default",
+   "tune_from": "9.lock",
+   "verdict_run": {
+    "verdict": "approve",
+    "snapshot": "trace byte-identical over 3 runs, but not only code changed (engine max_model_len 33792 -> 196608, plugin_options + qsa.kv=host; unit source hashes; site kernel identities, no provider moved)",
+    "l2_in_tune": "none (the trace is byte-identical: tune inherits [judged])"
+   },
+   "standalone_l2_reference_form": {
+    "v1-qwen3_5": {
+     "n": 33372,
+     "top1": "91.292%",
+     "top1_conf": "92.643%",
+     "kl_p50": "3.59e-03",
+     "kl_p99": "1.76e+00",
+     "kl_max": "1.29e+01",
+     "dppl": "-0.586% ± 0.313%",
+     "budgets": {
+      "top1": "≥87.684%",
+      "kl_p50": "≤1.04e-02",
+      "kl_p99": "≤2.96e+00",
+      "dppl": "≤+2.115%"
+     },
+     "verdict": "PASS"
+    },
+    "v1-long": {
+     "n": 122907,
+     "top1": "86.422%",
+     "top1_conf": "88.004%",
+     "kl_p50": "1.88e-02",
+     "kl_p99": "2.61e+00",
+     "kl_max": "1.72e+01",
+     "dppl": "-0.007% ± 0.314%",
+     "budgets": {
+      "top1": "≥77.471%",
+      "kl_p50": "≤4.32e-02",
+      "kl_p99": "≤5.15e+00",
+      "dppl": "≤+2.911%"
+     },
+     "verdict": "PASS"
+    }
+   },
+   "approve_run": {
+    "verdict": "approve",
+    "wrote": "plans/unsloth/Qwen4-35B-A3B-GGUF/Qwen4-35B-A3B-UD-Q4_K_XL@1de1def5050b865f/rtx-5080/cu130-torch2.11/10.lock"
+   },
+   "lock": {
+    "file": "plans/unsloth/Qwen4-35B-A3B-GGUF/Qwen4-35B-A3B-UD-Q4_K_XL@1de1def5050b865f/rtx-5080/cu130-torch2.11/10.lock",
+    "sha256": "a593a88f618ef67d6dc3df6f03c116dde87c78f7df8cbd54ce07a40d0f7c9e9e",
+    "digest": "sha256:06d2a72c1a7e074199ffd36f2287a13257fca45e4b3ec2cc71305714b291d1c7",
+    "plan_id": "sha256:d50c9f33ced4fcadcd72d7e423f28bd111a8874871d982fc7009931188b0dd48",
+    "max_model_len": 196608,
+    "trace": "sha256:d0ab033d7165dc6b3c1bf22063978bc3a699948ad9e87d21037c3909a91c2d32"
+   },
+   "propagation": [
+    {
+     "lock": "27b-ud-iq3_s-tier",
+     "from": "29.lock",
+     "verdict": "advance",
+     "after": "30.lock"
+    },
+    {
+     "lock": "8b-q4_k_m",
+     "from": "30.lock",
+     "verdict": "advance",
+     "after": "31.lock"
+    },
+    {
+     "lock": "8b-ud-iq3_xxs",
+     "from": "30.lock",
+     "verdict": "advance",
+     "after": "31.lock"
+    },
+    {
+     "lock": "8b-nvfp4",
+     "from": "25.lock",
+     "verdict": "advance",
+     "after": "26.lock"
+    },
+    {
+     "lock": "8b-fp8",
+     "from": "22.lock",
+     "verdict": "advance",
+     "after": "23.lock"
+    },
+    {
+     "lock": "30b-ud-iq3_xxs",
+     "from": "29.lock",
+     "verdict": "advance",
+     "after": "30.lock"
+    },
+    {
+     "lock": "30b-q4_k_m-offload",
+     "from": "22.lock",
+     "verdict": "advance",
+     "after": "23.lock"
+    }
+   ],
+   "propagation_pending": [
+    "Flash-Next IQ2_XS",
+    "GLM-5.3-Flash-Maya IQ2_XXS (the lead: they wait for the fixed head, as on the RTX 5090)"
+   ]
+  }
+ },
+ "check_locks_release": {
+  "NVIDIA GeForce RTX 3090": "no outdated lock of this class (the tree still fails on other classes' locks, outside this run)",
+  "NVIDIA GeForce RTX 5080": "outdated: Flash-Next IQ2_XS 20.lock, GLM 16.lock only (the rest of the tree fails on other classes' locks)"
+ },
+ "notes": [
+  "both engines load the shipped routing profile (cf5253c7...), the snapshot dir having none beside the gguf, as on every ladder run",
+  "the L2 engines log 'tier reserve 0.00 GiB' (the served cells 0.18)",
+  "the round's other locks propagate with the recipe's own budgets (unchanged)"
+ ]
+}

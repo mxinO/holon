@@ -1,0 +1,167 @@
+{
+ "what": "acceptance 6(b) (docs/dev/v1-long-context.md §1 item 6(b)): RAM-short starts on the RTX A5000 with the RTX 3090's lock, --max-model-len 262144, no other flag, a host-memory limit and no swap",
+ "gpu": "NVIDIA RTX A5000",
+ "head": "0aef8fd9d7d58eea6b491a8b2d02ddee435fce39 (code as fb03def4 except judge/)",
+ "lock": {
+  "path": "plans/unsloth/Qwen4-35B-A3B-GGUF/Qwen4-35B-A3B-UD-Q4_K_XL@1de1def5050b865f/rtx-3090/cu130-torch2.11/11.lock",
+  "sha256": "586292ceaae1e25ce16f4c66a6a9e0f209fd4b04b8720dfcbe6ef64eeb05be8b",
+  "borrowed": true,
+  "rung": "(262144, host), max_seqs 2"
+ },
+ "model": "unsloth/Qwen4-35B-A3B-GGUF:UD-Q4_K_XL, revision 85a51187 (every start's pin line; shard 1 blob 8d)",
+ "wording": "the RTX A5000 with the RTX 3090's lock, a host-memory limit of N GiB, no swap",
+ "checks_every_run": "the limit and no swap in force for the whole run, swap used 0, no OOM event; the pin line (revision 85a51187, the RTX 3090's lock borrowed) in every start log",
+ "bytes_per_token": 14784,
+ "first_attempt_deviation": {
+  "cause": "the coordinator's instruction ('uncapped') as a run instruction: the measuring start's limit sat above what the host could give, so the engine read its budget from the host's memory, not from the limit (§1 6(a): R is read by the formula (b) reads it with)",
+  "measuring_start": {
+   "R_bytes": 3509555200,
+   "R_gib": 3.269,
+   "a_bytes": 382754816,
+   "pins_bytes": 33750921216,
+   "floor_bytes": 194052144,
+   "H": 262144
+  },
+  "clamp_row": {
+   "cap_gib": 43.049,
+   "cap_bytes": 46223207021,
+   "H": 177280,
+   "H_pred": 131456,
+   "diff": 45824,
+   "R_b_bytes": 2831597568,
+   "R_b_minus_R_a_bytes": -677957632,
+   "h_fit": 177280,
+   "logging_check": true,
+   "request_digest": "9586f787f5cfcdf5",
+   "verdict": "fail (band), void as a protocol deviation; rerun under option (i)"
+  },
+  "spill_row": "stopped before its build (void)",
+  "fact": "the engine's R differs by source (3.27 GiB read from the host's memory against 2.64 GiB from the limit at this start), so H_pred holds only when both starts read the same source"
+ },
+ "measuring_start": {
+  "cap": "a cap of about 3× the start's need, read by the engine as its budget source",
+  "a_bytes": 381349888,
+  "R_a_bytes": 2652303360,
+  "R_a_gib": 2.47,
+  "build_time_pins_bytes": 33750921216,
+  "build_time_pins_gib": 31.433,
+  "tier_payload_floor_bytes": 194052144,
+  "H": 262144,
+  "clamped": false,
+  "request": {
+   "prompt_ids": 1024,
+   "decoded": 32,
+   "tokens_digest": "9586f787f5cfcdf5"
+  }
+ },
+ "clamp_row": {
+  "formula": "the limit = a + R_a + headroom (6 GiB) + build-time pins + the tier's payload floor + 1.81 GiB",
+  "arithmetic": "381349888 + 2652303360 + 6442450944 + 33750921216 + 194052144 + 1943472701 = 45364550253",
+  "cap_bytes": 45364550253,
+  "cap_gib": 42.249,
+  "budget_bytes": 38539960320,
+  "budget_left_bytes": 4789039104,
+  "R_b_bytes": 2654289920,
+  "floor_bytes": 194052144,
+  "H": 131200,
+  "H_pred": 131456,
+  "diff": -256,
+  "band": 14336,
+  "h_fit": 131200,
+  "logging_check": true,
+  "R_b_minus_R_a_bytes": 1986560,
+  "pages_at_budget_read": {
+   "dirty_bytes": 4096,
+   "writeback_bytes": 0
+  },
+  "pages_at_final_pin": {
+   "dirty_bytes": 0,
+   "writeback_bytes": 0
+  },
+  "tier": "8.0 -> 0.2 GiB (its payload floor)",
+  "served_context": 131200,
+  "request": {
+   "prompt_ids": 1024,
+   "decoded": 32,
+   "tokens_digest": "9586f787f5cfcdf5"
+  },
+  "swap_used": 0,
+  "oom": 0,
+  "verdict": "pass"
+ },
+ "spill_row_48_5": {
+  "cap_gib": 48.5,
+  "as": "run as written; its premise stale at this head (pins 31.43 GiB, so the PLE fits)",
+  "budget_bytes": 45251629056,
+  "budget_left_bytes": 11500707840,
+  "R_bytes": 2652942336,
+  "build_time_pins_gib": 31.433,
+  "ple_pinned_gib": 10.729,
+  "live_kv_gib": 3.609,
+  "tier_gib": 4.6,
+  "H": 262144,
+  "clamped": false,
+  "request": {
+   "prompt_ids": 1024,
+   "decoded": 32,
+   "tokens_digest": "9586f787f5cfcdf5"
+  },
+  "swap_used": 0,
+  "oom": 0,
+  "result": "full context served, the PLE pinned, the tier at 4.6 GiB, swap 0: the PLE did not spill (it fits at this head)"
+ },
+ "spill_row_restated": {
+  "ruling": "restated 2026-12-13 after the 48.5 GiB run (coordinator): the budget at the midpoint of the window where the PLE spills and the full context is served, (pins - PLE) + R + floor + 3.61 GiB <= budget < pins + R + floor",
+  "window_bytes": [
+   28954635056,
+   36599263280
+  ],
+  "target_budget_bytes": 32776949168,
+  "arithmetic": "32776949168 + a 381349888 + 6442450944 = 39600750000",
+  "cap_bytes": 39600750000,
+  "cap_gib": 36.881,
+  "how": "holon serve (supervised: a memory refusal rolls back through the lock's history), one request reproducing serve_memory's (seed-0 1,024 ids, greedy, 32 tokens, ignore_eos), digest sha256(json([ids]))[:16]",
+  "starts": [
+   {
+    "config": "3 of 3, the lock",
+    "outcome": "refused by the engine's host budget at a build-time pin: plugin.tiered.pinned.down.q5_k.2048x512 needs 2.750 GiB, 2.358 GiB left (the PLE held, 10.729 GiB); budget 30.525 GiB"
+   },
+   {
+    "config": "2 of 3, the spill with the drafter",
+    "spill": "moe.tiers=std.tiered.pinned@1,std.tiered.gguf_direct@1, moe.ram=fit (std's); the model plugin's PLE spill not offered: a checkpoint on storage the model plugin classifies as network",
+    "outcome": "refused: moe.ram=fit holds a share of the experts only, which take no drafter's experts"
+   },
+   {
+    "config": "1 of 3, the spill without speculation",
+    "outcome": "served: 0.7031 of the experts in RAM, the PLE pinned, no tier, max_draft_tokens 0",
+    "H": 186688,
+    "budget_left_gib": 5.32,
+    "R_prime_gib": 2.98,
+    "a_prime_gib": 0.356,
+    "bytes_per_token": 13440,
+    "logging_check": "(5.32 - 2.98) GiB at 13,440 B/token ≈ 186,950 tokens, block-floored, within the log's 0.01 GiB rounding of 186,688"
+   }
+  ],
+  "request": {
+   "prompt_ids": 1024,
+   "decoded": 32,
+   "tokens_digest": "9586f787f5cfcdf5"
+  },
+  "swap_used": 0,
+  "oom": 0,
+  "oom_kill": 0,
+  "killed_by_signal": false,
+  "bars": {
+   "lock start refused by the engine's budget": "yes",
+   "its refusal names the PLE": "held, not spilled",
+   "rollback to the spill with the drafter serves": "no (served on the entry without speculation)",
+   "H 262144": "no (186,688)",
+   "PLE read from the SSD": "no (the experts spill; the PLE pinned)",
+   "same digest": "yes",
+   "swap 0, oom 0": "yes",
+   "note": "the row's bars assumed the PLE spill; on this storage the model plugin offers none, by design"
+  },
+  "verdict": "as run: the engine refused the locked start by its own host-budget check, then served through std's generic spill without the drafter (the experts this budget holds pinned, the rest read from the checkpoint), H clamped to 186,688, the digest the same, swap 0, oom_kill 0: correct behaviour for a checkpoint on storage the model plugin classifies as network (its PLE spill is offered only on local SSD storage); the PLE-to-SSD path is exercised on an RTX 3090 with the checkpoint on local SSD storage, else an open item"
+ },
+ "date": "2026-12-13"
+}

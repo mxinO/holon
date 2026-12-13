@@ -1,0 +1,312 @@
+{
+ "what": "the sm_120 no-JIT probe at the final head and the select kernels' resources, Qwen4-35B-A3B on the RTX 5090",
+ "gpu": "NVIDIA GeForce RTX 5090 (sm_120)",
+ "head": "fb03def47cdbe8bd8736c1ab058553e7b84e1cd8",
+ "checkout": "clean at start and end",
+ "lock": "unsloth/Qwen4-35B-A3B-GGUF/Qwen4-35B-A3B-UD-Q4_K_XL@1de1def5050b865f rtx-5090/cu130-torch2.11/12.lock, as written",
+ "procedure": "runner A's sm_89 probe (first-use-jit xarch probe with the warm_shapes wrapper): holon serve's in-process start, then workload legs; Triton JIT entries counted per leg",
+ "runs": {
+  "empty": {
+   "what": "an empty Triton cache; every workload leg",
+   "start_s": {
+    "warm_up_s": 38.96,
+    "state_memory_s": 168.83,
+    "capture_graphs_s": 1.04,
+    "engine_init_s": 308.45,
+    "to_run_s": 333.65
+   },
+   "entries_at_start": 155,
+   "legs": [
+    {
+     "leg": "bits",
+     "requests": 13,
+     "seconds": 3.29,
+     "digest": "dd6f74afb72c7492",
+     "new_total": 0,
+     "compiles": 0,
+     "graph_misses": 0,
+     "error": null
+    },
+    {
+     "leg": "first1000",
+     "requests": 16,
+     "seconds": 1.71,
+     "digest": "4eb02a40405fafa3",
+     "new_total": 0,
+     "compiles": 0,
+     "graph_misses": 0,
+     "error": null
+    },
+    {
+     "leg": "long32k",
+     "requests": 3,
+     "seconds": 6.23,
+     "digest": "84cb383f7b12dc09",
+     "new_total": 0,
+     "compiles": 0,
+     "graph_misses": 0,
+     "error": null
+    },
+    {
+     "leg": "conc",
+     "requests": 28,
+     "seconds": 2.86,
+     "digest": "e3d35331dcc867d0",
+     "new_total": 0,
+     "compiles": 0,
+     "graph_misses": 0,
+     "error": null
+    },
+    {
+     "leg": "lp",
+     "requests": 14,
+     "seconds": 1.5,
+     "digest": "951e6d48abb51cb6",
+     "new_total": 0,
+     "compiles": 0,
+     "graph_misses": 0,
+     "error": null
+    },
+    {
+     "leg": "prefix",
+     "requests": 12,
+     "seconds": 1.0,
+     "digest": "804d44a7fe9abbe6",
+     "new_total": 0,
+     "compiles": 0,
+     "graph_misses": 0,
+     "error": null
+    },
+    {
+     "leg": "cold64",
+     "requests": 2,
+     "seconds": 2.17,
+     "digest": "08dfc108df9d4a37",
+     "new_total": 0,
+     "compiles": 0,
+     "graph_misses": 0,
+     "error": null
+    },
+    {
+     "leg": "sweep",
+     "requests": 4200,
+     "seconds": 731.58,
+     "digest": "0ab5c46076fa9ee0",
+     "new_total": 0,
+     "compiles": 0,
+     "graph_misses": 0,
+     "error": null
+    }
+   ],
+   "new_total": 0
+  },
+  "warm": {
+   "what": "the empty run's cache, the warm-up marker removed: the warm-up runs and compiles nothing; the bits leg",
+   "start_s": {
+    "warm_up_s": 16.89,
+    "state_memory_s": 22.35,
+    "capture_graphs_s": 1.02,
+    "engine_init_s": 43.17,
+    "to_run_s": 62.52
+   },
+   "entries_at_start": 155,
+   "legs": [
+    {
+     "leg": "bits",
+     "requests": 13,
+     "seconds": 3.28,
+     "digest": "dd6f74afb72c7492",
+     "new_total": 0,
+     "compiles": 0,
+     "graph_misses": 0,
+     "error": null
+    }
+   ],
+   "new_total": 0
+  },
+  "marker": {
+   "what": "the same cache with the marker the warm start wrote: the warm-up skipped (cached start); the bits leg",
+   "start_s": {
+    "warm_up_s": 0.3,
+    "state_memory_s": 6.06,
+    "capture_graphs_s": 1.01,
+    "engine_init_s": 26.91,
+    "to_run_s": 45.31
+   },
+   "entries_at_start": 111,
+   "legs": [
+    {
+     "leg": "bits",
+     "requests": 13,
+     "seconds": 3.72,
+     "digest": "dd6f74afb72c7492",
+     "new_total": 16,
+     "compiles": 16,
+     "graph_misses": 0,
+     "error": null
+    }
+   ],
+   "new_total": 16,
+   "in_process_loads": {
+    "holon_plugins.kernels.triton_attn.kernel._paged_prefill": 1,
+    "holon_plugins.kernels.hc_triton.kernel._prep": 1,
+    "holon_plugins.kernels.hc_triton.kernel._act": 1,
+    "holon_plugins.kernels.hc_triton.kernel._mix_out": 1,
+    "holon_plugins.kernels.hc_triton.kernel._mm3": 3,
+    "holon_plugins.kernels.hc_triton.kernel._down_x3": 2,
+    "holon_plugins.kernels.hc_triton.kernel._up_mix_x3": 2,
+    "holon_plugins.kernels.gdn_triton.kernel._conv": 3,
+    "holon_plugins.kernels.qsa_triton.kernel._attend": 1,
+    "holon_plugins.kernels.fla.vendor.chunk_delta_h.chunk_gated_delta_rule_fwd_kernel_h_blockdim64": 1
+   },
+   "disk_cache": "file set unchanged: the empty run's 1,366 files plus the warm start's marker (1,367); 0 files written by the marker run, so its 16 new in-process entries are loads from the disk cache, 0 compiles writing"
+  }
+ },
+ "select_kernels_cuobjdump": {
+  "note": "cuobjdump -res-usage of every _topk and _score cubin from the empty run's cache; _select is a device function inlined into _topk",
+  "cubins": [
+   {
+    "kernel": "_score",
+    "num_warps": 1,
+    "num_stages": 3,
+    "REG": 88,
+    "STACK": 0,
+    "SHARED": 0,
+    "LOCAL": 0
+   },
+   {
+    "kernel": "_topk",
+    "num_warps": 8,
+    "num_stages": 3,
+    "REG": 64,
+    "STACK": 8,
+    "SHARED": 1024,
+    "LOCAL": 0
+   },
+   {
+    "kernel": "_topk",
+    "num_warps": 16,
+    "num_stages": 3,
+    "REG": 64,
+    "STACK": 0,
+    "SHARED": 1024,
+    "LOCAL": 0
+   },
+   {
+    "kernel": "_topk",
+    "num_warps": 8,
+    "num_stages": 3,
+    "REG": 79,
+    "STACK": 0,
+    "SHARED": 1024,
+    "LOCAL": 0
+   },
+   {
+    "kernel": "_topk",
+    "num_warps": 16,
+    "num_stages": 3,
+    "REG": 58,
+    "STACK": 0,
+    "SHARED": 1024,
+    "LOCAL": 0
+   },
+   {
+    "kernel": "_topk",
+    "num_warps": 8,
+    "num_stages": 3,
+    "REG": 80,
+    "STACK": 0,
+    "SHARED": 1024,
+    "LOCAL": 0
+   },
+   {
+    "kernel": "_score",
+    "num_warps": 1,
+    "num_stages": 3,
+    "REG": 80,
+    "STACK": 0,
+    "SHARED": 0,
+    "LOCAL": 0
+   },
+   {
+    "kernel": "_score",
+    "num_warps": 1,
+    "num_stages": 3,
+    "REG": 80,
+    "STACK": 0,
+    "SHARED": 0,
+    "LOCAL": 0
+   },
+   {
+    "kernel": "_topk",
+    "num_warps": 16,
+    "num_stages": 3,
+    "REG": 64,
+    "STACK": 0,
+    "SHARED": 1024,
+    "LOCAL": 0
+   },
+   {
+    "kernel": "_score",
+    "num_warps": 1,
+    "num_stages": 3,
+    "REG": 86,
+    "STACK": 0,
+    "SHARED": 0,
+    "LOCAL": 0
+   },
+   {
+    "kernel": "_topk",
+    "num_warps": 8,
+    "num_stages": 3,
+    "REG": 121,
+    "STACK": 0,
+    "SHARED": 1024,
+    "LOCAL": 0
+   },
+   {
+    "kernel": "_score",
+    "num_warps": 1,
+    "num_stages": 3,
+    "REG": 187,
+    "STACK": 0,
+    "SHARED": 1024,
+    "LOCAL": 0
+   },
+   {
+    "kernel": "_topk",
+    "num_warps": 16,
+    "num_stages": 3,
+    "REG": 64,
+    "STACK": 0,
+    "SHARED": 1024,
+    "LOCAL": 0
+   },
+   {
+    "kernel": "_topk",
+    "num_warps": 16,
+    "num_stages": 3,
+    "REG": 64,
+    "STACK": 0,
+    "SHARED": 1024,
+    "LOCAL": 0
+   },
+   {
+    "kernel": "_topk",
+    "num_warps": 8,
+    "num_stages": 3,
+    "REG": 64,
+    "STACK": 8,
+    "SHARED": 1024,
+    "LOCAL": 0
+   }
+  ],
+  "summary": {
+   "LOCAL_max": 0,
+   "STACK_max": 8,
+   "STACK_8_variants": 2,
+   "count": 15
+  }
+ },
+ "verdict": "pass: empty and warm starts 0 new JIT entries on every leg (empty: 8 legs incl. the 4,200-prompt sweep); the marker start 16 loads from the disk cache, 0 cache writes; select kernels LOCAL 0 (no spills), STACK 0 or 8 B"
+}

@@ -1,0 +1,498 @@
+{
+ "what": "acceptance 5(b), the long trace on the RTX 5090: Holon as served vs Strata S-long through its OpenAI server",
+ "gpu": "NVIDIA GeForce RTX 5090",
+ "date": "2026-12-13",
+ "head": "fb03def47cdbe8bd8736c1ab058553e7b84e1cd8",
+ "holon": "`holon serve unsloth/Qwen4-35B-A3B-GGUF`, no flag: 12.lock (262144, device); every start logged revision 85a51187 (this card's lock)",
+ "trace_sha256_16": "f10797baaeb34351",
+ "rounds": 3,
+ "order": "ABBA",
+ "ttft_sum_by_round": {
+  "holon": [
+   20.82,
+   20.93,
+   20.91
+  ],
+  "strata": [
+   24.03,
+   24.12,
+   24.19
+  ]
+ },
+ "decode_tps_by_round": {
+  "holon": [
+   406.9,
+   405.9,
+   406.3
+  ],
+  "strata": [
+   422.8,
+   421.8,
+   421.8
+  ]
+ },
+ "summary": {
+  "holon": {
+   "rounds": [
+    0,
+    1,
+    2
+   ],
+   "failed_runs": [],
+   "all": {
+    "requests": 111,
+    "errors": 0,
+    "ttft_p50": 0.606,
+    "ttft_p90": 0.767,
+    "ttft_sum": 62.67,
+    "decode_tps": 406.4,
+    "prompt_tokens": 8845419,
+    "reread_tokens": 679083,
+    "completion_tokens": 18231,
+    "max_prompt": 186213,
+    "prefix_tokens": 8165190,
+    "prefix_hit": 0.9996,
+    "copy8_mean": 0.2299,
+    "loops": 18
+   },
+   "phase": {
+    "long": {
+     "requests": 111,
+     "errors": 0,
+     "ttft_p50": 0.606,
+     "ttft_p90": 0.767,
+     "ttft_sum": 62.67,
+     "decode_tps": 406.4,
+     "prompt_tokens": 8845419,
+     "reread_tokens": 679083,
+     "completion_tokens": 18231,
+     "max_prompt": 186213,
+     "prefix_tokens": 8165190,
+     "prefix_hit": 0.9996,
+     "copy8_mean": 0.2299,
+     "loops": 18
+    }
+   },
+   "kind": {
+    "main": {
+     "requests": 84,
+     "errors": 0,
+     "ttft_p50": 0.639,
+     "ttft_p90": 0.77,
+     "ttft_sum": 53.77,
+     "decode_tps": 413.9,
+     "prompt_tokens": 8484483,
+     "reread_tokens": 561603,
+     "completion_tokens": 14943,
+     "max_prompt": 186213,
+     "prefix_tokens": 7925844,
+     "prefix_hit": 0.9996,
+     "copy8_mean": 0.3038,
+     "loops": 18
+    },
+    "sub": {
+     "requests": 15,
+     "errors": 0,
+     "ttft_p50": 0.518,
+     "ttft_p90": 0.663,
+     "ttft_sum": 7.6,
+     "decode_tps": 375.9,
+     "prompt_tokens": 346071,
+     "reread_tokens": 102615,
+     "completion_tokens": 2754,
+     "max_prompt": 35575,
+     "prefix_tokens": 239346,
+     "prefix_hit": 0.9987,
+     "copy8_mean": 0.0,
+     "loops": 0
+    },
+    "side": {
+     "requests": 12,
+     "errors": 0,
+     "ttft_p50": 0.102,
+     "ttft_p90": 0.127,
+     "ttft_sum": 1.3,
+     "decode_tps": 371.8,
+     "prompt_tokens": 14865,
+     "reread_tokens": 14865,
+     "completion_tokens": 534,
+     "max_prompt": 1433,
+     "prefix_tokens": 0,
+     "prefix_hit": null,
+     "copy8_mean": 0.0,
+     "loops": 0
+    }
+   },
+   "by_round": [
+    {
+     "round": 0,
+     "total_wall_s": 45.3,
+     "wall_s": {
+      "long": 45.29
+     },
+     "all": {
+      "requests": 37,
+      "errors": 0,
+      "ttft_p50": 0.603,
+      "ttft_p90": 0.762,
+      "ttft_sum": 20.82,
+      "decode_tps": 406.9,
+      "prompt_tokens": 2948473,
+      "reread_tokens": 226361,
+      "completion_tokens": 6077,
+      "max_prompt": 186213,
+      "prefix_tokens": 2721730,
+      "prefix_hit": 0.9996,
+      "copy8_mean": 0.2299,
+      "loops": 6
+     },
+     "phase": {
+      "long": {
+       "requests": 37,
+       "errors": 0,
+       "ttft_p50": 0.603,
+       "ttft_p90": 0.762,
+       "ttft_sum": 20.82,
+       "decode_tps": 406.9,
+       "prompt_tokens": 2948473,
+       "reread_tokens": 226361,
+       "completion_tokens": 6077,
+       "max_prompt": 186213,
+       "prefix_tokens": 2721730,
+       "prefix_hit": 0.9996,
+       "copy8_mean": 0.2299,
+       "loops": 6
+      }
+     }
+    },
+    {
+     "round": 1,
+     "total_wall_s": 45.44,
+     "wall_s": {
+      "long": 45.434
+     },
+     "all": {
+      "requests": 37,
+      "errors": 0,
+      "ttft_p50": 0.607,
+      "ttft_p90": 0.768,
+      "ttft_sum": 20.93,
+      "decode_tps": 405.9,
+      "prompt_tokens": 2948473,
+      "reread_tokens": 226361,
+      "completion_tokens": 6077,
+      "max_prompt": 186213,
+      "prefix_tokens": 2721730,
+      "prefix_hit": 0.9996,
+      "copy8_mean": 0.2299,
+      "loops": 6
+     },
+     "phase": {
+      "long": {
+       "requests": 37,
+       "errors": 0,
+       "ttft_p50": 0.607,
+       "ttft_p90": 0.768,
+       "ttft_sum": 20.93,
+       "decode_tps": 405.9,
+       "prompt_tokens": 2948473,
+       "reread_tokens": 226361,
+       "completion_tokens": 6077,
+       "max_prompt": 186213,
+       "prefix_tokens": 2721730,
+       "prefix_hit": 0.9996,
+       "copy8_mean": 0.2299,
+       "loops": 6
+      }
+     }
+    },
+    {
+     "round": 2,
+     "total_wall_s": 45.413,
+     "wall_s": {
+      "long": 45.403
+     },
+     "all": {
+      "requests": 37,
+      "errors": 0,
+      "ttft_p50": 0.606,
+      "ttft_p90": 0.767,
+      "ttft_sum": 20.91,
+      "decode_tps": 406.3,
+      "prompt_tokens": 2948473,
+      "reread_tokens": 226361,
+      "completion_tokens": 6077,
+      "max_prompt": 186213,
+      "prefix_tokens": 2721730,
+      "prefix_hit": 0.9996,
+      "copy8_mean": 0.2299,
+      "loops": 6
+     },
+     "phase": {
+      "long": {
+       "requests": 37,
+       "errors": 0,
+       "ttft_p50": 0.606,
+       "ttft_p90": 0.767,
+       "ttft_sum": 20.91,
+       "decode_tps": 406.3,
+       "prompt_tokens": 2948473,
+       "reread_tokens": 226361,
+       "completion_tokens": 6077,
+       "max_prompt": 186213,
+       "prefix_tokens": 2721730,
+       "prefix_hit": 0.9996,
+       "copy8_mean": 0.2299,
+       "loops": 6
+      }
+     }
+    }
+   ],
+   "ready_s": [
+    56.0,
+    50.0,
+    50.0
+   ],
+   "peak_vram_mib": 31572,
+   "peak_rss_mib": 24718,
+   "host_drop_mib": 23710
+  },
+  "strata": {
+   "rounds": [
+    0,
+    1,
+    2
+   ],
+   "failed_runs": [],
+   "all": {
+    "requests": 111,
+    "errors": 0,
+    "ttft_p50": 0.668,
+    "ttft_p90": 0.912,
+    "ttft_sum": 72.34,
+    "decode_tps": 422.1,
+    "prompt_tokens": 8845446,
+    "reread_tokens": 680697,
+    "completion_tokens": 18555,
+    "max_prompt": 186214,
+    "prefix_tokens": 8165214,
+    "prefix_hit": 0.9999,
+    "copy8_mean": 0.2393,
+    "loops": 12
+   },
+   "phase": {
+    "long": {
+     "requests": 111,
+     "errors": 0,
+     "ttft_p50": 0.668,
+     "ttft_p90": 0.912,
+     "ttft_sum": 72.34,
+     "decode_tps": 422.1,
+     "prompt_tokens": 8845446,
+     "reread_tokens": 680697,
+     "completion_tokens": 18555,
+     "max_prompt": 186214,
+     "prefix_tokens": 8165214,
+     "prefix_hit": 0.9999,
+     "copy8_mean": 0.2393,
+     "loops": 12
+    }
+   },
+   "kind": {
+    "main": {
+     "requests": 84,
+     "errors": 0,
+     "ttft_p50": 0.684,
+     "ttft_p90": 0.907,
+     "ttft_sum": 59.64,
+     "decode_tps": 432.2,
+     "prompt_tokens": 8484510,
+     "reread_tokens": 559047,
+     "completion_tokens": 15243,
+     "max_prompt": 186214,
+     "prefix_tokens": 7925868,
+     "prefix_hit": 0.9999,
+     "copy8_mean": 0.3163,
+     "loops": 12
+    },
+    "sub": {
+     "requests": 15,
+     "errors": 0,
+     "ttft_p50": 0.583,
+     "ttft_p90": 0.976,
+     "ttft_sum": 9.48,
+     "decode_tps": 381.4,
+     "prompt_tokens": 346071,
+     "reread_tokens": 106785,
+     "completion_tokens": 2754,
+     "max_prompt": 35575,
+     "prefix_tokens": 239346,
+     "prefix_hit": 0.9997,
+     "copy8_mean": 0.0,
+     "loops": 0
+    },
+    "side": {
+     "requests": 12,
+     "errors": 0,
+     "ttft_p50": 0.268,
+     "ttft_p90": 0.341,
+     "ttft_sum": 3.23,
+     "decode_tps": 375.7,
+     "prompt_tokens": 14865,
+     "reread_tokens": 14865,
+     "completion_tokens": 558,
+     "max_prompt": 1433,
+     "prefix_tokens": 0,
+     "prefix_hit": null,
+     "copy8_mean": 0.0,
+     "loops": 0
+    }
+   },
+   "by_round": [
+    {
+     "round": 0,
+     "total_wall_s": 48.328,
+     "wall_s": {
+      "long": 48.32
+     },
+     "all": {
+      "requests": 37,
+      "errors": 0,
+      "ttft_p50": 0.666,
+      "ttft_p90": 0.899,
+      "ttft_sum": 24.03,
+      "decode_tps": 422.8,
+      "prompt_tokens": 2948482,
+      "reread_tokens": 226899,
+      "completion_tokens": 6185,
+      "max_prompt": 186214,
+      "prefix_tokens": 2721738,
+      "prefix_hit": 0.9999,
+      "copy8_mean": 0.2393,
+      "loops": 4
+     },
+     "phase": {
+      "long": {
+       "requests": 37,
+       "errors": 0,
+       "ttft_p50": 0.666,
+       "ttft_p90": 0.899,
+       "ttft_sum": 24.03,
+       "decode_tps": 422.8,
+       "prompt_tokens": 2948482,
+       "reread_tokens": 226899,
+       "completion_tokens": 6185,
+       "max_prompt": 186214,
+       "prefix_tokens": 2721738,
+       "prefix_hit": 0.9999,
+       "copy8_mean": 0.2393,
+       "loops": 4
+      }
+     }
+    },
+    {
+     "round": 1,
+     "total_wall_s": 48.427,
+     "wall_s": {
+      "long": 48.418
+     },
+     "all": {
+      "requests": 37,
+      "errors": 0,
+      "ttft_p50": 0.668,
+      "ttft_p90": 0.902,
+      "ttft_sum": 24.12,
+      "decode_tps": 421.8,
+      "prompt_tokens": 2948482,
+      "reread_tokens": 226899,
+      "completion_tokens": 6185,
+      "max_prompt": 186214,
+      "prefix_tokens": 2721738,
+      "prefix_hit": 0.9999,
+      "copy8_mean": 0.2393,
+      "loops": 4
+     },
+     "phase": {
+      "long": {
+       "requests": 37,
+       "errors": 0,
+       "ttft_p50": 0.668,
+       "ttft_p90": 0.902,
+       "ttft_sum": 24.12,
+       "decode_tps": 421.8,
+       "prompt_tokens": 2948482,
+       "reread_tokens": 226899,
+       "completion_tokens": 6185,
+       "max_prompt": 186214,
+       "prefix_tokens": 2721738,
+       "prefix_hit": 0.9999,
+       "copy8_mean": 0.2393,
+       "loops": 4
+      }
+     }
+    },
+    {
+     "round": 2,
+     "total_wall_s": 48.499,
+     "wall_s": {
+      "long": 48.49
+     },
+     "all": {
+      "requests": 37,
+      "errors": 0,
+      "ttft_p50": 0.671,
+      "ttft_p90": 0.905,
+      "ttft_sum": 24.19,
+      "decode_tps": 421.8,
+      "prompt_tokens": 2948482,
+      "reread_tokens": 226899,
+      "completion_tokens": 6185,
+      "max_prompt": 186214,
+      "prefix_tokens": 2721738,
+      "prefix_hit": 0.9999,
+      "copy8_mean": 0.2393,
+      "loops": 4
+     },
+     "phase": {
+      "long": {
+       "requests": 37,
+       "errors": 0,
+       "ttft_p50": 0.671,
+       "ttft_p90": 0.905,
+       "ttft_sum": 24.19,
+       "decode_tps": 421.8,
+       "prompt_tokens": 2948482,
+       "reread_tokens": 226899,
+       "completion_tokens": 6185,
+       "max_prompt": 186214,
+       "prefix_tokens": 2721738,
+       "prefix_hit": 0.9999,
+       "copy8_mean": 0.2393,
+       "loops": 4
+      }
+     }
+    }
+   ],
+   "ready_s": [
+    32.0,
+    12.0,
+    12.0
+   ],
+   "peak_vram_mib": 26336,
+   "peak_rss_mib": 41257,
+   "host_drop_mib": 41247
+  }
+ },
+ "ratios_median_round": {
+  "ttft_sum_holon_over_strata": 0.8669,
+  "decode_holon_over_strata": 0.9633
+ },
+ "verdict": "pass",
+ "checks": {
+  "errors": 0,
+  "prefix_hit": 0.9996,
+  "clamp_or_oom_lines": 0,
+  "swap": "none configured"
+ },
+ "note": "the 37b7b481 preview's Holon arm loaded the hub's 3260a77d shard 1 (other MTP / nextn weights): its decode 428.8 tok/s is not comparable; here the locked 85a51187 file"
+}

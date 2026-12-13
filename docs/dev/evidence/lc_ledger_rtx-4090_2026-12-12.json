@@ -1,0 +1,1634 @@
+{
+ "task": "long-context: where the bytes freed by sharing the MTP head's rotary tables go, from real `holon serve` starts of the class's newest Qwen4 lock (clamp_context, memory_fraction 0), a748c69c vs 56204ff7",
+ "date": "2026-12-12",
+ "gpu": "NVIDIA GeForce RTX 4090",
+ "lock": "plans/unsloth/Qwen4-35B-A3B-GGUF/Qwen4-35B-A3B-UD-Q4_K_XL@1de1def5050b865f/rtx-4090/cu130-torch2.11/6.lock",
+ "commits": {
+  "baseline": "a748c69c9836bb57e66734e631b6e50ee61aa569",
+  "head": "56204ff71823f257f1e9ffb52b79d70ec0475467"
+ },
+ "method": "holon serve <shard 1> --port P [flags] from the clean checkout under test (its venv), stopped once the engine is built; a sitecustomize probe (<run dir>/sitecustomize.py) records platform.peak_memory / reserved_growth / free_memory and Executor.slack, and after Engine.__init__ the pools, MoE layout, torch memory and BuildCtx statics. LEDGER_ANY_LOCK lets the head start from the lock its moved unit srcs would make `holon serve` skip. Order a748, head, a748, head on one card. Host memory: serve's own budget. Wrapper <run dir>/{chain.sh,start.sh}.",
+ "runs": {
+  "a748_1": {
+   "tag": "a748_1",
+   "rev_parse": "a748c69c9836bb57e66734e631b6e50ee61aa569",
+   "porcelain": "",
+   "flags": "",
+   "memory_line": "GPU memory: state pools 17.82 GiB = free 18.86 − peak 0.79 − slack 0.25 GiB (reserve 0.25, headless)",
+   "clamped": [],
+   "max_model_len": [
+    33792,
+    33792
+   ],
+   "free": 20250034176,
+   "peak": 845152256,
+   "slack": 268435456,
+   "peak_worst_step_calls": [
+    570425344
+   ],
+   "peak_worst_step_used": 570425344,
+   "graph_pool": 274726912,
+   "state_device_bytes": 19136443488,
+   "pools_device": {
+    "state.conv_state": {
+     "units": 3,
+     "unit_bytes": 1474560,
+     "bytes": 4423680,
+     "fill": false,
+     "pref_units": 3
+    },
+    "plugin.conv_state.checkpoints": {
+     "units": 3,
+     "unit_bytes": 1474560,
+     "bytes": 4423680,
+     "fill": false,
+     "pref_units": 3
+    },
+    "state.ssm_state": {
+     "units": 3,
+     "unit_bytes": 62914560,
+     "bytes": 188743680,
+     "fill": false,
+     "pref_units": 3
+    },
+    "plugin.ssm_state.checkpoints": {
+     "units": 3,
+     "unit_bytes": 62914560,
+     "bytes": 188743680,
+     "fill": false,
+     "pref_units": 3
+    },
+    "state.kv": {
+     "units": 2113,
+     "unit_bytes": 174080,
+     "bytes": 367831040,
+     "fill": false,
+     "pref_units": null
+    },
+    "state.idx": {
+     "units": 2113,
+     "unit_bytes": 61440,
+     "bytes": 129822720,
+     "fill": false,
+     "pref_units": null
+    },
+    "state.ple.history": {
+     "units": 3,
+     "unit_bytes": 16,
+     "bytes": 48,
+     "fill": false,
+     "pref_units": 3
+    },
+    "plugin.ple.history.checkpoints": {
+     "units": 3,
+     "unit_bytes": 16,
+     "bytes": 48,
+     "fill": false,
+     "pref_units": 3
+    },
+    "state.ple.conv": {
+     "units": 3,
+     "unit_bytes": 294912,
+     "bytes": 884736,
+     "fill": false,
+     "pref_units": 3
+    },
+    "plugin.ple.conv.checkpoints": {
+     "units": 3,
+     "unit_bytes": 294912,
+     "bytes": 884736,
+     "fill": false,
+     "pref_units": 3
+    },
+    "state.mtp.kv": {
+     "units": 2113,
+     "unit_bytes": 17408,
+     "bytes": 36783104,
+     "fill": false,
+     "pref_units": null
+    },
+    "state.mtp.idx": {
+     "units": 2113,
+     "unit_bytes": 6144,
+     "bytes": 12982272,
+     "fill": false,
+     "pref_units": null
+    },
+    "plugin.moe.arena": {
+     "units": 2221792,
+     "unit_bytes": 8192,
+     "bytes": 18200920064,
+     "fill": true,
+     "pref_units": 2722302
+    }
+   },
+   "pools_host": {
+    "plugin.tiered.rows.token_embd": {
+     "units": 248320,
+     "unit_bytes": 1152
+    },
+    "plugin.tiered.rows.ple": {
+     "units": 160003584,
+     "unit_bytes": 72
+    },
+    "plugin.tiered.pinned.gate_up.q5_k.1024x2048": {
+     "units": 720896,
+     "unit_bytes": 8192
+    },
+    "plugin.tiered.pinned.down.q6_k.2048x512": {
+     "units": 645120,
+     "unit_bytes": 8192
+    },
+    "plugin.tiered.pinned.gate_up.q4_k.1024x2048": {
+     "units": 884736,
+     "unit_bytes": 8192
+    },
+    "plugin.tiered.pinned.down.q5_k.2048x512": {
+     "units": 360448,
+     "unit_bytes": 8192
+    },
+    "plugin.tiered.pinned.aux.gate_up.q5_k.1024x2048": {
+     "units": 45056,
+     "unit_bytes": 8192
+    },
+    "plugin.tiered.pinned.aux.down.q5_k.2048x512": {
+     "units": 22528,
+     "unit_bytes": 8192
+    },
+    "plugin.state_tier.kv": {
+     "units": 16578,
+     "unit_bytes": 174080
+    },
+    "plugin.state_tier.idx": {
+     "units": 16578,
+     "unit_bytes": 61440
+    },
+    "plugin.state_tier.mtp.kv": {
+     "units": 16578,
+     "unit_bytes": 17408
+    },
+    "plugin.state_tier.mtp.idx": {
+     "units": 16578,
+     "unit_bytes": 6144
+    },
+    "plugin.state_tier.plugin.conv_state.checkpoints": {
+     "units": 66,
+     "unit_bytes": 1474560
+    },
+    "plugin.state_tier.plugin.ssm_state.checkpoints": {
+     "units": 66,
+     "unit_bytes": 62914560
+    },
+    "plugin.state_tier.plugin.ple.history.checkpoints": {
+     "units": 66,
+     "unit_bytes": 16
+    },
+    "plugin.state_tier.plugin.ple.conv.checkpoints": {
+     "units": 66,
+     "unit_bytes": 294912
+    }
+   },
+   "moe": {
+    "gate_up.q5_k.1024x2048": {
+     "cache": 3288,
+     "size": 3344,
+     "null": 8,
+     "staging": 48,
+     "ram": 4096
+    },
+    "down.q6_k.2048x512": {
+     "cache": 4932,
+     "size": 4988,
+     "null": 8,
+     "staging": 48,
+     "ram": 6144
+    },
+    "gate_up.q4_k.1024x2048": {
+     "cache": 4994,
+     "size": 5050,
+     "null": 8,
+     "staging": 48,
+     "ram": 6144
+    },
+    "down.q5_k.2048x512": {
+     "cache": 3350,
+     "size": 3406,
+     "null": 8,
+     "staging": 48,
+     "ram": 4096
+    },
+    "aux.gate_up.q5_k.1024x2048": {
+     "cache": 256,
+     "size": 312,
+     "null": 8,
+     "staging": 48,
+     "ram": 256
+    },
+    "aux.down.q5_k.2048x512": {
+     "cache": 256,
+     "size": 312,
+     "null": 8,
+     "staging": 48,
+     "ram": 256
+    }
+   },
+   "torch_reserved": 21971861504,
+   "torch_allocated": 21741093888,
+   "mem_get_info_after": [
+    943652864,
+    23703126016
+   ],
+   "statics_bytes": 128829192,
+   "statics_count": 63,
+   "rope_tables": {
+    "rope.cos_sin[10000000.0,64,33792]": 8650752,
+    "std.mixers.qsa.cos_sin[64,10000000.0]": 8650752,
+    "mtp.rope.cos_sin[10000000.0,64,33792]": 8650752,
+    "mtp.std.mixers.qsa.cos_sin[64,10000000.0]": 8650752
+   },
+   "plugin_options": {
+    "qsa.topk_tail": "on"
+   }
+  },
+  "a748_2": {
+   "tag": "a748_2",
+   "rev_parse": "a748c69c9836bb57e66734e631b6e50ee61aa569",
+   "porcelain": "",
+   "flags": "",
+   "memory_line": "GPU memory: state pools 17.82 GiB = free 18.86 − peak 0.79 − slack 0.25 GiB (reserve 0.25, headless)",
+   "clamped": [],
+   "max_model_len": [
+    33792,
+    33792
+   ],
+   "free": 20250034176,
+   "peak": 845152256,
+   "slack": 268435456,
+   "peak_worst_step_calls": [
+    570425344
+   ],
+   "peak_worst_step_used": 570425344,
+   "graph_pool": 274726912,
+   "state_device_bytes": 19136443488,
+   "pools_device": {
+    "state.conv_state": {
+     "units": 3,
+     "unit_bytes": 1474560,
+     "bytes": 4423680,
+     "fill": false,
+     "pref_units": 3
+    },
+    "plugin.conv_state.checkpoints": {
+     "units": 3,
+     "unit_bytes": 1474560,
+     "bytes": 4423680,
+     "fill": false,
+     "pref_units": 3
+    },
+    "state.ssm_state": {
+     "units": 3,
+     "unit_bytes": 62914560,
+     "bytes": 188743680,
+     "fill": false,
+     "pref_units": 3
+    },
+    "plugin.ssm_state.checkpoints": {
+     "units": 3,
+     "unit_bytes": 62914560,
+     "bytes": 188743680,
+     "fill": false,
+     "pref_units": 3
+    },
+    "state.kv": {
+     "units": 2113,
+     "unit_bytes": 174080,
+     "bytes": 367831040,
+     "fill": false,
+     "pref_units": null
+    },
+    "state.idx": {
+     "units": 2113,
+     "unit_bytes": 61440,
+     "bytes": 129822720,
+     "fill": false,
+     "pref_units": null
+    },
+    "state.ple.history": {
+     "units": 3,
+     "unit_bytes": 16,
+     "bytes": 48,
+     "fill": false,
+     "pref_units": 3
+    },
+    "plugin.ple.history.checkpoints": {
+     "units": 3,
+     "unit_bytes": 16,
+     "bytes": 48,
+     "fill": false,
+     "pref_units": 3
+    },
+    "state.ple.conv": {
+     "units": 3,
+     "unit_bytes": 294912,
+     "bytes": 884736,
+     "fill": false,
+     "pref_units": 3
+    },
+    "plugin.ple.conv.checkpoints": {
+     "units": 3,
+     "unit_bytes": 294912,
+     "bytes": 884736,
+     "fill": false,
+     "pref_units": 3
+    },
+    "state.mtp.kv": {
+     "units": 2113,
+     "unit_bytes": 17408,
+     "bytes": 36783104,
+     "fill": false,
+     "pref_units": null
+    },
+    "state.mtp.idx": {
+     "units": 2113,
+     "unit_bytes": 6144,
+     "bytes": 12982272,
+     "fill": false,
+     "pref_units": null
+    },
+    "plugin.moe.arena": {
+     "units": 2221792,
+     "unit_bytes": 8192,
+     "bytes": 18200920064,
+     "fill": true,
+     "pref_units": 2722302
+    }
+   },
+   "pools_host": {
+    "plugin.tiered.rows.token_embd": {
+     "units": 248320,
+     "unit_bytes": 1152
+    },
+    "plugin.tiered.rows.ple": {
+     "units": 160003584,
+     "unit_bytes": 72
+    },
+    "plugin.tiered.pinned.gate_up.q5_k.1024x2048": {
+     "units": 720896,
+     "unit_bytes": 8192
+    },
+    "plugin.tiered.pinned.down.q6_k.2048x512": {
+     "units": 645120,
+     "unit_bytes": 8192
+    },
+    "plugin.tiered.pinned.gate_up.q4_k.1024x2048": {
+     "units": 884736,
+     "unit_bytes": 8192
+    },
+    "plugin.tiered.pinned.down.q5_k.2048x512": {
+     "units": 360448,
+     "unit_bytes": 8192
+    },
+    "plugin.tiered.pinned.aux.gate_up.q5_k.1024x2048": {
+     "units": 45056,
+     "unit_bytes": 8192
+    },
+    "plugin.tiered.pinned.aux.down.q5_k.2048x512": {
+     "units": 22528,
+     "unit_bytes": 8192
+    },
+    "plugin.state_tier.kv": {
+     "units": 16578,
+     "unit_bytes": 174080
+    },
+    "plugin.state_tier.idx": {
+     "units": 16578,
+     "unit_bytes": 61440
+    },
+    "plugin.state_tier.mtp.kv": {
+     "units": 16578,
+     "unit_bytes": 17408
+    },
+    "plugin.state_tier.mtp.idx": {
+     "units": 16578,
+     "unit_bytes": 6144
+    },
+    "plugin.state_tier.plugin.conv_state.checkpoints": {
+     "units": 66,
+     "unit_bytes": 1474560
+    },
+    "plugin.state_tier.plugin.ssm_state.checkpoints": {
+     "units": 66,
+     "unit_bytes": 62914560
+    },
+    "plugin.state_tier.plugin.ple.history.checkpoints": {
+     "units": 66,
+     "unit_bytes": 16
+    },
+    "plugin.state_tier.plugin.ple.conv.checkpoints": {
+     "units": 66,
+     "unit_bytes": 294912
+    }
+   },
+   "moe": {
+    "gate_up.q5_k.1024x2048": {
+     "cache": 3288,
+     "size": 3344,
+     "null": 8,
+     "staging": 48,
+     "ram": 4096
+    },
+    "down.q6_k.2048x512": {
+     "cache": 4932,
+     "size": 4988,
+     "null": 8,
+     "staging": 48,
+     "ram": 6144
+    },
+    "gate_up.q4_k.1024x2048": {
+     "cache": 4994,
+     "size": 5050,
+     "null": 8,
+     "staging": 48,
+     "ram": 6144
+    },
+    "down.q5_k.2048x512": {
+     "cache": 3350,
+     "size": 3406,
+     "null": 8,
+     "staging": 48,
+     "ram": 4096
+    },
+    "aux.gate_up.q5_k.1024x2048": {
+     "cache": 256,
+     "size": 312,
+     "null": 8,
+     "staging": 48,
+     "ram": 256
+    },
+    "aux.down.q5_k.2048x512": {
+     "cache": 256,
+     "size": 312,
+     "null": 8,
+     "staging": 48,
+     "ram": 256
+    }
+   },
+   "torch_reserved": 21971861504,
+   "torch_allocated": 21741093888,
+   "mem_get_info_after": [
+    943652864,
+    23703126016
+   ],
+   "statics_bytes": 128829192,
+   "statics_count": 63,
+   "rope_tables": {
+    "rope.cos_sin[10000000.0,64,33792]": 8650752,
+    "std.mixers.qsa.cos_sin[64,10000000.0]": 8650752,
+    "mtp.rope.cos_sin[10000000.0,64,33792]": 8650752,
+    "mtp.std.mixers.qsa.cos_sin[64,10000000.0]": 8650752
+   },
+   "plugin_options": {
+    "qsa.topk_tail": "on"
+   }
+  },
+  "h562_1": {
+   "tag": "h562_1",
+   "rev_parse": "56204ff71823f257f1e9ffb52b79d70ec0475467",
+   "porcelain": "",
+   "flags": "",
+   "memory_line": "GPU memory: state pools 17.82 GiB = free 18.88 − peak 0.81 − slack 0.25 GiB (reserve 0.25, headless)",
+   "clamped": [],
+   "max_model_len": [
+    33792,
+    33792
+   ],
+   "free": 20271005696,
+   "peak": 866123776,
+   "slack": 268435456,
+   "peak_worst_step_calls": [
+    591396864
+   ],
+   "peak_worst_step_used": 591396864,
+   "graph_pool": 274726912,
+   "state_device_bytes": 19136443488,
+   "pools_device": {
+    "state.conv_state": {
+     "units": 3,
+     "unit_bytes": 1474560,
+     "bytes": 4423680,
+     "fill": false,
+     "pref_units": 3
+    },
+    "plugin.conv_state.checkpoints": {
+     "units": 3,
+     "unit_bytes": 1474560,
+     "bytes": 4423680,
+     "fill": false,
+     "pref_units": 3
+    },
+    "state.ssm_state": {
+     "units": 3,
+     "unit_bytes": 62914560,
+     "bytes": 188743680,
+     "fill": false,
+     "pref_units": 3
+    },
+    "plugin.ssm_state.checkpoints": {
+     "units": 3,
+     "unit_bytes": 62914560,
+     "bytes": 188743680,
+     "fill": false,
+     "pref_units": 3
+    },
+    "state.kv": {
+     "units": 2113,
+     "unit_bytes": 174080,
+     "bytes": 367831040,
+     "fill": false,
+     "pref_units": null
+    },
+    "state.idx": {
+     "units": 2113,
+     "unit_bytes": 61440,
+     "bytes": 129822720,
+     "fill": false,
+     "pref_units": null
+    },
+    "state.ple.history": {
+     "units": 3,
+     "unit_bytes": 16,
+     "bytes": 48,
+     "fill": false,
+     "pref_units": 3
+    },
+    "plugin.ple.history.checkpoints": {
+     "units": 3,
+     "unit_bytes": 16,
+     "bytes": 48,
+     "fill": false,
+     "pref_units": 3
+    },
+    "state.ple.conv": {
+     "units": 3,
+     "unit_bytes": 294912,
+     "bytes": 884736,
+     "fill": false,
+     "pref_units": 3
+    },
+    "plugin.ple.conv.checkpoints": {
+     "units": 3,
+     "unit_bytes": 294912,
+     "bytes": 884736,
+     "fill": false,
+     "pref_units": 3
+    },
+    "state.mtp.kv": {
+     "units": 2113,
+     "unit_bytes": 17408,
+     "bytes": 36783104,
+     "fill": false,
+     "pref_units": null
+    },
+    "state.mtp.idx": {
+     "units": 2113,
+     "unit_bytes": 6144,
+     "bytes": 12982272,
+     "fill": false,
+     "pref_units": null
+    },
+    "plugin.moe.arena": {
+     "units": 2221792,
+     "unit_bytes": 8192,
+     "bytes": 18200920064,
+     "fill": true,
+     "pref_units": 2722302
+    }
+   },
+   "pools_host": {
+    "plugin.tiered.rows.token_embd": {
+     "units": 248320,
+     "unit_bytes": 1152
+    },
+    "plugin.tiered.rows.ple": {
+     "units": 160003584,
+     "unit_bytes": 72
+    },
+    "plugin.tiered.pinned.gate_up.q5_k.1024x2048": {
+     "units": 720896,
+     "unit_bytes": 8192
+    },
+    "plugin.tiered.pinned.down.q6_k.2048x512": {
+     "units": 645120,
+     "unit_bytes": 8192
+    },
+    "plugin.tiered.pinned.gate_up.q4_k.1024x2048": {
+     "units": 884736,
+     "unit_bytes": 8192
+    },
+    "plugin.tiered.pinned.down.q5_k.2048x512": {
+     "units": 360448,
+     "unit_bytes": 8192
+    },
+    "plugin.tiered.pinned.aux.gate_up.q5_k.1024x2048": {
+     "units": 45056,
+     "unit_bytes": 8192
+    },
+    "plugin.tiered.pinned.aux.down.q5_k.2048x512": {
+     "units": 22528,
+     "unit_bytes": 8192
+    },
+    "plugin.state_tier.kv": {
+     "units": 16578,
+     "unit_bytes": 174080
+    },
+    "plugin.state_tier.idx": {
+     "units": 16578,
+     "unit_bytes": 61440
+    },
+    "plugin.state_tier.mtp.kv": {
+     "units": 16578,
+     "unit_bytes": 17408
+    },
+    "plugin.state_tier.mtp.idx": {
+     "units": 16578,
+     "unit_bytes": 6144
+    },
+    "plugin.state_tier.plugin.conv_state.checkpoints": {
+     "units": 66,
+     "unit_bytes": 1474560
+    },
+    "plugin.state_tier.plugin.ssm_state.checkpoints": {
+     "units": 66,
+     "unit_bytes": 62914560
+    },
+    "plugin.state_tier.plugin.ple.history.checkpoints": {
+     "units": 66,
+     "unit_bytes": 16
+    },
+    "plugin.state_tier.plugin.ple.conv.checkpoints": {
+     "units": 66,
+     "unit_bytes": 294912
+    }
+   },
+   "moe": {
+    "gate_up.q5_k.1024x2048": {
+     "cache": 3288,
+     "size": 3344,
+     "null": 8,
+     "staging": 48,
+     "ram": 4096
+    },
+    "down.q6_k.2048x512": {
+     "cache": 4932,
+     "size": 4988,
+     "null": 8,
+     "staging": 48,
+     "ram": 6144
+    },
+    "gate_up.q4_k.1024x2048": {
+     "cache": 4994,
+     "size": 5050,
+     "null": 8,
+     "staging": 48,
+     "ram": 6144
+    },
+    "down.q5_k.2048x512": {
+     "cache": 3350,
+     "size": 3406,
+     "null": 8,
+     "staging": 48,
+     "ram": 4096
+    },
+    "aux.gate_up.q5_k.1024x2048": {
+     "cache": 256,
+     "size": 312,
+     "null": 8,
+     "staging": 48,
+     "ram": 256
+    },
+    "aux.down.q5_k.2048x512": {
+     "cache": 256,
+     "size": 312,
+     "null": 8,
+     "staging": 48,
+     "ram": 256
+    }
+   },
+   "torch_reserved": 21971861504,
+   "torch_allocated": 21724199424,
+   "mem_get_info_after": [
+    943652864,
+    23703126016
+   ],
+   "statics_bytes": 111527696,
+   "statics_count": 63,
+   "rope_tables": {
+    "rope.cos_sin[10000000.0,64,33792]": 8650752,
+    "std.mixers.qsa.cos_sin[64,10000000.0,33792]": 8650752
+   },
+   "plugin_options": {
+    "qsa.topk_tail": "on"
+   }
+  },
+  "h562_2": {
+   "tag": "h562_2",
+   "rev_parse": "56204ff71823f257f1e9ffb52b79d70ec0475467",
+   "porcelain": "",
+   "flags": "",
+   "memory_line": "GPU memory: state pools 17.82 GiB = free 18.88 − peak 0.81 − slack 0.25 GiB (reserve 0.25, headless)",
+   "clamped": [],
+   "max_model_len": [
+    33792,
+    33792
+   ],
+   "free": 20271005696,
+   "peak": 866123776,
+   "slack": 268435456,
+   "peak_worst_step_calls": [
+    591396864
+   ],
+   "peak_worst_step_used": 591396864,
+   "graph_pool": 274726912,
+   "state_device_bytes": 19136443488,
+   "pools_device": {
+    "state.conv_state": {
+     "units": 3,
+     "unit_bytes": 1474560,
+     "bytes": 4423680,
+     "fill": false,
+     "pref_units": 3
+    },
+    "plugin.conv_state.checkpoints": {
+     "units": 3,
+     "unit_bytes": 1474560,
+     "bytes": 4423680,
+     "fill": false,
+     "pref_units": 3
+    },
+    "state.ssm_state": {
+     "units": 3,
+     "unit_bytes": 62914560,
+     "bytes": 188743680,
+     "fill": false,
+     "pref_units": 3
+    },
+    "plugin.ssm_state.checkpoints": {
+     "units": 3,
+     "unit_bytes": 62914560,
+     "bytes": 188743680,
+     "fill": false,
+     "pref_units": 3
+    },
+    "state.kv": {
+     "units": 2113,
+     "unit_bytes": 174080,
+     "bytes": 367831040,
+     "fill": false,
+     "pref_units": null
+    },
+    "state.idx": {
+     "units": 2113,
+     "unit_bytes": 61440,
+     "bytes": 129822720,
+     "fill": false,
+     "pref_units": null
+    },
+    "state.ple.history": {
+     "units": 3,
+     "unit_bytes": 16,
+     "bytes": 48,
+     "fill": false,
+     "pref_units": 3
+    },
+    "plugin.ple.history.checkpoints": {
+     "units": 3,
+     "unit_bytes": 16,
+     "bytes": 48,
+     "fill": false,
+     "pref_units": 3
+    },
+    "state.ple.conv": {
+     "units": 3,
+     "unit_bytes": 294912,
+     "bytes": 884736,
+     "fill": false,
+     "pref_units": 3
+    },
+    "plugin.ple.conv.checkpoints": {
+     "units": 3,
+     "unit_bytes": 294912,
+     "bytes": 884736,
+     "fill": false,
+     "pref_units": 3
+    },
+    "state.mtp.kv": {
+     "units": 2113,
+     "unit_bytes": 17408,
+     "bytes": 36783104,
+     "fill": false,
+     "pref_units": null
+    },
+    "state.mtp.idx": {
+     "units": 2113,
+     "unit_bytes": 6144,
+     "bytes": 12982272,
+     "fill": false,
+     "pref_units": null
+    },
+    "plugin.moe.arena": {
+     "units": 2221792,
+     "unit_bytes": 8192,
+     "bytes": 18200920064,
+     "fill": true,
+     "pref_units": 2722302
+    }
+   },
+   "pools_host": {
+    "plugin.tiered.rows.token_embd": {
+     "units": 248320,
+     "unit_bytes": 1152
+    },
+    "plugin.tiered.rows.ple": {
+     "units": 160003584,
+     "unit_bytes": 72
+    },
+    "plugin.tiered.pinned.gate_up.q5_k.1024x2048": {
+     "units": 720896,
+     "unit_bytes": 8192
+    },
+    "plugin.tiered.pinned.down.q6_k.2048x512": {
+     "units": 645120,
+     "unit_bytes": 8192
+    },
+    "plugin.tiered.pinned.gate_up.q4_k.1024x2048": {
+     "units": 884736,
+     "unit_bytes": 8192
+    },
+    "plugin.tiered.pinned.down.q5_k.2048x512": {
+     "units": 360448,
+     "unit_bytes": 8192
+    },
+    "plugin.tiered.pinned.aux.gate_up.q5_k.1024x2048": {
+     "units": 45056,
+     "unit_bytes": 8192
+    },
+    "plugin.tiered.pinned.aux.down.q5_k.2048x512": {
+     "units": 22528,
+     "unit_bytes": 8192
+    },
+    "plugin.state_tier.kv": {
+     "units": 16578,
+     "unit_bytes": 174080
+    },
+    "plugin.state_tier.idx": {
+     "units": 16578,
+     "unit_bytes": 61440
+    },
+    "plugin.state_tier.mtp.kv": {
+     "units": 16578,
+     "unit_bytes": 17408
+    },
+    "plugin.state_tier.mtp.idx": {
+     "units": 16578,
+     "unit_bytes": 6144
+    },
+    "plugin.state_tier.plugin.conv_state.checkpoints": {
+     "units": 66,
+     "unit_bytes": 1474560
+    },
+    "plugin.state_tier.plugin.ssm_state.checkpoints": {
+     "units": 66,
+     "unit_bytes": 62914560
+    },
+    "plugin.state_tier.plugin.ple.history.checkpoints": {
+     "units": 66,
+     "unit_bytes": 16
+    },
+    "plugin.state_tier.plugin.ple.conv.checkpoints": {
+     "units": 66,
+     "unit_bytes": 294912
+    }
+   },
+   "moe": {
+    "gate_up.q5_k.1024x2048": {
+     "cache": 3288,
+     "size": 3344,
+     "null": 8,
+     "staging": 48,
+     "ram": 4096
+    },
+    "down.q6_k.2048x512": {
+     "cache": 4932,
+     "size": 4988,
+     "null": 8,
+     "staging": 48,
+     "ram": 6144
+    },
+    "gate_up.q4_k.1024x2048": {
+     "cache": 4994,
+     "size": 5050,
+     "null": 8,
+     "staging": 48,
+     "ram": 6144
+    },
+    "down.q5_k.2048x512": {
+     "cache": 3350,
+     "size": 3406,
+     "null": 8,
+     "staging": 48,
+     "ram": 4096
+    },
+    "aux.gate_up.q5_k.1024x2048": {
+     "cache": 256,
+     "size": 312,
+     "null": 8,
+     "staging": 48,
+     "ram": 256
+    },
+    "aux.down.q5_k.2048x512": {
+     "cache": 256,
+     "size": 312,
+     "null": 8,
+     "staging": 48,
+     "ram": 256
+    }
+   },
+   "torch_reserved": 21971861504,
+   "torch_allocated": 21724199424,
+   "mem_get_info_after": [
+    943652864,
+    23703126016
+   ],
+   "statics_bytes": 111527696,
+   "statics_count": 63,
+   "rope_tables": {
+    "rope.cos_sin[10000000.0,64,33792]": 8650752,
+    "std.mixers.qsa.cos_sin[64,10000000.0,33792]": 8650752
+   },
+   "plugin_options": {
+    "qsa.topk_tail": "on"
+   }
+  }
+ },
+ "noise_same_commit": {
+  "a748c69c": {
+   "free": 0,
+   "peak": 0,
+   "peak_worst_step_used": 0,
+   "graph_pool": 0,
+   "slack": 0,
+   "state_device_bytes": 0,
+   "statics_bytes": 0,
+   "torch_reserved": 0,
+   "torch_allocated": 0,
+   "pools": {},
+   "moe_slots": {},
+   "rope_tables": {
+    "a748c69c": [
+     "mtp.rope.cos_sin[10000000.0,64,33792]",
+     "mtp.std.mixers.qsa.cos_sin[64,10000000.0]",
+     "rope.cos_sin[10000000.0,64,33792]",
+     "std.mixers.qsa.cos_sin[64,10000000.0]"
+    ],
+    "56204ff7": [
+     "mtp.rope.cos_sin[10000000.0,64,33792]",
+     "mtp.std.mixers.qsa.cos_sin[64,10000000.0]",
+     "rope.cos_sin[10000000.0,64,33792]",
+     "std.mixers.qsa.cos_sin[64,10000000.0]"
+    ],
+    "bytes": 0
+   }
+  },
+  "56204ff7": {
+   "free": 0,
+   "peak": 0,
+   "peak_worst_step_used": 0,
+   "graph_pool": 0,
+   "slack": 0,
+   "state_device_bytes": 0,
+   "statics_bytes": 0,
+   "torch_reserved": 0,
+   "torch_allocated": 0,
+   "pools": {},
+   "moe_slots": {},
+   "rope_tables": {
+    "a748c69c": [
+     "rope.cos_sin[10000000.0,64,33792]",
+     "std.mixers.qsa.cos_sin[64,10000000.0,33792]"
+    ],
+    "56204ff7": [
+     "rope.cos_sin[10000000.0,64,33792]",
+     "std.mixers.qsa.cos_sin[64,10000000.0,33792]"
+    ],
+    "bytes": 0
+   }
+  }
+ },
+ "a748_to_head": {
+  "a748_1->h562_1": {
+   "free": 20971520,
+   "peak": 20971520,
+   "peak_worst_step_used": 20971520,
+   "graph_pool": 0,
+   "slack": 0,
+   "state_device_bytes": 0,
+   "statics_bytes": -17301496,
+   "torch_reserved": 0,
+   "torch_allocated": -16894464,
+   "pools": {},
+   "moe_slots": {},
+   "rope_tables": {
+    "a748c69c": [
+     "mtp.rope.cos_sin[10000000.0,64,33792]",
+     "mtp.std.mixers.qsa.cos_sin[64,10000000.0]",
+     "rope.cos_sin[10000000.0,64,33792]",
+     "std.mixers.qsa.cos_sin[64,10000000.0]"
+    ],
+    "56204ff7": [
+     "rope.cos_sin[10000000.0,64,33792]",
+     "std.mixers.qsa.cos_sin[64,10000000.0,33792]"
+    ],
+    "bytes": -17301504
+   }
+  },
+  "a748_2->h562_2": {
+   "free": 20971520,
+   "peak": 20971520,
+   "peak_worst_step_used": 20971520,
+   "graph_pool": 0,
+   "slack": 0,
+   "state_device_bytes": 0,
+   "statics_bytes": -17301496,
+   "torch_reserved": 0,
+   "torch_allocated": -16894464,
+   "pools": {},
+   "moe_slots": {},
+   "rope_tables": {
+    "a748c69c": [
+     "mtp.rope.cos_sin[10000000.0,64,33792]",
+     "mtp.std.mixers.qsa.cos_sin[64,10000000.0]",
+     "rope.cos_sin[10000000.0,64,33792]",
+     "std.mixers.qsa.cos_sin[64,10000000.0]"
+    ],
+    "56204ff7": [
+     "rope.cos_sin[10000000.0,64,33792]",
+     "std.mixers.qsa.cos_sin[64,10000000.0,33792]"
+    ],
+    "bytes": -17301504
+   }
+  }
+ },
+ "streamed_131k": {
+  "runs": {
+   "h562_131k_c32k": {
+    "tag": "h562_131k_c32k",
+    "rev_parse": "56204ff71823f257f1e9ffb52b79d70ec0475467",
+    "porcelain": "",
+    "flags": "--max-model-len 131072 --plugin-options qsa.kv=host",
+    "memory_line": "GPU memory: state pools 17.73 GiB = free 18.81 − peak 0.82 − slack 0.25 GiB (reserve 0.25, headless)",
+    "clamped": [],
+    "max_model_len": [
+     131072,
+     131072
+    ],
+    "free": 20195508224,
+    "peak": 884998144,
+    "slack": 268435456,
+    "peak_worst_step_calls": [
+     593494016
+    ],
+    "peak_worst_step_used": 593494016,
+    "graph_pool": 291504128,
+    "state_device_bytes": 19042072672,
+    "pools_device": {
+     "state.conv_state": {
+      "units": 3,
+      "unit_bytes": 1474560,
+      "bytes": 4423680,
+      "fill": false,
+      "pref_units": 3
+     },
+     "plugin.conv_state.checkpoints": {
+      "units": 3,
+      "unit_bytes": 1474560,
+      "bytes": 4423680,
+      "fill": false,
+      "pref_units": 3
+     },
+     "state.ssm_state": {
+      "units": 3,
+      "unit_bytes": 62914560,
+      "bytes": 188743680,
+      "fill": false,
+      "pref_units": 3
+     },
+     "plugin.ssm_state.checkpoints": {
+      "units": 3,
+      "unit_bytes": 62914560,
+      "bytes": 188743680,
+      "fill": false,
+      "pref_units": 3
+     },
+     "state.idx": {
+      "units": 8193,
+      "unit_bytes": 20480,
+      "bytes": 167792640,
+      "fill": false,
+      "pref_units": null
+     },
+     "plugin.qsa.cache[kv]": {
+      "units": 8192,
+      "unit_bytes": 43520,
+      "bytes": 356515840,
+      "fill": false,
+      "pref_units": 8192
+     },
+     "plugin.qsa.staging[4352]": {
+      "units": 32768,
+      "unit_bytes": 4352,
+      "bytes": 142606336,
+      "fill": false,
+      "pref_units": null
+     },
+     "state.ple.history": {
+      "units": 3,
+      "unit_bytes": 16,
+      "bytes": 48,
+      "fill": false,
+      "pref_units": 3
+     },
+     "plugin.ple.history.checkpoints": {
+      "units": 3,
+      "unit_bytes": 16,
+      "bytes": 48,
+      "fill": false,
+      "pref_units": 3
+     },
+     "state.ple.conv": {
+      "units": 3,
+      "unit_bytes": 294912,
+      "bytes": 884736,
+      "fill": false,
+      "pref_units": 3
+     },
+     "plugin.ple.conv.checkpoints": {
+      "units": 3,
+      "unit_bytes": 294912,
+      "bytes": 884736,
+      "fill": false,
+      "pref_units": 3
+     },
+     "state.mtp.idx": {
+      "units": 8193,
+      "unit_bytes": 2048,
+      "bytes": 16779264,
+      "fill": false,
+      "pref_units": null
+     },
+     "plugin.qsa.cache[mtp.kv]": {
+      "units": 8192,
+      "unit_bytes": 4352,
+      "bytes": 35651584,
+      "fill": false,
+      "pref_units": 8192
+     },
+     "plugin.moe.arena": {
+      "units": 2189285,
+      "unit_bytes": 8192,
+      "bytes": 17934622720,
+      "fill": true,
+      "pref_units": 2722302
+     }
+    },
+    "pools_host": {
+     "state.kv": {
+      "units": 32769,
+      "unit_bytes": 43520
+     },
+     "state.idx_raw": {
+      "units": 8193,
+      "unit_bytes": 40960
+     },
+     "plugin.tiered.rows.token_embd": {
+      "units": 248320,
+      "unit_bytes": 1152
+     },
+     "plugin.tiered.rows.ple": {
+      "units": 160003584,
+      "unit_bytes": 72
+     },
+     "state.mtp.kv": {
+      "units": 32769,
+      "unit_bytes": 4352
+     },
+     "state.mtp.idx_raw": {
+      "units": 8193,
+      "unit_bytes": 4096
+     },
+     "plugin.tiered.pinned.gate_up.q5_k.1024x2048": {
+      "units": 720896,
+      "unit_bytes": 8192
+     },
+     "plugin.tiered.pinned.down.q6_k.2048x512": {
+      "units": 645120,
+      "unit_bytes": 8192
+     },
+     "plugin.tiered.pinned.gate_up.q4_k.1024x2048": {
+      "units": 884736,
+      "unit_bytes": 8192
+     },
+     "plugin.tiered.pinned.down.q5_k.2048x512": {
+      "units": 360448,
+      "unit_bytes": 8192
+     },
+     "plugin.tiered.pinned.aux.gate_up.q5_k.1024x2048": {
+      "units": 45056,
+      "unit_bytes": 8192
+     },
+     "plugin.tiered.pinned.aux.down.q5_k.2048x512": {
+      "units": 22528,
+      "unit_bytes": 8192
+     },
+     "plugin.state_tier.kv": {
+      "units": 66313,
+      "unit_bytes": 43520
+     },
+     "plugin.state_tier.idx": {
+      "units": 16578,
+      "unit_bytes": 20480
+     },
+     "plugin.state_tier.idx_raw": {
+      "units": 16578,
+      "unit_bytes": 40960
+     },
+     "plugin.state_tier.mtp.kv": {
+      "units": 66313,
+      "unit_bytes": 4352
+     },
+     "plugin.state_tier.mtp.idx": {
+      "units": 16578,
+      "unit_bytes": 2048
+     },
+     "plugin.state_tier.mtp.idx_raw": {
+      "units": 16578,
+      "unit_bytes": 4096
+     },
+     "plugin.state_tier.plugin.conv_state.checkpoints": {
+      "units": 66,
+      "unit_bytes": 1474560
+     },
+     "plugin.state_tier.plugin.ssm_state.checkpoints": {
+      "units": 66,
+      "unit_bytes": 62914560
+     },
+     "plugin.state_tier.plugin.ple.history.checkpoints": {
+      "units": 66,
+      "unit_bytes": 16
+     },
+     "plugin.state_tier.plugin.ple.conv.checkpoints": {
+      "units": 66,
+      "unit_bytes": 294912
+     }
+    },
+    "moe": {
+     "gate_up.q5_k.1024x2048": {
+      "cache": 3236,
+      "size": 3292,
+      "null": 8,
+      "staging": 48,
+      "ram": 4096
+     },
+     "down.q6_k.2048x512": {
+      "cache": 4849,
+      "size": 4905,
+      "null": 8,
+      "staging": 48,
+      "ram": 6144
+     },
+     "gate_up.q4_k.1024x2048": {
+      "cache": 4920,
+      "size": 4976,
+      "null": 8,
+      "staging": 48,
+      "ram": 6144
+     },
+     "down.q5_k.2048x512": {
+      "cache": 3307,
+      "size": 3363,
+      "null": 8,
+      "staging": 48,
+      "ram": 4096
+     },
+     "aux.gate_up.q5_k.1024x2048": {
+      "cache": 256,
+      "size": 312,
+      "null": 8,
+      "staging": 48,
+      "ram": 256
+     },
+     "aux.down.q5_k.2048x512": {
+      "cache": 256,
+      "size": 312,
+      "null": 8,
+      "staging": 48,
+      "ram": 256
+     }
+    },
+    "torch_reserved": 21952987136,
+    "torch_allocated": 21695278592,
+    "mem_get_info_after": [
+     943652864,
+     23703126016
+    ],
+    "statics_bytes": 169351448,
+    "statics_count": 85,
+    "rope_tables": {
+     "rope.cos_sin[10000000.0,64,131072]": 33554432,
+     "std.mixers.qsa.cos_sin[64,10000000.0,131072]": 33554432
+    },
+    "plugin_options": {
+     "qsa.topk_tail": "on",
+     "qsa.kv": "host"
+    }
+   },
+   "h562_131k_c24k": {
+    "tag": "h562_131k_c24k",
+    "rev_parse": "56204ff71823f257f1e9ffb52b79d70ec0475467",
+    "porcelain": "",
+    "flags": "--max-model-len 131072 --plugin-options qsa.kv=host qsa.cache_tokens=24576",
+    "memory_line": "GPU memory: state pools 17.71 GiB = free 18.79 − peak 0.82 − slack 0.25 GiB (reserve 0.25, headless)",
+    "clamped": [],
+    "max_model_len": [
+     131072,
+     131072
+    ],
+    "free": 20174536704,
+    "peak": 884998144,
+    "slack": 268435456,
+    "peak_worst_step_calls": [
+     593494016
+    ],
+    "peak_worst_step_used": 593494016,
+    "graph_pool": 291504128,
+    "state_device_bytes": 19021101152,
+    "pools_device": {
+     "state.conv_state": {
+      "units": 3,
+      "unit_bytes": 1474560,
+      "bytes": 4423680,
+      "fill": false,
+      "pref_units": 3
+     },
+     "plugin.conv_state.checkpoints": {
+      "units": 3,
+      "unit_bytes": 1474560,
+      "bytes": 4423680,
+      "fill": false,
+      "pref_units": 3
+     },
+     "state.ssm_state": {
+      "units": 3,
+      "unit_bytes": 62914560,
+      "bytes": 188743680,
+      "fill": false,
+      "pref_units": 3
+     },
+     "plugin.ssm_state.checkpoints": {
+      "units": 3,
+      "unit_bytes": 62914560,
+      "bytes": 188743680,
+      "fill": false,
+      "pref_units": 3
+     },
+     "state.idx": {
+      "units": 8193,
+      "unit_bytes": 20480,
+      "bytes": 167792640,
+      "fill": false,
+      "pref_units": null
+     },
+     "plugin.qsa.cache[kv]": {
+      "units": 6144,
+      "unit_bytes": 43520,
+      "bytes": 267386880,
+      "fill": false,
+      "pref_units": 6144
+     },
+     "plugin.qsa.staging[4352]": {
+      "units": 32768,
+      "unit_bytes": 4352,
+      "bytes": 142606336,
+      "fill": false,
+      "pref_units": null
+     },
+     "state.ple.history": {
+      "units": 3,
+      "unit_bytes": 16,
+      "bytes": 48,
+      "fill": false,
+      "pref_units": 3
+     },
+     "plugin.ple.history.checkpoints": {
+      "units": 3,
+      "unit_bytes": 16,
+      "bytes": 48,
+      "fill": false,
+      "pref_units": 3
+     },
+     "state.ple.conv": {
+      "units": 3,
+      "unit_bytes": 294912,
+      "bytes": 884736,
+      "fill": false,
+      "pref_units": 3
+     },
+     "plugin.ple.conv.checkpoints": {
+      "units": 3,
+      "unit_bytes": 294912,
+      "bytes": 884736,
+      "fill": false,
+      "pref_units": 3
+     },
+     "state.mtp.idx": {
+      "units": 8193,
+      "unit_bytes": 2048,
+      "bytes": 16779264,
+      "fill": false,
+      "pref_units": null
+     },
+     "plugin.qsa.cache[mtp.kv]": {
+      "units": 6144,
+      "unit_bytes": 4352,
+      "bytes": 26738688,
+      "fill": false,
+      "pref_units": 6144
+     },
+     "plugin.moe.arena": {
+      "units": 2198693,
+      "unit_bytes": 8192,
+      "bytes": 18011693056,
+      "fill": true,
+      "pref_units": 2722302
+     }
+    },
+    "pools_host": {
+     "state.kv": {
+      "units": 32769,
+      "unit_bytes": 43520
+     },
+     "state.idx_raw": {
+      "units": 8193,
+      "unit_bytes": 40960
+     },
+     "plugin.tiered.rows.token_embd": {
+      "units": 248320,
+      "unit_bytes": 1152
+     },
+     "plugin.tiered.rows.ple": {
+      "units": 160003584,
+      "unit_bytes": 72
+     },
+     "state.mtp.kv": {
+      "units": 32769,
+      "unit_bytes": 4352
+     },
+     "state.mtp.idx_raw": {
+      "units": 8193,
+      "unit_bytes": 4096
+     },
+     "plugin.tiered.pinned.gate_up.q5_k.1024x2048": {
+      "units": 720896,
+      "unit_bytes": 8192
+     },
+     "plugin.tiered.pinned.down.q6_k.2048x512": {
+      "units": 645120,
+      "unit_bytes": 8192
+     },
+     "plugin.tiered.pinned.gate_up.q4_k.1024x2048": {
+      "units": 884736,
+      "unit_bytes": 8192
+     },
+     "plugin.tiered.pinned.down.q5_k.2048x512": {
+      "units": 360448,
+      "unit_bytes": 8192
+     },
+     "plugin.tiered.pinned.aux.gate_up.q5_k.1024x2048": {
+      "units": 45056,
+      "unit_bytes": 8192
+     },
+     "plugin.tiered.pinned.aux.down.q5_k.2048x512": {
+      "units": 22528,
+      "unit_bytes": 8192
+     },
+     "plugin.state_tier.kv": {
+      "units": 66313,
+      "unit_bytes": 43520
+     },
+     "plugin.state_tier.idx": {
+      "units": 16578,
+      "unit_bytes": 20480
+     },
+     "plugin.state_tier.idx_raw": {
+      "units": 16578,
+      "unit_bytes": 40960
+     },
+     "plugin.state_tier.mtp.kv": {
+      "units": 66313,
+      "unit_bytes": 4352
+     },
+     "plugin.state_tier.mtp.idx": {
+      "units": 16578,
+      "unit_bytes": 2048
+     },
+     "plugin.state_tier.mtp.idx_raw": {
+      "units": 16578,
+      "unit_bytes": 4096
+     },
+     "plugin.state_tier.plugin.conv_state.checkpoints": {
+      "units": 66,
+      "unit_bytes": 1474560
+     },
+     "plugin.state_tier.plugin.ssm_state.checkpoints": {
+      "units": 66,
+      "unit_bytes": 62914560
+     },
+     "plugin.state_tier.plugin.ple.history.checkpoints": {
+      "units": 66,
+      "unit_bytes": 16
+     },
+     "plugin.state_tier.plugin.ple.conv.checkpoints": {
+      "units": 66,
+      "unit_bytes": 294912
+     }
+    },
+    "moe": {
+     "gate_up.q5_k.1024x2048": {
+      "cache": 3250,
+      "size": 3306,
+      "null": 8,
+      "staging": 48,
+      "ram": 4096
+     },
+     "down.q6_k.2048x512": {
+      "cache": 4871,
+      "size": 4927,
+      "null": 8,
+      "staging": 48,
+      "ram": 6144
+     },
+     "gate_up.q4_k.1024x2048": {
+      "cache": 4943,
+      "size": 4999,
+      "null": 8,
+      "staging": 48,
+      "ram": 6144
+     },
+     "down.q5_k.2048x512": {
+      "cache": 3322,
+      "size": 3378,
+      "null": 8,
+      "staging": 48,
+      "ram": 4096
+     },
+     "aux.gate_up.q5_k.1024x2048": {
+      "cache": 256,
+      "size": 312,
+      "null": 8,
+      "staging": 48,
+      "ram": 256
+     },
+     "aux.down.q5_k.2048x512": {
+      "cache": 256,
+      "size": 312,
+      "null": 8,
+      "staging": 48,
+      "ram": 256
+     }
+    },
+    "torch_reserved": 21932015616,
+    "torch_allocated": 21673840128,
+    "mem_get_info_after": [
+     964624384,
+     23703126016
+    ],
+    "statics_bytes": 168884504,
+    "statics_count": 85,
+    "rope_tables": {
+     "rope.cos_sin[10000000.0,64,131072]": 33554432,
+     "std.mixers.qsa.cos_sin[64,10000000.0,131072]": 33554432
+    },
+    "plugin_options": {
+     "qsa.topk_tail": "on",
+     "qsa.kv": "host",
+     "qsa.cache_tokens": "24576"
+    }
+   }
+  },
+  "a748_resident_arena_bytes_mean": 18200920064.0,
+  "net_hold_gib": {
+   "h562_131k_c32k": 0.248,
+   "h562_131k_c24k": 0.1762
+  },
+  "note": "net hold = a748's resident (33,792) arena - the head's streamed (131,072, qsa.kv=host) arena; before graph-mem's own term"
+ }
+}

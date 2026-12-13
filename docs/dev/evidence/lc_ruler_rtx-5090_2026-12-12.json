@@ -1,0 +1,78 @@
+{
+ "task": "long-context acceptance 2(a) (v1-long-context.md §1.2a): RULER through judge/nel/run_ruler.py (judge/nel/ruler-long.yaml), 32K/64K/128K/256K, 1,300 samples an engine, Holon against Strata S-long on the RTX 5090; per sample (length, subtask, index; input checked equal) the score difference Holon - Strata; pooled mean, 95% percentile bootstrap CI (20,000 resamples, seed 0); pass if mean >= -1.0, CI low >= -3.0 and no length mean < -5.0; fail if CI high < -1.0; else escalate",
+ "date": "2026-12-12",
+ "gpu": "NVIDIA GeForce RTX 5090",
+ "head": "1922d055c4046e3a71ea0ef642b77f43aeab46a7",
+ "holon": "bench/serve_lock.py <rtx-5090 10.lock> --no-size-check --max-model-len 262144 --plugin-options qsa.kv=host (streamed, the placement at the time; 10.lock sha256 3e79528e999a85d0..., identical at 37b7b481 / f6b6db3b); 32K/64K/128K from run holon-1922d055, 256K from run holon-1922d055-256k (the same build and flags; run_ruler refuses an existing run dir; the first run's partial 256K task is excluded)",
+ "strata": "S-long through Strata's serve/server.py (S-rec flags + --mtp <setup rt> --spec 3 --spec-min-p 0.5 --max-context 262144 --kv-resident 32768, the 5(b) config), Strata commit 209be8e6, run strata-s-long",
+ "telemetry": "NEMO_EVALUATOR_TELEMETRY_LEVEL=0",
+ "length_finishes": {
+  "holon": {
+   "32000": 49,
+   "64000": 50,
+   "128000": 67,
+   "256000": 55
+  },
+  "strata": {
+   "32000": 51,
+   "64000": 51,
+   "128000": 67,
+   "256000": 56
+  }
+ },
+ "errors": {
+  "holon": 0,
+  "strata": 0
+ },
+ "result": {
+  "samples": 1300,
+  "only_a": 0,
+  "only_b": 0,
+  "mean_diff": 0.177,
+  "ci95": [
+   -0.542,
+   0.888
+  ],
+  "per_length_mean_diff": {
+   "32000": 0.677,
+   "64000": -0.6,
+   "128000": 1.321,
+   "256000": -1.192
+  },
+  "per_length_n": {
+   "32000": 325,
+   "64000": 325,
+   "128000": 390,
+   "256000": 260
+  },
+  "score_a": {
+   "32000": 90.862,
+   "64000": 90.077,
+   "128000": 90.449,
+   "256000": 93.442
+  },
+  "score_b": {
+   "32000": 90.185,
+   "64000": 90.677,
+   "128000": 89.128,
+   "256000": 94.635
+  },
+  "sources_a": {
+   "128000": "holon-1922d055",
+   "32000": "holon-1922d055",
+   "64000": "holon-1922d055",
+   "256000": "holon-1922d055-256k"
+  },
+  "sources_b": {
+   "128000": "strata-s-long",
+   "256000": "strata-s-long",
+   "32000": "strata-s-long",
+   "64000": "strata-s-long"
+  },
+  "verdict": "pass"
+ },
+ "verdict": "pass",
+ "carry": "the RULER carry is approved by the lead on condition that a long-context output digest at the final head on the 5090 (MTP on, >= 131K) matches device against host; else RULER reruns on device",
+ "deviation": "the work dir's tokenizer copy has tokenizer_class PreTrainedTokenizerFast in place of TokenizersBackend (the harness's transformers could not load the latter); both engines scored with the same copy",
+ "holon_256k_rerun": "The first Holon run's 256K task was partial because the runner stopped it on purpose (a harness stop, not an engine event): a watcher sent SIGINT to run_ruler.py once the 128K task reported its exit, to free the card for the 37b7b481 runs as scheduled; the NEL stage was killed (stage.exit 137), no engine error, OOM or hang. The 256K task then ran as its own run (holon-1922d055-256k) at the same clean 1922d055 checkout with the same build, lock, serve flags, RULER config (judge/nel/ruler-long.yaml: same data, seeds and samples) and work dir; pair.py takes a length only from a task whose stage.exit is 0, so no partial 256K scores were mixed in; the 256K inputs were checked equal to Strata's per sample."
+}

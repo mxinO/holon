@@ -1,0 +1,198 @@
+{
+ "task": "long-context 5(b) at the final head on the other consumer cards: the D13b long trace (f10797ba, bench/agent_bench.py trace --long), one run per card, Holon only (no Strata arm, no timing gate): completion with no clamp, no OOM, swap 0, prefix hit of re-read tokens >= 95%",
+ "date": "2026-12-13",
+ "head": "fb03def47cdbe8bd8736c1ab058553e7b84e1cd8 (a clean checkout per card; its Qwen4 lock and source.toml byte-identical to the committed ones at 0aef8fd9)",
+ "command": "python bench/agent_bench.py run --trace long.json --arms <holon: `holon serve unsloth/Qwen4-35B-A3B-GGUF [--max-model-len 262144] --host 127.0.0.1 --port {port}`> --rounds 1 --start-timeout 1800; then `agent_bench.py report --json`",
+ "pin_check": "a start before the run (stopped at engine ready) and the run's own start: the log's revision 85a51187, 'starting from' this card's own lock, the shard-1 blob the start log names is 85a51187's (8d...)",
+ "memory_sampling": "the process group's anonymous memory and swap, the host's swap (SwapTotal - SwapFree), 1 s; OOM from the OOM events (oom, oom_kill) and the log; GPU memory.free/used by nvidia-smi every 1 s (started before the pin-check start)",
+ "note": "a first attempt on each card was void before any request: the engine's IPC socket path under the run's temporary directory exceeded the socket path limit (zmq 'File name too long'); rerun with a short local temporary directory, nothing else changed",
+ "cards": {
+  "NVIDIA GeForce RTX 3090": {
+   "serve": "holon serve unsloth/Qwen4-35B-A3B-GGUF",
+   "lock": "rtx-3090/cu130-torch2.11/11.lock",
+   "lock_sha256": "586292ceaae1e25ce16f4c66a6a9e0f209fd4b04b8720dfcbe6ef64eeb05be8b",
+   "pin": {
+    "revision_85a51187": true,
+    "own_lock": true,
+    "shard1_blob_8d": true,
+    "pin_check_start": true
+   },
+   "start_lines": [
+    "host memory: budget read (figures removed)",
+    "GPU memory: state pools 19.51 GiB = free 20.38 − peak 0.62 − slack 0.25 GiB (reserve 0.25 after kernels 0.00, headless)",
+    "host memory: H = 262144 tokens: used since the budget read 3.28 GiB, tier reserve 0.18 GiB",
+    "context: the state pools hold 262144 tokens: 1 of max_seqs 2 sequences at max_model_len 262144 at once"
+   ],
+   "start_s": 60.8,
+   "ready_s": [
+    84.0
+   ],
+   "completion": {
+    "requests": 37,
+    "errors": 0,
+    "failed_runs": [],
+    "crashes": 0,
+    "restarts": 0
+   },
+   "clamped": false,
+   "oom": {
+    "mem_events_after": "low 0 high 0 max 0 oom 0 oom_kill 0 oom_group_kill 0 ",
+    "log_lines": 0
+   },
+   "swap": {
+    "mem_swap_max_bytes": 0,
+    "host_swap_used_max_kib": 0
+   },
+   "prefix_hit_of_reread": 0.9996,
+   "prefix_tokens": 2721730,
+   "prompt_tokens": 2948473,
+   "reread_tokens": 226361,
+   "preemptions": 0,
+   "graph_misses": 0,
+   "largest_prompt": 186213,
+   "peak_vram_mib": 23892,
+   "peak_rss_mib_server_tree": 48881,
+   "peak_anon_mib": 47532,
+   "ttft_s": {
+    "p50": 1.621,
+    "p90": 2.053,
+    "sum": 56.25
+   },
+   "decode_tok_s": 190.0,
+   "gpu_least_free": {
+    "least_free_mib_run": 254,
+    "used_mib_then": 23892,
+    "least_free_mib_whole_sampling": 254,
+    "slack_mib_from_start_log": 256.0,
+    "margin_mib": -2.0,
+    "note": "the start log prints the slack to 0.01 GiB (about 10 MiB), so a margin within about 5 MiB is within its rounding"
+   },
+   "stop_rule": "none tripped"
+  },
+  "NVIDIA GeForce RTX 4090": {
+   "serve": "holon serve unsloth/Qwen4-35B-A3B-GGUF --max-model-len 262144",
+   "lock": "rtx-4090/cu130-torch2.11/8.lock",
+   "lock_sha256": "b20cf05038d950d684dca209bcc95d04805e98c2b2d3375316daf7c0dfe4d0cd",
+   "pin": {
+    "revision_85a51187": true,
+    "own_lock": true,
+    "shard1_blob_8d": true,
+    "pin_check_start": true
+   },
+   "start_lines": [
+    "host memory: budget read (figures removed)",
+    "GPU memory: state pools 17.84 GiB = free 18.71 − peak 0.64 − slack 0.23 GiB (reserve 0.23 after kernels 0.02, headless)",
+    "host memory: H = 262144 tokens: used since the budget read 3.11 GiB, tier reserve 0.18 GiB",
+    "context: the state pools hold 262144 tokens: 1 of max_seqs 2 sequences at max_model_len 262144 at once"
+   ],
+   "start_s": 80.3,
+   "ready_s": [
+    102.0
+   ],
+   "completion": {
+    "requests": 37,
+    "errors": 0,
+    "failed_runs": [],
+    "crashes": 0,
+    "restarts": 0
+   },
+   "clamped": false,
+   "oom": {
+    "mem_events_after": "low 0 high 0 max 0 oom 0 oom_kill 0 oom_group_kill 0 ",
+    "log_lines": 0
+   },
+   "swap": {
+    "mem_swap_max_bytes": 0,
+    "host_swap_used_max_kib": 0
+   },
+   "prefix_hit_of_reread": 0.9996,
+   "prefix_tokens": 2721730,
+   "prompt_tokens": 2948473,
+   "reread_tokens": 226361,
+   "preemptions": 0,
+   "graph_misses": 0,
+   "largest_prompt": 186213,
+   "peak_vram_mib": 22376,
+   "peak_rss_mib_server_tree": 48918,
+   "peak_anon_mib": 47579,
+   "ttft_s": {
+    "p50": 0.993,
+    "p90": 1.255,
+    "sum": 35.1
+   },
+   "decode_tok_s": 204.0,
+   "gpu_least_free": {
+    "least_free_mib_run": 230,
+    "used_mib_then": 22376,
+    "least_free_mib_whole_sampling": 230,
+    "slack_mib_from_start_log": 235.5,
+    "margin_mib": -5.5,
+    "note": "the start log prints the slack to 0.01 GiB (about 10 MiB), so a margin within about 5 MiB is within its rounding"
+   },
+   "stop_rule": "none tripped"
+  },
+  "NVIDIA GeForce RTX 5080": {
+   "serve": "holon serve unsloth/Qwen4-35B-A3B-GGUF --max-model-len 262144",
+   "lock": "rtx-5080/cu130-torch2.11/12.lock",
+   "lock_sha256": "b42c32c6ead87ce37663f7aa37c8ea7306cd0af3d60fa3b17973d5ad24eb91b6",
+   "pin": {
+    "revision_85a51187": true,
+    "own_lock": true,
+    "shard1_blob_8d": true,
+    "pin_check_start": true
+   },
+   "start_lines": [
+    "host memory: budget read (figures removed)",
+    "GPU memory: state pools 11.69 GiB = free 12.32 − peak 0.40 − slack 0.23 GiB (reserve 0.23 after kernels 0.02, headless)",
+    "host memory: H = 262144 tokens: used since the budget read 3.43 GiB, tier reserve 0.18 GiB",
+    "context: the state pools hold 262144 tokens: 1 of max_seqs 2 sequences at max_model_len 262144 at once"
+   ],
+   "start_s": 86.0,
+   "ready_s": [
+    110.0
+   ],
+   "completion": {
+    "requests": 37,
+    "errors": 0,
+    "failed_runs": [],
+    "crashes": 0,
+    "restarts": 0
+   },
+   "clamped": false,
+   "oom": {
+    "mem_events_after": "low 0 high 0 max 0 oom 0 oom_kill 0 oom_group_kill 0 ",
+    "log_lines": 0
+   },
+   "swap": {
+    "mem_swap_max_bytes": 0,
+    "host_swap_used_max_kib": 0
+   },
+   "prefix_hit_of_reread": 0.9996,
+   "prefix_tokens": 2721730,
+   "prompt_tokens": 2948473,
+   "reread_tokens": 226361,
+   "preemptions": 0,
+   "graph_misses": 0,
+   "largest_prompt": 186213,
+   "peak_vram_mib": 15484,
+   "peak_rss_mib_server_tree": 49236,
+   "peak_anon_mib": 47892,
+   "ttft_s": {
+    "p50": 1.217,
+    "p90": 1.522,
+    "sum": 42.4
+   },
+   "decode_tok_s": 200.1,
+   "gpu_least_free": {
+    "least_free_mib_run": 419,
+    "used_mib_then": 15484,
+    "least_free_mib_whole_sampling": 419,
+    "slack_mib_from_start_log": 235.5,
+    "margin_mib": 183.5,
+    "note": "the start log prints the slack to 0.01 GiB (about 10 MiB), so a margin within about 5 MiB is within its rounding"
+   },
+   "stop_rule": "none tripped"
+  }
+ },
+ "trace_sha256": "f10797baaeb3435180d38f86f995a2fc88a863cc2748eb66314fd51785b0107b"
+}
