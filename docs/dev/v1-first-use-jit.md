@@ -106,13 +106,15 @@ and after each leg; every compile after the start is logged with its key and fra
 other, 1 to 13 at once, of 1 to 4,097 tokens, greedy and sampled); `lp` (logprobs, prompt logprobs, stop tokens,
 JSON constraints); `prefix` (a prompt P of 1,024, 4,096 and 2,112 tokens, then P + 1, + 17, + 100: a prefix hit
 leaving one token is a one-token prefill); `cold64` (8,192·k + 64 tokens); `rows` (every row count to `max_seqs` at
-once, logprobs on every other); `sweep` (every prompt length 1 … N, two tokens each: every last chunk modulo 16).
+once, logprobs on every other); `sweep` (every prompt length 1 … N, two tokens each: every last chunk modulo 16);
+`aligned` (a process's first prompt 1,024 tokens, then 2,048 JSON-constrained, then 4,024).
 
 | Configuration | Legs | Compiles after start: main | branch |
 |---|---|---|---|
 | MTP on (lock) | first1000, long32k, conc | 16, 3, 27 | 0, 0, 0 |
 | MTP on (lock), a second process | lp, prefix, cold64 | 27, 9, 2 | 0, 0, 0 |
 | MTP on (lock) | sweep 1 … 4,200 | — | 0 |
+| MTP on (lock), a third process | aligned | — | 0 |
 | MTP on, `moe.lend_peak` on (the RTX 5080's loan) | first1000 … cold64 | — | 0 |
 | MTP off | first1000, long32k, conc, lp, prefix, cold64, rows, sweep 1 … 600 | — | 0 |
 | MTP off, mixed steps (`--chunk-with-decode 512`), 24 sequences | first1000, conc, lp, prefix, cold64, rows, sweep 1 … 300 | — | 0 |
@@ -139,7 +141,7 @@ the free read, so their memory counts inside the budget (before, they loaded whi
 |---|---|---|
 | MTP on, empty Triton cache | 173 s, then ≈ 50 compiles in the first requests | 259 s (warm-up 132 s) |
 | MTP on, warm Triton cache | 84.6 s | 112.4 s (warm-up 34.0 s) |
-| MTP on, warm Triton cache with its marker | — | 80.6 s (warm-up 0.13 s) |
+| MTP on, warm Triton cache with its marker | — | 80.2–83.3 s (warm-up 0.28 s) |
 | MTP off, mixed steps, 24 sequences, empty cache | — | 313 s (warm-up 132 s) |
 | MTP off, mixed steps, 24 sequences, warm cache | 65.9 s | 124.6 s (warm-up 55.4 s) |
 
@@ -156,11 +158,11 @@ together; `_topk` 7 s, `_attend` 6 s next).
 
 A cached start (the marker) runs one warm step per reach regime and loads the rest of its kernels from the cache when
 serving first takes them: 41 loads over the probe's legs, none compiled (no new cache entry), 0 Autotuner benchmarks;
-the same digests. A first 1,000-token prompt then waits 140–185 ms longer for its first token (423–470 ms against 284 ms
-for the second, on a quiet host; a full start's first, 298 ms) for 12 loads at ≈ 15 ms each (the cache's disk sets
-that); a first 32K prompt waits no longer. Its state pools match a full start's (19.65 GiB each, the cached start's peak
-16 MiB higher for the modules it holds back). (Measured while a cached start ran its one step at regime 0 only; one more
-one-token step per regime moves a few loads into the start.)
+the same digests. A first 1,000-token prompt then waits 122–136 ms longer for its first token (409–416 ms against
+279–294 ms for the second; a full start's first, 297 ms) for 12 loads; main on a warm cache waits as long (435 ms
+against 283 ms, 15 loads): no regression against main; module loads, about 15 ms each (the cache's disk sets that). A
+first 32K prompt waits no longer. Its state pools match a full start's (19.65 GiB each, the cached start's peak 16 MiB
+higher for the modules it holds back).
 
 `warm_up` runs before the context clamp, so after one it may warm reach regimes serving no longer reaches: time only.
 
