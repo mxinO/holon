@@ -5,9 +5,8 @@ work bound (panels B and C, §10) (A correctness against the
 code, B architecture and generality, C numerics, performance, memory and testability; §10) and spikes S1b, S4, S5, S5b, S5c and
 the Strata S-long smoke. §1–§9 are the design and its predictions, fixed before any bar is measured; §10 the review
 log; §11 the record. Kernel paths: `qsa_triton` is `plugins/holon_plugins/kernels/qsa_triton/kernel.py`; spike
-evidence is `local/evidence/lc_{s1,s2,s3}_rtx-a5000_2026-12-11.json`, `lc_s45_rtx-a5000_2026-12-11.json`,
-`lc_s1b_rtx-{5090,4090,3090}_2026-12-11.json`, `lc_strata_long_rtx-5090_2026-12-11.json` (moved to
-`docs/dev/evidence/` when cited at the close).
+evidence is `docs/dev/evidence/lc_{s1,s2,s3}_rtx-a5000_2026-12-11.json`, `lc_s45_rtx-a5000_2026-12-11.json`,
+`lc_s1b_rtx-{5090,4090,3090}_2026-12-11.json`, `lc_strata_long_rtx-5090_2026-12-11.json`.
 
 **Scope.** Every Qwen4-35B-A3B lock serves 33,792 tokens, and so does every Qwen3.8-Flash-Next lock: the KV of the
 QSA layers lives in VRAM beside the expert cache, so a longer context is clamped to what fits and takes its room
@@ -156,7 +155,8 @@ over its spans.
    check); R_b − R_a, and the cgroup's dirty and writeback pages at the budget read and the final pin, recorded;
    **spill row** 48.5 GiB: the PLE rows (10.7 GiB) do not fit, spill to the SSD, and the full context is served (36.6
    GiB pinned; the tier max(its floor, 3.4–4.4 GiB − R), the context full while 3.4–4.4 GiB − R ≥ the floor). Each
-   answers a request, swap 0. (Restated 2026-12-12 with the RAM-short fixes, before any 6(b) run, §11.)
+   answers a request, swap 0. (Restated 2026-12-12 with the RAM-short fixes, before any 6(b) run, §11; restated
+   2026-12-13 after the 48.5 GiB run: pins at this head are 31.43 GiB, so the spill needs a lower cap; same intent.)
    (c) The host RAM the live KV pins, measured as the difference of `memory.current − active_file −
    inactive_file` (the formula `platform.host_ram` uses) between a start with `qsa.kv=host` and with `qsa.kv=device`
    at the same small context, equals §7's table within 5%, for `max_seqs` 2 and 4.
@@ -627,15 +627,16 @@ max_model_len` = 1,048,576): caches 0.365 GiB (G = 6,156 < 8,192) and tables 0.1
 the experts all resident. At
 (262,144, device): 3.95 GiB of KV, its 4 slots sharing 262,144 tokens.
 
-**Host RAM** (live KV; the rest as today: ≈ 43.7 GiB pinned on the offload cards, 19.0 on the RTX 5090; the tier 8
-GiB on the offload locks, 4 on the RTX 5090; headroom max(6 GiB, 5%)):
+**Host RAM** (live KV; the rest as today: ≈ 43.7 GiB pinned on the offload cards by the design (31.43 GiB measured at
+the final head, the RTX A5000 with the RTX 3090's lock), 19.0 on the RTX 5090; the tier 8 GiB on the offload locks, 4
+on the RTX 5090; headroom max(6 GiB, 5%)):
 
 | start | H | live KV pinned | pinned before the tier | the card's desktop |
 |---|---|---|---|---|
 | RTX 3090 / 4090 / 5080 at 262,144, `max_seqs` 2 | 262,144 | 3.61 GiB | ≈ 47.3 GiB | the tier's 8 GiB fits |
 | RTX 5090 at 262,144, `max_seqs` 4 | 1,048,576 | 14.4 GiB | ≈ 33.4 GiB | the tier's 4 GiB fits |
-| an offload card, the clamp row of 6(b) | ≈ 131K | ≈ 1.8 GiB | ≈ 45.5 GiB | the tier at its payload floor (0.18 GiB) |
-| an offload card, 48.5 GiB | 262,144 (PLE spilled) | 3.61 GiB | ≈ 36.6 GiB | the tier 3.4–4.4 GiB less R |
+| an offload card, the clamp row of 6(b) (measured: the RTX A5000 with the RTX 3090's lock, 42.25 GiB) | 131,200 | 1.81 GiB | 33.24 GiB | the tier at its payload floor (0.18 GiB) |
+| an offload card, 48.5 GiB (measured, as run) | 262,144 (the PLE pinned: it fits at 31.43 GiB of pins) | 3.61 GiB | 35.04 GiB | the tier 4.6 GiB |
 
 ## 8. Steps
 
@@ -860,7 +861,7 @@ minors, C 1 major and 2 minors), then on the build (`b1b49180`).
   table its name and parameters determine; the rotary tables (`rope@1`'s named table, QSA's `cos_sin`) are shared,
   so the draft head no longer duplicates them (≈ 64 MiB at 131,072, 128 at 262,144). Proven on the toy kind
   (`core/tests/test_plugins.py`). QSA's and gqa's tables differ in bits (≤ 1.2e-7) and stay separate.
-- **S6b** (today's locks, VRAM held in process; `local/evidence/lc_s6b_rtx-{4090,5080,3090}_2026-12-12.json`): the
+- **S6b** (today's locks, VRAM held in process; `docs/dev/evidence/lc_s6b_rtx-{4090,5080,3090}_2026-12-12.json`): the
   arena lost equals the hold. Only the RTX 4090's 1K prefill misses at small holds (0.964 at 0.14 GiB, ≈ 0.95 at
   0.22, 0.92 at 0.33); the RTX 5080 meets every cell to 0.34 GiB, the RTX 3090 to 0.60. Net of graph-mem's return
   and stage 1's cost (before shared statics): RTX 3090 +0.17 / +0.39 / +0.61 GiB at 131K / 196K / 262K, RTX 4090
@@ -880,7 +881,7 @@ minors, C 1 major and 2 minors), then on the build (`b1b49180`).
   thousand, 0 errors; `select_bound_short` stops the engine. What still scales with the context besides the state
   is the target's two rotary tables and ≈ 23 MiB (no further lever).
 - **The RTX 4090's lever** (coordinator, 2026-12-12), from the card's own ledger (`holon serve` starts of 6.lock,
-  a748c69c against `56204ff7`, `local/evidence/lc_ledger_rtx-{4090,5080}_2026-12-12.json`): the streamed rung at
+  a748c69c against `56204ff7`, `docs/dev/evidence/lc_ledger_rtx-{4090,5080}_2026-12-12.json`): the streamed rung at
   131,072 holds 0.248 GiB of arena at the default `qsa.cache_tokens` and 0.176 at 24,576 (C = 6,144), so **0.103 /
   0.031 GiB** net of graph-mem's 148.9 MiB, against the ≈ 0.10–0.12 its 1K prefill cell holds (S6b): the lock takes
   24,576; the ladder measures the 32K cells' cost; if they fail there and the floor passes every cell, the floor; if
@@ -902,11 +903,11 @@ minors, C 1 major and 2 minors), then on the build (`b1b49180`).
   passed its plant unseen once in a 4-GPU sharded run (TMPDIR unset) and passes alone; it fails deterministically
   with the test temp directory on a network file system (on `main` too). The close run shows it passing with TMPDIR
   unset.
-- **D8** (`local/evidence/lc_d8_rtx-a5000_2026-12-12.json`): bit-equal; 256K decode at T = 1 395–435 → 84–90 µs
+- **D8** (`docs/dev/evidence/lc_d8_rtx-a5000_2026-12-12.json`): bit-equal; 256K decode at T = 1 395–435 → 84–90 µs
   a layer (≤ 100 met); a 256K 4,096-token chunk 112 → 56 ms a layer, **missing ≤ 45** (the bit-exact scores alone
   ≈ 43 ms, instruction-bound): acceptance 3's 256K prefill prediction on the RTX 5090 (1.12–1.14) assumed ≤ 45 and
   is to be read with that; L1 stays the lever. The select workspace stays 32 MiB (a 16 MiB cap cost 6% at 256K).
-- **RAM-short starts** (coordinator, 2026-12-12; serve_memory records, `local/evidence/lc_ram_short_2026-12-12.json`):
+- **RAM-short starts** (coordinator, 2026-12-12; serve_memory records, `docs/dev/evidence/lc_ram_short_2026-12-12.json`):
   under a 41 GB cgroup H was 57,472 against a fit of 234,368, and the tier pinned 2.6 GB beside the clamped context.
   (1) The gap is the start's own memory since the budget read — ≈ 2.4–2.6 GB by the final pin, ≈ 3.0 after the
   start —, persistent: `malloc_trim` frees 0.02–0.19 GB of it; it is the heap (1.3 GB), two grammar workers (0.4 GB
@@ -1057,7 +1058,7 @@ minors, C 1 major and 2 minors), then on the build (`b1b49180`).
   states the rule (`2d73002e`): a view is valid until the pool's next materialize, its tensor shared. Guarded in core
   (`core/tests/test_seams.py`: a free leaves no device view holding the old storage) and on the tiny Qwen4
   (`plugins/tests/test_qsa_stream.py`: the profile's block-cache, staging and host KV storages gone after a free and a
-  re-materialize); both fail on the stored views (`local/evidence/lc_vram_views_a5000_2026-12-12.json`).
+  re-materialize); both fail on the stored views (`docs/dev/evidence/lc_vram_views_a5000_2026-12-12.json`).
 - **The allocator check at configure** (`8e576930`, `e80eb3b0`; coordinator, API ease of use): the expandable-segments
   setting is checked once, by a probe larger than any free block of the process's earlier segments (pending frees
   completed first), not on every pool after the final materialize: a Python-API caller's CUDA memory from before the
@@ -1067,7 +1068,7 @@ minors, C 1 major and 2 minors), then on the build (`b1b49180`).
 - **Follow-up: the tuned costs at the new contexts.** The new locks carry `state_tier.step_cost` (every Qwen4 lock)
   and the RTX 5090's `spec.cost` (1.22) as measured at 33,792 (lead, 2026-12-12): re-measuring them at the locks'
   contexts (`holon_tools tune --clock`, `--spec-cost`) is out of this milestone's scope.
-- **RULER, 2(a), on the RTX 5090: pass** (`local/evidence/lc_ruler_rtx-5090_2026-12-12.json`; Holon at `1922d055`,
+- **RULER, 2(a), on the RTX 5090: pass** (`docs/dev/evidence/lc_ruler_rtx-5090_2026-12-12.json`; Holon at `1922d055`,
   the 10.lock at (262,144, host), the placement at the time; Strata's S-long; 1,300 samples an engine over 32K, 64K,
   128K and 256K, inputs checked equal per sample): Holon − Strata +0.18 points pooled, 95% CI [−0.54, +0.89]; per
   length +0.68 / −0.60 / +1.32 / −1.19; 0 errors; answer-cap finishes alike (49–67 a length against 51–67). The first
@@ -1076,17 +1077,22 @@ minors, C 1 major and 2 minors), then on the build (`b1b49180`).
   carry to the shipped (262,144, device) lock holds on one condition (lead): a long-context output digest at the final
   head on the RTX 5090, MTP on, at 131,072 or more, equal device against host; otherwise RULER reruns on device.
 - **No JIT while serving.** The streamed path's six kernels (`_check` 4, `_copy` 2, `_prepare` 2, `_step_meta` 6,
-  `_seed` 2, `_stage` 2 compiled variants from an empty Triton cache) gain none over a 1K + MTP 256 run and a 33,001-
-  token prefill + 256 decode, `graph_misses` 0: sm_86 on the RTX A5000 (`3b4e4adf`, and the 1K run at `a5a8fea8`) and
-  the RTX 3090 (`d19654aa`); sm_120 on the RTX 5090 (`d19654aa`, the 10.lock at 262,144, host; device compiles none of
-  them; host and device the same tokens and logits). **Scope** (coordinator, 2026-12-12): that proves the qsa_triton
+  `_seed` 2, `_stage` 2 compiled variants from an empty Triton cache) gain none over a 1K + MTP 256 run and a
+  33,001-token prefill + 256 decode, `graph_misses` 0: sm_86 on the RTX A5000 (`3b4e4adf`, and the 1K run at `a5a8fea8`)
+  and the RTX 3090 (`d19654aa`); sm_120 on the RTX 5090 (`d19654aa`, the 10.lock at 262,144, host; device compiles none
+  of them; host and device the same tokens and logits). **Scope** (coordinator, 2026-12-12): that proves the qsa_triton
   kernels; the rest of a first request's compiles (hc_triton's `_mix_gemv` and `_down_gemv`, xgrammar's `_apply`, with
-  MTP on) and QSA select's reach-dependent variants are the first-use JIT fix's (`docs/dev/v1-first-use-jit.md`,
-  merged at `6e6f50c4`; select's warm at `35e9a72b`). Its proof at `95e28308` (RTX A5000, the RTX 3090's lock, host KV,
-  each of 262,144 and 131,072 with MTP on and off, every prompt length to the context's end, a fresh Triton cache):
-  nothing compiled after the start, a cached start's skipped kernels loaded from disk with no new cache entry, and a
-  cached start with `--state-memory` at the auto start's pools served two cold 131,000-token prompts in 34,573 and
-  34,693 ms.
+  MTP on) and QSA select's reach-dependent variants are the first-use JIT fix's (`docs/dev/v1-first-use-jit.md`, merged
+  at `6e6f50c4`; select's warm at `35e9a72b`). Its proof at `95e28308` (RTX A5000, the RTX 3090's lock, host KV, each of
+  262,144 and 131,072 with MTP on and off, every prompt length to the context's end, a fresh Triton cache): nothing
+  compiled after the start, a cached start's skipped kernels loaded from disk with no new cache entry, and a cached
+  start with `--state-memory` at the auto start's pools served two cold 131,000-token prompts in 34,573 and 34,693 ms.
+  At the final head (`fb03def4`), the same probe from an empty Triton cache over eight workload legs (a 4,200-prompt
+  sweep among them) compiled nothing while serving on sm_89 (the RTX 4090's 8.lock;
+  `docs/dev/evidence/lc_final_fb03_2026-12-13.json`) and sm_120 (the RTX 5090's 12.lock;
+  `docs/dev/evidence/lc_xarch_rtx-5090_2026-12-13.json`); a warm start the same, and a cached start loaded 23 (sm_89)
+  and 16 (sm_120) kernels from the disk cache with no new cache entry. QSA select's kernels on sm_120 spill nothing
+  (local memory 0).
 - **The RTX 5090's slow first span** (acceptance 3's preview). On the RTX A5000 (`135942e7`, the RTX 3090's
   9.lock, an empty Triton cache) a fresh process's first 32K prefill with MTP on took 8,284.7 ms against 7,422.7 /
   7,431.2 ms for the next two (+862 ms, +11.6%), all in the final chunk's step and the next, with the three kernels
@@ -1098,13 +1104,17 @@ minors, C 1 major and 2 minors), then on the build (`b1b49180`).
   `95e28308` (`holon serve`, the same lock, a warm cache, MTP off): 32K 7,375.3 then 7,413.5 ms; MTP on (drafting as
   the lock sets it): 7,478.1 then 7,541.5 ms; no request added a JIT cache entry.
 - **Follow-up: parallel start compiles** (coordinator, 2026-12-12; higher on the list since the first-use JIT fix). A
-  first-ever start (an empty Triton cache) compiles every kernel one after another: with every eager step shape
-  compiled at start, a first start on an empty cache takes 6–7.5 min on the RTX A5000 (Qwen4-35B-A3B on the RTX 3090's
-  lock: 443 s at 262,144 with MTP on, 363–404 s otherwise), a cached start ≈ 87 s; the RTX 5090's start at `135942e7`
-  took 244 s cold against 45 s warm. QSA select's warm alone compiles 13 variants (8 `_topk`, 5 `_score`) in ≈ 105 s
-  at 262,144 (MTP off) on the RTX A5000; a thread pool (Triton's `AsyncCompileMode`, a private module in 3.6, so not
-  used) cut an earlier, smaller set from ≈ 37–41 s to ≈ 10 s. The follow-up compiles every kernel at start in
-  parallel.
+  first-ever start (an empty Triton cache) compiles every kernel one after another: with every eager step shape compiled
+  at start, a first start on an empty cache takes 6–7.5 min on the RTX A5000 (Qwen4-35B-A3B on the RTX 3090's lock: 443
+  s at 262,144 with MTP on, 363–404 s otherwise), a cached start ≈ 87 s; the RTX 5090's start at `135942e7` took 244 s
+  cold against 45 s warm. At `fb03def4` (12.lock, (262,144, device), MTP on;
+  `docs/dev/evidence/lc_start_rtx-5090_2026-12-13.json`), an empty-cache start took 211–363 s over three tries against
+  `a748c69c`'s lock's 143–161 s (the later two pairs 358 and 363 s against 161 and 152 s; state_memory, which compiles
+  at start, 170–190 s against 68–71 s); a warm start 66–80 s against 54–62 s; a marker start 48–55 s against 40–52 s (a
+  third warm start on `a748c69c`, which has no marker). QSA select's warm alone compiles 13 variants (8 `_topk`, 5
+  `_score`) in ≈ 105 s at 262,144 (MTP off) on the RTX A5000; a thread pool (Triton's `AsyncCompileMode`, a private
+  module in 3.6, so not used) cut an earlier, smaller set from ≈ 37–41 s to ≈ 10 s. The follow-up compiles every kernel
+  at start in parallel.
 - **Follow-up: `_score`'s 4-query float32 variant compiles in ≈ 62 s alone** (coordinator, 2026-12-13; pre-existing,
   on `main` too). One kernel taking about a minute suggests heavy unrolling or a constexpr blow-up; look at it beside
   the parallel start compiles.
@@ -1164,9 +1174,8 @@ minors, C 1 major and 2 minors), then on the build (`b1b49180`).
   Qwen3.8-Flash-Next IQ3_S at 0.985. Fixed: `Executor.state_memory` warms an explicit budget's start on the minimum
   pools first (`core/tests/test_block_seams.py::test_an_explicit_budget_warms_up_on_the_minimum_pools`). On the RTX
   A5000 (Qwen4-35B-A3B on the RTX 3090's lock at 0.985, uncached) the start's most reserved memory fell from 24.570 to
-  24.258 GB (−312 MB) and its pools equal the measured start's; that card had not run out before, so acceptance is
-  pending on the RTX 5090's rerun of Flash-Next IQ3_S at the fixed head (set before measuring: it passes, with no OOM
-  in the warm-up).
+  24.258 GB (−312 MB) and its pools equal the measured start's; that card had not run out before. Accepted: the RTX
+  5090's propagation of Flash-Next IQ3_S at 0.985 passes at `fb03def4` (its 21.lock), with no OOM in the warm-up.
 - **Follow-up: the graphs test depends on earlier engines.** `test_streams_and_block_state_from_cuda_graphs` fails its
   pricing assert after any earlier CUDA engine in its process (already at `11915247`); the explicit-budget test runs
   last in `core/tests/test_block_seams.py` as a workaround. The follow-up makes the graphs test independent of them.
@@ -1197,3 +1206,161 @@ minors, C 1 major and 2 minors), then on the build (`b1b49180`).
   commit's cached snapshot without listing the hub when it holds `config.json`, the index's shards and a tokenizer
   file. A file the source's patterns match that an older fetch skipped (a chat template, say) is fetched only by a
   start that lists the hub: `holon serve <repo>@main`, or one whose cached snapshot lacks those files.
+- **The RTX 5090's rung and its capacity** (coordinator, 2026-12-12): the lock is (262,144, device). Acceptance 4 at
+  `37b7b481` failed (262,144, host) and passed (262,144, device) in every cell and round; at the final head (`fb03def4`;
+  `docs/dev/evidence/lc_acc4final_rtx-5090_2026-12-13.json`), its 12.lock against `a748c69c`'s 9.lock (3 rounds,
+  medians; the ratio adjusted for the state tier's page drops, raw in brackets where it differs), device passes every
+  cell: off decode 1.000 / 1.019 / 1.011 (1.014) and prefill 1.000 / 1.008 / 1.012 (1.015) at 1K / 4K / 32K; MTP per
+  pass 0.999 / 1.007 (1.008) / 1.008 (1.011), MTP prefill 0.999 / 1.009 / 1.012 (1.015), tokens per pass equal. The host
+  opt-in, reported and not gated: off decode 0.985 / 1.008 / 0.997 (1.000) and prefill 0.979 / 0.988 / 1.000 (1.003);
+  MTP per pass 0.980 / 0.995 / 0.986 (0.989), MTP prefill 0.970 / 0.985 / 0.912 (0.915). The MTP 32K prefill shortfall
+  is host + MTP's known long-prompt cost: five of eight spans run at ≈ 12.6–13.1K tok/s against ≈ 15.4–15.7K on device,
+  not explained by the DMA step counts or the tier's stores. Device holds **316,288 tokens: one 262K conversation at a
+  time** (the start log at `fb03def4`, with no flag and with `--max-model-len 262144`: "the state pools hold 316,288
+  tokens: 1 of max_seqs 4 sequences at max_model_len 262144 at once"). Host holds **1,048,576 tokens: four** (H =
+  1,048,576; 10,880 MiB of host KV, 2,560 MiB of raw index keys). Host is an opt-in, `--plugin-options qsa.kv=host`.
+  **Acceptance 6(a) at `fb03def4`: meets its bars** (`docs/dev/evidence/lc_6a_rtx-5090_2026-12-13.json`): the lock
+  serves the context with swap 0 with no flag, with `--max-model-len 262144` and in the host opt-in; peak VRAM 31,370
+  MiB (the process, at the 262,080-token request); host pins 11.0 GiB at build and the 7.98 GiB tier (the host opt-in
+  adds 14.44 GiB of KV pools); the process's anonymous memory at the budget read 0.60 GiB; R, logged on the host row,
+  2.68 GiB. Least free memory, a measurement: 754 / 754 / 740 MiB against slacks of 760 / 760 / 758 MiB (no flag /
+  `--max-model-len 262144` / host; the known issue below). A real serve: a 3K prompt's TTFT 0.62 s, two cold 32K
+  prompts' 2.42 and 2.08 s (the slow first span, above). When `qsa.kv=device` keeps the KV in VRAM where `auto` would
+  stream it, the start log has two lines: core's context line (what the pools hold) and std's, which names the opt-in
+  once at build. The agent-trace gate chose device (device ≥ host in TTFT and decode in every phase, with equal prefix
+  hits); it stays the decision's record, its absolute MTP timings taken on the moved MTP head (below), and the
+  device-against-host figures this document and the README cite are the final head's (the host opt-in row above and
+  acceptance 3's final set below). **Acceptance 5(b)'s gated part, the RTX 5090 against Strata, at `fb03def4`: pass**
+  (`docs/dev/evidence/lc_5b_rtx-5090_2026-12-13.json`): `holon serve unsloth/Qwen4-35B-A3B-GGUF` with no flag (the
+  12.lock, (262,144, device)) against S-long through its OpenAI server on the long trace (`f10797ba`), ABBA, 3 rounds.
+  Holon's TTFT sum is 0.867× Strata's (20.82–20.93 s a round against 24.03–24.19 s; the bar ≤ 1.10×) and its decode
+  0.963× (406 against 422 tok/s; the bar ≥ 0.90×); no clamp, no OOM, swap 0, no request errors; prefix hit 0.9996; the
+  largest prompt 186,213 tokens; peak VRAM 31,572 MiB. The `37b7b481` preview's higher decode (428.8 tok/s) loaded the
+  other revision's MTP head (`3260a77d`'s first shard), so it is not comparable. 5(b)'s completion on the RTX 3090, RTX
+  4090 and RTX 5080 at `fb03def4`: pass (`docs/dev/evidence/lc_5b_others_2026-12-13.json`; one run a card, no Strata
+  arm, no timing gate). Every start passed the pin check (revision `85a51187`, the card's own lock). The RTX 3090 served
+  its 11.lock with no flag, the RTX 4090 its 8.lock and the RTX 5080 its 12.lock under `--max-model-len 262144`; each
+  start log states "the state pools hold 262144 tokens". On all three: the trace `f10797ba`, 37 requests, 0 errors, no
+  clamp, no OOM, swap 0, prefix hit 0.9996 of the re-read tokens, 0 preemptions, the largest prompt 186,213 tokens. Peak
+  VRAM, TTFT p50 and decode: RTX 3090 23,892 MiB, 1.62 s, 190 tok/s; RTX 4090 22,376 MiB, 0.99 s, 204 tok/s; RTX 5080
+  15,484 MiB, 1.22 s, 200 tok/s. **Caveat (B):** the gate's traces never filled device's pools (largest prompts 28,458
+  and 186,213 tokens, hits equal on both arms). So the gate does not measure the regime host is built for, several long
+  conversations kept at once, where device must evict prefixes that host keeps. The lock's state tier is the offload
+  locks' shape, 8 GiB with half for KV pages (coordinator, 2026-12-12; 4 GiB / 0.25 before).
+- **Known issue: least free memory on the RTX 5090.** At (262,144, device) and in the host opt-in, serving long prefills
+  takes the GPU's least free memory 5–18 MiB below the slack (main measured 11–17 MiB, `docs/dev/v1-graph-mem.md`; a
+  forced-lock control on the other revision's file, 25.4 MiB). This is graph-mem's pre-existing undercount of the
+  activation profile: the start profiles on the minimum pools from an emptied cache, not on the served layout. Ruled
+  there as option (a) on 2026-12-12; not new on this branch; no OOM or allocator retry in any run. On 5(b)'s long trace
+  (1 s sampling) the RTX 3090 and 4090 sit at the slack within a few MiB (−2 and −5.5 MiB, within the start log's 0.01
+  GiB print rounding); the RTX 5080 holds 183 MiB above it. The follow-up stays graph-mem's: profile the worst step on
+  the served layout, or add a fragmentation allowance to the slack. The instrumented run
+  (`docs/dev/evidence/lc_lowfree_rtx-5090_2026-12-13.json`) confirmed: the low comes at the last full 8,192-token eager
+  prefill chunk, inside the caching allocator's reserved segments; memory outside torch flat; least free identical
+  across 5 back-to-back 131,072-token requests (no leak).
+- **The RTX 5080's rung** (coordinator, 2026-12-12 and 2026-12-13;
+  `docs/dev/evidence/lc_ladder_rtx-5080_2026-12-12.json`): the lock is (131,072, host) at the default `qsa.cache_tokens`
+  (its 12.lock; L2 in the reference form passes, top-1 91.292% on v1-qwen3_5 and 86.422% on v1-long; against
+  `a748c69c`'s 8.lock at 33,792 at `fb03def4` (3 rounds, medians): off decode 0.989 / 1.001 / 1.001 and prefill 0.974 /
+  0.994 / 1.004 at 1K / 4K / 32K; MTP per pass 0.988 / 0.993 / 0.988, tokens per pass equal; main expert slots 11,106
+  against 11,256 (MTP off) and 10,270 against 10,440 (on)). (196,608, host) at the default `qsa.cache_tokens` passed
+  every gated cell as served against `a748c69c`'s lock at `2d73002e` (off 1K decode 0.9840 in 3 rounds; off 1K prefill
+  0.9728, MTP per pass 1K 0.9823 and 32K 0.9808 in 6 rounds, within the near-bar window; two cells' rounds on two cards,
+  paired per round, neither card one-sided; main expert slots 10,086 (MTP) / 10,918 (off) against 10,440 / 11,256), and
+  failed at `fb03def4`: off 1K prefill **0.96696 over 3 rounds** against 0.97, every round under the bar, so the ±0.003
+  window was not reached. (262,144, host) failed at every C as served: default (prefill 0.9583, MTP per pass 1K 0.9770),
+  24,576 (MTP 32K per pass 0.9693), the floor (32K per pass 0.9684, prefill 0.9582); slots 9,908 / 9,988 / 10,082 (MTP).
+  `--max-model-len 196608` and `262144` are supported and stated as the trade (196,608 at `fb03def4`: off 1K prefill
+  0.967, off 1K decode 0.985; the 253,952-token deep cell under an explicit `--max-model-len 262144`, measured at
+  `2d73002e` against `37b7b481` (median paired ratios): off prefill 1.0004, off decode 1.0017, MTP decode 1.0060). The
+  VRAM lever that would narrow the gap, the staging region lent from the arena, is the follow-up above; alone it
+  probably does not bring the 16 GB cards to 262,144.
+- **The RTX 3090's lock at the final head** (`docs/dev/evidence/lc_ladder_rtx-3090_2026-12-12.json`): (262,144, host) at
+  the default `qsa.cache_tokens`, its 11.lock against `a748c69c`'s 8.lock at 33,792 at `fb03def4` (3 rounds, medians):
+  off decode 0.993 / 0.998 / 0.998 and prefill 0.986 / 0.995 / 1.005 at 1K / 4K / 32K; MTP per pass 0.992 / 0.999 /
+  0.989, tokens per pass equal; main expert slots 18,802 against 19,332 (MTP off) and 17,826 against 18,282 (on).
+- **The RTX 4090's rung: a knife edge at 196,608** (coordinator, 2026-12-13;
+  `docs/dev/evidence/lc_ladder_rtx-4090_2026-12-12.json`): the lock is (131,072, host) with `qsa.cache_tokens` 24,576. A
+  1K prefill on this card is bound by copying the experts VRAM does not hold, so its TTFT follows the expert slots the
+  context takes, linearly (≈ 1.06 MiB of copies a lost slot; no knee). (196,608, host) at C's floor sits on acceptance
+  4's 1K prefill bar: 0.97048 over 6 rounds at `040ff457` (pass), 0.9667 at `95e28308` (20 MiB of slots lost to the
+  warm-up's double count, fixed at `f192ce12`), and **0.96929 over 6 rounds at `fb03def4`** with 17,536 expert slots
+  against `a748c69c`'s lock's 17,618: a fail, so the rule's next rung, 131,072 at the highest C passing every cell. Its
+  8.lock at `fb03def4` against `a748c69c`'s 6.lock at 33,792 (3 rounds, medians): off decode 0.990 / 1.001 / 0.997 and
+  prefill 0.975 / 0.984 / 1.000 at 1K / 4K / 32K; MTP per pass 0.992 / 1.001 / 0.990, tokens per pass equal; main expert
+  slots 17,572 against 17,618 (MTP off) and 16,554 against 16,564 (on). Its deep cells were measured at `95e28308`, not
+  rerun at `fb03def4`: 122,880 tokens under 131,072, both arms at `qsa.cache_tokens` 24,576, against `37b7b481` (median
+  paired ratios): off prefill 0.9996, off decode 0.9983, MTP decode 1.0058. The test RTX 4090 had 18.94 GiB free at
+  start; other RTX 4090s may have more. A card with less free memory keeps the lock's context (the fit clamp prevents a
+  crash) and its short-prompt TTFT can exceed the 3% bar (the follow-up "sizing the context from measured memory");
+  `--max-model-len 196608` or `262144` serves longer contexts as a trade.
+- **A cached repository's `main` moved mid-run** (coordinator, 2026-12-13). On 2026-12-12 `unsloth/Qwen4-35B-A3B-GGUF`'s
+  `main` moved from `85a51187` to `3260a77d`, whose first shard differs only in `blk.40`, the MTP (nextn) layer; the
+  trunk's layers and the second shard are the same bytes. Runs that named the repository, or its latest snapshot, after
+  the move loaded the new MTP head; runs that named the `85a51187` files did not. Every lock and every run feeding one
+  used `85a51187` (checked per run by the first shard each start loaded, in three audits covering every tune, approval,
+  propagation round, L2 and claimed acceptance run on the four cards and the RTX A5000: all on `85a51187`); the locks
+  record it (`source.toml`), and `holon serve` now fetches the revision its newest lock recorded, with `main` moved and
+  both revisions cached (`fb03def4`, the RTX A5000 on the RTX 3090's lock: the pin line names `85a51187` and the start
+  loads its files). RULER's Holon arms (2(a)) ran on the new MTP head: on the RTX A5000 a 131,072-token output digest at
+  `fb03def4` is the same with either head (`e0ef03d28be91bf7`; greedy verification keeps the target's tokens, so the
+  head changes speed, not output), and on the RTX 5090 at `fb03def4` the 131,072- and 253,952-token digests are
+  identical over the device lock, the host placement RULER ran, and either revision's file under the same lock
+  (`2800408e817aa44a` / `1a3e0c1c2b8416e9`; `docs/dev/evidence/lc_ruler_digest_rtx-5090_2026-12-13.json`), so the pass
+  carries. The placement gate's absolute MTP timings and the RTX 5090's step profile used the new head: they stay as the
+  record of the decision, and the figures cited for the shipped locks are the final head's. The 5(b) preview at
+  `37b7b481` loaded it too, rerun at the final head. The fit measurements are unaffected (the two revisions' sizes are
+  equal).
+- **Follow-up: a bare repository id on a card that borrows its lock.** On a card without its own lock (borrowing a
+  class's, as the RTX A5000 borrows the RTX 3090's), `holon serve unsloth/Qwen4-35B-A3B-GGUF` logs the revision pin and
+  is then refused: "several GGUF files …; name one as <repo>:<TAG>". A bare id maps only to this card's own lock
+  (`repo_ref`, release design §14.3, as on `main`); `<repo>:UD-Q4_K_XL` serves. The follow-up names the borrowed lock's
+  file in that hint.
+- **Follow-up: the engine's IPC socket path.** A long TMPDIR overruns the Unix socket path limit (≈ 107 bytes) at
+  `core/holon/core/ipc.py`: fall back to a short directory or fail with a clear error.
+- **The final head and the suites** (coordinator, 2026-12-13): the final head's code (`25eedc38`, the locks committed on
+  it at `0aef8fd9`: acceptance 8's tunes, `docs/dev/evidence/lc_step6_locks_2026-12-13.json`, propagated in the final
+  round at `fb03def4`, `docs/dev/evidence/lc_final_fb03_2026-12-13.json`) differs from `fb03def4` only in
+  `judge/holon_judge/planted.py`: the QSA cache plants patch std's oracle, which the CPU provider subclasses, so
+  production code no longer imports the test-only plugins (the import contract `scripts/ci/run_all.sh` checks, broken
+  since `ee99f4d4`; the plants fire as before and still fail the trace). The GPU evidence labelled `fb03def4` therefore
+  carries. `run_all.sh` is green there. The default run (`pytest`'s default selection) on the RTX A5000, four rounds
+  ABAB against `main` (`a493d297`), each in its own checkout and environment, the verdict rule fixed before rounds 3–4
+  (the median over all rounds against `main`'s): 1.0278 of `main`'s time (1,541.9 against 1,500.2 s; the bar 1.03). The
+  tests both trees run took 0.9785 of `main`'s time; the new tests' net cost is ≈ +68.5 s.
+- **Acceptance 3 at the final head: pass** (`docs/dev/evidence/lc_acc3final_rtx-5090_2026-12-13.json`; `fb03def4`, the RTX
+  5090's 12.lock at (262,144, device), 4 sequences, against Strata S-long, ABBA, 3 rounds; 253,952 tokens stands for
+  256K). Holon / Strata, round medians at 64K / 128K / 256K: prefill drafting off 1.172 / 1.184 / 1.166, with MTP 1.142
+  / 1.149 / 1.132; decode drafting off 1.033 / 1.022 / 1.017, with MTP 1.073 / 1.103 / 1.023; the same session's 32K
+  ratios (r32) 1.216 / 1.169 / 1.025 / 0.949, so the MTP decode bar is 0.899 and the others 0.95: every cell passes. The
+  host opt-in (`qsa.kv=host`, reported): prefill 1.149 / 1.120 / 1.094 and 1.057 / 1.039 / 1.038, decode 0.997 / 0.988 /
+  0.977 and 1.014 / 1.035 / 0.946 (r32 1.203 / 1.158 / 1.002 / 0.914). The device-against-host comparisons this record
+  and the README cite come from this set and acceptance 4's final-head rows; the earlier previews above (`1922d055`,
+  `135942e7`) stay as records at their own commits.
+- **Acceptance 6(b) on the RTX A5000 with the RTX 3090's lock** (`docs/dev/evidence/lc_6b_rtx-a5000_2026-12-13.json`;
+  `0aef8fd9`, the code as `fb03def4` but `judge/`; `--max-model-len 262144`, a host-memory limit, no swap; every start
+  pinned `85a51187`). The measuring start, under a limit of about 3× its need that the engine reads as its budget
+  source: a 0.36 GiB, R 2.47 GiB, build-time pins 31.43 GiB, the tier's payload floor 0.18 GiB, H 262,144. **The clamp
+  row passes:** at 42.25 GiB (a + R + 6 GiB + the pins + the floor + 1.81 GiB) H is 131,200 against 131,456 (the band
+  14,336), the logged terms give it (budget − pins − R − the floor at 14,784 B, block-floored), R_b − R_a +0.002 GiB,
+  dirty and writeback pages 4 KiB and 0 at the budget read, 0 and 0 at the final pin; the tier at its floor; it answers
+  a request, swap 0. **48.5 GiB, as run:** the full context, the PLE pinned (it fits beside 31.43 GiB of pins at this
+  head), the tier 4.6 GiB, swap 0; the row was restated (§1). **The restated spill row** (the budget at the middle of
+  the window where the PLE would spill and the context stay full, a 36.88 GiB limit): on a checkpoint on storage the
+  model plugin classifies as network, no PLE spill is offered (the model plugin offers it only on local SSD storage).
+  The engine refused the lock's start by its own host-budget check, then served through std's generic spill without the
+  drafter (0.70 of the experts in RAM, the rest read from the checkpoint; the PLE pinned; no tier), H clamped to
+  186,688, the reply's tokens equal to the other rows', swap 0, no OOM. A first attempt read the measuring start's
+  budget from the host's memory rather than the limit (the coordinator's "uncapped" taken as a run instruction): its
+  clamp row missed the band (H 177,280); it is recorded as a deviation and was rerun. The engine's R differs by source
+  (3.27 GiB read from the host's memory against 2.64 GiB from the limit at this start), so H_pred holds only when both
+  starts read the same source. **The spill row passes on an RTX 3090** with its own 11.lock and the checkpoint staged on
+  local SSD (`docs/dev/evidence/lc_6b_rtx-3090_2026-12-13.json`; `fb03def4`, the code as `0aef8fd9` but `judge/`). Its
+  measuring start, under an ample limit the engine reads as its budget source: a 0.37 GiB, R 2.41 GiB, build-time pins
+  31.43 GiB (the PLE 10.73 GiB), the floor 0.18 GiB, H 262,144. The limit, 36.83 GiB, is a + 6 GiB + the middle of the
+  window from (the pins − the PLE) + R + the floor + the full context's KV (28.89 GB) to the pins + R + the floor (36.54
+  GB, exclusive). The engine refused the lock's start by its own host-budget check, naming the PLE, and rolled back to
+  the PLE spill with the drafter (`rows.place` ple:ssd; std's `moe.ram=fit` holding every expert in RAM; MTP speculation
+  on; no state tier): H 262,144, not clamped, the logged terms giving it (budget 30.47 GiB, 9.74 GiB left after 20.70
+  GiB of pins, less R 3.04 GiB, 6.70 GiB against the full context's 3.61), the reply's tokens equal to the measuring
+  start's and the RTX A5000's, peak 31.22 GiB, swap 0, no OOM.
