@@ -293,8 +293,9 @@ class Engine:
             print("holon: kernels warm (cached)" if cached else "holon: warming up kernels (compiling for this GPU "
                   "on a first start only; cached afterwards)", file=sys.stderr, flush=True)
         known = platform.jit_entries(marker.parent) if marker is not None and not cached else None
-        self.ledger.materialize(cfg.state_memory if cfg.state_memory is not None
-                                else self.executor.state_memory(self.ledger, cfg.memory_fraction, cached))
+        # The pools' budget, given or measured (measured; or, on a GPU, warmed on the minimum pools first)
+        self.ledger.materialize(self.executor.state_memory(self.ledger, cfg.memory_fraction, cached, cfg.state_memory)
+                                if cached is not None or cfg.state_memory is None else cfg.state_memory)
         if note := self.executor.memory_note:
             print(f"holon: GPU memory: state pools {self.ledger.device_bytes() / 2**30:.2f} GiB = {note}",
                   file=sys.stderr, flush=True)
@@ -308,8 +309,6 @@ class Engine:
         if self.tier is not None:                        # after the final materialize, before graph capture
             self.state.index.restore(self.tier.attach(self._tier_ctx()))
             self.state.index.tier = self.tier
-        if cfg.state_memory is not None and cached is not None:   # (else `state_memory` warmed up: no step is lent)
-            self.executor.warm(cached)
         if known is not None and platform.jit_entries(marker.parent) == known:
             with contextlib.suppress(OSError):           # (a read-only cache: every start warms up)
                 marker.parent.mkdir(parents=True, exist_ok=True)

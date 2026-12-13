@@ -339,3 +339,15 @@ def test_streams_and_block_state_from_cuda_graphs(tiny, streams, monkeypatch):
     streams.width = 3                                         # declared 3H, the trunk returns 2H: the profile says so
     with pytest.raises(ValueError, match=r"not the \[T, 192\] torch.float32 the model declares"):
         Engine(EngineConfig(str(tiny), device="cuda", max_model_len=128))
+
+
+@CUDA
+def test_an_explicit_budget_warms_up_on_the_minimum_pools(tiny, monkeypatch):
+    """A start given its `state_memory` warms up as a measured start does: on minimum-size pools, before the budget
+    is materialized (beside full pools, an uncached warm-up's steps ran out of memory at a fixed fraction)."""
+    pools, warm = [], Executor.warm
+    monkeypatch.setattr(Executor, "warm", lambda self, cached: pools.append(sum(
+        p.capacity * p.unit_bytes for p in self.pools.values() if not p.host)) or warm(self, cached))
+    engine = Engine(EngineConfig(str(tiny), device="cuda", max_seqs=2, max_model_len=128, state_memory=64 << 20))
+    assert len(pools) == 1 and 0 < pools[0] < engine.ledger.device_bytes() // 8, (pools, engine.ledger.device_bytes())
+    engine.close()

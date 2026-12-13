@@ -1158,7 +1158,18 @@ minors, C 1 major and 2 minors), then on the build (`b1b49180`).
   warm-up loads every kernel module before the free read, an engine with a fixed `memory_fraction` (the in-process
   `EngineConfig` default, 0.9) pays for the modules in that read and again in a share sized when they loaded lazily: a
   little less state memory, never an OOM. `holon serve`'s slack (fraction 0) counts them once (`f192ce12`:
-  `docs/dev/v1-auto-config.md` D2); no lock sets a fraction.
+  `docs/dev/v1-auto-config.md` D2); no lock sets a fraction. An engine given its `state_memory` (the tools'
+  pinned-pool engine) did run out of memory (corrected 2026-12-13): since `4428649d` its uncached warm-up ran after
+  the budget was materialized, beside full pools, and the RTX 5090's propagation round failed so on
+  Qwen3.8-Flash-Next IQ3_S at 0.985. Fixed: `Executor.state_memory` warms an explicit budget's start on the minimum
+  pools first (`core/tests/test_block_seams.py::test_an_explicit_budget_warms_up_on_the_minimum_pools`). On the RTX
+  A5000 (Qwen4-35B-A3B on the RTX 3090's lock at 0.985, uncached) the start's most reserved memory fell from 24.570 to
+  24.258 GB (−312 MB) and its pools equal the measured start's; that card had not run out before, so acceptance is
+  pending on the RTX 5090's rerun of Flash-Next IQ3_S at the fixed head (set before measuring: it passes, with no OOM
+  in the warm-up).
+- **Follow-up: the graphs test depends on earlier engines.** `test_streams_and_block_state_from_cuda_graphs` fails its
+  pricing assert after any earlier CUDA engine in its process (already at `11915247`); the explicit-budget test runs
+  last in `core/tests/test_block_seams.py` as a workaround. The follow-up makes the graphs test independent of them.
 - **QSA select's warm: known limits and pins.** It stays beside the core's warm-up because QSA's top-k merge tile and
   score sub-batches follow the eager prefill steps' reach-narrowed table width, which no graph key carries (carrying
   it would only add graphs, and the minimum pools cannot hold those reaches). It runs on Select's first call at a
