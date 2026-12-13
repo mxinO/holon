@@ -20,7 +20,8 @@ from tests.test_attention_kv_quant import fp8_device
 
 
 def main() -> None:
-    qsa.test_index(torch.bfloat16)
+    for tables in ("@1", "@2", "@2 own"):                          # @2: the raw table as @1's, or its own
+        qsa.test_index(torch.bfloat16, tables)
     qsa.test_select_ties()
     layouts = [("kv.hnd", torch.bfloat16, qsa.HQ), ("kv.hnd", torch.float16, qsa.HQ),
                ("kv.hnd.q8_0", torch.bfloat16, qsa.HQ), ("kv.hnd.q8_0", torch.bfloat16, 16)]       # 16: Qwen4's heads
