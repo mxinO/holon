@@ -287,31 +287,41 @@ class Executor:
         return out
 
     # -- startup --------------------------------------------------------------------------------------------------
-    def state_memory(self, ledger: Ledger, fraction: float, cached: bool | None = None) -> int:
+    def state_memory(self, ledger: Ledger, fraction: float, cached: bool | None = None, given: int | None = None
+                     ) -> int:
         """Bytes for the state pools: `fraction` of the free memory, minus the activation peak of a worst-case step
-        (`max_step_tokens` prompt tokens in rows of at most `max_model_len`, each sampled) run on minimum-size pools,
-        and minus what the start's graphs hold (their pool and execs). Where a shared object lends the steps from some
-        size their activations (`lend_activations`, told the worst step's peak), the worst step below that size (at
-        least an eager step of every slot's decode or verify rows) is the one reserved. `fraction` 0: `slack`'s rule.
-        The warm-up (`warm(cached)`, its return held back too; None: none) runs here too, on the minimum pools: its
-        steps need no loan."""
+        and what the start's graphs hold (`_peak`), measured on minimum-size pools. `fraction` 0: `slack`'s rule. The
+        warm-up (`warm(cached)`, its return held back too; None: none) runs here too, on the minimum pools: its steps
+        need no loan, and run beside no pool larger than they are. A `given` budget: the warm-up alone, then that
+        budget (the pools freed and the allocator's cache emptied first, so they materialize into the space); with
+        `given`, the warm-up's held-back bytes are the caller's to budget."""
         ledger.materialize(None)
         self.state.reset_padding()
-        with torch.no_grad():
-            peak = platform.peak_memory(self.device, lambda: self._worst_step(self._profile_plan()))
-            lends = min((t for o in self._lenders if (t := o.lend_activations(peak))), default=0)
-            small = max(lends - 1, self.verify_tokens)                    # (eager decode rows too)
-            if lends and small < self.cfg.max_step_tokens:
-                peak = platform.peak_memory(self.device, lambda: self._worst_step(self._profile_plan(small)))
-            if self.graphs is not None:        # every graph the start captures, priced at what dropping them gives back
-                peak += platform.held_memory(self.device, self._profile_graphs)
+        peak = self._peak() if given is None else 0
         if cached is not None:
             peak += self.warm(cached)
         ledger.free()
-        free = platform.free_memory(self.device)
+        free = platform.free_memory(self.device)                         # (the allocator's cache emptied too)
+        if given is not None:
+            return given                                                 # (held back: the caller's budget holds it)
         if fraction:
             return int(free * fraction) - peak
         return free - peak - self.slack(ledger, free, peak, self.loaded if cached is not None else 0)
+
+    @torch.no_grad()
+    def _peak(self) -> int:
+        """The activation peak of a worst-case step (`max_step_tokens` prompt tokens in rows of at most
+        `max_model_len`, each sampled), and what the start's graphs hold (their pool and execs). Where a shared object
+        lends the steps from some size their activations (`lend_activations`, told the worst step's peak), the worst
+        step below that size (at least an eager step of every slot's decode or verify rows) is the one reserved."""
+        peak = platform.peak_memory(self.device, lambda: self._worst_step(self._profile_plan()))
+        lends = min((t for o in self._lenders if (t := o.lend_activations(peak))), default=0)
+        small = max(lends - 1, self.verify_tokens)                    # (eager decode rows too)
+        if lends and small < self.cfg.max_step_tokens:
+            peak = platform.peak_memory(self.device, lambda: self._worst_step(self._profile_plan(small)))
+        if self.graphs is not None:            # every graph the start captures, priced at what dropping them gives back
+            peak += platform.held_memory(self.device, self._profile_graphs)
+        return peak
 
     def slack(self, ledger: Ledger, free: int, peak: int, loaded: int) -> int:
         """`memory_fraction` 0 (docs/dev/v1-auto-config.md D2): today's 10% of the free memory, unless a fill pool
