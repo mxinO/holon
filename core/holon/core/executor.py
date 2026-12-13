@@ -414,15 +414,15 @@ class Executor:
         the row counts prompt logprobs' chunks take; then decode and verify steps of each width at every row count
         (eager ones — with logprobs — take any). Each step runs in every reach regime it fits (`_regimes`), planned
         from a page-aligned start there and run from 0, as graph padding runs. `cached` (the JIT cache holds every
-        kernel these steps take: `Engine`'s marker): only the first step, so a plugin's own first-call warm still
-        runs."""
+        kernel these steps take: `Engine`'s marker): only the first step, in every reach regime, so a plugin's own
+        first-call warm still runs on each regime's path."""
         pad, cfg = self.state.padding_slot, self.cfg
         k = max(self.widths) - 1 if self.drafter is not None else 0
         mixing = cfg.chunk_with_decode and self.drafter is None
         grids = [(b.spec.name, b.spec.in_step, b.pool.name, pad * (1 + b.spec.shape.draft_slots))
                  for b in self.state.bound if b.spec.in_step and isinstance(b.spec.shape, Slot)]
         self.sampler.admit(pad, _VARIANTS[0])           # (a key `_regimes` plans reads a variant)
-        regimes = [0] if cached else self._regimes()
+        regimes = self._regimes()
         shapes = warm_shapes(cfg.max_step_tokens, cfg.max_seqs, cfg.max_model_len)
         for i, rows in enumerate(shapes[:1] if cached else shapes):
             n, last = np.array(rows, dtype=np.int32), rows[-1]

@@ -243,7 +243,9 @@ def test_the_start_warms_every_step_shape_serving_takes(tiny, streams, monkeypat
     monkeypatch.setattr(toy.RunningSum, "forward", keyed)
     engine = Engine(EngineConfig(str(tiny), device="cpu", dtype=torch.float32, page_size=16, max_seqs=3,
                                  max_step_tokens=100, max_model_len=320, state_memory=1 << 22, **kw))
-    engine.executor.warm_up()                          # (a start runs it on a GPU only: CPU kernels never compile)
+    engine.executor.warm_up(cached=True)               # (a start runs it on a GPU only: CPU kernels never compile)
+    assert {k[3:5] for k in keys} == {(False, False), (True, False), (True, True)}   # a cached start: every regime
+    engine.executor.warm_up()
     warmed, serving = set(keys), len(keys)
     g = torch.Generator().manual_seed(3)
     ids = lambda n: torch.randint(1, 128, (n,), generator=g).tolist()          # noqa: E731
