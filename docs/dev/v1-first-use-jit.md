@@ -159,7 +159,8 @@ serving first takes them: 41 loads over the probe's legs, none compiled (no new 
 the same digests. A first 1,000-token prompt then waits 140–185 ms longer for its first token (423–470 ms against 284 ms
 for the second, on a quiet host; a full start's first, 298 ms) for 12 loads at ≈ 15 ms each (the cache's disk sets
 that); a first 32K prompt waits no longer. Its state pools match a full start's (19.65 GiB each, the cached start's peak
-16 MiB higher for the modules it holds back).
+16 MiB higher for the modules it holds back). (Measured while a cached start ran its one step at regime 0 only; one more
+one-token step per regime moves a few loads into the start.)
 
 `warm_up` runs before the context clamp, so after one it may warm reach regimes serving no longer reaches: time only.
 
