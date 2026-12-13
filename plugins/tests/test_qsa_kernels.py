@@ -303,6 +303,32 @@ def test_select_past_table(d8_table, t):
     assert int(kernel.error) == 0
 
 
+def test_select_warm(d8_table):
+    """A provider's first call (the start's) compiles every `_topk` and `_score` variant a narrower cut of its table
+    takes: later steps at longer reaches (more segments, other workspace strides) and any row count (a long step's
+    sub-batch remainders; a short step's, its scores at the queries' own dtype) add no compiled kernel."""
+    table, pooled = d8_table
+    kernels = (qsa_kernel._topk, qsa_kernel._score)
+    for f in kernels:                    # earlier tests' variants out of memory: each counted here is this test's own
+        for c in f.device_caches.values():          # (kernel cache, key cache, target, backend, binder)
+            c[0].clear()
+    kernel = _kernel(qsa_kernels.SELECT, heads=HI, head_dim=DK, ratio=RATIO, budget=BUDGET, page=PAGE)
+    compiled = lambda: [sum(map(len, (c[0] for c in f.device_caches.values()))) for f in kernels]   # noqa: E731
+
+    def step(end: int, t: int) -> None:
+        seq, pos = (x.cuda() for x in _addresses([(1, end - t, t)]))
+        q = torch.randn(t, HI, DK, generator=torch.Generator("cuda").manual_seed(t), device="cuda").bfloat16()
+        kernel(q, pooled, table[:, :-(-end // PAGE)], seq, pos)
+    step(4096, 4096)                                                    # a profile step's reach
+    warmed = compiled()
+    for end, t in ((40000, 513), (140004, 257), (262143, 129), (262143, 130), (262143, 150), (199996, 144)):
+        step(end, t)                     # 2 to 8 segments, strides %16 or not, sub-batch remainders 1, 21, 1, 2, 22
+    assert compiled() == warmed
+    step(262143, 3)                                                     # short steps: bfloat16 scores
+    step(262143, 1)
+    assert compiled() == warmed
+
+
 @pytest.mark.parametrize("weighted", [False, True], ids=["relu", "weights"])
 def test_select_bits_d8_ties(weighted):
     """D8: the k-th score tied across the top-k's split parts (every 8,192 blocks): keys v · c_b, v and q positive.

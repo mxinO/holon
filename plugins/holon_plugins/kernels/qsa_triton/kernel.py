@@ -177,7 +177,7 @@ def _blocks_seen(seq_ptr, pos_ptr, t, rows, s, limit, RATIO: tl.constexpr):
     return tl.where(mine, (tl.minimum(tl.load(pos_ptr + t, mask=mine, other=0), limit - 1) + 1) // RATIO, 0)
 
 
-@triton.jit
+@triton.jit(do_not_specialize=("rows", "limit"))
 def _score(q_ptr, pooled_ptr, table_ptr, seq_ptr, pos_ptr, ws_ptr, rows, limit, stride_q, stride_table, stride_ws,
            pooled_unit, scale, H: tl.constexpr, D: tl.constexpr, PAGE: tl.constexpr, RATIO: tl.constexpr,
            BB: tl.constexpr, DC: tl.constexpr, QUERIES: tl.constexpr):
@@ -329,7 +329,7 @@ def _select(base, ids, lo, hi, k, out, TILE: tl.constexpr, GATHER: tl.constexpr,
         above, equal = _emit(out, _keys(base, blk, i < hi, SIGNED), blk, i < hi, kth, need, above, equal)
 
 
-@triton.jit
+@triton.jit(do_not_specialize=("limit", "stride_cand"))
 def _topk(ws_ptr, seq_ptr, pos_ptr, out_ptr, cand_ptr, done_ptr, err_ptr, limit, stride_ws, stride_out, stride_cand,
           RATIO: tl.constexpr, TOP: tl.constexpr, PAD: tl.constexpr, SIGNED: tl.constexpr, TILE: tl.constexpr,
           CAND: tl.constexpr):
@@ -506,6 +506,11 @@ def qsa_index(k, raw, pooled, table, seq, positions, weight, cos_sin, ratio: int
                      raw.shape[1], d, ratio, cos_sin.shape[1])
 
 
+def _score_shape(t: int) -> tuple[int, int]:
+    """`_score`'s (queries, blocks) a program for a call of t queries."""
+    return (1, ONE_BLOCKS if t == 1 else FEW_BLOCKS) if t <= FEW_QUERIES else (SCORE_QUERIES, SCORE_BLOCKS)
+
+
 def scores(q, pooled, table, seq, positions, ratio: int, ws: torch.Tensor, w: torch.Tensor | None = None) -> None:
     """Every query's block scores into `ws` [T, blocks] (`w` [T, H] f32: the rows' head weights; blocks: the table's,
     a row's scores those of its blocks within the table): programs of (4 queries, or one with `w` or in a step of at
@@ -520,7 +525,8 @@ def scores(q, pooled, table, seq, positions, ratio: int, ws: torch.Tensor, w: to
         # programs; for one query narrower still: RTX A5000, 16 against 32 blocks 86 against 95 µs at 256K, but 35
         # against 29 µs for three queries at 32K in a 256K table, whose programs past the rows cost); a row's lanes
         # take the same steps in any of these programs
-        queries, tile = (1, ONE_BLOCKS if t == 1 else FEW_BLOCKS) if t <= FEW_QUERIES else (SCORE_QUERIES, SCORE_BLOCKS)
+        queries, tile = _score_shape(t)
+        # keep `_warm` in step with this launch's arguments: test_select_warm guards it
         _score[(triton.cdiv(t, queries), triton.cdiv(ws.shape[1], tile))](
             q, pooled, table, seq, positions, ws, t, limit, q.stride(0), table.stride(0), ws.stride(0),
             pooled.stride(0), 1.0 / math.sqrt(d), heads, d, page, ratio, tile, SCORE_CHUNK, queries, num_warps=1)
@@ -550,7 +556,8 @@ def qsa_select(q, pooled, table, seq, positions, ratio: int, budget: int, sub_ba
     error = torch.empty(1, dtype=torch.int32, device=q.device) if error is None else error     # None: unread
     if blocks <= top:
         blocks = 0                                             # every row selects all its blocks: nothing to score
-    step = max(1, min(sub_batch, WORKSPACE // (4 * max(blocks, 1))))
+    width = _ws_width(blocks)                                 # the workspace's row stride
+    step = max(1, min(sub_batch, WORKSPACE // (4 * width)))
     step -= step % SCORE_QUERIES if step > SCORE_QUERIES else 0
     segs = max(1, triton.cdiv(blocks, TOPK_TILE))
     cands = min(top, TOPK_TILE) * segs                         # a long row's segments' choices, at most
@@ -558,7 +565,7 @@ def qsa_select(q, pooled, table, seq, positions, ratio: int, budget: int, sub_ba
     q = (q.float() if w is None and blocks and t > FEW_QUERIES else q).contiguous()
     for a in range(0, t, step):
         rows = min(step, t - a)
-        ws = torch.empty(rows, blocks, dtype=torch.float32, device=q.device)
+        ws = torch.empty(rows, width, dtype=torch.float32, device=q.device)[:, :blocks]
         cand, done = out, out
         if segs > 1:
             cand = torch.empty(rows, cands, dtype=torch.int32, device=q.device)
@@ -566,10 +573,63 @@ def qsa_select(q, pooled, table, seq, positions, ratio: int, budget: int, sub_ba
         if blocks:
             scores(q[a:a + rows], pooled, table, seq[a:], positions[a:], ratio, ws,
                    None if w is None else w[a:a + rows])
+        # keep `_warm` in step with this launch's arguments: test_select_warm guards it
         _topk[(rows, segs)](ws, seq[a:], positions[a:], out[a:], cand, done, error, limit, ws.stride(0), out.stride(0),
                             cand.stride(0), ratio, top, triton.next_power_of_2(top + 1), w is not None, TOPK_TILE,
-                            max(2, triton.next_power_of_2(cands)), num_warps=16 if t <= FEW_QUERIES else 8)
+                            _merge_tile(top, segs), num_warps=16 if t <= FEW_QUERIES else 8)
     return out
+
+
+def _ws_width(blocks: int) -> int:
+    """The workspace's row stride for `blocks` columns: a multiple of 16, at least 16, so `_topk` and `_score` take one
+    Triton key (the stride %16) at every width, `warm_select`'s."""
+    return max(16, -(-blocks // 16) * 16)
+
+
+def _merge_tile(top: int, segs: int) -> int:
+    """`_topk`'s merge tile (CAND) for rows of `segs` segments: their choices, at most, to a power of two."""
+    return max(2, triton.next_power_of_2(min(top, TOPK_TILE) * segs))
+
+
+def warm_select(q, pooled, table, seq, positions, ratio: int, budget: int, w: torch.Tensor | None = None) -> int:
+    """Compile (or load) now, launching nothing, every `qsa_select` variant a narrower cut of `table` may take, and
+    return how many were compiled (not loaded from Triton's cache). A step's width follows its rows' reach, so a reach
+    longer than the start's steps took would otherwise compile while serving: `_topk`'s merge tile (CAND) for every
+    segment count up to the full width's (a cut is a view: its row stride), at either warp count (a step of at most
+    FEW_QUERIES rows, or more); `_score`'s every shape at float32 queries, which a long step's last sub-batch takes at
+    any row count, and a short step's two at q's own dtype. The ints a width sets are unspecialized or, the
+    workspace's stride, padded to one key."""
+    compiled, listener = 0, triton.knobs.compilation.listener
+
+    def count(**kw) -> None:
+        nonlocal compiled
+        compiled += not kw["cache_hit"]
+        if listener is not None:
+            listener(**kw)
+    triton.knobs.compilation.listener = count
+    try:
+        _warm(q, pooled, table, seq, positions, ratio, budget, w)
+    finally:
+        triton.knobs.compilation.listener = listener
+    return compiled
+
+
+def _warm(q, pooled, table, seq, positions, ratio: int, budget: int, w: torch.Tensor | None) -> None:
+    top, blocks = budget // ratio, max(table.stride(0), table.shape[1]) * pooled.shape[1]
+    ws, f32, t32 = _ws_width(blocks), torch.float32, torch.int32
+    for merge in {_merge_tile(top, s) for s in range(1, max(1, triton.cdiv(blocks, TOPK_TILE)) + 1)}:
+        for warps in (8, 16):
+            _topk.warmup(f32, seq.dtype, positions.dtype, t32, t32, t32, t32, blocks * ratio, ws, top + 1, top + 1,
+                         ratio, top, triton.next_power_of_2(top + 1), w is not None, TOPK_TILE, merge,
+                         num_warps=warps, grid=(1,))[(1, 1, 1)]
+    if blocks <= top or w is not None:
+        return                                            # nothing scored here, or by `_score_weighted` (no shapes)
+    _, heads, d = q.shape
+    for dtype, rows in ((f32, 1), (f32, FEW_QUERIES), (f32, FEW_QUERIES + 1), (q.dtype, 1), (q.dtype, 2)):
+        queries, tile = _score_shape(rows)
+        _score.warmup(dtype, pooled.dtype, table.dtype, seq.dtype, positions.dtype, f32, rows, blocks * ratio,
+                      heads * d, table.stride(0), ws, pooled.stride(0), 1.0, heads, d, pooled.shape[1] * ratio, ratio,
+                      tile, SCORE_CHUNK, queries, num_warps=1, grid=(1,))[(1, 1, 1)]
 
 
 def qsa_attend(q, kv, blocks, table, seq, positions, gate, ratio: int) -> torch.Tensor:

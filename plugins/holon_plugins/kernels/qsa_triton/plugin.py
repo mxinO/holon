@@ -5,6 +5,9 @@ DSA index (gate-and-APE pooling) and absorbed latent attention (`mla.py`); the s
 (`qsa_cache@1`, `cache.py`)."""
 from __future__ import annotations
 
+import sys
+import time
+
 import torch
 from holon.api import Constraint, KernelSpec
 
@@ -12,7 +15,7 @@ from holon_plugins import host
 
 from . import mla
 from .cache import QsaCache
-from .kernel import qsa_attend, qsa_index, qsa_select
+from .kernel import qsa_attend, qsa_index, qsa_select, warm_select
 
 INDEX, SELECT, ATTEND = "qsa_index", "qsa_select", "qsa_attend"
 DSA_INDEX, MLA_ATTEND = "dsa_index", "mla_attend"
@@ -35,6 +38,7 @@ class Select:
     def __init__(self, ctx, *, heads: int, head_dim: int, ratio: int, budget: int, page: int,
                  head_weights: bool = False) -> None:
         self.ratio, self.budget = ratio, budget
+        self.warmed = 0                     # the widest table warmed for (`kernel.warm_select`)
         self.error = ctx.static("qsa_triton.select.error", (1,), torch.int32)   # rows past their table, counted on
         #                                                         device; one a model (one copy a step each)
         tail = str(ctx.options.get("plugins", {}).get(TOPK_TAIL, "off"))
@@ -43,7 +47,15 @@ class Select:
 
     def __call__(self, q, pooled, table, seq, positions, w=None):
         """The table's width sizes the work (`kernel.qsa_select`): a caller narrows it to its rows' blocks. A row past
-        it is counted in `error` on device (graph-safe, no sync; the unit reads it at commit, D8 rev 8)."""
+        it is counted in `error` on device (graph-safe, no sync; the unit reads it at commit, D8 rev 8). The first call
+        (the start's: a profile step, a graph's eager warm-up) compiles every variant a narrower cut may take."""
+        if table.stride(0) > self.warmed:
+            t0 = time.perf_counter()
+            if compiled := warm_select(q, pooled, table, seq, positions, self.ratio, self.budget, w):
+                print(f"holon: kernels.qsa_triton: compiled {compiled} select kernel variants in "
+                      f"{time.perf_counter() - t0:.0f} s (once per machine: cached for later starts)", file=sys.stderr,
+                      flush=True)
+            self.warmed = table.stride(0)
         return qsa_select(q, pooled, table, seq, positions, self.ratio, self.budget, SUB_BATCH, w, self.error)
 
 
