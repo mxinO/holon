@@ -236,6 +236,15 @@ def held_memory(device: torch.device, fn: Callable[[], object]) -> int:
     return pool + max(torch.cuda.mem_get_info(device)[0] - free - pool, 0)
 
 
+def loaded_memory(device: torch.device, fn: Callable[[], object]) -> int:
+    """Bytes `fn()` leaves taken on `device` outside the caching allocator: the free-memory drop across it less what
+    the allocator grew by (tensors it keeps) — the code of the kernel modules it loaded and the driver's memory. Both
+    reads follow `free_memory`'s return of cached, unused blocks."""
+    free, reserved = free_memory(device), torch.cuda.memory_reserved(device)
+    fn()
+    return max(0, free - free_memory(device) - (torch.cuda.memory_reserved(device) - reserved))
+
+
 def release_cache(device: torch.device) -> None:
     """Return cached, unused allocator blocks to the driver."""
     if device.type == "cuda":

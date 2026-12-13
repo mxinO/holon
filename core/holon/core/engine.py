@@ -350,7 +350,7 @@ class Engine:
                  for f in sorted(dirs[unit].rglob("*.py"))]
         key = json.dumps([plan.plan_id, files, dataclasses.astuple(platform.fingerprint(self.device)),
                           torch.__version__, jit[1]])
-        marker = jit[0] / f"holon-warm-{hashlib.sha256(key.encode()).hexdigest()[:32]}"
+        marker = jit[0] / f"holon-warm2-{hashlib.sha256(key.encode()).hexdigest()[:32]}"
         try:                                             # (it keeps what the warm-up's kernels took: `Executor.warm`)
             self.executor.loaded = int(marker.read_text().split()[0])
         except (OSError, LookupError, ValueError):       # (an empty marker: no figure)

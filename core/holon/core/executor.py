@@ -311,23 +311,24 @@ class Executor:
         free = platform.free_memory(self.device)
         if fraction:
             return int(free * fraction) - peak
-        return free - peak - self.slack(ledger, free, peak)
+        return free - peak - self.slack(ledger, free, peak, self.loaded if cached is not None else 0)
 
-    def slack(self, ledger: Ledger, free: int, peak: int) -> int:
+    def slack(self, ledger: Ledger, free: int, peak: int, loaded: int) -> int:
         """`memory_fraction` 0 (docs/dev/v1-auto-config.md D2): today's 10% of the free memory, unless a fill pool
-        would stay short of its preference there; then a reserve for clients that grow later (1 GiB on a card a display
-        or another process shares, 256 MiB on one it does not or where NVML cannot tell), at most those 10% (the
-        allocator's own rounding is in the peak: `platform.peak_memory`)."""
+        would stay short of its preference there; then a reserve for clients that grow later: 256 MiB less `loaded`
+        (the warm-up's kernel modules, out of `free` already: by its own free read or, on a cached start, held back in
+        the peak), at least 128 MiB, plus 768 MiB on a card a display or another process shares (NVML; not where it
+        cannot tell), at most those 10% (the allocator's own rounding is in the peak: `platform.peak_memory`)."""
         pools = [p for p in ledger.pools.values() if not p.host]
         sizes = ledger.sizes(pools, max(0, int(free * 0.9) - peak))
         short = [p for p in pools if p.fill and sizes[p.name] < p.pref_units]
         shared = platform.gpu_shared(self.device) if short else ""
-        reserve = (1 << 30 if shared else 256 << 20) if short else free
+        reserve = (768 << 20 if shared else 0) + max(128 << 20, (256 << 20) - loaded) if short else free
         slack = min(free - int(free * 0.9), reserve)
         card = shared or ("headless" if shared == "" else "unknown without NVML; --memory-fraction F sets a share")
         self.memory_note = (f"free {free / 2**30:.2f} − peak {peak / 2**30:.2f} − slack {slack / 2**30:.2f} GiB ("
-                            + (f"reserve {reserve / 2**30:.2f}, {card})" if short
-                               else "10%: no cache short of its preference)"))
+                            + (f"reserve {reserve / 2**30:.2f} after kernels {loaded / 2**30:.2f}, {card})"
+                               if short else "10%: no cache short of its preference)"))
         return slack
 
     def _profile_plan(self, tokens: int = 0) -> BatchPlan:
@@ -397,9 +398,7 @@ class Executor:
         """`warm_up(cached)`, measured: a full one records what its kernels' modules took (`loaded`: `Engine`'s marker
         keeps it); a cached one, whose skipped steps' modules load as serving first takes them, returns what of that
         it did not load yet — bytes for the budget to hold back."""
-        free = platform.free_memory(self.device)
-        self.warm_up(cached)
-        took = max(0, free - platform.free_memory(self.device))
+        took = platform.loaded_memory(self.device, lambda: self.warm_up(cached))
         if not cached:
             self.loaded = took
         return max(0, self.loaded - took) if cached else 0

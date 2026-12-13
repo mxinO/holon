@@ -77,8 +77,9 @@ def main() -> None:
     if price is not None:                    # (a tree before v1-graph-mem prices graphs otherwise: not recorded)
         platform.held_memory = lambda device, fn: rec.setdefault("graph_price", price(device, fn))
 
-    def slack_(self, ledger, free, peak):
-        rec["slack"] = slack(self, ledger, free, peak)
+    def slack_(self, ledger, free, peak, *loaded):          # (`loaded`: a tree after v1-long-context's slack fix)
+        rec["slack"] = slack(self, ledger, free, peak, *loaded)
+        rec["loaded"] = loaded[0] if loaded else None
         rec["profile_free"], rec["profile_peak"] = free, peak      # what the pools were sized from
         return rec["slack"]
     Executor.slack = slack_

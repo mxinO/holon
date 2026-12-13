@@ -76,7 +76,8 @@ full width, on its first eager call.
 
 **The marker.** A warm start would repeat the warm-up's steps only to load what the JIT cache already holds. So a start
 whose window added no entry to the JIT cache (Triton's directory, `platform.jit_cache`) leaves a marker file there,
-`holon-warm-<key>`; a start that finds its marker prints `holon: kernels warm (cached)` and runs only the first warm
+`holon-warm2-<key>` (the `2`: v1-long-context's slack fix counts the figure it keeps without the tensors the warm-up
+leaves allocated, so no marker from before it is read); a start that finds its marker prints `holon: kernels warm (cached)` and runs only the first warm
 step, once in each reach regime (so a plugin's first-call warm on any regime's path still runs before serving). The key
 hashes this engine's plan (`plans.plan_of`: the kernel bound at each site with its facts, the settings that shape steps
 — `max_seqs`, `max_step_tokens`, `max_model_len`, `chunk_with_decode`, `max_draft_tokens`, the plugin options …), the
