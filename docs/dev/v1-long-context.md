@@ -460,10 +460,9 @@ Flash-Next: its 32K decode check (with and without MTP) runs at step 3's close.
 fit, `plugins/holon_plugins/models/qwen4_exp/deploy.py:47-53`); (2) live KV: H tokens × 14,784 B (KV 11,968 + raw
 keys 2,816) — 3.61 GiB for 262,144 tokens; (3) the state tier: min(its option, what is left). *Why live KV before the
 tier:* the tier keeps parked conversations, live KV serves the context; a short host loses parked prefixes first,
-then clamps. *Not done:* binding host pools to the GPU's NUMA node (host pools placed by first touch can land on the far
-node: S5d measured 2.7× slower copies from it, and `mbind(MPOL_BIND)` before first touch fixes it; the README's
-long-context section notes it) — a platform
-follow-up.
+then clamps. *Not done:* binding host pools to memory local to the GPU (host pools placed by first touch can land in
+memory far from the GPU: S5d measured 2.7× slower copies from it, and binding them near the GPU before first touch
+(`mbind(MPOL_BIND)`) removes it; the README's long-context section notes it) — a platform follow-up.
 
 **D10 — Prefix reuse and the state tier.** The core's mechanics are unchanged: a host-placed unit is shared by
 refcount, published, evicted with its chain and parked like any unit. `std.state_tier` changes: (i) where a pool is
@@ -566,8 +565,8 @@ dense table) fail 1(b), which gains a dense phase after the trace's sparse traff
   boundaries are all-hit by `prepare`'s pre-claim. **S5c2** (A5000, the mean over an 8-step block cycle, 2.3–2.4
   tokens a verify pass): without `prepare` boundaries add 2.7–7.9 µs a step at verify; `prepare` as one launch for 10
   layers (2.7–3.8 µs a launch, so it must be shared, as D5 has it) gives x = 7.1 / 7.7 / 9.2 µs at 1K dense, T = 2 /
-  6 / 12, and 6.2 / 5.7 / 9.2 µs at 4K sparse, with 0 misses a cycle. Predicted on the desktops (near-node pools, faster
-  stores): x ≈ 6–7 µs at T = 2–6, ≈ 9 µs at T = 12. **Budgets**
+  6 / 12, and 6.2 / 5.7 / 9.2 µs at 4K sparse, with 0 misses a cycle. Predicted on the desktops (pools in near
+  memory, faster stores): x ≈ 6–7 µs at T = 2–6, ≈ 9 µs at T = 12. **Budgets**
   (panel C, `local/tmp/long-context/panel-c/rev2_short.py`; 10 QSA layers with drafting off; the expert cache given
   up at ≈ 169 µs a GiB on the RTX 3090), per layer at 0.98:
 
@@ -591,12 +590,13 @@ dense table) fail 1(b), which gains a dense phase after the trace's sparse traff
   at 256K adds, a token over 10 layers (plus the MTP layer's sites with drafting): selects with D8 ≈ +0.4–0.8 ms over
   32K's (A5000-class; ×0.4 on the RTX 5090) and misses of 1.1–1.6 MB a token (S2 at a 32K cache; Strata 1.58 MB),
   ≈ 23–33 units a layer at T = 1. Misses are latency-bound: S5b measured 50 misses at T = 1 at 47 µs a call, the copy
-  bimodal (≈ 11 or ≈ 38 µs). **S5d** found the cause: host pools placed by first touch landed on either NUMA node; bound to the GPU's node,
-  ≈ 30 misses copy in 10.2 µs (p90 11.1) every time, against 27.5 from the far node. A call is the check (≈ 10.2 µs)
+  bimodal (≈ 11 or ≈ 38 µs). **S5d** found the cause: host pools placed by first touch can land in memory far from
+  the GPU; binding them near the GPU removes the bimodal copy: ≈ 30 misses copy in 10.2 µs (p90 11.1) every time,
+  against 27.5 from far memory. A call is the check (≈ 10.2 µs)
   plus the copy (≈ 10.2 µs, 13.8 with launch latency), two launches: ≈ 20–24 µs, +15–19 µs a layer over 32K's all-hit
-  resolve, +0.15–0.19 ms a token over 10 layers (S1b's desktop timings are near-node). The RTX 3090 then keeps
+  resolve, +0.15–0.19 ms a token over 10 layers (S1b's desktop timings are from near memory). The RTX 3090 then keeps
   0.88–0.93 of 32K, the RTX 5090 0.88–0.95 → r256 / r32 ≈ 0.95–1.00 against a bar of r32 − 0.05 (0.944 relative on
-  the 3090): **borderline on the 3090 and 5090 at 256K decode off**. Lever: D8's decode top-k target. A5000 spike timings bind their pools to the GPU's node.
+  the 3090): **borderline on the 3090 and 5090 at 256K decode off**. Lever: D8's decode top-k target. A5000 spike timings bind their pools near the GPU.
 - **Prefill at 256K:** C's model (panel C, round 1) with D8 predicts 1.12–1.14 on the RTX 5090 (the smoke confirms
   Strata's 0.81 slope); staging adds N² / (2 × chunk) × 11 × 1,088 B of gathers over a 256K prompt, less the cached
   32K: ≈ 97 GB at 4,096-token chunks (3090 / 4090 / 5080: ≈ 3.7 s at 26.6 GB/s, ≈ 5%), ≈ 47 GB at the RTX 5090's
@@ -665,8 +665,8 @@ GiB on the offload locks, 4 on the RTX 5090; headroom max(6 GiB, 5%)):
 - **R5 — the prompt stall:** with `chunk_with_decode` 0 a 200K prompt stalls other streams for its whole prefill.
 - **R6 — `_swap` drops a row's cache** (its epoch bump): only for concurrent requests decoding identical tokens,
   ≈ 24.6 MB refetched each publish; per-span invalidation if it shows.
-- **Deferred:** the tier holding host-placed units by reference (K's D15); NUMA binding; GLM's DSA on the seam;
-  contexts beyond 262,144; Flash-Next's locks (same mixer, `qsa.kv=auto` serves it on request).
+- **Deferred:** the tier holding host-placed units by reference (K's D15); binding host pools to memory local to the
+  GPU; GLM's DSA on the seam; contexts beyond 262,144; Flash-Next's locks (same mixer, `qsa.kv=auto` serves it on request).
 
 ## 10. Review log
 
@@ -795,7 +795,7 @@ GiB on the offload locks, 4 on the RTX 5090; headroom max(6 GiB, 5%)):
 | 94 | C minor | Prefix-hit blocks are staged but never cached | `seed` caches every staged block under the cap (D5) |
 | 95 | A minor | The second-chance scan is serial in the last CTA | CTA-parallel over 1,024-slot windows; worst case timed in S5c (D5) |
 | 96 | C nit | The head's `prepare` launches uncounted | One head `prepare` a pass pre-claims [p, p + T + k); counted in §6 and S5c |
-| 97 | S5c2, S5d | `prepare` pays only as one shared launch; the bimodal copy is first-touch NUMA placement | §6 restated from both; D9's deferred NUMA binding records the measured cost |
+| 97 | S5c2, S5d | `prepare` pays only as one shared launch; the bimodal copy is first-touch placement far from the GPU | §6 restated from both; D9's deferred binding of host pools near the GPU records the measured cost |
 
 **Rev 6 → rev 7** (panel round 7: A, B and C report nothing remaining but these).
 
