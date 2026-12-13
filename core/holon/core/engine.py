@@ -12,10 +12,14 @@ minimum pools → capture the decode graphs.
 from __future__ import annotations
 
 import collections
+import contextlib
 import dataclasses
 import functools
 import gc
+import hashlib
 import itertools
+import json
+import pathlib
 import secrets
 import sys
 import time
@@ -262,8 +266,15 @@ class Engine:
                                  widths=self._widths(), verify_tokens=self.verify_tokens,
                                  processor=self.processor,
                                  shared=self.shared + [self.tier] * (self.tier is not None))   # its step hooks
+        # Nothing compiles while serving (design §7.4): the start runs every eager step shape first (`warm_up`), or,
+        # where a marker says an earlier start of this plan compiled nothing, one step (its plugins' first-call warms).
+        marker, cached = self._jit_marker() if self.device.type == "cuda" else (None, None)
+        if cached is not None:
+            print("holon: kernels warm (cached)" if cached else "holon: warming up kernels (compiling for this GPU "
+                  "on a first start only; cached afterwards)", file=sys.stderr, flush=True)
+        known = platform.jit_entries(marker.parent) if marker is not None and not cached else None
         self.ledger.materialize(cfg.state_memory if cfg.state_memory is not None
-                                else self.executor.state_memory(self.ledger, cfg.memory_fraction))
+                                else self.executor.state_memory(self.ledger, cfg.memory_fraction, cached))
         if note := self.executor.memory_note:
             print(f"holon: GPU memory: state pools {self.ledger.device_bytes() / 2**30:.2f} GiB = {note}",
                   file=sys.stderr, flush=True)
@@ -276,8 +287,12 @@ class Engine:
         for pool in self.ledger.pools.values():          # fresh segments, so they show the allocator setting
             if pool.buffer is not None and not pool.host:   # (a plugin pool may get no units)
                 platform.check_expandable(pool.buffer)
-        if cfg.state_memory is not None and self.device.type == "cuda":   # (else `state_memory` warmed up: no
-            self.executor.warm_up()                      # step is lent here); nothing compiles while serving (§7.4)
+        if cfg.state_memory is not None and cached is not None:   # (else `state_memory` warmed up: no step is lent)
+            self.executor.warm_up(cached)
+        if known is not None and platform.jit_entries(marker.parent) == known:
+            with contextlib.suppress(OSError):           # (a read-only cache: every start warms up)
+                marker.parent.mkdir(parents=True, exist_ok=True)
+                marker.write_text("a start of this plan compiled nothing\n")
         self.executor.capture_graphs()
         if cfg.loop_core is not None:
             platform.pin_loop(cfg.loop_core)
@@ -291,6 +306,30 @@ class Engine:
         self._blocked: dict[str, None] = {}                # constrained requests until their processor is ready
         # What a request's `SamplingParams.ext` may name: the resources of the plugins this engine runs.
         self._served = {str(r) for name in p.loaded for r in p.installed[name].manifest.provides}
+
+    def _jit_marker(self) -> tuple[pathlib.Path | None, bool]:
+        """The file a start that compiled nothing leaves in the kernels' JIT cache (so clearing the cache clears it),
+        named by what its kernels depend on — this engine's plan (the kernels bound at its sites, the settings that
+        shape steps), the bytes of the code that runs (by each file's size and time: the plan's code hash leaves out
+        comments and lines, which a JIT kernel's key keeps), the GPU, the toolchain and the compiler's own key — and
+        whether it is there; (None, False) where there is no JIT cache or no plan."""
+        from . import plans  # it imports the engine
+        jit = platform.jit_cache()
+        if jit is None:
+            return None, False
+        try:
+            plan = plans.plan_of(self)
+        except Exception as e:  # noqa: BLE001 — then every start warms up
+            print(f"holon: no kernel-cache marker (no plan: {type(e).__name__}: {e}): every start warms up",
+                  file=sys.stderr, flush=True)
+            return None, False
+        dirs = plans.unit_dirs(self.plugins.installed)
+        files = [(str(f), (st := f.stat()).st_size, st.st_mtime_ns) for unit in sorted(plan.units)
+                 for f in sorted(dirs[unit].rglob("*.py"))]
+        key = json.dumps([plan.plan_id, files, dataclasses.astuple(platform.fingerprint(self.device)),
+                          torch.__version__, jit[1]])
+        marker = jit[0] / f"holon-warm-{hashlib.sha256(key.encode()).hexdigest()[:32]}"
+        return marker, marker.exists()
 
     def _clamp(self) -> None:
         """Serve at most what the paged pools hold for one request (`clamp_context`; release design D2): after they

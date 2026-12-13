@@ -286,13 +286,13 @@ class Executor:
         return out
 
     # -- startup --------------------------------------------------------------------------------------------------
-    def state_memory(self, ledger: Ledger, fraction: float) -> int:
+    def state_memory(self, ledger: Ledger, fraction: float, cached: bool | None = None) -> int:
         """Bytes for the state pools: `fraction` of the free memory, minus the activation peak of a worst-case step
         (`max_step_tokens` prompt tokens in rows of at most `max_model_len`, each sampled) run on minimum-size pools,
         and minus what the start's graphs hold (their pool and execs). Where a shared object lends the steps from some
         size their activations (`lend_activations`, told the worst step's peak), the worst step below that size (at
         least an eager step of every slot's decode or verify rows) is the one reserved. `fraction` 0: `slack`'s rule.
-        The warm-up (`warm_up`, on a GPU) runs here too, on the minimum pools: its steps of any size need no loan."""
+        The warm-up (`warm_up(cached)`; None: none) runs here too, on the minimum pools: its steps need no loan."""
         ledger.materialize(None)
         self.state.reset_padding()
         with torch.no_grad():
@@ -303,8 +303,8 @@ class Executor:
                 peak = platform.peak_memory(self.device, lambda: self._worst_step(self._profile_plan(small)))
             if self.graphs is not None:        # every graph the start captures, priced at what dropping them gives back
                 peak += platform.held_memory(self.device, self._profile_graphs)
-        if self.device.type == "cuda":                 # (kernels compile on first use only there)
-            self.warm_up()
+        if cached is not None:
+            self.warm_up(cached)
         ledger.free()
         free = platform.free_memory(self.device)
         if fraction:
@@ -391,7 +391,7 @@ class Executor:
                                  torch.arange(r, device=self.device))
 
     @torch.no_grad()
-    def warm_up(self) -> None:
+    def warm_up(self, cached: bool = False) -> None:
         """Run at start the eager steps whose kernels serving would otherwise compile on first use (design §7.4), on
         the padding slot: the steps `warm_shapes` names, each like a step that ends prompts — its rows sampled,
         drafting after themselves at the widest k, masked where a logits processor is selected, its last row filling a
@@ -400,17 +400,18 @@ class Executor:
         steps also with its leading rows decoding where its last row is a chunk such steps take —; the head alone on
         the row counts prompt logprobs' chunks take; then decode and verify steps of each width at every row count
         (eager ones — with logprobs — take any). Each step runs in every reach regime it fits (`_regimes`), planned
-        from a page-aligned start there and run from 0, as graph padding runs."""
-        print("holon: warming up kernels (compiling for this GPU on a first start only; cached afterwards)",
-              file=sys.stderr, flush=True)
+        from a page-aligned start there and run from 0, as graph padding runs. `cached` (the JIT cache holds every
+        kernel these steps take: `Engine`'s marker): only the first step, so a plugin's own first-call warm still
+        runs."""
         pad, cfg = self.state.padding_slot, self.cfg
         k = max(self.widths) - 1 if self.drafter is not None else 0
         mixing = cfg.chunk_with_decode and self.drafter is None
         grids = [(b.spec.name, b.spec.in_step, b.pool.name, pad * (1 + b.spec.shape.draft_slots))
                  for b in self.state.bound if b.spec.in_step and isinstance(b.spec.shape, Slot)]
         self.sampler.admit(pad, _VARIANTS[0])           # (a key `_regimes` plans reads a variant)
-        regimes = self._regimes()
-        for i, rows in enumerate(warm_shapes(cfg.max_step_tokens, cfg.max_seqs, cfg.max_model_len)):
+        regimes = [0] if cached else self._regimes()
+        shapes = warm_shapes(cfg.max_step_tokens, cfg.max_seqs, cfg.max_model_len)
+        for i, rows in enumerate(shapes[:1] if cached else shapes):
             n, last = np.array(rows, dtype=np.int32), rows[-1]
             publish = [InStepPublish(len(n) - 1, spec, (last - 1) // grid * grid, Payload((unit,), pool))
                        for spec, grid, pool, unit in grids if last > grid]
@@ -426,6 +427,9 @@ class Executor:
                 self._prepare(ctx)
                 h = self.model.trunk(ctx)
                 self._tail(ctx, h, self._head(ctx, h))
+        if cached:
+            self.sampler.admit(pad, _VARIANTS[0])
+            return
         for n in warm_counts(min(PROMPT_LOGPROB_CHUNK, cfg.max_step_tokens)):   # prompt logprobs' head chunks
             self.model.head(h.new_zeros(n, *h.shape[1:]))
         for width in self.widths:
