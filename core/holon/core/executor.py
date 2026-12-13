@@ -266,6 +266,7 @@ class Executor:
         self._before = [o.before_launch for o in shared if hasattr(o, "before_launch")]
         self._lenders = [o for o in shared if hasattr(o, "lend_activations")]
         self.memory_note = ""                    # how `slack` derived the state pools' budget (logged)
+        self.loaded = 0                          # bytes a full warm-up's kernels hold loaded (`Engine`'s marker)
         self._observers = [o for o in shared if hasattr(o, "after_commit")]
         self._telemetry: list[dict[str, tuple[torch.Tensor, list[torch.Tensor]]]] | None = None   # at first launch
 
@@ -292,7 +293,8 @@ class Executor:
         and minus what the start's graphs hold (their pool and execs). Where a shared object lends the steps from some
         size their activations (`lend_activations`, told the worst step's peak), the worst step below that size (at
         least an eager step of every slot's decode or verify rows) is the one reserved. `fraction` 0: `slack`'s rule.
-        The warm-up (`warm_up(cached)`; None: none) runs here too, on the minimum pools: its steps need no loan."""
+        The warm-up (`warm(cached)`, its return held back too; None: none) runs here too, on the minimum pools: its
+        steps need no loan."""
         ledger.materialize(None)
         self.state.reset_padding()
         with torch.no_grad():
@@ -304,7 +306,7 @@ class Executor:
             if self.graphs is not None:        # every graph the start captures, priced at what dropping them gives back
                 peak += platform.held_memory(self.device, self._profile_graphs)
         if cached is not None:
-            self.warm_up(cached)
+            peak += self.warm(cached)
         ledger.free()
         free = platform.free_memory(self.device)
         if fraction:
@@ -391,6 +393,17 @@ class Executor:
                                  torch.arange(r, device=self.device))
 
     @torch.no_grad()
+    def warm(self, cached: bool) -> int:
+        """`warm_up(cached)`, measured: a full one records what its kernels' modules took (`loaded`: `Engine`'s marker
+        keeps it); a cached one, whose skipped steps' modules load as serving first takes them, returns what of that
+        it did not load yet — bytes for the budget to hold back."""
+        free = platform.free_memory(self.device)
+        self.warm_up(cached)
+        took = max(0, free - platform.free_memory(self.device))
+        if not cached:
+            self.loaded = took
+        return max(0, self.loaded - took) if cached else 0
+
     def warm_up(self, cached: bool = False) -> None:
         """Run at start the eager steps whose kernels serving would otherwise compile on first use (design §7.4), on
         the padding slot: the steps `warm_shapes` names, each like a step that ends prompts — its rows sampled,

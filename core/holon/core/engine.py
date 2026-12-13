@@ -288,11 +288,12 @@ class Engine:
             if pool.buffer is not None and not pool.host:   # (a plugin pool may get no units)
                 platform.check_expandable(pool.buffer)
         if cfg.state_memory is not None and cached is not None:   # (else `state_memory` warmed up: no step is lent)
-            self.executor.warm_up(cached)
+            self.executor.warm(cached)
         if known is not None and platform.jit_entries(marker.parent) == known:
             with contextlib.suppress(OSError):           # (a read-only cache: every start warms up)
                 marker.parent.mkdir(parents=True, exist_ok=True)
-                marker.write_text("a start of this plan compiled nothing\n")
+                marker.write_text(f"{self.executor.loaded} bytes of kernels loaded; a start of this plan compiled "
+                                  "nothing\n")
         self.executor.capture_graphs()
         if cfg.loop_core is not None:
             platform.pin_loop(cfg.loop_core)
@@ -329,7 +330,11 @@ class Engine:
         key = json.dumps([plan.plan_id, files, dataclasses.astuple(platform.fingerprint(self.device)),
                           torch.__version__, jit[1]])
         marker = jit[0] / f"holon-warm-{hashlib.sha256(key.encode()).hexdigest()[:32]}"
-        return marker, marker.exists()
+        try:                                             # (it keeps what the warm-up's kernels took: `Executor.warm`)
+            self.executor.loaded = int(marker.read_text().split()[0])
+        except (OSError, IndexError, ValueError):
+            return marker, False
+        return marker, True
 
     def _clamp(self) -> None:
         """Serve at most what the paged pools hold for one request (`clamp_context`; release design D2): after they
