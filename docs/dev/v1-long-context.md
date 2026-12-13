@@ -457,12 +457,13 @@ chunk 114 → ≤ 45 ms a layer. Tensor-core scores change bits (lever L1). `ker
 Flash-Next: its 32K decode check (with and without MTP) runs at step 3's close.
 
 **D9 — The host budget, in order.** (1) Build-time pins: experts and PLE rows (the spill to the SSD when they do not
-fit, `plugins/holon_plugins/models/qwen4_exp/deploy.py:47-53`); (2) live KV: H tokens × 14,784 B (KV 11,968 + raw
-keys 2,816) — 3.61 GiB for 262,144 tokens; (3) the state tier: min(its option, what is left). *Why live KV before the
-tier:* the tier keeps parked conversations, live KV serves the context; a short host loses parked prefixes first,
-then clamps. *Not done:* binding host pools to memory local to the GPU (host pools placed by first touch can land in
-memory far from the GPU: S5d measured 2.7× slower copies from it, and binding them near the GPU before first touch
-(`mbind(MPOL_BIND)`) removes it) — a platform follow-up (§11).
+fit, `plugins/holon_plugins/models/qwen4_exp/deploy.py:47-53`); (2) live KV, after the tier's payload floor
+(`host_floor`, kept as a trade: §7 note (2)): H tokens × 14,784 B (KV 11,968 + raw keys 2,816) — 3.61 GiB for 262,144
+tokens; (3) the state tier: min(its option, what is left). *Why live KV before the tier:* the tier keeps parked
+conversations, live KV serves the context; a short host loses parked prefixes first, then clamps. *Not done:* binding
+host pools to memory local to the GPU (host pools placed by first touch can land in memory far from the GPU: S5d
+measured 2.7× slower copies from it, and binding them near the GPU before first touch (`mbind(MPOL_BIND)`) removes it) —
+a platform follow-up (§11).
 
 **D10 — Prefix reuse and the state tier.** The core's mechanics are unchanged: a host-placed unit is shared by
 refcount, published, evicted with its chain and parked like any unit. `std.state_tier` changes: (i) where a pool is
@@ -628,13 +629,13 @@ the experts all resident. At
 (262,144, device): 3.95 GiB of KV, its 4 slots sharing 262,144 tokens.
 
 **Host RAM** (live KV; the rest as today: ≈ 43.7 GiB pinned on the offload cards by the design (31.43 GiB measured at
-the final head, the RTX A5000 with the RTX 3090's lock), 19.0 on the RTX 5090; the tier 8 GiB on the offload locks, 4
-on the RTX 5090; headroom max(6 GiB, 5%)):
+the final head, the RTX A5000 with the RTX 3090's lock), 19.0 on the RTX 5090; the tier 8 GiB on the offload locks, 4 on
+the RTX 5090 as designed (8 GiB on its shipped lock since 2026-12-12, §11); headroom max(6 GiB, 5%)):
 
 | start | H | live KV pinned | pinned before the tier | the card's desktop |
 |---|---|---|---|---|
 | RTX 3090 / 4090 / 5080 at 262,144, `max_seqs` 2 | 262,144 | 3.61 GiB | ≈ 47.3 GiB | the tier's 8 GiB fits |
-| RTX 5090 at 262,144, `max_seqs` 4 | 1,048,576 | 14.4 GiB | ≈ 33.4 GiB | the tier's 4 GiB fits |
+| RTX 5090 at 262,144, `max_seqs` 4 | 1,048,576 | 14.4 GiB | ≈ 33.4 GiB | the tier's 4 GiB fits (the shipped lock's 8 GiB, §11) |
 | an offload card, the clamp row of 6(b) (measured: the RTX A5000 with the RTX 3090's lock, 42.25 GiB) | 131,200 | 1.81 GiB | 33.24 GiB | the tier at its payload floor (0.18 GiB) |
 | an offload card, 48.5 GiB (measured, as run) | 262,144 (the PLE pinned: it fits at 31.43 GiB of pins) | 3.61 GiB | 35.04 GiB | the tier 4.6 GiB |
 
@@ -1316,8 +1317,17 @@ minors, C 1 major and 2 minors), then on the build (`b1b49180`).
   is then refused: "several GGUF files …; name one as <repo>:<TAG>". A bare id maps only to this card's own lock
   (`repo_ref`, release design §14.3, as on `main`); `<repo>:UD-Q4_K_XL` serves. The follow-up names the borrowed lock's
   file in that hint.
-- **Follow-up: the engine's IPC socket path.** A long TMPDIR overruns the Unix socket path limit (≈ 107 bytes) at
-  `core/holon/core/ipc.py`: fall back to a short directory or fail with a clear error.
+- **Follow-up: the engine's IPC socket path** (pre-existing, on `main` too). A long TMPDIR overruns the Unix socket path
+  limit (≈ 107 bytes) at `core/holon/core/ipc.py`: fall back to a short directory or fail with a clear error. Until
+  then, a shorter TMPDIR avoids it.
+- **Acceptance 7 (core) is met** (`43ec7c62`): the seams of §5 proven on the toy kind (host-placed specs and pools,
+  `device_view` and per-token pools in `core/tests/test_seams.py` and `test_payloads.py`, the epoch in
+  `test_payloads.py`, shared statics in `test_plugins.py`, the tier's host floor in `test_tiers.py`); the denylist clean
+  and the 8 import contracts kept; ABI 1.12, every change additive (`core/abi.txt`); `docs/design.md` §6.1–6.3 updated.
+  Core is 5,745 code lines of 6,000: +292 over `main`'s 5,453 (`a493d297`) against +70 predicted. This milestone's seams
+  took +123 (+121 before the first-use JIT merge, +2 in the GPU slack fix `f192ce12`), 1.8× the prediction; the fixes
+  merged here took the rest: the first-use JIT fix +136 (`6e6f50c4`), the hub revision pins +29 (`a56bbee8`), the
+  warm-up fix +4 (`fb03def4`).
 - **The final head and the suites** (coordinator, 2026-12-13): the final head's code (`25eedc38`, the locks committed on
   it at `0aef8fd9`: acceptance 8's tunes, `docs/dev/evidence/lc_step6_locks_2026-12-13.json`, propagated in the final
   round at `fb03def4`, `docs/dev/evidence/lc_final_fb03_2026-12-13.json`) differs from `fb03def4` only in
@@ -1347,20 +1357,21 @@ minors, C 1 major and 2 minors), then on the build (`b1b49180`).
   a request, swap 0. **48.5 GiB, as run:** the full context, the PLE pinned (it fits beside 31.43 GiB of pins at this
   head), the tier 4.6 GiB, swap 0; the row was restated (§1). **The restated spill row** (the budget at the middle of
   the window where the PLE would spill and the context stay full, a 36.88 GiB limit): on a checkpoint on storage the
-  model plugin classifies as network, no PLE spill is offered (the model plugin offers it only on local SSD storage).
-  The engine refused the lock's start by its own host-budget check, then served through std's generic spill without the
-  drafter (0.70 of the experts in RAM, the rest read from the checkpoint; the PLE pinned; no tier), H clamped to
-  186,688, the reply's tokens equal to the other rows', swap 0, no OOM. A first attempt read the measuring start's
-  budget from the host's memory rather than the limit (the coordinator's "uncapped" taken as a run instruction): its
-  clamp row missed the band (H 177,280); it is recorded as a deviation and was rerun. The engine's R differs by source
-  (3.27 GiB read from the host's memory against 2.64 GiB from the limit at this start), so H_pred holds only when both
-  starts read the same source. **The spill row passes on an RTX 3090** with its own 11.lock and the checkpoint staged on
-  local SSD (`docs/dev/evidence/lc_6b_rtx-3090_2026-12-13.json`; `fb03def4`, the code as `0aef8fd9` but `judge/`). Its
-  measuring start, under an ample limit the engine reads as its budget source: a 0.37 GiB, R 2.41 GiB, build-time pins
-  31.43 GiB (the PLE 10.73 GiB), the floor 0.18 GiB, H 262,144. The limit, 36.83 GiB, is a + 6 GiB + the middle of the
-  window from (the pins − the PLE) + R + the floor + the full context's KV (28.89 GB) to the pins + R + the floor (36.54
-  GB, exclusive). The engine refused the lock's start by its own host-budget check, naming the PLE, and rolled back to
-  the PLE spill with the drafter (`rows.place` ple:ssd; std's `moe.ram=fit` holding every expert in RAM; MTP speculation
-  on; no state tier): H 262,144, not clamped, the logged terms giving it (budget 30.47 GiB, 9.74 GiB left after 20.70
-  GiB of pins, less R 3.04 GiB, 6.70 GiB against the full context's 3.61), the reply's tokens equal to the measuring
-  start's and the RTX A5000's, peak 31.22 GiB, swap 0, no OOM.
+  model plugin classifies as network, no PLE spill is offered (the model plugin offers it unless the file is on a
+  rotating or network disk; storage it cannot classify is offered, and said). The engine refused the lock's start by its
+  own host-budget check, then served through std's generic spill without the drafter (0.70 of the experts in RAM, the
+  rest read from the checkpoint; the PLE pinned; no tier), H clamped to 186,688, the reply's tokens equal to the other
+  rows', swap 0, no OOM. A first attempt read the measuring start's budget from the host's memory rather than the limit
+  (the coordinator's "uncapped" taken as a run instruction): its clamp row missed the band (H 177,280); it is recorded
+  as a deviation and was rerun. The engine's R differs by source (3.27 GiB read from the host's memory against 2.64 GiB
+  from the limit at this start), so H_pred holds only when both starts read the same source. **The spill row passes on
+  an RTX 3090** with its own 11.lock and the checkpoint staged on local SSD
+  (`docs/dev/evidence/lc_6b_rtx-3090_2026-12-13.json`; `fb03def4`, the code as `0aef8fd9` but `judge/`). Its measuring
+  start, under an ample limit the engine reads as its budget source: a 0.37 GiB, R 2.41 GiB, build-time pins 31.43 GiB
+  (the PLE 10.73 GiB), the floor 0.18 GiB, H 262,144. The limit, 36.83 GiB, is a + 6 GiB + the middle of the window from
+  (the pins − the PLE) + R + the floor + the full context's KV (28.89 GB) to the pins + R + the floor (36.54 GB,
+  exclusive). The engine refused the lock's start by its own host-budget check, naming the PLE, and rolled back to the
+  PLE spill with the drafter (`rows.place` ple:ssd; std's `moe.ram=fit` holding every expert in RAM; MTP speculation on;
+  no state tier): H 262,144, not clamped, the logged terms giving it (budget 30.47 GiB, 9.74 GiB left after 20.70 GiB of
+  pins, less R 3.04 GiB, 6.70 GiB against the full context's 3.61), the reply's tokens equal to the measuring start's
+  and the RTX A5000's, peak 31.22 GiB, swap 0, no OOM.
