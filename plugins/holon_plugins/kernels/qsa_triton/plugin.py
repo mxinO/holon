@@ -5,9 +5,6 @@ DSA index (gate-and-APE pooling) and absorbed latent attention (`mla.py`); the s
 (`qsa_cache@1`, `cache.py`)."""
 from __future__ import annotations
 
-import sys
-import time
-
 import torch
 from holon.api import Constraint, KernelSpec
 
@@ -48,13 +45,13 @@ class Select:
     def __call__(self, q, pooled, table, seq, positions, w=None):
         """The table's width sizes the work (`kernel.qsa_select`): a caller narrows it to its rows' blocks. A row past
         it is counted in `error` on device (graph-safe, no sync; the unit reads it at commit, D8 rev 8). The first call
-        (the start's: a profile step, a graph's eager warm-up) compiles every variant a narrower cut may take."""
+        at a table's width (the start's, in its kernel warm-up window: the profile's worst step or a warm-up step, never
+        a capture; design §7.4) compiles every variant a narrower cut may take (`kernel.warm_select`)."""
         if table.stride(0) > self.warmed:
-            t0 = time.perf_counter()
-            if compiled := warm_select(q, pooled, table, seq, positions, self.ratio, self.budget, w):
-                print(f"holon: kernels.qsa_triton: compiled {compiled} select kernel variants in "
-                      f"{time.perf_counter() - t0:.0f} s (once per machine: cached for later starts)", file=sys.stderr,
-                      flush=True)
+            if torch.cuda.is_current_stream_capturing():
+                raise RuntimeError("kernels.qsa_triton: select's first call at this table width is inside graph "
+                                   "capture; its kernel warm runs eagerly, in the start's warm-up")
+            warm_select(q, pooled, table, seq, positions, self.ratio, self.budget, w)
             self.warmed = table.stride(0)
         return qsa_select(q, pooled, table, seq, positions, self.ratio, self.budget, SUB_BATCH, w, self.error)
 

@@ -526,7 +526,7 @@ def scores(q, pooled, table, seq, positions, ratio: int, ws: torch.Tensor, w: to
         # against 29 µs for three queries at 32K in a 256K table, whose programs past the rows cost); a row's lanes
         # take the same steps in any of these programs
         queries, tile = _score_shape(t)
-        # keep `_warm` in step with this launch's arguments: test_select_warm guards it
+        # keep `warm_select` in step with this launch's arguments: test_select_warm guards it
         _score[(triton.cdiv(t, queries), triton.cdiv(ws.shape[1], tile))](
             q, pooled, table, seq, positions, ws, t, limit, q.stride(0), table.stride(0), ws.stride(0),
             pooled.stride(0), 1.0 / math.sqrt(d), heads, d, page, ratio, tile, SCORE_CHUNK, queries, num_warps=1)
@@ -573,7 +573,7 @@ def qsa_select(q, pooled, table, seq, positions, ratio: int, budget: int, sub_ba
         if blocks:
             scores(q[a:a + rows], pooled, table, seq[a:], positions[a:], ratio, ws,
                    None if w is None else w[a:a + rows])
-        # keep `_warm` in step with this launch's arguments: test_select_warm guards it
+        # keep `warm_select` in step with this launch's arguments: test_select_warm guards it
         _topk[(rows, segs)](ws, seq[a:], positions[a:], out[a:], cand, done, error, limit, ws.stride(0), out.stride(0),
                             cand.stride(0), ratio, top, triton.next_power_of_2(top + 1), w is not None, TOPK_TILE,
                             _merge_tile(top, segs), num_warps=16 if t <= FEW_QUERIES else 8)
@@ -591,30 +591,13 @@ def _merge_tile(top: int, segs: int) -> int:
     return max(2, triton.next_power_of_2(min(top, TOPK_TILE) * segs))
 
 
-def warm_select(q, pooled, table, seq, positions, ratio: int, budget: int, w: torch.Tensor | None = None) -> int:
-    """Compile (or load) now, launching nothing, every `qsa_select` variant a narrower cut of `table` may take, and
-    return how many were compiled (not loaded from Triton's cache). A step's width follows its rows' reach, so a reach
-    longer than the start's steps took would otherwise compile while serving: `_topk`'s merge tile (CAND) for every
-    segment count up to the full width's (a cut is a view: its row stride), at either warp count (a step of at most
-    FEW_QUERIES rows, or more); `_score`'s every shape at float32 queries, which a long step's last sub-batch takes at
-    any row count, and a short step's two at q's own dtype. The ints a width sets are unspecialized or, the
-    workspace's stride, padded to one key."""
-    compiled, listener = 0, triton.knobs.compilation.listener
-
-    def count(**kw) -> None:
-        nonlocal compiled
-        compiled += not kw["cache_hit"]
-        if listener is not None:
-            listener(**kw)
-    triton.knobs.compilation.listener = count
-    try:
-        _warm(q, pooled, table, seq, positions, ratio, budget, w)
-    finally:
-        triton.knobs.compilation.listener = listener
-    return compiled
-
-
-def _warm(q, pooled, table, seq, positions, ratio: int, budget: int, w: torch.Tensor | None) -> None:
+def warm_select(q, pooled, table, seq, positions, ratio: int, budget: int, w: torch.Tensor | None = None) -> None:
+    """Compile (or load) now, launching nothing, every `qsa_select` variant a narrower cut of `table` may take. A step's
+    width follows its rows' reach, so a reach longer than the start's steps took would otherwise compile while serving:
+    `_topk`'s merge tile (CAND) for every segment count up to the full width's (a cut is a view: its row stride), at
+    either warp count (a step of at most FEW_QUERIES rows, or more); `_score`'s every shape at float32 queries, which a
+    long step's last sub-batch takes at any row count, and a short step's two at q's own dtype. The ints a width sets
+    are unspecialized or, the workspace's stride, padded to one key."""
     top, blocks = budget // ratio, max(table.stride(0), table.shape[1]) * pooled.shape[1]
     ws, f32, t32 = _ws_width(blocks), torch.float32, torch.int32
     for merge in {_merge_tile(top, s) for s in range(1, max(1, triton.cdiv(blocks, TOPK_TILE)) + 1)}:
