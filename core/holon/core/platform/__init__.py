@@ -100,6 +100,25 @@ def configure_allocator(device: torch.device) -> None:
                            "support")
 
 
+def jit_cache() -> tuple[pathlib.Path, str] | None:
+    """The directory the kernels' JIT compiler (Triton) keeps compiled kernels in, by its own setting, and what besides
+    a kernel's source its cache keys hold (its build's hash and the environment variables that invalidate it); None
+    where it is not installed."""
+    try:
+        import triton
+        from triton._C.libtriton import get_cache_invalidating_env_vars
+        from triton.runtime.cache import triton_key
+        env = sorted(get_cache_invalidating_env_vars().items())
+        return pathlib.Path(triton.knobs.cache.dir), f"{triton_key()} {env}"
+    except (ImportError, AttributeError):                # (another Triton: no marker, every start warms up)
+        return None
+
+
+def jit_entries(path: pathlib.Path) -> set[str]:
+    """What a JIT cache directory holds: a compile adds an entry."""
+    return set(os.listdir(path)) if path.is_dir() else set()
+
+
 def free_memory(device: torch.device) -> int:
     """Bytes free on `device` after returning cached allocator blocks to the driver."""
     _cuda(device, "free memory")

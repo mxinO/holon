@@ -1325,7 +1325,7 @@ Order as run: step 6 before step 5 (§9). Built:
   `cpu-gate-up-order` (kernels.ggml_cpu's plant bit).
 
 Evidence (`spikes/x6_cpu/README.md`, `docs/dev/evidence/x6_cpu_rtx-a5000_2026-10-17.json`), RTX A5000, the vehicle:
-- **F5b's gain** (tune, batch 1, 25% cached, F11, natural prompts, 6 workers on one NUMA node): F5a 68.1 tok/s; at half
+- **F5b's gain** (tune, batch 1, 25% cached, F11, natural prompts, 6 workers): F5a 68.1 tok/s; at half
   the misses 83.7 / 93.5 / 93.6 with 2 / 4 / 6 threads; shares 0.25 / 0.4 / 0.5 / 0.6 / 0.75 / 1.0: 76.8 / 79.6 /
   93.6 / 94.9 / 105.3 / 52.4 — **+55% at 0.75** (`1,2,2,3,4,5,5,6`), F5b taken (a first run without the 1.0 arm: 67.8
   → 103.9, +53%, the same pick). The A5000's PCIe 4.0 gather (≈ 26 GB/s) is half the
