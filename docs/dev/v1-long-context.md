@@ -462,7 +462,7 @@ keys 2,816) — 3.61 GiB for 262,144 tokens; (3) the state tier: min(its option,
 tier:* the tier keeps parked conversations, live KV serves the context; a short host loses parked prefixes first,
 then clamps. *Not done:* binding host pools to memory local to the GPU (host pools placed by first touch can land in
 memory far from the GPU: S5d measured 2.7× slower copies from it, and binding them near the GPU before first touch
-(`mbind(MPOL_BIND)`) removes it; the README's long-context section notes it) — a platform follow-up.
+(`mbind(MPOL_BIND)`) removes it) — a platform follow-up (§11).
 
 **D10 — Prefix reuse and the state tier.** The core's mechanics are unchanged: a host-placed unit is shared by
 refcount, published, evicted with its chain and parked like any unit. `std.state_tier` changes: (i) where a pool is
@@ -1067,3 +1067,104 @@ minors, C 1 major and 2 minors), then on the build (`b1b49180`).
 - **Follow-up: the tuned costs at the new contexts.** The new locks carry `state_tier.step_cost` (every Qwen4 lock)
   and the RTX 5090's `spec.cost` (1.22) as measured at 33,792 (lead, 2026-12-12): re-measuring them at the locks'
   contexts (`holon_tools tune --clock`, `--spec-cost`) is out of this milestone's scope.
+- **RULER, 2(a), on the RTX 5090: pass** (`local/evidence/lc_ruler_rtx-5090_2026-12-12.json`; Holon at `1922d055`,
+  the 10.lock at (262,144, host), the placement at the time; Strata's S-long; 1,300 samples an engine over 32K, 64K,
+  128K and 256K, inputs checked equal per sample): Holon − Strata +0.18 points pooled, 95% CI [−0.54, +0.89]; per
+  length +0.68 / −0.60 / +1.32 / −1.19; 0 errors; answer-cap finishes alike (49–67 a length against 51–67). The first
+  run's 256K task was stopped by the harness on purpose (the card freed for scheduled runs; no engine error, OOM or
+  hang) and ran again as its own run at the same checkout, build, lock and config; no partial score is mixed in. The
+  carry to the shipped (262,144, device) lock holds on one condition (lead): a long-context output digest at the final
+  head on the RTX 5090, MTP on, at 131,072 or more, equal device against host; otherwise RULER reruns on device.
+- **No JIT while serving.** The streamed path's six kernels (`_check` 4, `_copy` 2, `_prepare` 2, `_step_meta` 6,
+  `_seed` 2, `_stage` 2 compiled variants from an empty Triton cache) gain none over a 1K + MTP 256 run and a 33,001-
+  token prefill + 256 decode, `graph_misses` 0: sm_86 on the RTX A5000 (`3b4e4adf`, and the 1K run at `a5a8fea8`) and
+  the RTX 3090 (`d19654aa`); sm_120 on the RTX 5090 (`d19654aa`, the 10.lock at 262,144, host; device compiles none of
+  them; host and device the same tokens and logits). **Scope** (coordinator, 2026-12-12): that proves the qsa_triton
+  kernels; the rest of a first request's compiles (hc_triton's `_mix_gemv` and `_down_gemv`, xgrammar's `_apply`, with
+  MTP on) and QSA select's reach-dependent variants are the first-use JIT fix's (`docs/dev/v1-first-use-jit.md`,
+  merged at `6e6f50c4`; select's warm at `35e9a72b`). Its proof at `95e28308` (RTX A5000, the RTX 3090's lock, host KV,
+  each of 262,144 and 131,072 with MTP on and off, every prompt length to the context's end, a fresh Triton cache):
+  nothing compiled after the start, a cached start's skipped kernels loaded from disk with no new cache entry, and a
+  cached start with `--state-memory` at the auto start's pools served two cold 131,000-token prompts in 34,573 and
+  34,693 ms.
+- **The RTX 5090's slow first span** (acceptance 3's preview). On the RTX A5000 (`135942e7`, the RTX 3090's
+  9.lock, an empty Triton cache) a fresh process's first 32K prefill with MTP on took 8,284.7 ms against 7,422.7 /
+  7,431.2 ms for the next two (+862 ms, +11.6%), all in the final chunk's step and the next, with the three kernels
+  above compiled there alone; MTP off, 7,276.6 / 7,288.3 / 7,305.8 ms, nothing compiled. That explains the RTX 5090
+  preview's MTP row (only C_device's span 0 slow, 13.7–13.8K tok/s). Its off row, slow at span 0 in every arm and round
+  (13.4–14.0K against 16.0–16.4K tok/s, with a warm Triton disk cache, the ABBA order flipped), is a second
+  first-prefill cost the RTX A5000 does not show: open, unchecked on sm_120. The deep cells run an untimed warm-up
+  before each timed prompt, the same in both arms, so they are not affected. After the fix, on the RTX A5000 at
+  `95e28308` (`holon serve`, the same lock, a warm cache, MTP off): 32K 7,375.3 then 7,413.5 ms; MTP on (drafting as
+  the lock sets it): 7,478.1 then 7,541.5 ms; no request added a JIT cache entry.
+- **Follow-up: parallel start compiles** (coordinator, 2026-12-12; higher on the list since the first-use JIT fix). A
+  first-ever start (an empty Triton cache) compiles every kernel one after another: with every eager step shape
+  compiled at start, a first start on an empty cache takes 6–7.5 min on the RTX A5000 (Qwen4-35B-A3B on the RTX 3090's
+  lock: 443 s at 262,144 with MTP on, 363–404 s otherwise), a cached start ≈ 87 s; the RTX 5090's start at `135942e7`
+  took 244 s cold against 45 s warm. QSA select's warm alone compiles 13 variants (8 `_topk`, 5 `_score`) in ≈ 105 s
+  at 262,144 (MTP off) on the RTX A5000; a thread pool (Triton's `AsyncCompileMode`, a private module in 3.6, so not
+  used) cut an earlier, smaller set from ≈ 37–41 s to ≈ 10 s. The follow-up compiles every kernel at start in
+  parallel.
+- **Follow-up: `_score`'s 4-query float32 variant compiles in ≈ 62 s alone** (coordinator, 2026-12-13; pre-existing,
+  on `main` too). One kernel taking about a minute suggests heavy unrolling or a constexpr blow-up; look at it beside
+  the parallel start compiles.
+- **Follow-up: QSA select's workspace outside the ledger** (coordinator, 2026-12-13; pre-existing). `qsa_select`
+  allocates its score workspace in the call (up to `WORKSPACE`, 32 MiB; rows padded to 16 floats so one kernel key
+  serves every width), and no ledger term reserves it: the start's profile step (a 4,096-token prefill) allocates
+  ≈ 2 MiB of it, so a long-reach prefill can take ≈ 30 MiB above the profiled peak. It fits the slack. The follow-up
+  sizes the in-call allocation into the profiled peak, or reserves it.
+- **Follow-up: binding host pools to memory local to the GPU** (D9; coordinator, 2026-12-13). Host pools placed by
+  first touch can land in memory far from the GPU: S5d measured 2.7× slower copies from it and a bimodal miss copy
+  (≈ 11 or ≈ 38 µs); binding them near the GPU before first touch removes it. Not a README item: the README stays
+  about what users configure.
+- **Follow-up: QSA's staging region lent from the expert arena** (coordinator, 2026-12-12; a candidate for its own
+  milestone). Staging holds a staged step's deduplicated blocks, 1,088 B a token (one layer's 4,352-B block a 4
+  tokens): 272 / 204 / 136 MiB at 262,144 / 196,608 / 131,072, one sequence on the offload locks. It must cover the
+  whole prefix: each query token selects its own top-k blocks, so a chunk's union is data-dependent up to every block,
+  and one attend call over the step's T keeps `qsa_attend`'s splits (finding 7, D6). **Rejected:** (a) a window of W
+  blocks attended in passes with an LSE merge (the merge reorders the softmax sums: not bits-neutral; ≈ +80 launches a
+  4K chunk at 262K with W = 32K; an accuracy gate); (b) staging only the selected blocks' union (worst case the whole
+  prefix, so a bounded region still needs (a)); (c) attention reading uncached blocks from mapped host memory (every
+  query re-reads its blocks over PCIe, where staging reads each once). **Candidate (d):** the region borrowed per
+  staged step from the arena's tail (§9 R1, Strata's borrow; the RTX 5080 lock already lends its tail), sized to the
+  step's own blocks (≈ 1 MiB a 1K prompt, 34 MiB at 32K, 272 MiB a 262K row); cache-path steps borrow nothing.
+  Bits-neutral for the attention (same table, units and splits; the base address moves), to be confirmed by a
+  `prompt_logprobs` identity with and without the loan. Work: the store lending on every staged step, staging as a
+  borrower with today's pool where nothing lends (the RTX 5090, `qsa.kv=device`), a core seam like `ActivationLender`.
+  It buys ≈ 272 slots back at 262,144 on the RTX 5080 for the graphed and short steps, but the default
+  `qsa.cache_tokens` stays ≈ 278 slots short of `a748c69c`'s lock after the loan, and the C values that would then
+  clear the 1K prefill miss the 32K per-pass cells on block-cache misses, which a loan does not touch: alone it narrows
+  the 16 GB cards' gap to 262,144 rather than closing it. Its price: a prompt beside a conversation decoding at 262K
+  borrows that row's 272 MiB on every mixed step (≈ 2.7% fewer slots there), plus ≤ 272 MiB re-streamed (≈ 11 ms) when
+  a loan ends. Why it is the lever (the RTX 5080 at `040ff457`, its 9.lock as served, MTP off, 16 distinct 1K
+  prompts): 1K TTFT 241.0 ms at (131,072, host) with 11,106 slots, 251.0 ms (+4.2%) at (262,144, host) with 10,706;
+  under nsys the gap is GPU-busy time, the expert stream's +198 MB a request against +4.1 ms busy: the loss is slots,
+  and no step cost scales with the context.
+- **Follow-up: sizing the context from measured memory** (coordinator, 2026-12-13). On a copy-bound card a 1K
+  prefill's TTFT follows (experts − slots) × slot bytes / link bandwidth once copies exceed the kernels' time, so every
+  byte the long context takes from the expert arena costs short-prompt TTFT linearly. A start-only rule cannot place a
+  card: the engine logs neither the prefill's kernel time nor the link bandwidth, and the copy time depends on routing
+  and residency. Options: (b) lock-relative margins, the tune recording per measured rung the arena bytes, the arena
+  margin before the 1K bar fails and C's accuracy floor, the start stepping down a rung when its arena falls short by
+  more than the margin; (c) (b) with a start-measured bandwidth rescaling the slope. The hole in (b): a borrowed lock's
+  margin comes from the lending card's slope (an RTX 4090 on the RTX 3090's lock gets a near-zero slope and never steps
+  down while copy-bound). Today a card with less free memory than the tune card keeps the lock's context (the fit
+  clamp prevents a crash) and its short-prompt TTFT can exceed the 3% bar; `--max-model-len` overrides.
+- **Follow-up: defaults without a lock** (coordinator, 2026-12-13; queued separately). Without a current lock, `holon
+  serve` falls back to defaults that keep every expert in VRAM, so a MoE larger than VRAM runs out of memory at start
+  (Qwen4-35B-A3B on a 24 GB card) rather than serving clamped to what fits. The follow-up: without a lock, offload the
+  experts and step down `max_seqs` and the context when the weights do not fit.
+- **Follow-up: kernel modules under a fixed memory fraction** (panel A, coordinator, 2026-12-13). Since the start's
+  warm-up loads every kernel module before the free read, an engine with a fixed `memory_fraction` (the in-process
+  `EngineConfig` default, 0.9) pays for the modules in that read and again in a share sized when they loaded lazily: a
+  little less state memory, never an OOM. `holon serve`'s slack (fraction 0) counts them once (`f192ce12`:
+  `docs/dev/v1-auto-config.md` D2); no lock sets a fraction.
+- **QSA select's warm: known limits and pins.** It stays beside the core's warm-up because QSA's top-k merge tile and
+  score sub-batches follow the eager prefill steps' reach-narrowed table width, which no graph key carries (carrying
+  it would only add graphs, and the minimum pools cannot hold those reaches). It runs on Select's first call at a
+  table width, which must be outside graph capture and before serving (the profile's worst step, or the core warm-up's
+  cached step); Select raises if that call is inside a capture (`95e28308`). `_topk.warmup` and `_score.warmup` use
+  Triton's warmup API (launch-free), pinned to the Triton version the locks name: a Triton bump reruns
+  `test_select_warm`. Known, out of scope for Qwen4: the weighted path (`w`, `_score_weighted`) warms only `_topk`; a
+  cut at or under the budget's blocks takes `_topk` with an empty workspace (its own key), which any short request
+  compiles at start.
