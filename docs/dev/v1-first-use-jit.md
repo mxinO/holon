@@ -65,6 +65,33 @@ the planner's decode or verify graph key changes with it (`GraphKeyed`: a prefil
 that key does); and not on a pool's size (the warm-up runs on the minimum pools: no capacity-derived int argument,
 and views stay 16-byte aligned at any size).
 
+A plugin may warm kernel variants it can enumerate itself where no planner key can carry them. Such a warm runs
+outside graph capture, bounded by the configured limits, and inside the start's warm-up window: from the start's
+kernel line (printed before the memory profile) to the end of `warm_up`, so on a step's first eager call there (the
+profile's worst step, or a warm step). The first case is QSA on the long-context branch (`warm_select`): its eager
+prefill and mixed steps narrow the index table's width with reach (`cols = ceil(reach / (16 · page)) · 16`), and
+`_topk`'s CAND and `_score`'s sub-batch remainder follow that width; no graph key carries reach there, and the
+minimum pools cannot hold a 131K–262K-reach step, so Select warms those variants on tiny inputs sized from the table's
+full width, on its first eager call.
+
+**The marker.** A warm start would repeat the warm-up's steps only to load what the JIT cache already holds. So a start
+whose window added no entry to the JIT cache (Triton's directory, `platform.jit_cache`) leaves a marker file there,
+`holon-warm-<key>`; a start that finds its marker prints `holon: kernels warm (cached)` and runs only the first warm
+step (a plugin's first-call warm still runs before serving). The key hashes this engine's plan (`plans.plan_of`: the
+kernel bound at each site with its facts, the settings that shape steps — `max_seqs`, `max_step_tokens`,
+`max_model_len`, `chunk_with_decode`, `max_draft_tokens`, the plugin options …), the code that runs by each file's size
+and time (the plan's code hash leaves out comments and line positions, which a Triton kernel's key keeps), the GPU's
+fingerprint (name, compute capability, SM count, CUDA and torch), torch's version and Triton's own cache key (its
+build's hash, the environment variables that invalidate it). Clearing the cache clears the marker; a first start
+compiles (no marker), the second loads and writes it, later ones skip. A cached start's skipped steps load their
+kernels' modules when serving first takes them, outside the budget its profile measured; so the marker keeps what a full
+warm-up's loads took (`Executor.warm`), and a cached start holds back the part of it that it has not loaded yet. (16 MiB
+on the RTX 3090 lock. The figure is read device-wide, as the profile's free reads are, so another process allocating
+during a full warm-up would skew it, and the marker keeps the skewed figure until the cache is cleared.) A stale marker
+could only cost compiles while serving, never correctness. The kernels on these paths that use `triton.autotune`
+(vendored fla) take one pinned config (`kernels/fla/vendor/utils.py`), so a skipped start benchmarks nothing (0
+Autotuner benchmark runs, measured below).
+
 Why not `do_not_specialize`: it would take `== 1` and the alignment specializations from the decode graphs' kernels
 too (slower code, and maybe different bits), needs one edit per kernel and plugin, and misses specializations that
 are not ints (fla's SNAPSHOT constexpr, launcher tile choices). Warming keeps every kernel's code and bits as they
@@ -112,6 +139,7 @@ serving, outside it).
 |---|---|---|
 | MTP on, empty Triton cache | 173 s, then ≈ 50 compiles in the first requests | 259 s (warm-up 132 s) |
 | MTP on, warm Triton cache | 84.6 s | 112.4 s (warm-up 34.0 s) |
+| MTP on, warm Triton cache with its marker | — | 80.6 s (warm-up 0.13 s) |
 | MTP off, mixed steps, 24 sequences, empty cache | — | 313 s (warm-up 132 s) |
 | MTP off, mixed steps, 24 sequences, warm cache | 65.9 s | 124.6 s (warm-up 55.4 s) |
 
@@ -125,10 +153,14 @@ widths: at 24 sequences with mixed steps, 101 shapes in 55 s (a first cut, with 
 class beside every count, took 89 s; the contract does not need it). On an empty cache, hc `_mix_rows` dominates: its
 `t` is a constexpr from 2 to 16, 33 variants and 85 s of the start's 139 s of compiles (profile, warm-up and capture
 together; `_topk` 7 s, `_attend` 6 s next).
+A cached start (the marker) runs one warm step and loads the rest of its kernels from the cache when serving first
+takes them: 41 loads over the probe's legs, none compiled (no new cache entry), 0 Autotuner benchmarks; the same
+digests. A first 1,000-token prompt then waits 140–185 ms longer for its first token (423–470 ms against 284 ms for
+the second, on a quiet host; a full start's first, 298 ms) for 12 loads at ≈ 15 ms each (the cache's disk sets
+that); a first 32K prompt waits no longer. Its state pools match a full start's (19.65 GiB each, the cached
+start's peak 16 MiB higher for the modules it holds back).
 `warm_up` runs before the context clamp, so after one it may warm reach regimes serving no longer reaches: time only.
 
-Levers not taken here (decisions above this branch): skip the warm-up when a marker written by an earlier start that
-compiled nothing matches the configuration, versions and GPU (the whole warm-up on a warm start; a stale marker costs
-compiles while serving, never correctness); pad eager logprob decode and verify steps to the graph bucket, as graphed
-ones are (drops the eager decode family; changes logprob steps' bits to the graphed steps'); in hc_triton, fewer
-`_mix_rows` variants (a plugin change, its bits to check).
+Follow-ups, not here: in hc_triton, fewer `_mix_rows` variants (85 s of an empty cache's 139 s; a plugin change, its
+bits to check). Not taken: padding eager logprob decode and verify steps to the graph bucket, as graphed ones are (it
+would drop the eager decode family, but change logprob steps' bits against main).

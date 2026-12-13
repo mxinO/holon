@@ -1138,7 +1138,11 @@ device inputs (`DEVICE_LAST`) are already consistent.
   token count of Triton's classes and the power-of-two ranges, in one, two and sixteen rows, as a prompt's end does
   (sampled, drafting, masked, publishing in-step; mixed or not), in each reach regime the planners' graph keys show;
   every row count of one-token rows; the head on prompt logprobs' chunks; eager decode and verify steps at every row
-  count. It runs in the memory profile, on the minimum pools, so its steps need no activation loan.
+  count. It runs in the memory profile, on the minimum pools, so its steps need no activation loan. A start whose
+  warm-up compiled nothing leaves a marker in the JIT cache, keyed by the plan, the GPU, torch and the compiler; a
+  start that finds it runs one warm step instead (`holon: kernels warm (cached)`) and holds back from its budget the
+  modules the skipped steps would have loaded (the marker keeps their size). A plugin may warm variants it
+  enumerates itself, on a first eager call inside that window (QSA's `warm_select` on the long-context branch).
 - **CPU work inside a FULL graph** (CPU expert compute, Strata/FreeToken style) uses a one-word handshake per
   layer with a persistent native CPU worker (spike S6): the graph signals REQ, the worker computes on pinned
   memory and answers DONE, the graph waits. **As built (v1 offload):** the handshake is a kernel plugin,
