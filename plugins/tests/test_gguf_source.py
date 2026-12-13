@@ -220,7 +220,7 @@ def test_hub_references_are_claimed_by_one_source(tmp_path, monkeypatch, ref, wa
     class ConnectError(Exception):
         pass
 
-    def tree(api, repo, recursive):
+    def tree(api, repo, recursive, revision=None):
         if cached:
             raise ConnectError(repo)
         return [type("RepoFile", (), {"path": p, "size": n})() for p, n in REPOS[repo].items()]
@@ -244,7 +244,8 @@ def test_hub_references_are_claimed_by_one_source(tmp_path, monkeypatch, ref, wa
             raise OSError(repo)
         return str(index) if path.endswith(".index.json") else f"fetched {repo} {path} @{revision}"
     monkeypatch.setattr(huggingface_hub, "hf_hub_download", download)
-    monkeypatch.setattr(huggingface_hub, "snapshot_download", lambda repo, allow_patterns: f"fetched {allow_patterns}")
+    monkeypatch.setattr(huggingface_hub, "snapshot_download", lambda repo, allow_patterns, revision=None:
+                        f"fetched {allow_patterns}")
     for name, hub in ((G, gguf_hub), (H, hf_hub)):
         expect = want.get(name)
         try:
@@ -265,3 +266,84 @@ def test_hub_references_are_claimed_by_one_source(tmp_path, monkeypatch, ref, wa
                      "model.safetensors.index.json", "tokenizer.json"]
             files = sorted(files + ["consolidated.safetensors"]) if ref.endswith("unindexed") else files
             assert claim.fetch() == f"fetched {files}"
+
+
+def test_hub_revisions(tmp_path, monkeypatch, capsys):
+    """`<ref>@<revision>` (`hooks.ResolvesRefs`) in both sources, on a faked hub and a cache holding two snapshots of
+    each repository (`refs/main` names the newer; the older holds only some GGUF files): a cached commit is listed and
+    fetched with no network call where the reference names one file (HF: config, the index's shards and a tokenizer
+    cached), else listed at that revision (a tag picks among the hub's files, not the cache's), as is a commit not
+    cached (the HF index too), the size log saying the cache holds other files; a repository never fetched is listed
+    and sized too; offline, a commit or a branch (`refs/`) finds its snapshot, and a missing one warns and uses (and
+    names) `refs/main`'s; a revision the hub lacks fails naming `<ref>@main`."""
+    import httpx
+    import huggingface_hub
+    from holon_std.weights.gguf import hub as gguf_hub
+    from holon_std.weights.hf import hub as hf_hub
+    from huggingface_hub import constants, errors
+
+    old, new, gone = "a" * 40, "b" * 40, "c" * 40
+    files = {"o/gguf": {"M-Q4_K_M.gguf": 5, "M-UD-Q4_K_M.gguf": 6},
+             "o/hf": {"config.json": 1, "model.safetensors.index.json": 1, "model-00001-of-00001.safetensors": 7,
+                      "tokenizer.json": 2}}
+    for repo, held in files.items():
+        root = tmp_path / f"models--{repo.replace('/', '--')}"
+        for rev in (old, new):
+            for p, n in held.items():
+                if rev == new or p != "M-Q4_K_M.gguf":             # the old snapshot: only the UD file of o/gguf
+                    (root / "snapshots" / rev / p).parent.mkdir(parents=True, exist_ok=True)
+                    (root / "snapshots" / rev / p).write_bytes(b"x" * n)
+                    (root / "blobs").mkdir(exist_ok=True)
+                    (root / "blobs" / f"{rev}{p}").write_bytes(b"x" * n)
+        (root / "refs").mkdir()
+        (root / "refs" / "main").write_text(new)
+        (root / "refs" / "v1").write_text(old)
+    index = tmp_path / "index.json"
+    index.write_text(json.dumps({"weight_map": {"a": "model-00001-of-00001.safetensors"}}))
+    calls = []
+
+    def tree(api, repo, recursive, revision=None):
+        calls.append(("tree", repo, revision))
+        if revision == "gone":
+            raise errors.RevisionNotFoundError("no", response=httpx.Response(404, request=httpx.Request("GET", "u")))
+        return [type("RepoFile", (), {"path": p, "size": n, "lfs": None, "blob_id": f"{revision}{p}"})()
+                for p, n in files.get(repo, {"M-Q4_K_M.gguf": 5, **files["o/hf"]}).items()]
+
+    def download(repo, path, revision=None):
+        calls.append(("file", path, revision))
+        return str(index) if path.endswith(".index.json") else f"{repo}/{path}@{revision}"
+    monkeypatch.setattr(constants, "HF_HUB_CACHE", str(tmp_path))
+    monkeypatch.setattr(huggingface_hub.HfApi, "list_repo_tree", tree)
+    monkeypatch.setattr(huggingface_hub, "hf_hub_download", download)
+    monkeypatch.setattr(huggingface_hub, "snapshot_download", lambda repo, allow_patterns, revision=None:
+                        calls.append(("snapshot", repo, revision)) or f"{repo}@{revision}")
+
+    def claim(ref, offline=False):
+        monkeypatch.setattr(constants, "HF_HUB_OFFLINE", offline)
+        calls.clear()
+        got = (hf_hub if "hf" in ref.split("/")[1] else gguf_hub).resolve(ref)
+        return got.what, got.fetch(), calls[:]
+
+    q4, note = "o/gguf/M-Q4_K_M.gguf", "; 0.0 GiB to fetch"
+    assert claim(f"o/gguf/M-UD-Q4_K_M@{old}") == (f"o/gguf/M-UD-Q4_K_M.gguf at {old}", f"o/gguf/M-UD-Q4_K_M.gguf@{old}",
+                                                 [("file", "M-UD-Q4_K_M.gguf", old)])     # cached: no listing
+    assert claim(f"o/gguf:Q4_K_M@{old}") == (f"{q4} at {old}{note}", f"{q4}@{old}", [            # the hub's Q4_K_M,
+        ("tree", "o/gguf", old), ("file", "M-Q4_K_M.gguf", old)])                    # not the cache's UD-Q4_K_M
+    what, path, seen = claim(f"o/hf@{old}")
+    assert (what, seen) == (f"o/hf (4 files) at {old}", [("file", "model.safetensors.index.json", old)])
+    assert path == str(tmp_path / "models--o--hf" / "snapshots" / old)                          # no download call
+    assert claim(f"o/gguf:Q4_K_M@{gone}") == (f"{q4} at {gone}{note}", f"{q4}@{gone}",
+                                              [("tree", "o/gguf", gone), ("file", "M-Q4_K_M.gguf", gone)])
+    assert claim(f"o/hf@{gone}")[1:] == (f"o/hf@{gone}", [("tree", "o/hf", gone), (
+        "file", "model.safetensors.index.json", gone), ("snapshot", "o/hf", gone)])             # the index pinned too
+    for ref in (f"o/fresh:Q4_K_M@{old}", f"o/fresh/M-Q4_K_M@{old}", "o/fresh:Q4_K_M", f"o/fresh-hf@{old}"):
+        assert claim(ref)[0].startswith(("o/fresh/M-Q4_K_M.gguf", "o/fresh-hf (4 files)")), ref   # never fetched
+    for ref in (f"o/gguf/M-UD-Q4_K_M@{old}", "o/gguf/M-UD-Q4_K_M@v1", f"o/hf@{old}", "o/hf@v1"):
+        assert claim(ref, offline=True)[1].endswith(old) and "WARNING" not in capsys.readouterr().err, ref
+    assert claim(f"o/gguf:Q4_K_M@{gone}", offline=True)[:2] == (f"{q4} at {new}", f"{q4}@{new}")
+    assert claim(f"o/hf@{gone}", offline=True)[:2] == (f"o/hf (4 files) at {new}", f"o/hf@{new}")
+    assert capsys.readouterr().err.count(f"is not in the HF cache (HF_HUB_OFFLINE is set): its cached snapshot "
+                                         f"{new} instead (`hf download") == 2
+    for ref in ("o/gguf:Q4_K_M@gone", "o/hf@gone"):
+        with pytest.raises(ValueError, match=rf"has no revision gone .*`holon serve {ref[:-5]}@main` serves its l"):
+            claim(ref)

@@ -118,7 +118,7 @@ def pure(out: pathlib.Path, ref: str) -> None:
         where = pathlib.Path(d, "holonlm")
         locks = where / "holon_locks"
         for f in sorted((root / "plans").rglob("*")):
-            if f.is_file() and (f.suffix == ".lock" or f.name == "defaults.toml"):
+            if f.is_file() and (f.suffix == ".lock" or f.name in ("defaults.toml", "source.toml")):
                 (locks / "plans" / f.relative_to(root / "plans")).parent.mkdir(parents=True, exist_ok=True)
                 shutil.copy(f, locks / "plans" / f.relative_to(root / "plans"))
         shutil.copy(root / "uv.lock", locks / "uv.lock")

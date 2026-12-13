@@ -359,6 +359,12 @@ lock's is warned about and that lock not used.
 - **Mixed-GPU hosts:** Holon serves on one GPU, the first visible one, and picks the lock of its class. Pin the card,
   for the prebuild too: `CUDA_VISIBLE_DEVICES=1 uv run holon serve <model>`.
 - **Other locks:** `holon serve <model> --plans DIR` reads lock histories from `DIR` (default: `plans/` of this tree).
+- **Hub revisions:** `holon serve <repo>[:<TAG> | /<file>]@<revision>` serves a hub commit, branch or tag. Without
+  one, a model with a lock here serves the revision its newest lock was tuned at (the start logs it), and
+  `<name>@<model hash>` (a locked model id, as `holon models` lists it) serves that build at its recorded revision.
+  A GGUF start by tag lists the hub once; by file (`<repo>/<file>`), like an HF `<repo>`, it starts from the cache.
+  Offline, a recorded revision that is not cached serves the cached snapshot with a warning; if that file is another
+  build than the lock's, the start fails and says how to name the file or serve it without a lock.
 
 ### Structured output
 

@@ -1168,3 +1168,21 @@ minors, C 1 major and 2 minors), then on the build (`b1b49180`).
   `test_select_warm`. Known, out of scope for Qwen4: the weighted path (`w`, `_score_weighted`) warms only `_topk`; a
   cut at or under the budget's blocks takes `_topk` with an empty workspace (its own key), which any short request
   compiles at start.
+- **Follow-up: resolvers name the model** (panel B, coordinator, 2026-12-13). `holon serve` pins a reference to the
+  hub revision its newest lock recorded (`source.toml`, written by the tools); to find the locks of `<repo>:<TAG>` or
+  `<repo>/<file>` the core splits the reference at `:` and `/` and matches a name ending in the tag or file name: the
+  hub sources' grammar, in the core. The follow-up: an optional `Resolved.name` (a minor ABI step) through which a
+  resolver reports the canonical model name, which the core then matches exactly.
+- **Offline-tuned locks record no revision** (coordinator, 2026-12-13). `holon_tools tune` and `propagate` write
+  `source.toml` (the revision and its commit date) only online; offline they log that the revision was not recorded
+  and that the next online run records it. A model whose locks record none serves the hub's latest files. Release
+  tunes run online.
+- **A tag matches by suffix** (lc-rev review, 2026-12-13). Pinning takes `<repo>:Q4_K_M` to the locked names ending
+  in `Q4_K_M`, `…-UD-Q4_K_M` included, and prefers the shortest, as the resolver picks; the commit date decides among
+  that name's builds. Where the resolver still picks another file (one with no lock), that is not a mismatch: the
+  start logs which file the tag picked and that it has no lock, and serves on defaults; the lock's own file as another
+  build fails the start, naming both.
+- **A pinned HF checkpoint read from the cache** (lc-rev review, 2026-12-13). A locked HF start reads the pinned
+  commit's cached snapshot without listing the hub when it holds `config.json`, the index's shards and a tokenizer
+  file. A file the source's patterns match that an older fetch skipped (a chat template, say) is fetched only by a
+  start that lists the hub: `holon serve <repo>@main`, or one whose cached snapshot lacks those files.

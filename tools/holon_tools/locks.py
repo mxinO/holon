@@ -7,6 +7,7 @@ one changed line in review.
 from __future__ import annotations
 
 import dataclasses
+import datetime
 import json
 import pathlib
 import re
@@ -77,6 +78,47 @@ def append(plans: str | pathlib.Path, lock: Lock, judged: dict | None = None) ->
     with path.open("x") as f:                 # exclusive: a concurrent writer fails instead of overwriting
         f.write(dumps(lock, judged))
     return path
+
+
+SOURCE = "# Written by the holon tools; never edit by hand\n"
+
+
+def record_source(plans_dir: str | pathlib.Path, model_id: str, checkpoint: str | pathlib.Path, identity: str) -> str:
+    """Record the hub revision a lock of `model_id` was measured on, for `holon serve` to fetch (`source.toml` beside
+    its history, `plans.source`: `revision` and the commit's `date`, UTC), from the hub-cache path of the `checkpoint`
+    (`.../models--<org>--<repo>/snapshots/<commit>/...`); what was done, as a line ("": not a hub checkpoint). Written
+    once, never edited. Not written offline (no date: the next online tune or propagate records it), nor when the
+    path's repository is not the model id's (a mirror) or its build (`identity`'s) is not the lock's."""
+    parts = pathlib.Path(checkpoint).absolute().parts
+    at = [i for i, p in enumerate(parts[:-2]) if p.startswith("models--") and parts[i + 1] == "snapshots"]
+    if not at:
+        return ""
+    repo, rev = parts[at[-1]].removeprefix("models--").replace("--", "/", 1), parts[at[-1] + 2]
+    path, name = pathlib.Path(plans_dir, model_id, "source.toml"), model_id.rpartition("@")[0]
+    if identity.rpartition("@")[2] != model_id.rpartition("@")[2]:
+        return f"{path}: not written: the checkpoint at {repo}@{rev} is {identity}, not the lock's {model_id}"
+    if "/".join(name.split("/")[:2]) != repo:
+        return f"{path}: not written: {repo} is not {model_id}'s repository (a copy of it?)"
+    if (old := plans.source(plans_dir, model_id).get("revision")) is not None:
+        return f"{path}: kept ({old})" + ("" if old == rev else f"; this lock's revision is {rev}")
+    if (date := _commit_date(repo, rev)) is None:
+        return f"{path}: revision not recorded (offline); the next online tune or propagate records it"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(f'{SOURCE}revision = "{rev}"\ndate = {date}\n')
+    return f"{path}: wrote {rev} of {date}"
+
+
+def _commit_date(repo: str, rev: str) -> str | None:
+    """The commit's date (UTC, TOML), or None: offline, or the hub unreachable."""
+    try:
+        from huggingface_hub import HfApi, constants
+
+        if constants.HF_HUB_OFFLINE:
+            return None
+        date = HfApi().list_repo_commits(repo, revision=rev)[0].created_at
+        return date.astimezone(datetime.UTC).replace(microsecond=0).isoformat()
+    except Exception:  # noqa: BLE001 — no date: no sidecar until a run online
+        return None
 
 
 def heads(plans: str | pathlib.Path) -> list[Lock]:
