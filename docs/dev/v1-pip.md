@@ -918,7 +918,7 @@ sm 89: 7,051 and 8,205; sm 120: 7,051 and 7,320). The CPU check installed the wh
 27 lock histories current, no drift and every module shipped. The wheel privacy scan was clean. Sizes: 39.8, 52.3
 and 60.9 MB for the add-ons, under 2 MB for the rest.
 
-**D12 (step 5),** on those wheels and the image built from them (≈ 7.0 GB), as a pyxis container
+**D12 (step 5),** on those wheels and the image built from them (≈ 7.0 GB), as an unprivileged container
 (`docs/dev/evidence/pip_acceptance_2026-11-04.txt`, which holds the `sha256sum *.whl` record):
 
 | check | RTX 3090 | RTX 4090 | RTX 5080 | RTX 5090 |
@@ -958,8 +958,8 @@ sm 86 loaded from `prebuilt/`.
 
 **What changed to run D12 (318e33c2).** `wheel_check.py`, `propagate --verify`, `perf_smoke --candidate-python` and
 `cold_start --python --warm`. The image also sets `NVIDIA_VISIBLE_DEVICES` and
-`NVIDIA_DRIVER_CAPABILITIES=compute,utility`: enroot's hook mounts only `utility` when they are unset, so the image
-found no driver under pyxis.
+`NVIDIA_DRIVER_CAPABILITIES=compute,utility`: a runtime's hook may mount only `utility` when they are unset, so the image
+found no driver.
 
 **Deviations from D12 as designed.**
 - The repository arm cannot run in the wheel image. A source install loads FlashInfer through its JIT path, which

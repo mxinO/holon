@@ -14,7 +14,7 @@ effb15957f86b89ba53dae2f6a94d416ad4d98819342b6087eff3544b5697b1e  holonlm_std-0.
 #     module's SASS and device data equal the reference build's
 #   CPU check: a fresh venv installs the wheels: 27 lock histories current, no drift, every module shipped
 #   wheel privacy scan: no private details; sizes 39.8 (sm86), 52.3 (sm89), 60.9 MB (sm120), the rest under 2 MB
-# The image: Dockerfile on these wheels (≈ 7.0 GB; no toolkit, no prebuild), run as a pyxis container (root-remapped;
+# The image: Dockerfile on these wheels (≈ 7.0 GB; no toolkit, no prebuild), run as a container (root-remapped;
 # the read-only run as the user). Each class on one of its desktops (the RTX 4090's speed and start runs on a second
 # RTX 4090 desktop: the first throttled, SM clock 2520 -> 450 MHz, a void clock screen; the RTX 5080 on another RTX 5080
 # desktop than its propagation's, which was taken).
