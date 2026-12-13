@@ -1322,23 +1322,27 @@ minors, C 1 major and 2 minors), then on the build (`b1b49180`).
   (`repo_ref`, release design §14.3, as on `main`); `<repo>:UD-Q4_K_XL` serves. The follow-up names the borrowed lock's
   file in that hint.
 - **Follow-up: the host mode's fixed memory in the ledger** (coordinator, 2026-12-13; 6(c)): the host memory a
-  `qsa.kv=host` start takes beyond its pools is in no ledger entry (6(c) at 32,768 tokens: ≈ 179 MB of anonymous memory
-  on the RTX A5000 at `max_seqs` 2; ≈ 103 MB of kernel slab and ≈ 26 MB of anonymous memory on the RTX 5090 at 4);
-  account for it in the ledger and §7, so the prediction holds at small contexts too.
+  `qsa.kv=host` start takes beyond its pools is in no ledger entry (6(c) at 32,768 tokens: ≈ 193 MB on the RTX A5000,
+  179 MB of it anonymous, at `max_seqs` 2; ≈ 103 MB of kernel slab and ≈ 26 MB of anonymous memory on the RTX 5090 at
+  4); repeat the starts to tell a fixed cost from R's start-to-start spread, then account for what is fixed in the
+  ledger and §7, so the prediction holds at small contexts too, without QSA logic in core (panel B): the plugin's own
+  fixed host bytes (the anonymous memory) are declared by `std` through the ledger's existing requests, and the kernel
+  slab, likely the pinned mappings' own cost, is a platform term per pinned byte if it is confirmed generic.
 - **Follow-up: `--max-seqs` above a lock's on the offload locks** (coordinator, 2026-12-13; pre-existing, on `main` too,
   since `167137b4`): a lock pins `recurrent.checkpoints` at its own `max_seqs` + 1 (3 on the RTX 3090's), and the state
   tier requires `max_seqs` + 1 units of each staging pool, so `--max-seqs 4` on such a lock is refused at start on every
   history entry ("state_tier: the payload staging pools are below their demand (max_seqs + 1 = 5 units each): … raise
   recurrent.checkpoints or give the state pools that much more memory"; reproduced on `5816cd45` and `a493d297`, on the
-  RTX A5000 and the tiny model). The message names the option but not the value or the flag that caused it; the
-  follow-up sizes the checkpoint units from the served `max_seqs` where the lock's count was its own `max_seqs` + 1, or
-  names `--plugin-options recurrent.checkpoints=N` (N = `max_seqs` + 1) in the refusal. Queued with the lockless
-  defaults work.
+  RTX A5000 and the tiny model). The message names the option but not the value or the flag that caused it; the fix
+  stays in `std`, never core rewriting a plugin option (panel B): the tune step stops pinning the derived count (an
+  unset `recurrent.checkpoints` already defaults from the served `max_seqs`), or the state tier's refusal names
+  `--plugin-options recurrent.checkpoints=N` (N = `max_seqs` + 1). Queued with the lockless defaults work.
 - **Follow-up: the test suite's teardown** (2026-12-13, found by the trim; on `main` too): the autouse
   `_free_gpu_memory` fixture runs `gc.collect` after every plugins test that leaves memory reserved (persistent
-  allocations keep it above 0, so CPU-only tests pay it too): ≈ 1,640 teardowns, ≈ 415 s on `main` and 433 s on this
-  branch, ≈ 28% of the default run. Queued by the coordinator as its own change right after this merge; not folded in
-  here, where it would change only the branch's arm of the suite-time bar.
+  allocations keep it above 0, so CPU-only tests pay it too): the common tests' teardowns take ≈ 406 s of `main`'s run
+  and 424 s of this branch's (medians of the four timing rounds, `docs/dev/evidence/lc_suite_attrib_2026-12-13.json`), ≈
+  29% of `main`'s. Queued by the coordinator as its own change right after this merge; not folded in here, where it
+  would change only the branch's arm of the suite-time bar.
 - **Follow-up: the engine's IPC socket path** (pre-existing, on `main` too). A long TMPDIR overruns the Unix socket path
   limit (≈ 107 bytes) at `core/holon/core/ipc.py`: fall back to a short directory or fail with a clear error. Until
   then, a shorter TMPDIR avoids it.
@@ -1350,13 +1354,18 @@ minors, C 1 major and 2 minors), then on the build (`b1b49180`).
   took +123 (+121 before the first-use JIT merge, +2 in the GPU slack fix `f192ce12`), 1.8× the prediction; the fixes
   merged here took the rest: the first-use JIT fix +136 (`6e6f50c4`), the hub revision pins +29 (`a56bbee8`), the
   warm-up fix +4 (`fb03def4`).
-- **Acceptance 1(c): pass on sm_86, sm_89 and sm_120** (`docs/dev/evidence/lc_l0_rtx-4090_2026-12-12.json`,
-  `lc_l0_rtx-5080_2026-12-12.json`; `bedf9553`): L0 173 passed, 0 failed (`qsa_cache` 8, `qsa_kernels` 23, `state_copy`
-  24, `state_tier` 1, `attention_kv_quant` 117), and `compute-sanitizer` memcheck clean (ERROR SUMMARY 0) over
-  `qsa_cache@1` (8 cases) and `qsa_select@1` (12) on the RTX 4090 and RTX 5080. On sm_86 (the RTX A5000;
-  `docs/dev/evidence/lc_l0_rtx-a5000_2026-12-13.json`; `5816cd45`, an empty Triton cache, the same selection): L0 132
-  passed, 0 failed, 43 skipped (fp8 KV kernels are selected from sm_89 on), the suite two cases larger than at
-  `bedf9553` (`qsa_cache` 9, `qsa_kernels` 24); memcheck clean over `qsa_cache@1` (9 cases) and `qsa_select@1` (13).
+- **Acceptance 1(c): pass at the final kernels on sm_86; on sm_89 and sm_120 at `bedf9553`**
+  (`docs/dev/evidence/lc_l0_rtx-4090_2026-12-12.json`, `lc_l0_rtx-5080_2026-12-12.json`; `bedf9553`): L0 173 passed, 0
+  failed (`qsa_cache` 8, `qsa_kernels` 23, `state_copy` 24, `state_tier` 1, `attention_kv_quant` 117), and
+  `compute-sanitizer` memcheck clean (ERROR SUMMARY 0) over `qsa_cache@1` (8 cases) and `qsa_select@1` (12) on the RTX
+  4090 and RTX 5080. On sm_86 (the RTX A5000; `docs/dev/evidence/lc_l0_rtx-a5000_2026-12-13.json`; `5816cd45`, an empty
+  Triton cache, the same selection): L0 132 passed, 0 failed, 43 skipped (fp8 KV kernels are selected from sm_89 on),
+  the suite two cases larger than at `bedf9553` (`qsa_cache` 9, `qsa_kernels` 24); memcheck clean over `qsa_cache@1` (9
+  cases) and `qsa_select@1` (13). `bedf9553` predates D15 (`b1b49180`: `_check`'s dense tail and the new `_step_meta`
+  kernel), `_step_meta`'s bounds (`228cd95f`), `_prepare`'s tile classes (`3b4e4adf`), `d19654aa`, and select's warm and
+  padded workspace row stride (`35e9a72b`, `95e28308`), so only sm_86 ran the oracle and memcheck on the shipped kernels
+  (panel C); on sm_89 and sm_120 the final kernels are checked by the serving probes (no JIT, `graph_misses` 0) and the
+  RTX 5090's host = device digests only, functional checks, not the oracle or memcheck.
 - **Acceptance 2(b): pass** (`docs/dev/evidence/lc_kvlength_rtx-pro-6000_2026-12-12.json`; `a694807e`, on an RTX PRO
   6000 with the RTX 5090's 10.lock): q8_0 KV streamed (`qsa.kv=host`) against bf16 KV resident, 512 positions, k 20: KL
   mean 0.0869 at 64K and 0.0687 at 128K against the bar 0.0992 (from 32K's 0.0661), top-1 93.85% and 93.60% against
@@ -1373,7 +1382,7 @@ minors, C 1 major and 2 minors), then on the build (`b1b49180`).
   lock; decode new / current and the TTFT sum current / new, per phase). **The RTX 5090: pass**
   (`docs/dev/evidence/lc_5a_rtx-5090_2026-12-13.json`; its 12.lock against 9.lock): every phase clears both bars in
   every round; alternate decode 1.017–1.019 and TTFT 1.006–1.012, concurrent 1.014–1.042 and 0.979–1.045, side 1.018 and
-  1.008–1.020 (alternate decode 393.5 tok/s against 386.5). **The RTX 3090: pass**
+  1.008–1.020 (alternate decode 393.6 tok/s against 386.5). **The RTX 3090: pass**
   (`docs/dev/evidence/lc_5a_rtx-3090_2026-12-13.json`; its 11.lock against 8.lock), the median round: alternate decode
   1.0010 and TTFT 0.9955, concurrent 0.9846 and 1.0153, side 1.0025 and 0.9832; concurrent decode is the narrowest
   (0.9862 / 0.9846 / 0.9677, the third round under the bar), the phase where four streams decode at once, with 2.5%
@@ -1398,14 +1407,15 @@ minors, C 1 major and 2 minors), then on the build (`b1b49180`).
   pins beyond `qsa.kv=device` (`memory.current − active_file − inactive_file`, each start idle after ready) is 0.631 GiB
   against §7's 0.451 GiB (H 32,768 × 14,784 B and the null units): 1.398 of the prediction against the 5% bar. The
   engine's ledger is exact (its host pools differ by the live KV and 47,872 B of tier rounding; the tier's and the
-  checkpoints' pools equal); the excess is ≈ 179 MB of anonymous memory outside the ledger, a fixed cost of the host
-  mode at this context (≈ 5% of the KV at 262,144). The coordinator ruled it recorded, not blocking (2026-12-13): 6(b)'s
-  clamp row lands within 256 tokens because R absorbs it at start, so it is a gap in §7's prediction, not in budgeting.
-  At `max_seqs` 4 (`docs/dev/evidence/lc_6c_rtx-5090_2026-12-13.json`; `5816cd45`, the RTX 5090's 12.lock, whose
-  `max_seqs` is 4, `--max-model-len 32768`, one run; measured there because a `--max-seqs` override above an offload
-  lock's is refused, a follow-up below): 2.077 GB against §7's 1.938 GB (H 131,072), 1.072 of the prediction; the ledger
-  again exact (47,872 B of tier rounding), the excess ≈ 103 MB of kernel slab and ≈ 26 MB of anonymous memory outside
-  it.
+  checkpoints' pools equal); the excess is ≈ 193 MB outside the ledger, 179 MB of it anonymous (the rest slab, shared
+  memory and page tables), the size of R's spread across starts; one run, so whether it is a fixed cost of the host mode
+  is not measured. The coordinator ruled it recorded, not blocking (2026-12-13): 6(b)'s clamp row lands within 256
+  tokens because R absorbs it at start, so it is a gap in §7's prediction, not in budgeting. At `max_seqs` 4
+  (`docs/dev/evidence/lc_6c_rtx-5090_2026-12-13.json`; `5816cd45`, the RTX 5090's 12.lock, whose `max_seqs` is 4,
+  `--max-model-len 32768`, one run; measured there because a `--max-seqs` override above an offload lock's is refused, a
+  follow-up below): 1.935 GiB against §7's 1.805 GiB (H 131,072), 1.072 of the prediction; the ledger again exact
+  (47,872 B of tier rounding), the excess ≈ 103 MB of kernel slab and ≈ 26 MB of anonymous memory outside it: on the two
+  cards the excess differs in size and kind.
 - **Acceptance 1(e) at the final head: pass** (`docs/dev/evidence/lc_plants_cpu_2026-12-13.json`; `5816cd45`, the code
   as `fb03def4` but `judge/`; CPU, the tiny Qwen4): the baseline (1(b), streamed against resident, bitwise through the
   trace) clean, and each of the 13 plants fires and fails the trace: §1's six (`no_mirror`, `mtp_no_mirror`,
@@ -1415,20 +1425,21 @@ minors, C 1 major and 2 minors), then on the build (`b1b49180`).
 - **The final head and the suites** (coordinator, 2026-12-13): the final head's code (`25eedc38`, the locks committed on
   it at `0aef8fd9`: acceptance 8's tunes, `docs/dev/evidence/lc_step6_locks_2026-12-13.json`, propagated in the final
   round at `fb03def4`, `docs/dev/evidence/lc_final_fb03_2026-12-13.json` and, for the RTX 5090,
-  `lc_prop_rtx-5090_2026-12-13.json`) differs from `fb03def4` only in `judge/holon_judge/planted.py`: the QSA cache
-  plants patch std's oracle, which the CPU provider subclasses, so production code no longer imports the test-only
-  plugins (the import contract `scripts/ci/run_all.sh` checks, broken since `ee99f4d4`; the plants fire as before and
-  still fail the trace). The GPU evidence labelled `fb03def4` therefore carries. `run_all.sh` is green there.
-  **Acceptance 9's suite-time bar: not met** (coordinator, 2026-12-13): the default run on the RTX A5000, four ABAB
-  rounds against `main` (`a493d297`), every arm after the cool-down (load1 under 2 and no other heavy process, logged),
-  the rule fixed before any run (`docs/dev/evidence/lc_suite_timing2_2026-12-13.json`; `f4ff8cdb`): median(B) /
-  median(A) = 1,560.24 / 1,402.07 s = **1.1128** against 1.03; per round 1.126 / 1.053 / 1.322 / 1.099 (one common test
-  failed once on `main`'s first arm, a 0.5 s CPU-task wait timing out; it counts as run). Where the time goes
+  `lc_prop_rtx-5090_2026-12-13.json`) differs from `fb03def4` only in `judge/holon_judge/planted.py` (and, since
+  `f4ff8cdb`, the test-only memcheck helper below): the QSA cache plants patch std's oracle, which the CPU provider
+  subclasses, so production code no longer imports the test-only plugins (the import contract `scripts/ci/run_all.sh`
+  checks, broken since `ee99f4d4`; the plants fire as before and still fail the trace). The GPU evidence labelled
+  `fb03def4` therefore carries. `run_all.sh` is green there. **Acceptance 9's suite-time bar: not met** (coordinator,
+  2026-12-13): the default run on the RTX A5000, four ABAB rounds against `main` (`a493d297`), every arm after the
+  cool-down (load1 under 2 and no other heavy process, logged), the rule fixed before any run
+  (`docs/dev/evidence/lc_suite_timing2_2026-12-13.json`; `f4ff8cdb`): median(B) / median(A) = 1,560.24 / 1,402.07 s =
+  **1.1128** against 1.03; per round 1.126 / 1.053 / 1.322 / 1.099 (one common test failed once on `main`'s first arm, a
+  0.5 s CPU-task wait timing out; it counts as run). Where the time goes
   (`docs/dev/evidence/lc_suite_attrib_2026-12-13.json`, from the arms' per-test durations, no new runs): the tests both
-  trees run, 1,806 ids, took 1,442.7 s against 1,335.3 s (medians per id, 1.080), and the branch's own tests 74.1 s
+  trees run, 1,807 ids, took 1,442.7 s against 1,335.3 s (medians per id, 1.080), and the branch's own tests 74.1 s
   against `main`'s removed ones' 9.2 s (+64.9 s, ≈ 4.6% of `main`'s median). Of the common tests' setup and call
   increase (+80.5 s without stalls), 65 s is the MoE engine GPU tests (`test_moe_engine_gpu.py`, `_loan.py`,
-  `_promote.py`: 49 ids, nearly each 1–2 s slower); teardown adds 12–27 s a round. The arms' spread (B 1,516–1,742 s
+  `_promote.py`: 49 ids, nearly each 1–2 s slower); teardown adds 2–27 s a round. The arms' spread (B 1,516–1,742 s
   against A 1,317–1,440 s) is mostly single test calls ≈ 19–35 s slower than the same call elsewhere, in both trees (A 2
   / 2 / 0 / 0, B 1 / 1 / 4 / 0 a round; the branch's third arm +122.7 s), in the MoE engine and ggml MoE tests; without
   them the ratio of medians is 1.125. Hypotheses, not measured: each GPU engine start on the branch runs the first-use
@@ -1439,8 +1450,8 @@ minors, C 1 major and 2 minors), then on the build (`b1b49180`).
   rebuilds an engine or model per case; folding ids into loops was ruled out for hiding later failures) and is the
   Flash-Next memcheck helper's fix (`b424c486`, merged at `f4ff8cdb`): the helper had called `test_index` with one
   argument since `9974ee5c` and failed before any kernel; it now runs the three tables, `qsa_index@2`'s raw table under
-  memcheck for the first time (the RTX A5000, ERROR SUMMARY 0). The conftest teardown follow-up below would cut ≈ 415 s
-  from `main`'s run.
+  memcheck for the first time (the RTX A5000, ERROR SUMMARY 0). The conftest teardown follow-up below would cut up to ≈
+  406 s from `main`'s run.
 - **Acceptance 3 at the final head: pass** (`docs/dev/evidence/lc_acc3final_rtx-5090_2026-12-13.json`; `fb03def4`, the RTX
   5090's 12.lock at (262,144, device), 4 sequences, against Strata S-long, ABBA, 3 rounds; 253,952 tokens stands for
   256K). Holon / Strata, round medians at 64K / 128K / 256K: prefill drafting off 1.172 / 1.184 / 1.166, with MTP 1.142

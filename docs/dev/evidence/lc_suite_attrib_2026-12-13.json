@@ -3,7 +3,7 @@
  "inputs": "the 8 arms' logs: per test id, setup / call / teardown seconds; A = main a493d297, B = f4ff8cdb; RTX A5000",
  "result_ratio": "median(B) / median(A) = 1560.24 / 1402.07 = 1.1128 (bar 1.03): not met",
  "split_medians_per_id_rounds_1_4": {
-  "common_ids": 1806,
+  "common_ids": 1807,
   "common_A_s": 1335.3,
   "common_B_s": 1442.7,
   "common_B_over_A": 1.0804,
