@@ -199,9 +199,10 @@ def qsa_no_seed_refresh() -> Iterator[None]:
 
 
 def _qsa_cache_classes() -> list[type]:
-    """The `qsa_cache@1` providers installed here (the oracle-based CPU provider; Triton's where it imports)."""
-    from holon_testing.ref_kernels import kernels as ref
-    classes = [ref.QsaCache]
+    """The `qsa_cache@1` classes whose methods a plant patches: the oracle (std's reference, which the CPU provider
+    subclasses, calling it) and Triton's provider where it imports."""
+    from holon_std.mixers.qsa import reference
+    classes = [reference.QsaCache]
     with contextlib.suppress(ImportError):
         from holon_plugins.kernels.qsa_triton import cache
         classes.append(cache.QsaCache)
