@@ -120,15 +120,22 @@ def _run(a: argparse.Namespace, start: Lock | None, config: EngineConfig, model_
         return 0 if ok else 1
     outcome = propagate.decide(start, checks, fp, previous, a.snapshot_runs)
     print(propagate.report(outcome))
-    if outcome.verdict == "advance" or (outcome.verdict == "approve" and a.approve):
+    written = outcome.verdict == "advance" or (outcome.verdict == "approve" and a.approve)
+    if written:
         found = start and plans.history(a.plans, start.plan.model_id, start.plan.fingerprint_class)
         inherited = locks.judged_of(found[-1]) if found and start.plan.fingerprint_class == fp.cls else None
         try:
             print(f"wrote {propagate.write(a.plans, outcome, a.allow_approx, inherited)}")
         except ValueError as e:
             raise SystemExit(str(e)) from None
-        return 0
-    return {"unchanged": 0, "approve": 2}.get(outcome.verdict, 1)
+    if written or outcome.verdict == "unchanged":       # the hub revision measured (a propagation round: every one)
+        try:
+            identity = resolve_model(PluginSet(discover()), config)[0].identity()
+            if line := locks.record_source(a.plans, model_id, config.model, identity):
+                print(line)
+        except Exception as e:  # noqa: BLE001 — the lock is written: its run's outcome stands
+            print(f"source.toml not written: {type(e).__name__}: {e}")
+    return 0 if written else {"unchanged": 0, "approve": 2}.get(outcome.verdict, 1)
 
 
 def _propagate(a: argparse.Namespace) -> int:

@@ -294,4 +294,6 @@ class ResolvesRefs(Protocol):
         """On a weight-source plugin: `ref` names a checkpoint that is not a local path (e.g. a hub id). None if this
         plugin does not fetch it. Claiming may look the reference up (a listing, a small index) but never downloads
         weights; a ValueError explains a reference recognised but not servable (`holon serve` shows it when no plugin
-        claims the reference)."""
+        claims the reference). A reference may end in `@<revision>` (a commit, branch or tag; `holon serve` pins the
+        revision a lock was tuned at this way): a plugin strips it before its own syntax and fetches exactly that
+        revision, or raises a ValueError naming it; it never ignores it."""

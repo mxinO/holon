@@ -307,20 +307,51 @@ def models_table(rows: list[tuple[str, object]]) -> list[str]:
 
 
 def repo_ref(ref: str, rows: list[tuple[str, object]]) -> str:
-    """A repository reference (`<org>/<repo>`) under which exactly one locked model has a verified lock for this GPU
-    names that model (whole path segments; release design §14.3); several are an error; none leaves `ref` as it is."""
-    ref = ref.rstrip("/")
-    verified = sorted(m.rpartition("@")[0] for m, found in rows if isinstance(found, tuple) and not found[1])
+    """A repository reference (`<org>/<repo>`, at an `@<revision>` it keeps) under which exactly one locked model has a
+    verified lock for this GPU names that model (whole path segments; release design §14.3); several are an error;
+    none leaves `ref` as it is."""
+    ref, at, rev = ref.rstrip("/").partition("@")
+    verified = sorted({m.rpartition("@")[0] for m, found in rows if isinstance(found, tuple) and not found[1]})
     under = [name for name in verified if ref.count("/") == 1 and name.startswith(ref + "/")]
     if len(under) > 1:
         raise SystemExit(f"holon: {ref}: several models have a lock for this GPU, name one: {', '.join(under)}")
     if under:
         _say(f"{ref} -> {under[0]}, this card's lock")
-    return under[0] if under else ref
+    return (under[0] if under else ref) + at + rev
+
+
+def pinned(ref: str, rows: list[tuple[str, object]], directory: pathlib.Path) -> tuple[str, str, str | None]:
+    """`ref` at the hub revision its newest lock for this GPU was tuned at (the tools record it beside the lock
+    history: `plans.source`), that revision and the model id whose lock recorded it; ("", None: none, logged why)
+    when `ref` names its own `@<revision>`, or no usable lock records one. Its locks: a locked model id's
+    (`<name>@<build>`); else those under its repository (the first two segments), and of those, where `ref` names a
+    tag or a file, only the ones of its name or whose name ends in it. The newest (`rank`): of its exact name first,
+    then (a tag) the shortest name, this card's over borrowed, then by commit date (one without: last), then by model
+    id."""
+    ids, usable = [m for m, _ in rows], {m: found[1] for m, found in rows if isinstance(found, tuple)}
+    if "@" in ref and ref not in ids:
+        return ref, "", None                                  # the user's revision
+    name, parts = ref.rpartition("@")[0] or ref.rstrip("/"), re.split(r"[:/@]", ref.rstrip("/"))
+    tail = re.sub(r"\.[a-z]+$", "", parts[-1].lower()) if len(parts) > 2 else ""
+    under = [ref] if ref in ids else [m for m in ids if re.split(r"[:/@]", m)[:2] == parts[:2] and (
+        (n := m.rpartition("@")[0]) == name or n.lower().endswith(tail))]
+    src = {m: plans.source(directory, m) for m in under}
+
+    def rank(m: str) -> tuple:                               # (a tag: the shortest name, as the resolver picks)
+        n = m.rpartition("@")[0]
+        return n == name, -len(n) if tail else 0, not usable[m], "date" in src[m], src[m].get("date"), m
+    top = max((m for m in under if m in usable), default=None, key=rank)
+    rev = src[top].get("revision", "") if top else ""
+    if not rev:
+        why = f"{top}'s lock records none" if top else "its locks pin other code" if under else "no lock records one"
+        _say(f"{ref}: the hub's latest revision ({why})")
+        return name, "", None
+    _say(f"{ref}: revision {rev} ({src[top].get('date', 'no date')}), {top}'s lock" + " (borrowed)" * usable[top])
+    return f"{name}@{rev}", rev, top
 
 
 def local_model(ref: str, plugins: PluginSet, kind: str | None, rows: list[tuple[str, object]],
-                fp: Fingerprint | None, host_memory: int = 0) -> str:
+                fp: Fingerprint | None, host_memory: int = 0, pinned: bool = False) -> str:
     """The local path `holon serve` serves `ref` from: an existing path as it is; else the one weight source's claim
     of `ref` (after `repo_ref`), logged, refused before fetching when larger than the GPU's memory (`fp`; None: no
     check) unless this card has a lock for it (`rows`: the lock decides what fits) or the deployment gives plugins host
@@ -333,7 +364,7 @@ def local_model(ref: str, plugins: PluginSet, kind: str | None, rows: list[tuple
         raise SystemExit(f"holon: {e}") from None
     size = f"{claim.nbytes / 2**30:.1f} GiB" if claim.nbytes else "size unknown"
     _say(f"{ref}: {claim.what} ({size})")
-    locked = name in {m.rpartition("@")[0] for m, found in rows if isinstance(found, tuple)}
+    locked = pinned or name in {m.rpartition("@")[0] for m, found in rows if isinstance(found, tuple)}
     if fp is not None and fp.vram_gib > 0 and not host_memory and not locked and claim.nbytes and \
             claim.nbytes > fp.vram_gib * 2**30:
         raise SystemExit(f"holon: {claim.what} is {size}, more than this GPU's {fp.vram_gib} GiB: it cannot fit "
@@ -472,9 +503,18 @@ def _main(argv: list[str] | None) -> None:
     fp, current = platform.fingerprint(device), plans.current_srcs(installed)
     rows = locked_models(args.plans, fp, current)          # names this card's file even under --no-lock
     sized = None if args.no_size_check or device.type != "cuda" else fp
-    model = local_model(args.model, plugins, flags.get("source"), rows, sized, flags.get("host_memory", 0))
+    ref, rev, top = (args.model, "", None) if os.path.exists(args.model) else pinned(args.model, rows, args.plans)
+    model = local_model(ref, plugins, flags.get("source"), rows, sized, flags.get("host_memory", 0), bool(rev))
     source, model_plugin = resolve_model(plugins, EngineConfig(model, source=flags.get("source")))
     found = None if args.no_lock else find_lock(args.plans, source, fp, current)
+    # A lock's revision with no lock found: the lock's file as another build (offline: the cache's) fails; another file
+    # (a tag's, the lock's ends in the tag too) serves on defaults.
+    ident = source.identity() if rev and not found and not args.no_lock else top
+    if ident != top and ident.rpartition("@")[0] == top.rpartition("@")[0]:
+        raise SystemExit(f"holon: {ref}: the files are {ident}, not {top}'s, whose lock pinned revision {rev}: "
+                         "fetch it (online; the warning above says how) or serve these without a lock: <repo>@<rev>")
+    if ident != top:
+        _say(f"{top}'s revision; {args.model} picks {ident}, which has no current lock here")
     # Fitted to this machine (docs/dev/v1-auto-config.md): the lock's files, a spill, the host budget (pin lock held
     # from the reading until an engine is ready), no defaults entry for a lock whose defaults cannot hold the model.
     keys = [*found[0].plan.engine.get("plugin_options", {}), *found[0].plan.sources] if found else []
