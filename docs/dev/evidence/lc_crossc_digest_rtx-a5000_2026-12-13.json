@@ -1,0 +1,99 @@
+{
+ "what": "the cross-C output-digest check (coordinator: 2(b) and the RULER / 2(c) results carry across qsa.cache_tokens and to the final head only if the long-context output digests match, MTP on, at >= 131K, every C evicting)",
+ "gpu": "NVIDIA RTX A5000",
+ "lock": "the RTX 3090's 9.lock (262,144, host, MTP on), --max-model-len 262144, plus --plugin-options qsa.cache_tokens=<C> where not the default",
+ "request": "bench/serve_memory.py: one request, a 131,072-token prompt, 1,024 tokens decoded greedily, MTP drafting as the lock sets it; digest sha256(json([ids]))[:16]",
+ "runs": [
+  {
+   "head": "1922d055",
+   "qsa.cache_tokens": "default (8,192)",
+   "checkpoint": "the 85a51187 files",
+   "tokens_digest": "e0ef03d28be91bf7",
+   "H": 262144,
+   "ok": true
+  },
+  {
+   "head": "9bdf70a6",
+   "qsa.cache_tokens": "default (8,192)",
+   "checkpoint": "the 85a51187 files",
+   "tokens_digest": "e0ef03d28be91bf7",
+   "H": 262144,
+   "ok": true
+  },
+  {
+   "head": "9bdf70a6",
+   "qsa.cache_tokens": "24,576",
+   "checkpoint": "the 85a51187 files",
+   "tokens_digest": "e0ef03d28be91bf7",
+   "H": 262144,
+   "ok": true
+  },
+  {
+   "head": "9bdf70a6",
+   "qsa.cache_tokens": "the floor (4,104)",
+   "checkpoint": "the 85a51187 files",
+   "tokens_digest": "e0ef03d28be91bf7",
+   "H": 262144,
+   "ok": true
+  },
+  {
+   "head": "37b7b481",
+   "qsa.cache_tokens": "default (8,192)",
+   "checkpoint": "the 85a51187 files",
+   "tokens_digest": "e0ef03d28be91bf7",
+   "H": 262144,
+   "ok": true
+  },
+  {
+   "head": "37b7b481",
+   "qsa.cache_tokens": "24,576",
+   "checkpoint": "the 85a51187 files",
+   "tokens_digest": "e0ef03d28be91bf7",
+   "H": 262144,
+   "ok": true
+  },
+  {
+   "head": "37b7b481",
+   "qsa.cache_tokens": "the floor (4,104)",
+   "checkpoint": "the 85a51187 files",
+   "tokens_digest": "e0ef03d28be91bf7",
+   "H": 262144,
+   "ok": true
+  },
+  {
+   "head": "fb03def4",
+   "qsa.cache_tokens": "default (8,192)",
+   "checkpoint": "the 85a51187 files",
+   "tokens_digest": "e0ef03d28be91bf7",
+   "H": 262144,
+   "ok": true
+  },
+  {
+   "head": "fb03def4",
+   "qsa.cache_tokens": "24,576",
+   "checkpoint": "the 85a51187 files",
+   "tokens_digest": "e0ef03d28be91bf7",
+   "H": 262144,
+   "ok": true
+  },
+  {
+   "head": "fb03def4",
+   "qsa.cache_tokens": "the floor (4,104)",
+   "checkpoint": "the 85a51187 files",
+   "tokens_digest": "e0ef03d28be91bf7",
+   "H": 262144,
+   "ok": true
+  },
+  {
+   "head": "fb03def4",
+   "qsa.cache_tokens": "default (8,192)",
+   "checkpoint": "the 3260a77d files (the moved main: a different MTP head) under the same lock",
+   "tokens_digest": "e0ef03d28be91bf7",
+   "H": 262144,
+   "ok": true
+  }
+ ],
+ "result": "every digest equal: e0ef03d28be91bf7 at every C and every head, and with the moved main's MTP head",
+ "verdict": "carries (no 2(b) rerun needed for any C; RULER and 2(c) carry to the final head)",
+ "date": "2026-12-13"
+}

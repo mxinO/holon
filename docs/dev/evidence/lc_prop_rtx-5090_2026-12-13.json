@@ -1,0 +1,281 @@
+{
+ "task": "the RTX 5090's propagation round at fb03def4 (long-context step 6): `holon_tools propagate` (snapshot x3, no --approve; online, so the source.toml sidecars are recorded) of every lock of the class the branch outdates",
+ "date": "2026-12-13",
+ "gpu": "NVIDIA GeForce RTX 5090",
+ "head": "fb03def47cdbe8bd8736c1ab058553e7b84e1cd8 (clean detached checkout; porcelain empty before the five f192ce12-round locks were copied in byte for byte)",
+ "head_at_end": "fb03def47cdbe8bd8736c1ab058553e7b84e1cd8",
+ "stack": "python 3.12.12, torch 2.11.0+cu130, triton 3.6.0",
+ "propagate_command": "python -m holon_tools propagate <model> <judge args> --prompts <set> --snapshot-runs 3 <the lock's [engine] as flags>",
+ "copied_in_from_the_f192ce12_round": [
+  "plans/Qwen/Qwen3-8B@f1add50ee1c6e469/rtx-5090/cu130-torch2.11/28.lock 68c89df95aaa1cf9",
+  "plans/unsloth/Qwen3-30B-A3B-GGUF/Qwen3-30B-A3B-Q4_K_M@9f1a24700a339b09/rtx-5090/cu130-torch2.11/24.lock 8b8f9bd3a838a57f",
+  "plans/unsloth/Qwen3-8B-GGUF/Qwen3-8B-Q4_K_M@120307ba529eb243/rtx-5090/cu130-torch2.11/23.lock f0d99f7cc2096d3d",
+  "plans/unsloth/Qwen3.8-27B-GGUF/Qwen3.8-27B-UD-Q4_K_M@322e194ff79741c7/rtx-5090/cu130-torch2.11/24.lock 5e7d54415999d5b5",
+  "plans/unsloth/Qwen4-35B-A3B-GGUF/Qwen4-35B-A3B-UD-Q4_K_XL@1de1def5050b865f/rtx-5090/cu130-torch2.11/11.lock 7649a25132017cb8"
+ ],
+ "classes": {
+  "NVIDIA GeForce RTX 5090": {
+   "locks": {
+    "8b-bf16": {
+     "before": "plans/Qwen/Qwen3-8B@f1add50ee1c6e469/rtx-5090/cu130-torch2.11/28.lock",
+     "after": "plans/Qwen/Qwen3-8B@f1add50ee1c6e469/rtx-5090/cu130-torch2.11/29.lock",
+     "verdict": "advance",
+     "exit": 0,
+     "verdict_lines": [
+      "verdict: advance",
+      "  commit: f192ce12e82ea85fda3131694e3b424ad2552219 -> fb03def47cdbe8bd8736c1ab058553e7b84e1cd8",
+      "  unit:holon: 0.3.0 src2:sha256:0e19 -> 0.3.0 src2:sha256:a96f",
+      "  unit:std.weights.hf: 1.0.0 src2:sha256:3f6b -> 1.0.0 src2:sha256:567f",
+      "  snapshot trace byte-identical",
+      "  trace covered step widths 1-55, 57, 59, 61-64, prefix tokens saved 2064"
+     ],
+     "snapshot_trace_byte_identical": true,
+     "source_toml": {
+      "action": "wrote",
+      "revision": "b968826d9c46dd6066d109eabc6255188de91218",
+      "date": "2025-07-26T03:49:13+00:00"
+     },
+     "lock_sha256": "aa2252c178aa7551d6935f192e8d3afa8dc914e2aa18ff018f0f7f60382853ef",
+     "before_lock_sha256": "68c89df95aaa1cf93fb919aa5cf4bc2782de299fc3373427b0451973089d2738",
+     "memory_fraction": "not on the command line (the tools' 0.9 default, tools/README.md)",
+     "host_memory_flag": "--host-memory not set",
+     "warm_up_lines": [
+      "holon: warming up kernels (compiling for this GPU on a first start only; cached afterwards)",
+      "holon: warming up kernels (compiling for this GPU on a first start only; cached afterwards)",
+      "holon: kernels warm (cached)"
+     ],
+     "seconds": 132,
+     "oom_lines_in_log": 0
+    },
+    "8b-q4_k_m": {
+     "before": "plans/unsloth/Qwen3-8B-GGUF/Qwen3-8B-Q4_K_M@120307ba529eb243/rtx-5090/cu130-torch2.11/23.lock",
+     "after": "plans/unsloth/Qwen3-8B-GGUF/Qwen3-8B-Q4_K_M@120307ba529eb243/rtx-5090/cu130-torch2.11/24.lock",
+     "verdict": "advance",
+     "exit": 0,
+     "verdict_lines": [
+      "verdict: advance",
+      "  commit: f192ce12e82ea85fda3131694e3b424ad2552219 -> fb03def47cdbe8bd8736c1ab058553e7b84e1cd8",
+      "  unit:holon: 0.3.0 src2:sha256:0e19 -> 0.3.0 src2:sha256:a96f",
+      "  unit:std.weights.gguf: 1.0.0 src2:sha256:bd28 -> 1.0.0 src2:sha256:bd4c",
+      "  snapshot trace byte-identical",
+      "  trace covered step widths 1-48, prefix tokens saved 2064"
+     ],
+     "snapshot_trace_byte_identical": true,
+     "source_toml": {
+      "action": "wrote",
+      "revision": "a6adef130ffb23ddaf1a62fec9dced968c9bc482",
+      "date": "2025-06-08T08:09:00+00:00"
+     },
+     "lock_sha256": "39f40ef484fcc63408d7ab429bfec7c63095de829d09a28939791d33f154b03d",
+     "before_lock_sha256": "f0d99f7cc2096d3d2a565565aeb5177f6a4c2956e79ff6bf3ef161f7a5f7d4c3",
+     "memory_fraction": "not on the command line (the tools' 0.9 default, tools/README.md)",
+     "host_memory_flag": "--host-memory not set",
+     "warm_up_lines": [
+      "holon: warming up kernels (compiling for this GPU on a first start only; cached afterwards)",
+      "holon: kernels warm (cached)",
+      "holon: kernels warm (cached)"
+     ],
+     "seconds": 79,
+     "oom_lines_in_log": 0
+    },
+    "30b-q4_k_m": {
+     "before": "plans/unsloth/Qwen3-30B-A3B-GGUF/Qwen3-30B-A3B-Q4_K_M@9f1a24700a339b09/rtx-5090/cu130-torch2.11/24.lock",
+     "after": "plans/unsloth/Qwen3-30B-A3B-GGUF/Qwen3-30B-A3B-Q4_K_M@9f1a24700a339b09/rtx-5090/cu130-torch2.11/25.lock",
+     "verdict": "advance",
+     "exit": 0,
+     "verdict_lines": [
+      "verdict: advance",
+      "  commit: f192ce12e82ea85fda3131694e3b424ad2552219 -> fb03def47cdbe8bd8736c1ab058553e7b84e1cd8",
+      "  unit:holon: 0.3.0 src2:sha256:0e19 -> 0.3.0 src2:sha256:a96f",
+      "  unit:std.weights.gguf: 1.0.0 src2:sha256:bd28 -> 1.0.0 src2:sha256:bd4c",
+      "  snapshot trace byte-identical",
+      "  trace covered step widths 1-55, 57, 59, 61-64, prefix tokens saved 2064"
+     ],
+     "snapshot_trace_byte_identical": true,
+     "source_toml": {
+      "action": "wrote",
+      "revision": "d5b1d57bd0b504ac62ae6c725904e96ef228dc74",
+      "date": "2025-06-08T08:10:02+00:00"
+     },
+     "lock_sha256": "5e0ddf216f0e63de4844de8f0d81f9b42421ea7c9b840eb434438ed80341f304",
+     "before_lock_sha256": "8b8f9bd3a838a57f97ba1dbdce944648e3fabc6a2e4e0a1713ac1ab94c7b18e6",
+     "memory_fraction": "not on the command line (the tools' 0.9 default, tools/README.md)",
+     "host_memory_flag": "--host-memory not set",
+     "warm_up_lines": [
+      "holon: warming up kernels (compiling for this GPU on a first start only; cached afterwards)",
+      "holon: warming up kernels (compiling for this GPU on a first start only; cached afterwards)",
+      "holon: kernels warm (cached)"
+     ],
+     "seconds": 144,
+     "oom_lines_in_log": 0
+    },
+    "27b-ud-q4_k_m-tier": {
+     "before": "plans/unsloth/Qwen3.8-27B-GGUF/Qwen3.8-27B-UD-Q4_K_M@322e194ff79741c7/rtx-5090/cu130-torch2.11/24.lock",
+     "after": "plans/unsloth/Qwen3.8-27B-GGUF/Qwen3.8-27B-UD-Q4_K_M@322e194ff79741c7/rtx-5090/cu130-torch2.11/25.lock",
+     "verdict": "advance",
+     "exit": 0,
+     "verdict_lines": [
+      "verdict: advance",
+      "  commit: f192ce12e82ea85fda3131694e3b424ad2552219 -> fb03def47cdbe8bd8736c1ab058553e7b84e1cd8",
+      "  unit:holon: 0.3.0 src2:sha256:0e19 -> 0.3.0 src2:sha256:a96f",
+      "  unit:std.weights.gguf: 1.0.0 src2:sha256:bd28 -> 1.0.0 src2:sha256:bd4c",
+      "  snapshot trace byte-identical",
+      "  trace covered step widths 1-5, prefix tokens saved 2048"
+     ],
+     "snapshot_trace_byte_identical": true,
+     "source_toml": {
+      "action": "wrote",
+      "revision": "4ca720788d1e01f1bff70c033e0d0028fd02e502",
+      "date": "2026-08-20T12:04:25+00:00"
+     },
+     "lock_sha256": "9b4e24ba67989c28271a244acb9a3d20a859dcf496a922dc8a3fef2e8876a9e9",
+     "before_lock_sha256": "5e7d54415999d5b5c998eacf7e5fbac3fe803ad9ca82d027cef85547810178d9",
+     "memory_fraction": "not on the command line (the tools' 0.9 default, tools/README.md)",
+     "host_memory_flag": "--host-memory set (value removed)",
+     "warm_up_lines": [
+      "holon: warming up kernels (compiling for this GPU on a first start only; cached afterwards)",
+      "holon: warming up kernels (compiling for this GPU on a first start only; cached afterwards)",
+      "holon: kernels warm (cached)"
+     ],
+     "seconds": 200,
+     "oom_lines_in_log": 0
+    },
+    "qwen4-35b": {
+     "before": "plans/unsloth/Qwen4-35B-A3B-GGUF/Qwen4-35B-A3B-UD-Q4_K_XL@1de1def5050b865f/rtx-5090/cu130-torch2.11/11.lock",
+     "after": "plans/unsloth/Qwen4-35B-A3B-GGUF/Qwen4-35B-A3B-UD-Q4_K_XL@1de1def5050b865f/rtx-5090/cu130-torch2.11/12.lock",
+     "verdict": "advance",
+     "exit": 0,
+     "verdict_lines": [
+      "verdict: advance",
+      "  commit: f192ce12e82ea85fda3131694e3b424ad2552219 -> fb03def47cdbe8bd8736c1ab058553e7b84e1cd8",
+      "  unit:holon: 0.3.0 src2:sha256:0e19 -> 0.3.0 src2:sha256:a96f",
+      "  unit:std.weights.gguf: 1.0.0 src2:sha256:bd28 -> 1.0.0 src2:sha256:bd4c",
+      "  snapshot trace byte-identical",
+      "  trace covered step widths 1-4, prefix tokens saved 2048"
+     ],
+     "snapshot_trace_byte_identical": true,
+     "source_toml": {
+      "action": "wrote",
+      "revision": "85a51187d937d87d799be9a10fa30732ee31432c",
+      "date": "2026-12-04T05:25:36+00:00"
+     },
+     "lock_sha256": "9b7ad5fc620fab571e4e65698ef826739665e923d6d467f54a8c864ca186c739",
+     "before_lock_sha256": "7649a25132017cb8c81e9d6767b24398939bb35ce98054696d7d7664de8d3033",
+     "memory_fraction": 0.0,
+     "host_memory_flag": "--host-memory set (value removed)",
+     "warm_up_lines": [
+      "holon: warming up kernels (compiling for this GPU on a first start only; cached afterwards)",
+      "holon: warming up kernels (compiling for this GPU on a first start only; cached afterwards)",
+      "holon: kernels warm (cached)"
+     ],
+     "seconds": 399,
+     "placement_line": "holon: std.mixers.qsa: KV in VRAM (qsa.kv=device) where auto would stream it; --plugin-options qsa.kv=host streams it from host RAM (the context line says what the pools hold)",
+     "oom_lines_in_log": 0
+    },
+    "fn-IQ3_S": {
+     "before": "plans/ISTA-DASLab/Qwen3.8-Flash-Next-GSQ-RCO-GGUF/Qwen3.8-Flash-Next-GSQ-RCO-IQ3_S@26ec2600cd9e57d7/rtx-5090/cu130-torch2.11/20.lock",
+     "after": "plans/ISTA-DASLab/Qwen3.8-Flash-Next-GSQ-RCO-GGUF/Qwen3.8-Flash-Next-GSQ-RCO-IQ3_S@26ec2600cd9e57d7/rtx-5090/cu130-torch2.11/21.lock",
+     "verdict": "advance",
+     "exit": 0,
+     "verdict_lines": [
+      "verdict: advance",
+      "  commit: d8ca1d3d4c327815d06b2830fb5203fecb2e4c3f -> fb03def47cdbe8bd8736c1ab058553e7b84e1cd8",
+      "  unit:holon: 0.3.0 src2:sha256:b5a1 -> 0.3.0 src2:sha256:a96f",
+      "  unit:kernels.flashinfer: 1.0.0 src2:sha256:e80a -> 1.0.0 src2:sha256:13ed",
+      "  unit:kernels.qsa_triton: 1.0.0 src2:sha256:7a55 -> 1.0.0 src2:sha256:6901",
+      "  unit:kernels.triton_attn: 1.0.0 src2:sha256:9da6 -> 1.0.0 src2:sha256:3a49",
+      "  unit:std.mixers.gqa: 1.1.0 src2:sha256:5286 -> 1.1.0 src2:sha256:62a8",
+      "  unit:std.mixers.qsa: 1.0.0 src2:sha256:9f58 -> 1.0.0 src2:sha256:0acf",
+      "  unit:std.state.recurrent: 1.0.0 src2:sha256:c484 -> 1.0.0 src2:sha256:cbb3",
+      "  unit:std.weights.gguf: 1.0.0 src2:sha256:bd28 -> 1.0.0 src2:sha256:bd4c",
+      "  snapshot trace byte-identical",
+      "  trace covered step widths 1-2, prefix tokens saved 2048"
+     ],
+     "snapshot_trace_byte_identical": true,
+     "source_toml": {
+      "action": "wrote",
+      "revision": "ed59f92082b1e93c0e96d60a8b11aab089b52f09",
+      "date": "2026-09-29T10:28:23+00:00"
+     },
+     "lock_sha256": "d4e357d15dad181d369ff64c6145813976590c177803fe81bcf77289753159ee",
+     "before_lock_sha256": "c34715ec9142fbc57e2b59bbc903e2bdb209e922b358cad41b21ced791967d78",
+     "memory_fraction": 0.985,
+     "host_memory_flag": "--host-memory set (value removed)",
+     "warm_up_lines": [
+      "holon: warming up kernels (compiling for this GPU on a first start only; cached afterwards)",
+      "holon: warming up kernels (compiling for this GPU on a first start only; cached afterwards)",
+      "holon: kernels warm (cached)"
+     ],
+     "seconds": 374,
+     "routing_profile": "the lock's named profile not beside the checkpoint; the shipped one used: 97f6fb8b563fb5f9-Qwen3.8-Flash-Next-GSQ-RCO-IQ3_S-00001-of-00002.profile.json",
+     "oom_lines_in_log": 0
+    },
+    "glm": {
+     "before": "plans/peasantsmith/GLM-5.3-Flash-Maya-GGUF/GLM-5.3-Flash-Maya-S-v2-IQ2_XXS@771c37e77b593850/rtx-5090/cu130-torch2.11/16.lock",
+     "after": "plans/peasantsmith/GLM-5.3-Flash-Maya-GGUF/GLM-5.3-Flash-Maya-S-v2-IQ2_XXS@771c37e77b593850/rtx-5090/cu130-torch2.11/17.lock",
+     "verdict": "advance",
+     "exit": 0,
+     "verdict_lines": [
+      "verdict: advance",
+      "  commit: d8ca1d3d4c327815d06b2830fb5203fecb2e4c3f -> fb03def47cdbe8bd8736c1ab058553e7b84e1cd8",
+      "  unit:holon: 0.3.0 src2:sha256:b5a1 -> 0.3.0 src2:sha256:a96f",
+      "  unit:kernels.flashinfer: 1.0.0 src2:sha256:e80a -> 1.0.0 src2:sha256:13ed",
+      "  unit:kernels.qsa_triton: 1.0.0 src2:sha256:7a55 -> 1.0.0 src2:sha256:6901",
+      "  unit:std.mixers.qsa: 1.0.0 src2:sha256:9f58 -> 1.0.0 src2:sha256:0acf",
+      "  unit:std.state.recurrent: 1.0.0 src2:sha256:c484 -> 1.0.0 src2:sha256:cbb3",
+      "  unit:std.weights.gguf: 1.0.0 src2:sha256:bd28 -> 1.0.0 src2:sha256:bd4c",
+      "  snapshot trace byte-identical",
+      "  trace covered step widths 1-2, prefix tokens saved 2048"
+     ],
+     "snapshot_trace_byte_identical": true,
+     "source_toml": {
+      "action": "wrote",
+      "revision": "f16ee4ba50d8fd2bb726ea1862ca6ca14ba188da",
+      "date": "2026-10-09T22:52:28+00:00"
+     },
+     "lock_sha256": "d75866d6a63b563cc0aea8490bb47758d51f04b0dfbe428b5be4e3aa32cbf46e",
+     "before_lock_sha256": "a4e036268d9ea5280d97e8ab663199c58476aa203d1f2c56e1445b35e46416d3",
+     "memory_fraction": 0.985,
+     "host_memory_flag": "--host-memory set (value removed)",
+     "warm_up_lines": [
+      "holon: warming up kernels (compiling for this GPU on a first start only; cached afterwards)",
+      "holon: warming up kernels (compiling for this GPU on a first start only; cached afterwards)",
+      "holon: kernels warm (cached)"
+     ],
+     "seconds": 648,
+     "routing_profile": "the lock's named profile not beside the checkpoint; the shipped one used: 56f7bcbc37dd402a-GLM-5.3-Flash-Maya-S-v2-IQ2_XXS-00001-of-00003.profile.json",
+     "oom_lines_in_log": 0
+    }
+   },
+   "check_locks_release_outdated_of_this_class": [],
+   "check_locks_note": "check_locks --release on the round's checkout lists 140 outdated-lock lines, all of the RTX 3090, 4090 and 5080 classes (their rounds ran in their own checkouts); none of this class",
+   "round_seconds": 2043
+  }
+ },
+ "flash_next_iq3_s": {
+  "claim": "the RTX 5090's propagation of Qwen3.8-Flash-Next IQ3_S at memory fraction 0.985 passes at fb03def4 (its 21.lock), with no OOM in the warm-up",
+  "command_line_memory_fraction": "--memory-fraction 0.985",
+  "log_lines": [
+   "holon: warming up kernels (compiling for this GPU on a first start only; cached afterwards)",
+   "holon: warming up kernels (compiling for this GPU on a first start only; cached afterwards)",
+   "holon: kernels warm (cached)",
+   "verdict: advance",
+   "  commit: d8ca1d3d4c327815d06b2830fb5203fecb2e4c3f -> fb03def47cdbe8bd8736c1ab058553e7b84e1cd8",
+   "  unit:holon: 0.3.0 src2:sha256:b5a1 -> 0.3.0 src2:sha256:a96f",
+   "  unit:kernels.flashinfer: 1.0.0 src2:sha256:e80a -> 1.0.0 src2:sha256:13ed",
+   "  unit:kernels.qsa_triton: 1.0.0 src2:sha256:7a55 -> 1.0.0 src2:sha256:6901",
+   "  unit:kernels.triton_attn: 1.0.0 src2:sha256:9da6 -> 1.0.0 src2:sha256:3a49",
+   "  unit:std.mixers.gqa: 1.1.0 src2:sha256:5286 -> 1.1.0 src2:sha256:62a8",
+   "  unit:std.mixers.qsa: 1.0.0 src2:sha256:9f58 -> 1.0.0 src2:sha256:0acf",
+   "  unit:std.state.recurrent: 1.0.0 src2:sha256:c484 -> 1.0.0 src2:sha256:cbb3",
+   "  unit:std.weights.gguf: 1.0.0 src2:sha256:bd28 -> 1.0.0 src2:sha256:bd4c",
+   "  snapshot trace byte-identical",
+   "  trace covered step widths 1-2, prefix tokens saved 2048"
+  ],
+  "exit": 0,
+  "oom_lines_in_log": 0,
+  "after": "plans/ISTA-DASLab/Qwen3.8-Flash-Next-GSQ-RCO-GGUF/Qwen3.8-Flash-Next-GSQ-RCO-IQ3_S@26ec2600cd9e57d7/rtx-5090/cu130-torch2.11/21.lock",
+  "lock_sha256": "d4e357d15dad181d369ff64c6145813976590c177803fe81bcf77289753159ee"
+ },
+ "verdict": "every lock of the class advances (snapshot trace byte-identical over 3 runs), exit 0"
+}

@@ -1,0 +1,107 @@
+{
+ "what": "acceptance 1(b) and 1(e) (docs/dev/v1-long-context.md §1): the tiny Qwen4 (built in process), qsa.kv=host against qsa.kv=device bitwise through the trace, and each plant in judge/holon_judge/planted.py run against that trace, where it must fail",
+ "head": "5816cd45 (the code as fb03def4 but judge/: the judge's import fix 5261d832; plants patch std's oracle)",
+ "device": "CPU (float32), no GPU",
+ "command": "pytest plugins/tests/test_qsa_stream.py -m \"\" -rA",
+ "torch": "2.11.0+cu130",
+ "results": {
+  "test_streamed_is_bitwise_resident_through_the_trace": "PASSED",
+  "test_plants_fail[no_mirror]": "PASSED",
+  "test_plants_fail[mtp_no_mirror]": "PASSED",
+  "test_plants_fail[no_seed_refresh]": "PASSED",
+  "test_plants_fail[stale_map]": "PASSED",
+  "test_plants_fail[no_epoch]": "PASSED",
+  "test_plants_fail[no_materialize_bump]": "PASSED",
+  "test_plants_fail[select_bound_short]": "PASSED",
+  "test_plants_fail[dma_last_run_kv]": "PASSED",
+  "test_plants_fail[dma_last_run_raw]": "PASSED",
+  "test_plants_fail[dma_no_part]": "PASSED",
+  "test_plants_fail[dma_no_raw_gather]": "PASSED",
+  "test_plants_fail[qsa_meta_off_by_one]": "PASSED",
+  "test_plants_fail[qsa_dense_rows_skip]": "PASSED",
+  "test_a_streamed_start_mixing_row_kinds_is_refused": "PASSED"
+ },
+ "baseline": "test_streamed_is_bitwise_resident_through_the_trace PASSED (the streamed engine bitwise the resident one through the trace: tokens, logits and drafts)",
+ "plants": {
+  "no_mirror": {
+   "fired": {
+    "eager": 11
+   },
+   "trace": "fails (the test passes only if the plant's run raises the trace's AssertionError)"
+  },
+  "mtp_no_mirror": {
+   "fired": {
+    "eager": 4
+   },
+   "trace": "fails (the test passes only if the plant's run raises the trace's AssertionError)"
+  },
+  "no_seed_refresh": {
+   "fired": {
+    "eager": 2
+   },
+   "trace": "fails (the test passes only if the plant's run raises the trace's AssertionError)"
+  },
+  "stale_map": {
+   "fired": {
+    "eager": 1
+   },
+   "trace": "fails (the test passes only if the plant's run raises the trace's AssertionError)"
+  },
+  "no_epoch": {
+   "fired": {
+    "eager": 3384
+   },
+   "trace": "fails (the test passes only if the plant's run raises the trace's AssertionError)"
+  },
+  "no_materialize_bump": {
+   "fired": {
+    "reset_padding": 1
+   },
+   "trace": "fails (the test passes only if the plant's run raises the trace's AssertionError)"
+  },
+  "select_bound_short": {
+   "fired": {
+    "eager": 2
+   },
+   "trace": "fails (the test passes only if the plant's run raises the trace's AssertionError)"
+  },
+  "dma_last_run_kv": {
+   "fired": {
+    "eager": 6
+   },
+   "trace": "fails (the test passes only if the plant's run raises the trace's AssertionError)"
+  },
+  "dma_last_run_raw": {
+   "fired": {
+    "eager": 24
+   },
+   "trace": "fails (the test passes only if the plant's run raises the trace's AssertionError)"
+  },
+  "dma_no_part": {
+   "fired": {
+    "eager": 6
+   },
+   "trace": "fails (the test passes only if the plant's run raises the trace's AssertionError)"
+  },
+  "dma_no_raw_gather": {
+   "fired": {
+    "eager": 8
+   },
+   "trace": "fails (the test passes only if the plant's run raises the trace's AssertionError)"
+  },
+  "qsa_meta_off_by_one": {
+   "fired": {
+    "eager": 81
+   },
+   "trace": "fails (the test passes only if the plant's run raises the trace's AssertionError)"
+  },
+  "qsa_dense_rows_skip": {
+   "fired": {
+    "eager": 1
+   },
+   "trace": "fails (the test passes only if the plant's run raises the trace's AssertionError)"
+  }
+ },
+ "summary": "15 passed, 0 failed; 13 plants, each fired and each failed the trace",
+ "date": "2026-12-13"
+}

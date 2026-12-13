@@ -1,0 +1,244 @@
+{
+ "task": "long-context acceptance 2(b): q8_0 KV at length (holon_judge kv-length), the RTX 5090's newest Qwen4 lock (10.lock) with q8_0 KV streamed (qsa.kv=host) against the same engine with bf16 KV resident",
+ "date": "2026-12-12",
+ "gpu": "NVIDIA RTX PRO 6000 Blackwell Workstation Edition",
+ "git_commit": "a694807e48af7c859a2d15c2e43c9a25bc40d12d",
+ "head_check": {
+  "start": {
+   "rev_parse": "a694807e48af7c859a2d15c2e43c9a25bc40d12d",
+   "porcelain": ""
+  },
+  "end": {
+   "rev_parse": "a694807e48af7c859a2d15c2e43c9a25bc40d12d",
+   "porcelain": ""
+  }
+ },
+ "delta_from_a0c99aac": "bench- and judge-only commits (serve_lock, offload_ctx, serve_memory, the qwen4-long corpus, holon_judge kv-length, build.py --recall-lengths); no engine or kernel change",
+ "command": "python -m holon_judge kv-length --model <Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf> --lock plans/unsloth/Qwen4-35B-A3B-GGUF/Qwen4-35B-A3B-UD-Q4_K_XL@1de1def5050b865f/rtx-5090/cu130-torch2.11/10.lock --engine-args '--plugin-options qsa.kv=host' --json kv_length.json",
+ "bar": "pass if at 64K and at 128K the KL mean <= max(0.02, 1.5 x KL(32K)) and top-1 >= top-1(32K) - 0.01 (acceptance 2(b))",
+ "verdict": "pass",
+ "note": "card: the RTX PRO 6000 Blackwell Workstation Edition (96 GB, sm_120)",
+ "result": {
+  "by_length": {
+   "32768": {
+    "n": 2048,
+    "kl_mean": 0.06611948446794261,
+    "kl_p50": 0.0010929464592420567,
+    "kl_p99": 1.2708874444012317,
+    "kl_max": 7.8829825884150235,
+    "top1": 0.92626953125,
+    "top1_confident": 0.944332998996991,
+    "missing": 0.13125
+   },
+   "65536": {
+    "n": 2048,
+    "kl_mean": 0.08692503938196956,
+    "kl_p50": 0.0011568970202194859,
+    "kl_p99": 1.5295111990156387,
+    "kl_max": 11.327272285610066,
+    "top1": 0.9384765625,
+    "top1_confident": 0.9513784461152882,
+    "missing": 0.13212890625,
+    "kl_mean_max": 0.09917922670191391,
+    "top1_min": 0.91626953125,
+    "passed": true
+   },
+   "131072": {
+    "n": 2048,
+    "kl_mean": 0.06873526188427644,
+    "kl_p50": 0.0015733974129111777,
+    "kl_p99": 1.5496178405046583,
+    "kl_max": 7.514020035545608,
+    "top1": 0.93603515625,
+    "top1_confident": 0.9451371571072319,
+    "missing": 0.13447265625,
+    "kl_mean_max": 0.09917922670191391,
+    "top1_min": 0.91626953125,
+    "passed": true
+   }
+  },
+  "passed": true,
+  "model": "unsloth/Qwen4-35B-A3B-GGUF/Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002",
+  "lock": "plans/unsloth/Qwen4-35B-A3B-GGUF/Qwen4-35B-A3B-UD-Q4_K_XL@1de1def5050b865f/rtx-5090/cu130-torch2.11/10.lock",
+  "engine_args": "--plugin-options qsa.kv=host",
+  "lengths": [
+   32768,
+   65536,
+   131072
+  ],
+  "positions": 512,
+  "k": 20,
+  "commit": "a748c69c9836bb57e66734e631b6e50ee61aa569",
+  "documents": [
+   {
+    "name": "source@a748c69c",
+    "own": 131072,
+    "filler": null
+   },
+   {
+    "name": "agent-files-24k",
+    "own": 24645,
+    "filler": [
+     0,
+     106427
+    ]
+   },
+   {
+    "name": "chat-multiturn-20k",
+    "own": 19327,
+    "filler": [
+     106427,
+     218172
+    ]
+   },
+   {
+    "name": "math-think-12k",
+    "own": 11761,
+    "filler": [
+     218172,
+     337483
+    ]
+   }
+  ],
+  "prompts": [
+   {
+    "id": "source@a748c69c@32768",
+    "n_tokens": 33280
+   },
+   {
+    "id": "agent-files-24k@32768",
+    "n_tokens": 33280
+   },
+   {
+    "id": "chat-multiturn-20k@32768",
+    "n_tokens": 33280
+   },
+   {
+    "id": "math-think-12k@32768",
+    "n_tokens": 33280
+   },
+   {
+    "id": "source@a748c69c@65536",
+    "n_tokens": 66048
+   },
+   {
+    "id": "agent-files-24k@65536",
+    "n_tokens": 66048
+   },
+   {
+    "id": "chat-multiturn-20k@65536",
+    "n_tokens": 66048
+   },
+   {
+    "id": "math-think-12k@65536",
+    "n_tokens": 66048
+   },
+   {
+    "id": "source@a748c69c@131072",
+    "n_tokens": 131584
+   },
+   {
+    "id": "agent-files-24k@131072",
+    "n_tokens": 131584
+   },
+   {
+    "id": "chat-multiturn-20k@131072",
+    "n_tokens": 131584
+   },
+   {
+    "id": "math-think-12k@131072",
+    "n_tokens": 131584
+   }
+  ],
+  "arms": {
+   "candidate": {
+    "prompts": "kv-length",
+    "prompts_sha256": "946148b7ee97c610af6e7257cf5d2ebd940e47b986b787a2d882938c7795e64b",
+    "source": "holon",
+    "calls": {
+     "mmq/q8_1": 22670,
+     "mmvq/q8_1": 0
+    },
+    "head_calls": {
+     "mmq/q8_1": 2056,
+     "mmvq/q8_1": 12
+    },
+    "kv": "q8_0",
+    "mmvq_rows": {
+     "q8_0/2048x12288": 8,
+     "q8_0/2048x64": 8,
+     "q8_0/4096x2048": 8,
+     "q8_0/512x2048": 8,
+     "q8_0/2048x1024": 8,
+     "q8_0/2048x9216": 8,
+     "q6_k/2048x248320": 7
+    },
+    "k": 20,
+    "wall_s": 167.07,
+    "max_model_len": 131585,
+    "plugin_options": {
+     "ffn.shared_gate": "fused",
+     "ggml_cuda.pass_rows": "4096",
+     "hc.prefill": "bf16x3",
+     "hc.verify": "tc",
+     "kv.format": "q8_0",
+     "moe.router_dtype": "bfloat16",
+     "qsa.topk_tail": "on",
+     "recurrent.checkpoints": "5",
+     "recurrent.policy": "prompt_end,branch",
+     "rows.place": "ple:host,token_embd:host",
+     "spec.cost": "1.22",
+     "spec.k": "2",
+     "state_tier.host.bytes": "4GiB",
+     "state_tier.step_cost": "0.00329538,7.52825e-05,0.000330672",
+     "qsa.kv": "host"
+    },
+    "plan_id": "sha256:9766f17307a4f7ab77a225befd3c52281688a7c1e623e9c8a4a18e0a461dab75"
+   },
+   "reference": {
+    "prompts": "kv-length",
+    "prompts_sha256": "946148b7ee97c610af6e7257cf5d2ebd940e47b986b787a2d882938c7795e64b",
+    "source": "holon",
+    "calls": {
+     "mmq/q8_1": 22670,
+     "mmvq/q8_1": 0
+    },
+    "head_calls": {
+     "mmq/q8_1": 2056,
+     "mmvq/q8_1": 12
+    },
+    "mmvq_rows": {
+     "q8_0/2048x12288": 8,
+     "q8_0/2048x64": 8,
+     "q8_0/4096x2048": 8,
+     "q8_0/512x2048": 8,
+     "q8_0/2048x1024": 8,
+     "q8_0/2048x9216": 8,
+     "q6_k/2048x248320": 7
+    },
+    "k": 20,
+    "wall_s": 85.2,
+    "max_model_len": 131585,
+    "plugin_options": {
+     "ffn.shared_gate": "fused",
+     "ggml_cuda.pass_rows": "4096",
+     "hc.prefill": "bf16x3",
+     "hc.verify": "tc",
+     "moe.router_dtype": "bfloat16",
+     "qsa.topk_tail": "on",
+     "recurrent.checkpoints": "5",
+     "recurrent.policy": "prompt_end,branch",
+     "rows.place": "ple:host,token_embd:host",
+     "spec.cost": "1.22",
+     "spec.k": "2",
+     "state_tier.host.bytes": "4GiB",
+     "state_tier.step_cost": "0.00329538,7.52825e-05,0.000330672",
+     "qsa.kv": "device"
+    },
+    "plan_id": "sha256:cf832ae53c8064a86e82b0964b444631a0f48c8b54653cefa2e2521175bafc39"
+   }
+  },
+  "device": "NVIDIA RTX PRO 6000 Blackwell Workstation Edition",
+  "torch": "2.11.0+cu130"
+ }
+}

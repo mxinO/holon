@@ -1,0 +1,67 @@
+{
+ "what": "acceptance 6(c): the host RAM the live KV pins, a qsa.kv=host start against a qsa.kv=device start at the same small context, Qwen4-35B-A3B on the RTX A5000 with the RTX 3090's lock",
+ "gpu": "NVIDIA RTX A5000",
+ "head": "5816cd45465ff443c97d311ff66fe94b73dce4ad",
+ "checkout": "clean (empty porcelain at start and end)",
+ "lock": "unsloth/Qwen4-35B-A3B-GGUF/Qwen4-35B-A3B-UD-Q4_K_XL@1de1def5050b865f rtx-3090/cu130-torch2.11/11.lock (sha256 586292ceaae1e25c\u2026), given as the lock (the A5000 has none of its own); revision 85a51187, shard-1 blob 8d4b175f\u2026",
+ "bar": "the host RAM the live KV pins, measured as the difference of memory.current \u2212 active_file \u2212 inactive_file between a start with qsa.kv=host and one with qsa.kv=device at the same small context, equals \u00a77's figure within 5%, for max_seqs 2 and 4",
+ "formula": "the start's memory accounting: its current usage less its active and inactive file pages, read once the engine is ready and idle for 30 s",
+ "flags": "--max-model-len 32768 --max-seqs N --plugin-options qsa.kv=host|device (nothing else)",
+ "accounting": "each start under its own memory accounting with an ample limit and no swap",
+ "prediction": "H \u00d7 14,784 B (\u00a77) with H from the host start's context line, plus the pools' null units: the host start's live KV pools as the ledger holds them",
+ "max_seqs_2": {
+  "context_lines": {
+   "host": "context: the state pools hold 32768 tokens: 1 of max_seqs 2 sequences at max_model_len 32768 at once",
+   "device": "context: the state pools hold 32768 tokens: 1 of max_seqs 2 sequences at max_model_len 32768 at once"
+  },
+  "H": 32768,
+  "predicted_bytes": 484535040,
+  "predicted_per_token_part": 484442112,
+  "live_kv_pools": {
+   "state.kv": 356559360,
+   "state.idx_raw": 83927040,
+   "state.mtp.kv": 35655936,
+   "state.mtp.idx_raw": 8392704
+  },
+  "measured_bytes": {
+   "host": 46977388544,
+   "device": 46300053504,
+   "difference": 677335040
+  },
+  "ratio": 1.398,
+  "same_otherwise": {
+   "ledger_host_total_difference": 484582912,
+   "state_tier_total": {
+    "host": 8564090656,
+    "device": 8564042784
+   },
+   "note": "tier totals equal to unit rounding (idx split into idx + idx_raw on the host start, same sum); checkpoint pools identical; the other differences are device pools (qsa cache and staging, moe arena)"
+  },
+  "stat_differences_bytes": {
+   "anon": 663973888,
+   "file_mapped": 152170496,
+   "slab": 5842176,
+   "shmem": 6291456,
+   "pagetables": 1347584,
+   "file_dirty": 0,
+   "file_writeback": 0
+  },
+  "swap": {
+   "host": 0,
+   "device": 0
+  },
+  "verdict": "FAIL (+39.8% against 5%): anon differs by 664 MB against the ledger's 484.6 MB; the 179 MB beyond is outside the ledger, of the size of R's spread across starts",
+  "ledger_comparison": {
+   "ledger_host_total_difference_bytes": 484582912,
+   "predicted_live_kv_bytes": 484535040,
+   "note": "484,582,912 B (the ledgers' host totals, host start less device start) against 484,535,040 B (the live KV pools): 47,872 B apart, the tier's unit rounding; the ledger is exact, \u2248179 MB of host-mode anon is outside it"
+  },
+  "stat_breakdown_note": "host start less device start, bytes: anon, file_mapped, slab, shmem, pagetables (and file_dirty, file_writeback) in stat_differences_bytes"
+ },
+ "max_seqs_4": {
+  "host_start": "refused on every attempt in its history: engine failed to start: RuntimeError: state_tier: the payload staging pools are below their demand (max_seqs + 1 = 5 units each): plugin.conv_state.checkpoints has 3, 2949120 bytes short, plugin.ssm_state.checkpoints has 3, 125829120 bytes short, plugin.ple.history.checkpoints has 3, 32 bytes short, plugin.ple.conv.checkpoints has 3, 589824 bytes short; raise recurrent.checkpoints or give the state pools that much more memory",
+  "device_start": "not run (the run stops at a failed start)",
+  "verdict": "FAIL: no host start to measure"
+ },
+ "verdict": "FAIL for max_seqs 2 and 4; no rerun (the lead's rule); to the lead"
+}

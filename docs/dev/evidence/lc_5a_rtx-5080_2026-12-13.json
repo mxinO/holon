@@ -1,0 +1,482 @@
+{
+ "what": "acceptance 5(a) (docs/dev/v1-long-context.md §1 item 5(a)): the agents milestone's trace through bench/agent_bench.py, ABBA rounds, the new lock against the current lock, per phase the decode ratio and the TTFT-sum ratio",
+ "gpu": "NVIDIA GeForce RTX 5080",
+ "date": "2026-12-13",
+ "bar": "pass if, in the median round, every phase's decode ratio >= 0.98 and TTFT ratio >= 0.95; fail if one phase is below in every round; else 3 more rounds. Over 6 rounds (the coordinator's reading): pass if every phase's median over the 6 clears both bars, fail if a phase is below a bar in every one of the 6, else escalate; a round dropped only if void under the existing void rules",
+ "ratio_directions": {
+  "decode": "new / current tok/s: >= 0.98 means the new lock decodes no more than 2% slower",
+  "ttft": "current / new TTFT sum: >= 0.95 means the new lock's TTFT is no more than about 5% longer"
+ },
+ "median": "the median of 6 rounds: the mean of the middle two values",
+ "arms": {
+  "current": {
+   "commit": "a748c69c9836bb57e66734e631b6e50ee61aa569",
+   "lock": "rtx-5080 cu130-torch2.11 8.lock",
+   "lock_sha256": "b79a176b93bf15809b405d1d7eb6f10a1b15d246270792717d59c91870a4dab8",
+   "command": "holon serve <the 85a51187 snapshot's shard-1 file> --host 127.0.0.1 --port <port>"
+  },
+  "new": {
+   "commit": "5816cd45465ff443c97d311ff66fe94b73dce4ad (code as fb03def4 except judge/, plans/ and docs)",
+   "lock": "rtx-5080 cu130-torch2.11 12.lock (131,072, host)",
+   "lock_sha256": "b42c32c6ead87ce37663f7aa37c8ea7306cd0af3d60fa3b17973d5ad24eb91b6",
+   "command": "holon serve unsloth/Qwen4-35B-A3B-GGUF --host 127.0.0.1 --port <port>"
+  },
+  "why_they_differ": "a748c69c's holon serve pins no hub revision (an offline hub id would resolve the hub's latest), so the current arm serves the 85a51187 snapshot's file; the new arm serves the shipped user command, its lock's recorded revision 85a51187 printed. Both read the same checkpoint (identity @1de1def5050b865f); how the model argument resolves changes only the start, not the trace's timed phases",
+  "common": "no flags; each arm a clean checkout (empty porcelain in every log) with its own environment, confirmed to import its own tree; both with a measurement-only hook printing the expert store's slots once after the engine's build"
+ },
+ "pin_rule": "every start (each arm's warm start and every round's): the lock it found is the expected one under the checkpoint identity @1de1def5050b865f (the sha256 of 85a51187's shard LFS oids; 3260a77d's shard 1 differs in blk.40, so its identity differs), that lock's sha256 matches, and the start read shard-1 blob 8d; the new arm also prints 'revision 85a51187'. The current arm prints no revision line: a748c69c predates the revision pin line and is given the snapshot's file",
+ "pin_checks": {
+  "starts": 14,
+  "passed": 14,
+  "failed": 0
+ },
+ "trace": {
+  "what": "the agents milestone's default trace (seed 0), phases alternate, concurrent and side, 96 timed requests a run",
+  "sha256": "e4b6b6207e78d9dc94a74c69526053ee34b836fd4af089ede987c952a13154ab"
+ },
+ "protocol": "bench/agent_bench.py run (the new commit's): every arm a fresh server process per round with an untimed warm-up, ABBA (current first on even rounds); the clock screened before and after each block of rounds",
+ "clock": [
+  {
+   "sm_mhz": {
+    "p10": 2677.0,
+    "p50": 2685.0,
+    "p90": 2692.0
+   },
+   "power_w": 233.0,
+   "slowdown_share": 0.0,
+   "power_cap_share": 0.0,
+   "steady": true
+  },
+  {
+   "sm_mhz": {
+    "p10": 2677.0,
+    "p50": 2677.0,
+    "p90": 2692.0
+   },
+   "power_w": 234.0,
+   "slowdown_share": 0.0,
+   "power_cap_share": 0.0,
+   "steady": true
+  },
+  {
+   "sm_mhz": {
+    "p10": 2677.0,
+    "p50": 2685.0,
+    "p90": 2692.0
+   },
+   "power_w": 233.2,
+   "slowdown_share": 0.0,
+   "power_cap_share": 0.0,
+   "steady": true
+  },
+  {
+   "sm_mhz": {
+    "p10": 2677.0,
+    "p50": 2677.0,
+    "p90": 2685.0
+   },
+   "power_w": 235.5,
+   "slowdown_share": 0.0,
+   "power_cap_share": 0.0,
+   "steady": true
+  }
+ ],
+ "rounds": [
+  0,
+  1,
+  2,
+  3,
+  4,
+  5
+ ],
+ "phases": {
+  "alternate": {
+   "median_decode_ratio": 0.9941,
+   "median_ttft_ratio": 0.9905,
+   "clears_both_bars_at_median": true,
+   "below_a_bar_in_every_round": false,
+   "by_round": [
+    {
+     "round": 0,
+     "decode_cur": 219.4,
+     "decode_new": 218.2,
+     "decode_ratio_new_over_cur": 0.9945,
+     "ttft_sum_cur": 13.59,
+     "ttft_sum_new": 13.68,
+     "ttft_ratio_cur_over_new": 0.9934
+    },
+    {
+     "round": 1,
+     "decode_cur": 219.4,
+     "decode_new": 218.1,
+     "decode_ratio_new_over_cur": 0.9941,
+     "ttft_sum_cur": 13.53,
+     "ttft_sum_new": 13.67,
+     "ttft_ratio_cur_over_new": 0.9898
+    },
+    {
+     "round": 2,
+     "decode_cur": 219.5,
+     "decode_new": 218.1,
+     "decode_ratio_new_over_cur": 0.9936,
+     "ttft_sum_cur": 13.57,
+     "ttft_sum_new": 13.68,
+     "ttft_ratio_cur_over_new": 0.992
+    },
+    {
+     "round": 3,
+     "decode_cur": 219.5,
+     "decode_new": 218.2,
+     "decode_ratio_new_over_cur": 0.9941,
+     "ttft_sum_cur": 13.51,
+     "ttft_sum_new": 13.72,
+     "ttft_ratio_cur_over_new": 0.9847
+    },
+    {
+     "round": 4,
+     "decode_cur": 219.4,
+     "decode_new": 218.2,
+     "decode_ratio_new_over_cur": 0.9945,
+     "ttft_sum_cur": 13.52,
+     "ttft_sum_new": 13.66,
+     "ttft_ratio_cur_over_new": 0.9898
+    },
+    {
+     "round": 5,
+     "decode_cur": 219.5,
+     "decode_new": 218.2,
+     "decode_ratio_new_over_cur": 0.9941,
+     "ttft_sum_cur": 13.54,
+     "ttft_sum_new": 13.66,
+     "ttft_ratio_cur_over_new": 0.9912
+    }
+   ]
+  },
+  "concurrent": {
+   "median_decode_ratio": 0.9825,
+   "median_ttft_ratio": 0.9593,
+   "clears_both_bars_at_median": true,
+   "below_a_bar_in_every_round": false,
+   "by_round": [
+    {
+     "round": 0,
+     "decode_cur": 146.9,
+     "decode_new": 145.4,
+     "decode_ratio_new_over_cur": 0.9898,
+     "ttft_sum_cur": 75.17,
+     "ttft_sum_new": 72.96,
+     "ttft_ratio_cur_over_new": 1.0303
+    },
+    {
+     "round": 1,
+     "decode_cur": 147.4,
+     "decode_new": 145.9,
+     "decode_ratio_new_over_cur": 0.9898,
+     "ttft_sum_cur": 71.76,
+     "ttft_sum_new": 81.85,
+     "ttft_ratio_cur_over_new": 0.8767
+    },
+    {
+     "round": 2,
+     "decode_cur": 147.4,
+     "decode_new": 143.6,
+     "decode_ratio_new_over_cur": 0.9742,
+     "ttft_sum_cur": 71.78,
+     "ttft_sum_new": 76.76,
+     "ttft_ratio_cur_over_new": 0.9351
+    },
+    {
+     "round": 3,
+     "decode_cur": 147.4,
+     "decode_new": 145.4,
+     "decode_ratio_new_over_cur": 0.9864,
+     "ttft_sum_cur": 71.78,
+     "ttft_sum_new": 72.99,
+     "ttft_ratio_cur_over_new": 0.9834
+    },
+    {
+     "round": 4,
+     "decode_cur": 147.4,
+     "decode_new": 143.6,
+     "decode_ratio_new_over_cur": 0.9742,
+     "ttft_sum_cur": 71.74,
+     "ttft_sum_new": 76.8,
+     "ttft_ratio_cur_over_new": 0.9341
+    },
+    {
+     "round": 5,
+     "decode_cur": 148.6,
+     "decode_new": 145.4,
+     "decode_ratio_new_over_cur": 0.9785,
+     "ttft_sum_cur": 80.91,
+     "ttft_sum_new": 72.94,
+     "ttft_ratio_cur_over_new": 1.1093
+    }
+   ]
+  },
+  "side": {
+   "median_decode_ratio": 0.9949,
+   "median_ttft_ratio": 0.9687,
+   "clears_both_bars_at_median": true,
+   "below_a_bar_in_every_round": false,
+   "by_round": [
+    {
+     "round": 0,
+     "decode_cur": 217.0,
+     "decode_new": 215.9,
+     "decode_ratio_new_over_cur": 0.9949,
+     "ttft_sum_cur": 7.89,
+     "ttft_sum_new": 8.15,
+     "ttft_ratio_cur_over_new": 0.9681
+    },
+    {
+     "round": 1,
+     "decode_cur": 217.0,
+     "decode_new": 215.8,
+     "decode_ratio_new_over_cur": 0.9945,
+     "ttft_sum_cur": 7.89,
+     "ttft_sum_new": 8.15,
+     "ttft_ratio_cur_over_new": 0.9681
+    },
+    {
+     "round": 2,
+     "decode_cur": 217.0,
+     "decode_new": 215.8,
+     "decode_ratio_new_over_cur": 0.9945,
+     "ttft_sum_cur": 7.91,
+     "ttft_sum_new": 8.13,
+     "ttft_ratio_cur_over_new": 0.9729
+    },
+    {
+     "round": 3,
+     "decode_cur": 216.9,
+     "decode_new": 215.9,
+     "decode_ratio_new_over_cur": 0.9954,
+     "ttft_sum_cur": 7.88,
+     "ttft_sum_new": 8.13,
+     "ttft_ratio_cur_over_new": 0.9692
+    },
+    {
+     "round": 4,
+     "decode_cur": 216.9,
+     "decode_new": 215.9,
+     "decode_ratio_new_over_cur": 0.9954,
+     "ttft_sum_cur": 7.89,
+     "ttft_sum_new": 8.13,
+     "ttft_ratio_cur_over_new": 0.9705
+    },
+    {
+     "round": 5,
+     "decode_cur": 217.0,
+     "decode_new": 215.9,
+     "decode_ratio_new_over_cur": 0.9949,
+     "ttft_sum_cur": 7.88,
+     "ttft_sum_new": 8.14,
+     "ttft_ratio_cur_over_new": 0.9681
+    }
+   ]
+  }
+ },
+ "verdict": "pass",
+ "expert_vram_cache_slots": {
+  "cur": [
+   {
+    "gate_up.q5_k.1024x2048": {
+     "cache": 2120,
+     "ram": 4096
+    },
+    "down.q6_k.2048x512": {
+     "cache": 3114,
+     "ram": 6144
+    },
+    "gate_up.q4_k.1024x2048": {
+     "cache": 3100,
+     "ram": 6144
+    },
+    "down.q5_k.2048x512": {
+     "cache": 2106,
+     "ram": 4096
+    },
+    "aux.gate_up.q5_k.1024x2048": {
+     "cache": 192,
+     "ram": 256
+    },
+    "aux.down.q5_k.2048x512": {
+     "cache": 192,
+     "ram": 256
+    }
+   }
+  ],
+  "new": [
+   {
+    "gate_up.q5_k.1024x2048": {
+     "cache": 2084,
+     "ram": 4096
+    },
+    "down.q6_k.2048x512": {
+     "cache": 3063,
+     "ram": 6144
+    },
+    "gate_up.q4_k.1024x2048": {
+     "cache": 3051,
+     "ram": 6144
+    },
+    "down.q5_k.2048x512": {
+     "cache": 2072,
+     "ram": 4096
+    },
+    "aux.gate_up.q5_k.1024x2048": {
+     "cache": 192,
+     "ram": 256
+    },
+    "aux.down.q5_k.2048x512": {
+     "cache": 192,
+     "ram": 256
+    }
+   }
+  ]
+ },
+ "health": {
+  "errors": {
+   "cur": [
+    0,
+    0,
+    0
+   ],
+   "new": [
+    0,
+    0,
+    0
+   ]
+  },
+  "failed_runs": {
+   "cur": [],
+   "new": []
+  },
+  "clamped_lines": 0,
+  "oom_lines": 0,
+  "preemptions": 0,
+  "crashes": 0,
+  "restarts": 0,
+  "graph_misses_new": 0,
+  "oom_kills": 0,
+  "swap_used": 0,
+  "peak_anon_gib": 44.8
+ },
+ "void_attempts": "before any round: one start failed the first pin rule (a revision line required of the current arm, which prints none), and one restart moved the new arm from the snapshot's file to the hub id so its revision line prints; no round was run or dropped",
+ "expert_slots_main_total": {
+  "cur": 10440,
+  "new": 10270,
+  "new_vs_current": "-1.63%"
+ },
+ "notes": [
+  "rounds 0-2 inconclusive by section 1's rule (concurrent TTFT's median 0.9351, no phase below in every round): 3 more rounds. The 6-round reading, fixed by the coordinator before rounds 3-5 ran: pass if every phase's median over the 6 rounds clears both bars, fail if a phase is below a bar in every one of the 6, else escalate; the median of 6 is the mean of the 3rd and 4th values. No round void or dropped",
+  "medians over 6: alternate decode 0.9941, TTFT 0.9905; concurrent decode (0.9785 + 0.9864) / 2 = 0.98245, TTFT (0.9351 + 0.9834) / 2 = 0.95925; side decode 0.9949, TTFT 0.96865: a pass by the 6-round reading; the narrowest margins are concurrent decode (0.0025) and concurrent TTFT (0.009)",
+  "rounds below a bar, named: concurrent decode r2 (0.9742), r4 (0.9742), r5 (0.9785); concurrent TTFT r1 (0.8767), r2 (0.9351), r4 (0.9341); no phase below a bar in every round",
+  "observed, not investigated: the new arm's concurrent phase fell into two states, about 73.0 s TTFT sum with 145.4 tok/s (r0, r3, r5) and about 76.8 s with 143.6 tok/s (r2, r4), with r1 at 81.85 s; the current arm held 71.8 s in r1-r4 with outliers in r0 (75.17 s) and r5 (80.91 s); the bench output gives no cause",
+  "side TTFT: the new arm a steady 3% longer (7.88-7.91 s against 8.13-8.15 s over 12 side requests) in every round",
+  "the new 12.lock (131,072, host) holds about 1.6% fewer expert VRAM cache slots than the current 8.lock (main classes); RAM holds every expert in both arms"
+ ],
+ "concurrent_ttft_spread_s": {
+  "cur": {
+   "0": {
+    "n": 34,
+    "min": 0.3717,
+    "p50": 2.3042499999999997,
+    "p90": 3.1826,
+    "max": 3.8596,
+    "sum": 75.17
+   },
+   "1": {
+    "n": 34,
+    "min": 0.3135,
+    "p50": 2.18935,
+    "p90": 3.0624,
+    "max": 4.182,
+    "sum": 71.76
+   },
+   "2": {
+    "n": 34,
+    "min": 0.3167,
+    "p50": 2.1904500000000002,
+    "p90": 3.0623,
+    "max": 4.1759,
+    "sum": 71.78
+   },
+   "3": {
+    "n": 34,
+    "min": 0.3141,
+    "p50": 2.19025,
+    "p90": 3.0655,
+    "max": 4.1856,
+    "sum": 71.78
+   },
+   "4": {
+    "n": 34,
+    "min": 0.3162,
+    "p50": 2.1904000000000003,
+    "p90": 3.0671,
+    "max": 4.1844,
+    "sum": 71.74
+   },
+   "5": {
+    "n": 34,
+    "min": 0.3384,
+    "p50": 2.4528,
+    "p90": 3.5238,
+    "max": 4.0648,
+    "sum": 80.91
+   }
+  },
+  "new": {
+   "0": {
+    "n": 34,
+    "min": 0.3348,
+    "p50": 2.238,
+    "p90": 3.1205,
+    "max": 4.2398,
+    "sum": 72.96
+   },
+   "1": {
+    "n": 34,
+    "min": 0.3561,
+    "p50": 2.448,
+    "p90": 3.457,
+    "max": 4.1248,
+    "sum": 81.85
+   },
+   "2": {
+    "n": 34,
+    "min": 0.3919,
+    "p50": 2.3062,
+    "p90": 3.3181,
+    "max": 3.9028,
+    "sum": 76.76
+   },
+   "3": {
+    "n": 34,
+    "min": 0.3318,
+    "p50": 2.23855,
+    "p90": 3.1159,
+    "max": 4.2405,
+    "sum": 72.99
+   },
+   "4": {
+    "n": 34,
+    "min": 0.3915,
+    "p50": 2.30775,
+    "p90": 3.3148,
+    "max": 3.9128,
+    "sum": 76.8
+   },
+   "5": {
+    "n": 34,
+    "min": 0.3363,
+    "p50": 2.23945,
+    "p90": 3.1116,
+    "max": 4.2426,
+    "sum": 72.94
+   }
+  }
+ }
+}
