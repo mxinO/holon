@@ -10,7 +10,14 @@
   plugins/tests' shared Qwen3-0.6B engine (≈ 2 GB of VRAM), until it ends, in every worker that ran a test using it.
 
 - FlashInfer's JIT modules cached per environment: their build files name the environment's paths, so environments
-  sharing the home directory's cache (one per worktree) rebuild every module the other one built last."""
+  sharing the home directory's cache (one per worktree) rebuild every module the other one built last.
+
+- Two per-engine costs the suite pays hundreds of times, paid once: a GPU engine's start pins its units' code
+  (`Engine._jit_marker`), parsing every source file (≈ 1 s an engine), so the parse is cached on each file's bytes; and
+  what imports and collection made (≈ 0.44 M objects) is frozen out of the garbage collector, so plugins/tests'
+  per-test collection walks only what tests made since (≈ 0.12–0.25 s a test before)."""
+import functools
+import gc
 import importlib
 import os
 import sys
@@ -27,12 +34,23 @@ if worker := os.environ.get("PYTEST_XDIST_WORKER"):
 
 
 def pytest_configure(config: pytest.Config) -> None:
+    from holon.core import plans
+
+    plans._python = functools.lru_cache(maxsize=4096)(plans._python)  # on the bytes: an edited unit hashes anew
     workers = getattr(config.option, "numprocesses", None)
     gpus = [g for g in os.environ.get("CUDA_VISIBLE_DEVICES", "").split(",") if g]
     if "PYTEST_XDIST_WORKER" not in os.environ and isinstance(workers, int) and workers > len(gpus):
         config.issue_config_time_warning(pytest.PytestConfigWarning(
             f"{workers} workers and {len(gpus) or 'no'} GPUs listed in CUDA_VISIBLE_DEVICES: workers share GPUs "
             "(list one idle GPU per worker)"), stacklevel=2)
+
+
+@pytest.fixture(scope="session", autouse=True)
+def _frozen_imports():
+    gc.collect()
+    gc.freeze()
+    yield
+    gc.unfreeze()
 
 
 @pytest.fixture(scope="module", autouse=True)

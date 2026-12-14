@@ -1342,7 +1342,12 @@ minors, C 1 major and 2 minors), then on the build (`b1b49180`).
   allocations keep it above 0, so CPU-only tests pay it too): the common tests' teardowns take ≈ 406 s of `main`'s run
   and 424 s of this branch's (medians of the four timing rounds, `docs/dev/evidence/lc_suite_attrib_2026-12-13.json`), ≈
   29% of `main`'s. Queued by the coordinator as its own change right after this merge; not folded in here, where it
-  would change only the branch's arm of the suite-time bar.
+  would change only the branch's arm of the suite-time bar. **Done** (2026-12-14, the root `conftest.py`, tests only:
+  core's code and every lock unchanged): the source parse cached on each file's bytes for the session, and what imports
+  and collection made frozen out of the collector. The default suite on one RTX A5000, two rounds an arm, serial:
+  1,244 / 1,165 s against `main` (`5e75e17c`) 1,749 / 1,466 s and the commit before long context (`a493d297`) 1,582 /
+  1,541 s, all passing (the fix's arm ran 9 tests more: they need the git-ignored llama.cpp checkout, which only its
+  tree had).
 - **Follow-up: the engine's IPC socket path** (pre-existing, on `main` too). A long TMPDIR overruns the Unix socket path
   limit (≈ 107 bytes) at `core/holon/core/ipc.py`: fall back to a short directory or fail with a clear error. Until
   then, a shorter TMPDIR avoids it.
@@ -1444,7 +1449,10 @@ minors, C 1 major and 2 minors), then on the build (`b1b49180`).
   against A 1,317–1,440 s) is mostly single test calls ≈ 19–35 s slower than the same call elsewhere, in both trees (A 2
   / 2 / 0 / 0, B 1 / 1 / 4 / 0 a round; the branch's third arm +122.7 s), in the MoE engine and ggml MoE tests; without
   them the ratio of medians is 1.125. Hypotheses, not measured: each GPU engine start on the branch runs the first-use
-  JIT warm-up (`6e6f50c4`), a fixed cost per engine build; the stalls' cause is not in the logs. The first timing (four
+  JIT warm-up (`6e6f50c4`), a fixed cost per engine build; the stalls' cause is not in the logs. Measured after the
+  merge (2026-12-14): the warm-up is ≈ 0.15 s a build (4.9 s over 33); the per-build cost is the warm-up's kernel-cache
+  marker, whose plan pins every unit's code by parsing each source file (`plans.src_hash`, ≈ 1 s a GPU engine build,
+  4.05 s of one loan test's profile and absent on `main`). The suite's fix is the follow-up below. The first timing (four
   rounds, `docs/dev/evidence/lc_suite_timing_2026-12-13.json`, 1.0278) did not stand: its rule was fixed after rounds
   1–2 were seen and only its round 4 ran both arms after the cool-down (panel C's close review; the coordinator,
   2026-12-13). Before the rerun a tests-only trim was ruled; it kept no merge (none of the branch's parametrized tests
