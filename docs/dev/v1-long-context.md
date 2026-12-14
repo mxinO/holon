@@ -1354,18 +1354,19 @@ minors, C 1 major and 2 minors), then on the build (`b1b49180`).
   took +123 (+121 before the first-use JIT merge, +2 in the GPU slack fix `f192ce12`), 1.8× the prediction; the fixes
   merged here took the rest: the first-use JIT fix +136 (`6e6f50c4`), the hub revision pins +29 (`a56bbee8`), the
   warm-up fix +4 (`fb03def4`).
-- **Acceptance 1(c): pass at the final kernels on sm_86; on sm_89 and sm_120 at `bedf9553`**
-  (`docs/dev/evidence/lc_l0_rtx-4090_2026-12-12.json`, `lc_l0_rtx-5080_2026-12-12.json`; `bedf9553`): L0 173 passed, 0
-  failed (`qsa_cache` 8, `qsa_kernels` 23, `state_copy` 24, `state_tier` 1, `attention_kv_quant` 117), and
-  `compute-sanitizer` memcheck clean (ERROR SUMMARY 0) over `qsa_cache@1` (8 cases) and `qsa_select@1` (12) on the RTX
-  4090 and RTX 5080. On sm_86 (the RTX A5000; `docs/dev/evidence/lc_l0_rtx-a5000_2026-12-13.json`; `5816cd45`, an empty
-  Triton cache, the same selection): L0 132 passed, 0 failed, 43 skipped (fp8 KV kernels are selected from sm_89 on),
-  the suite two cases larger than at `bedf9553` (`qsa_cache` 9, `qsa_kernels` 24); memcheck clean over `qsa_cache@1` (9
-  cases) and `qsa_select@1` (13). `bedf9553` predates D15 (`b1b49180`: `_check`'s dense tail and the new `_step_meta`
-  kernel), `_step_meta`'s bounds (`228cd95f`), `_prepare`'s tile classes (`3b4e4adf`), `d19654aa`, and select's warm and
-  padded workspace row stride (`35e9a72b`, `95e28308`), so only sm_86 ran the oracle and memcheck on the shipped kernels
-  (panel C); on sm_89 and sm_120 the final kernels are checked by the serving probes (no JIT, `graph_misses` 0) and the
-  RTX 5090's host = device digests only, functional checks, not the oracle or memcheck.
+- **Acceptance 1(c): pass on sm_86, sm_89 and sm_120 at the final code** (coordinator, 2026-12-13: rerun at the final
+  code on sm_89 and sm_120 after panels A and C found those archs measured only before D15): the same selection on a
+  clean checkout, an empty Triton cache, one run a card. The RTX 4090 (sm_89;
+  `docs/dev/evidence/lc_l0_rtx-4090_2026-12-13.json`) and the RTX 5080 (sm_120, the first free sm_120 card;
+  `docs/dev/evidence/lc_l0_rtx-5080_2026-12-13.json`), both at `f4ff8cdb` (the head's code): L0 175 passed, 0 failed, 0
+  skipped (`qsa_cache` 9, `qsa_kernels` 24, `state_copy` 24, `state_tier` 1, `attention_kv_quant` 117), and
+  `compute-sanitizer` memcheck clean (ERROR SUMMARY 0, `--error-exitcode 99`) over `qsa_cache@1` (9 cases) and
+  `qsa_select@1` (13). The RTX A5000 (sm_86; `docs/dev/evidence/lc_l0_rtx-a5000_2026-12-13.json`; `5816cd45`, the same
+  kernels): L0 132 passed, 0 failed, 43 skipped (fp8 KV kernels are selected from sm_89 on); memcheck clean over the
+  same 9 and 13 cases. History: the first sm_89 and sm_120 runs (`docs/dev/evidence/lc_l0_rtx-4090_2026-12-12.json`,
+  `lc_l0_rtx-5080_2026-12-12.json`; 173 passed, memcheck clean over 8 and 12 cases) were at `bedf9553`, the pre-rebase
+  twin of `6b6f0611`, before D15's `_step_meta` (`b1b49180`), `228cd95f`, `3b4e4adf`, `d19654aa` and select's warm
+  (`35e9a72b`, `95e28308`).
 - **Acceptance 2(b): pass** (`docs/dev/evidence/lc_kvlength_rtx-pro-6000_2026-12-12.json`; `a694807e`, on an RTX PRO
   6000 with the RTX 5090's 10.lock): q8_0 KV streamed (`qsa.kv=host`) against bf16 KV resident, 512 positions, k 20: KL
   mean 0.0869 at 64K and 0.0687 at 128K against the bar 0.0992 (from 32K's 0.0661), top-1 93.85% and 93.60% against
