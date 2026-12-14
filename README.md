@@ -485,23 +485,23 @@ they left off instead of re-reading their prompts (`docs/dev/v1-qwen4-35b.md` §
   (with MTP, a 32K prompt's prefill at 0.912 of the 33,792-token lock's speed). The RTX 3090's lock serves 262,144
   tokens (a 1K prompt's prefill at 0.986 and its decode at 0.993 of the 33,792-token lock's speed, an MTP decode pass at
   1K at 0.992), the RTX 5080's and the RTX 4090's 131,072, each streaming the KV from host RAM (`qsa.kv=host`), which
-  pins 14,784 B a token, plus a fixed ≈ 0.2 GB, beside the lock's other host RAM: 3.6 GiB at 262,144, 2.7 GiB at 196,608
-  and 1.8 GiB at 131,072. On the RTX 5080 and RTX 4090 a longer context's tables and staging take VRAM from the expert
-  cache, and a 1K prompt's prefill slows with the expert slots it loses: the RTX 5080's lock serves 131,072 at the
-  default `qsa.cache_tokens` (prefill 0.974, decode 0.989, an MTP pass 0.988), since 196,608 missed the 1K prefill bar
-  (0.967 of the 33,792-token lock's speed against 0.97); the RTX 4090's serves 131,072 with a smaller block cache
-  (`qsa.cache_tokens` 24,576; a 1K prompt's prefill at 0.975 and its decode at 0.990 of the 33,792-token lock's speed,
-  an MTP decode pass at 1K at 0.992), since 196,608 missed the same bar on the test card (0.969; that card had 18.94 GiB
-  free at start, other RTX 4090s may have more). A card with less free memory than the card its lock was tuned on keeps
-  the lock's context, and its short-prompt time to first token can exceed that bar. `--max-model-len 196608` or `262144`
-  serves more context as a trade: on the RTX 5080, 196,608 runs a 1K prompt's prefill at 0.967 and its decode at 0.985
-  of the 33,792-token lock's speed, and 262,144 its prefill at 0.958 and an MTP decode pass at 1K at 0.977. The long
-  agent trace (prompts to 186,213 tokens) completes on all four cards at 262,144 (on the RTX 4090 and RTX 5080 under the
-  `--max-model-len 262144` opt-in) with no clamp or OOM. The start log's context line states what the pools hold
-  (`holon: context: the state pools hold N tokens: …`). An agent client must be told the served context, or it compacts
-  against its own default window and meets the server's limit first: set the client's context window to the context the
-  start log states (pi: the model's `contextWindow` in `models.json`, compacting 16,384 tokens below it; Claude Code:
-  see [Claude Code](#claude-code) above).
+  pins 14,784 B a token (plus ≈ 0.14–0.2 GB measured once a card outside the pools, not yet known to be fixed) beside
+  the lock's other host RAM: 3.6 GiB at 262,144, 2.7 GiB at 196,608 and 1.8 GiB at 131,072. On the RTX 5080 and RTX 4090
+  a longer context's tables and staging take VRAM from the expert cache, and a 1K prompt's prefill slows with the expert
+  slots it loses: the RTX 5080's lock serves 131,072 at the default `qsa.cache_tokens` (prefill 0.974, decode 0.989, an
+  MTP pass 0.988), since 196,608 missed the 1K prefill bar (0.967 of the 33,792-token lock's speed against 0.97); the
+  RTX 4090's serves 131,072 with a smaller block cache (`qsa.cache_tokens` 24,576; a 1K prompt's prefill at 0.975 and
+  its decode at 0.990 of the 33,792-token lock's speed, an MTP decode pass at 1K at 0.992), since 196,608 missed the
+  same bar on the test card (0.969; that card had 18.94 GiB free at start, other RTX 4090s may have more). A card with
+  less free memory than the card its lock was tuned on keeps the lock's context, and its short-prompt time to first
+  token can exceed that bar. `--max-model-len 196608` or `262144` serves more context as a trade: on the RTX 5080,
+  196,608 runs a 1K prompt's prefill at 0.967 and its decode at 0.985 of the 33,792-token lock's speed, and 262,144 its
+  prefill at 0.958 and an MTP decode pass at 1K at 0.977. The long agent trace (prompts to 186,213 tokens) completes on
+  all four cards at 262,144 (on the RTX 4090 and RTX 5080 under the `--max-model-len 262144` opt-in) with no clamp or
+  OOM. The start log's context line states what the pools hold (`holon: context: the state pools hold N tokens: …`). An
+  agent client must be told the served context, or it compacts against its own default window and meets the server's
+  limit first: set the client's context window to the context the start log states (pi: the model's `contextWindow` in
+  `models.json`, compacting 16,384 tokens below it; Claude Code: see [Claude Code](#claude-code) above).
 
 - **Replies that copy their context** (a file rewritten, an agent's edit call, quoted tool output; `bench/edit_trace.py`):
   the RTX 5090's lock decodes them 1.34–1.37× as fast as MTP alone (rewrites 1.94–1.95×); on the RTX 5080, 4090 and
