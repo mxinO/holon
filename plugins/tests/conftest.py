@@ -20,7 +20,7 @@ QWEN3_0_6B = max(pathlib.Path.home().glob(".cache/huggingface/hub/models--Qwen--
 def _free_gpu_memory():
     """Engines hold reference cycles (captured graphs, callbacks), so their GPU pools only return when the garbage
     collector runs; collect after every test that left GPU memory reserved, so the next engine can size its pools
-    (collecting after every test cost ≈ 0.24 s each)."""
+    (each ≈ 0.24 s before the root conftest froze the imports)."""
     yield
     if torch.cuda.is_available() and torch.cuda.memory_reserved():
         gc.collect()
