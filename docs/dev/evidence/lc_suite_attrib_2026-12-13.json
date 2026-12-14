@@ -1,0 +1,144 @@
+{
+ "what": "acceptance 9's suite-time bar, timing 2 (docs/dev/evidence/lc_suite_timing2_2026-12-13.json): where the branch's extra time goes and why its arms spread, read from the 8 arms' --durations=0 output only (no new runs)",
+ "inputs": "the 8 arms' logs: per test id, setup / call / teardown seconds; A = main a493d297, B = f4ff8cdb; RTX A5000",
+ "result_ratio": "median(B) / median(A) = 1560.24 / 1402.07 = 1.1128 (bar 1.03): not met",
+ "split_medians_per_id_rounds_1_4": {
+  "common_ids": 1807,
+  "common_A_s": 1335.3,
+  "common_B_s": 1442.7,
+  "common_B_over_A": 1.0804,
+  "branch_only_ids": 94,
+  "branch_only_s": 74.1,
+  "main_only_ids": 27,
+  "main_only_s": 9.2,
+  "net_new_tests_s": 64.9
+ },
+ "stalls": {
+  "definition": "a test phase more than 15 s slower than the fastest other arm's same phase (single calls ~19-35 s over)",
+  "per_arm": {
+   "A1": [
+    2,
+    58.9
+   ],
+   "A2": [
+    2,
+    54.5
+   ],
+   "A3": [
+    0,
+    0.0
+   ],
+   "A4": [
+    0,
+    0.0
+   ],
+   "B1": [
+    1,
+    32.0
+   ],
+   "B2": [
+    1,
+    18.8
+   ],
+   "B3": [
+    4,
+    122.7
+   ],
+   "B4": [
+    0,
+    0.0
+   ]
+  },
+  "per_arm_note": "[count, excess seconds]",
+  "where": "test_moe_engine_loan.py (A1 x2, A2, B1, B3), test_ggml_cuda_moe.py (A2, B3 x3), test_moe_engine_gpu.py (B2); cause not in the logs",
+  "totals_without_stalls": {
+   "A": [
+    1366.2,
+    1385.3,
+    1317.3,
+    1379.1
+   ],
+   "B": [
+    1572.4,
+    1497.2,
+    1618.9,
+    1515.9
+   ],
+   "median_ratio": 1.1249
+  }
+ },
+ "common_tests_by_phase_without_stalls_s": {
+  "setup": {
+   "A": [
+    65.3,
+    75.3,
+    54.0,
+    64.3
+   ],
+   "B": [
+    68.8,
+    60.1,
+    100.6,
+    64.4
+   ]
+  },
+  "call": {
+   "A": [
+    848.0,
+    878.3,
+    844.7,
+    899.6
+   ],
+   "B": [
+    976.3,
+    932.5,
+    1016.9,
+    944.9
+   ]
+  },
+  "teardown": {
+   "A": [
+    427.6,
+    410.1,
+    402.0,
+    399.8
+   ],
+   "B": [
+    441.7,
+    422.0,
+    403.6,
+    426.7
+   ]
+  }
+ },
+ "common_setup_call_increase_by_file_without_stalls_s": {
+  "total": 80.5,
+  "plugins/tests/test_moe_engine_gpu.py": [
+   30.1,
+   "29 ids, 27 slower by > 0.3 s"
+  ],
+  "plugins/tests/test_moe_engine_loan.py": [
+   24.2,
+   "14 ids, 13 slower"
+  ],
+  "plugins/tests/test_moe_engine_promote.py": [
+   10.9,
+   "6 ids, all slower"
+  ],
+  "plugins/tests/test_hf_quant.py": [
+   4.3,
+   "58 ids, 3 slower"
+  ],
+  "plugins/tests/test_attention_kv_quant.py": [
+   3.4,
+   "69 ids, 2 slower"
+  ]
+ },
+ "findings": [
+  "the branch's extra time over main's median is mostly in tests both trees run (+107 s of medians per id, B/A 1.080), then the new tests (+64.9 s net)",
+  "the slower common tests are the MoE engine GPU tests: 49 ids in three files carry +65 s of the +80.5 s setup and call increase, nearly every one ~1-2 s slower",
+  "~30 s single-call stalls occur in both trees (A: 2, 2, 0, 0; B: 1, 1, 4, 0); round 3's branch arm took four (+122.7 s), most of its 1,741.6 s; without stalls the ratio of medians is still above the bar",
+  "hypothesis, not measured: each GPU engine start on the branch runs the first-use JIT warm-up (every eager step shape in each reach regime, 6e6f50c4), a fixed cost per engine the MoE engine tests pay once per build; and the stalls' cause is not in the logs"
+ ],
+ "date": "2026-12-13"
+}

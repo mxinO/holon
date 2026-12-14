@@ -1,5 +1,6 @@
 """Triton kernels for QSA (`qsa_index@1`, `qsa_select@1`, `qsa_attend@1`; std.mixers.qsa): one launch for the index,
-two for the selection, one for the attention (two when its shape splits the tokens), the output gate included.
+two for the selection (with up to two small ones: q's float32 copy, the split rows' tickets), one for the attention
+(two when its shape splits the tokens), the output gate included.
 
 `_attend` and `_merge` adapted from FreeToken 21d9578 (python/freetoken/kernel/triton/qsa/attend.py, itself adapted
 from vLLM's qwen4_exp QSA kernel), Apache-2.0. They follow that kernel's structure: one program per (query, kv head,
@@ -10,14 +11,18 @@ program's serial reads at decode on sm_86: measured, rejected.) The selection is
 layouts, q8_0 (decoded to fp16, as triton_attn does) and fp8 dequantized as they are loaded; the output gate is applied
 where the output is stored.
 
-The index and the selection are ours. `_index` stores a token's raw key and pools the block it completes. `_score`:
-one program per (query, tile of 64 blocks), the same for every shape (shape invariance), each key chunk loaded once
-for four indexer heads and its products summed within a thread (IEEE float32 products, no TF32). `_score_weighted`
-(GLM's DSA: signed head weights): the same tiling with the products on tensor cores, exact (each f32 key split into
-three bfloat16 parts against the bfloat16 query). `_topk`: the k-th largest score found exactly from its float bits
-(signed), a bit a round with an early exit, over keys held in registers up to
-8,192 blocks; then one scan writes the chosen blocks in index order, which gives D2's lower-block ties exactly.
-Correct and graph-safe; tuned further in FN's step 7.
+The index and the selection are ours. `_index` stores a token's raw key and pools the block it completes. `_score`: one
+program per (4 queries, tile of 64 blocks; a short step's: a query, 32 or 16), each key chunk loaded once for four
+indexer heads (and for the four queries when they share a sequence) and its products summed within a thread (IEEE
+float32 products, no TF32); a (query, block)'s score is the same instruction sequence in any tile, so the same bits for
+every shape (shape invariance). `_score_weighted` (GLM's DSA: signed head weights): one query a program, the products on
+tensor cores, exact (each f32 key split into three bfloat16 parts against the bfloat16 query). `_topk`: the k-th largest
+score found exactly from its float bits (signed), a bit a round with an early exit, over keys held in registers; then
+one scan writes the chosen blocks in index order, which gives D2's lower-block ties exactly. A row past 8,192 blocks is
+split over programs, each choosing its segment's top k, the last to finish choosing the row's among theirs (one launch,
+no wait; docs/dev/v1-long-context.md D8: a bit a round in registers measured cheaper than Triton's 256-bin histograms,
+0.23 against 5.5 µs a pass over 8,192 keys on sm_86). The grid, the workspace and the split are sized by the table's
+width (a caller narrows it to its rows); a row past it is flagged, never read or written past it.
 """
 from __future__ import annotations
 
@@ -27,29 +32,36 @@ import torch
 import triton
 import triton.language as tl
 
-TOPK_CHUNK = 8192                  # a row of up to 8,192 blocks (32K tokens) selects from registers
-SCORE_BLOCKS, SCORE_CHUNK = 64, 8  # fixed for every shape (shape invariance); one warp per program
+TOPK_TILE = 8192                   # a top-k program's blocks: a row of up to 8,192 (32K tokens) or a longer row's part
+SCORE_BLOCKS, SCORE_CHUNK = 64, 8  # one warp per program, 8 dims a chunk (a query's steps: fixed for every shape)
+SCORE_QUERIES = 4                  # the queries of a score program
+FEW_QUERIES = 16                   # a step of at most 16 queries (decode, verify) scores a query a program, in tiles
+FEW_BLOCKS, ONE_BLOCKS = 32, 16    # of 32 blocks, of 16 for one query (the grid's 65,535 y limit: ≤ 1M-block tables)
 WEIGHTED_BLOCKS = 64               # the weighted scores' tile (GLM), fixed for every shape
+EMIT_TILE = tl.constexpr(2048)     # the top-k scan's sub-tile
+WORKSPACE = 32 << 20               # a sub-batch's score workspace, at most (bytes)
 
 
 @triton.jit
-def _index(k_ptr, raw_ptr, pooled_ptr, table_ptr, seq_ptr, pos_ptr, w_ptr, cs_ptr, eps, stride_k, stride_table,
-           raw_unit, pooled_unit, PAGE: tl.constexpr, D: tl.constexpr, RATIO: tl.constexpr, ROT: tl.constexpr):
+def _index(k_ptr, raw_ptr, pooled_ptr, table_ptr, raw_table_ptr, seq_ptr, pos_ptr, w_ptr, cs_ptr, eps, stride_k,
+           stride_table, stride_raw_table, raw_unit, pooled_unit, PAGE: tl.constexpr, RAW_PAGE: tl.constexpr,
+           D: tl.constexpr, RATIO: tl.constexpr, ROT: tl.constexpr):
     """One token: store its raw key; when it completes a block, pool the block: mean (f32, rounded to raw's dtype),
     norm, rope. The block's keys are what the cache holds after this call: a position this call stores is read from
     k in raw's dtype (the value it stores; its row is t − (p − position): each sequence's tokens are consecutive rows
-    in position order, the contract's precondition), any other from `raw`."""
+    in position order, the contract's precondition), any other from `raw`. The raw keys through `raw_table` at
+    `RAW_PAGE`, the pooled through `table` at `PAGE` (`qsa_index@2`; `@1`: the same table and page)."""
     t = tl.program_id(0).to(tl.int64)
     s = tl.load(seq_ptr + t)
     p = tl.load(pos_ptr + t)
     d = tl.arange(0, D)
     if s >= 0:
-        unit = tl.load(table_ptr + s.to(tl.int64) * stride_table + p // PAGE).to(tl.int64)
-        tl.store(raw_ptr + unit * raw_unit + (p % PAGE) * D + d, tl.load(k_ptr + t * stride_k + d))
+        unit = tl.load(raw_table_ptr + s.to(tl.int64) * stride_raw_table + p // RAW_PAGE).to(tl.int64)
+        tl.store(raw_ptr + unit * raw_unit + (p % RAW_PAGE) * D + d, tl.load(k_ptr + t * stride_k + d))
         if p % RATIO == RATIO - 1:
             start = p - RATIO + 1                   # page % RATIO == 0: the block is in one page
-            unit = tl.load(table_ptr + s.to(tl.int64) * stride_table + start // PAGE).to(tl.int64)
-            base = raw_ptr + unit * raw_unit + (start % PAGE) * D
+            unit = tl.load(raw_table_ptr + s.to(tl.int64) * stride_raw_table + start // RAW_PAGE).to(tl.int64)
+            base = raw_ptr + unit * raw_unit + (start % RAW_PAGE) * D
             half: tl.constexpr = ROT // 2
             partner = tl.where(d < half, d + half, tl.where(d < ROT, d - half, d))
             x = tl.zeros((D,), tl.float32)
@@ -73,7 +85,23 @@ def _index(k_ptr, raw_ptr, pooled_ptr, table_ptr, seq_ptr, pos_ptr, w_ptr, cs_pt
             cos = tl.load(cs_ptr + start * ROT + c, mask=d < ROT, other=1.0)
             sin = tl.load(cs_ptr + start * ROT + half + c, mask=d < ROT, other=0.0)
             out = tl.where(d < half, x * cos - y * sin, tl.where(d < ROT, x * cos + y * sin, x))
+            unit = tl.load(table_ptr + s.to(tl.int64) * stride_table + start // PAGE).to(tl.int64)
             tl.store(pooled_ptr + unit * pooled_unit + ((start % PAGE) // RATIO) * D + d, out)
+
+
+@triton.jit
+def _dots(a0, a1, a2, a3, k, q, h0, d0, c, H: tl.constexpr, D: tl.constexpr):
+    """A key chunk's products into one query's sums over heads h0 … h0 + 3 (< H), summed within a thread."""
+    a0 += tl.sum(k * tl.load(q + h0 * D + d0 + c).to(tl.float32)[None, :], 1)
+    a1 += tl.sum(k * tl.load(q + (h0 + 1) * D + d0 + c, mask=h0 + 1 < H, other=0.0).to(tl.float32)[None, :], 1)
+    a2 += tl.sum(k * tl.load(q + (h0 + 2) * D + d0 + c, mask=h0 + 2 < H, other=0.0).to(tl.float32)[None, :], 1)
+    a3 += tl.sum(k * tl.load(q + (h0 + 3) * D + d0 + c, mask=h0 + 3 < H, other=0.0).to(tl.float32)[None, :], 1)
+    return a0, a1, a2, a3
+
+
+@triton.jit
+def _relu_sum(a0, a1, a2, a3):
+    return tl.maximum(a0, 0.0) + tl.maximum(a1, 0.0) + tl.maximum(a2, 0.0) + tl.maximum(a3, 0.0)
 
 
 @triton.jit
@@ -81,34 +109,61 @@ def _relu_dots(rowp, q, h0, ok, H: tl.constexpr, D: tl.constexpr, DC: tl.constex
     """Σ relu(⟨k_b, q_h⟩) over heads h0 … h0 + 3 (< H) for the tile's blocks (rows at `rowp`): each key chunk loaded
     once for the four, DC dims at a time so the products sum within a thread."""
     c = tl.arange(0, DC)
-    a0 = tl.zeros(ok.shape, tl.float32)
-    a1 = tl.zeros(ok.shape, tl.float32)
-    a2 = tl.zeros(ok.shape, tl.float32)
-    a3 = tl.zeros(ok.shape, tl.float32)
+    z = tl.zeros(ok.shape, tl.float32)
+    a0, a1, a2, a3 = z, z, z, z
     for d0 in tl.static_range(0, D, DC):
         k = tl.load(rowp[:, None] + d0 + c[None, :], mask=ok[:, None], other=0.0)
-        a0 += tl.sum(k * tl.load(q + h0 * D + d0 + c).to(tl.float32)[None, :], 1)
-        a1 += tl.sum(k * tl.load(q + (h0 + 1) * D + d0 + c, mask=h0 + 1 < H, other=0.0).to(tl.float32)[None, :], 1)
-        a2 += tl.sum(k * tl.load(q + (h0 + 2) * D + d0 + c, mask=h0 + 2 < H, other=0.0).to(tl.float32)[None, :], 1)
-        a3 += tl.sum(k * tl.load(q + (h0 + 3) * D + d0 + c, mask=h0 + 3 < H, other=0.0).to(tl.float32)[None, :], 1)
-    return tl.maximum(a0, 0.0) + tl.maximum(a1, 0.0) + tl.maximum(a2, 0.0) + tl.maximum(a3, 0.0)
+        a0, a1, a2, a3 = _dots(a0, a1, a2, a3, k, q, h0, d0, c, H, D)
+    return _relu_sum(a0, a1, a2, a3)
 
 
 @triton.jit
-def _score(q_ptr, pooled_ptr, table_ptr, seq_ptr, pos_ptr, ws_ptr, stride_q, stride_table, stride_ws, pooled_unit,
-           scale, H: tl.constexpr, D: tl.constexpr, PAGE: tl.constexpr, RATIO: tl.constexpr, BB: tl.constexpr,
-           DC: tl.constexpr):
-    """Scores of BB of a query's complete blocks: Σ_h relu(⟨q_h, k_b⟩) / √D, float32 products and sums."""
-    t = tl.program_id(0).to(tl.int64)
-    b = tl.program_id(1) * BB + tl.arange(0, BB)
+def _relu_dots4(rowp, q0, q1, q2, q3, h0, ok, H: tl.constexpr, D: tl.constexpr, DC: tl.constexpr):
+    """`_relu_dots` for the four queries at q0 … q3: each key chunk loaded once for the four, then each query's steps
+    exactly as `_relu_dots` takes them."""
+    c = tl.arange(0, DC)
+    z = tl.zeros(ok.shape, tl.float32)
+    a0, a1, a2, a3 = z, z, z, z
+    b0, b1, b2, b3 = z, z, z, z
+    e0, e1, e2, e3 = z, z, z, z
+    f0, f1, f2, f3 = z, z, z, z
+    for d0 in tl.static_range(0, D, DC):
+        k = tl.load(rowp[:, None] + d0 + c[None, :], mask=ok[:, None], other=0.0)
+        a0, a1, a2, a3 = _dots(a0, a1, a2, a3, k, q0, h0, d0, c, H, D)
+        b0, b1, b2, b3 = _dots(b0, b1, b2, b3, k, q1, h0, d0, c, H, D)
+        e0, e1, e2, e3 = _dots(e0, e1, e2, e3, k, q2, h0, d0, c, H, D)
+        f0, f1, f2, f3 = _dots(f0, f1, f2, f3, k, q3, h0, d0, c, H, D)
+    return _relu_sum(a0, a1, a2, a3), _relu_sum(b0, b1, b2, b3), _relu_sum(e0, e1, e2, e3), _relu_sum(f0, f1, f2, f3)
+
+
+@triton.jit
+def _blocks_of(pos_ptr, t, limit, RATIO: tl.constexpr):
+    """Row t's complete blocks, of its positions within `limit` (the table's: a row past it is an error, flagged by
+    `_topk`; its scores and choices stay within its row and the table)."""
+    return (tl.minimum(tl.load(pos_ptr + t), limit - 1) + 1) // RATIO
+
+
+@triton.jit
+def _key_rows(pooled_ptr, table_ptr, s, b, ok, stride_table, pooled_unit, D: tl.constexpr, PAGE: tl.constexpr,
+              RATIO: tl.constexpr):
+    """Where sequence s's pooled keys of blocks b are."""
+    tok = b.to(tl.int64) * RATIO
+    unit = tl.load(table_ptr + tl.maximum(s, 0).to(tl.int64) * stride_table + tok // PAGE, mask=ok,
+                   other=0).to(tl.int64)
+    return pooled_ptr + unit * pooled_unit + ((tok % PAGE) // RATIO) * D
+
+
+@triton.jit
+def _score_one(q_ptr, pooled_ptr, table_ptr, seq_ptr, pos_ptr, ws_ptr, t, b0, limit, stride_q, stride_table,
+               stride_ws, pooled_unit, scale, H: tl.constexpr, D: tl.constexpr, PAGE: tl.constexpr,
+               RATIO: tl.constexpr, BB: tl.constexpr, DC: tl.constexpr):
+    """Query t's scores of blocks b0 … b0 + BB − 1."""
+    b = b0 + tl.arange(0, BB)
     s = tl.load(seq_ptr + t)
-    n = (tl.load(pos_ptr + t) + 1) // RATIO
+    n = _blocks_of(pos_ptr, t, limit, RATIO)
     ok = (b < n) & (s >= 0)
-    if tl.program_id(1) * BB < n:
-        tok = b.to(tl.int64) * RATIO
-        unit = tl.load(table_ptr + tl.maximum(s, 0).to(tl.int64) * stride_table + tok // PAGE, mask=ok,
-                       other=0).to(tl.int64)
-        rowp = pooled_ptr + unit * pooled_unit + ((tok % PAGE) // RATIO) * D
+    if b0 < n:
+        rowp = _key_rows(pooled_ptr, table_ptr, s, b, ok, stride_table, pooled_unit, D, PAGE, RATIO)
         score = tl.zeros((BB,), tl.float32)
         for h0 in tl.static_range(0, H, 4):
             score += _relu_dots(rowp, q_ptr + t * stride_q, h0, ok, H, D, DC)
@@ -116,8 +171,66 @@ def _score(q_ptr, pooled_ptr, table_ptr, seq_ptr, pos_ptr, ws_ptr, stride_q, str
 
 
 @triton.jit
-def _score_weighted(q_ptr, w_ptr, pooled_ptr, table_ptr, seq_ptr, pos_ptr, ws_ptr, stride_q, stride_w, stride_table,
-                    stride_ws, pooled_unit, scale, H: tl.constexpr, HP: tl.constexpr, D: tl.constexpr,
+def _blocks_seen(seq_ptr, pos_ptr, t, rows, s, limit, RATIO: tl.constexpr):
+    """Row t's complete blocks if it is a query of sequence s, else 0 (padding, past the call's rows)."""
+    mine = (t < rows) & (tl.load(seq_ptr + t, mask=t < rows, other=-1) == s)
+    return tl.where(mine, (tl.minimum(tl.load(pos_ptr + t, mask=mine, other=0), limit - 1) + 1) // RATIO, 0)
+
+
+@triton.jit(do_not_specialize=("rows", "limit"))
+def _score(q_ptr, pooled_ptr, table_ptr, seq_ptr, pos_ptr, ws_ptr, rows, limit, stride_q, stride_table, stride_ws,
+           pooled_unit, scale, H: tl.constexpr, D: tl.constexpr, PAGE: tl.constexpr, RATIO: tl.constexpr,
+           BB: tl.constexpr, DC: tl.constexpr, QUERIES: tl.constexpr):
+    """Scores of BB complete blocks for queries t0 … t0 + QUERIES − 1 (1 or 4): Σ_h relu(⟨q_h, k_b⟩) / √D, float32
+    products and sums. When four hold at least two rows of the call and every one is of t0's sequence, padding or past
+    the call's rows, the sequence's queries share each key chunk's load; any other four are scored one by one. A
+    (query, block)'s score takes the same steps either way: the same bits."""
+    t0 = tl.program_id(0).to(tl.int64) * QUERIES
+    b0 = tl.program_id(1) * BB
+    if QUERIES == 1:
+        _score_one(q_ptr, pooled_ptr, table_ptr, seq_ptr, pos_ptr, ws_ptr, t0, b0, limit, stride_q, stride_table,
+                   stride_ws, pooled_unit, scale, H, D, PAGE, RATIO, BB, DC)
+        return
+    s = tl.load(seq_ptr + t0)
+    same = (s >= 0) & (t0 + 1 < rows)
+    for j in tl.static_range(1, 4):
+        sj = tl.load(seq_ptr + t0 + j, mask=t0 + j < rows, other=-1)
+        same &= (sj == s) | (sj < 0)
+    if same:
+        n0 = _blocks_seen(seq_ptr, pos_ptr, t0, rows, s, limit, RATIO)
+        n1 = _blocks_seen(seq_ptr, pos_ptr, t0 + 1, rows, s, limit, RATIO)
+        n2 = _blocks_seen(seq_ptr, pos_ptr, t0 + 2, rows, s, limit, RATIO)
+        n3 = _blocks_seen(seq_ptr, pos_ptr, t0 + 3, rows, s, limit, RATIO)
+        n = tl.maximum(tl.maximum(n0, n1), tl.maximum(n2, n3))
+        if b0 < n:
+            b = b0 + tl.arange(0, BB)
+            rowp = _key_rows(pooled_ptr, table_ptr, s, b, b < n, stride_table, pooled_unit, D, PAGE, RATIO)
+            sc0 = tl.zeros((BB,), tl.float32)
+            sc1, sc2, sc3 = sc0, sc0, sc0
+            last = rows - 1                             # rows past the call's read its last q (scores unstored)
+            q0, q1 = q_ptr + t0 * stride_q, q_ptr + tl.minimum(t0 + 1, last) * stride_q
+            q2, q3 = q_ptr + tl.minimum(t0 + 2, last) * stride_q, q_ptr + tl.minimum(t0 + 3, last) * stride_q
+            for h0 in tl.static_range(0, H, 4):
+                r0, r1, r2, r3 = _relu_dots4(rowp, q0, q1, q2, q3, h0, b < n, H, D, DC)
+                sc0 += r0
+                sc1 += r1
+                sc2 += r2
+                sc3 += r3
+            ws = ws_ptr + t0 * stride_ws + b
+            tl.store(ws, sc0 * scale, mask=b < n0)
+            tl.store(ws + stride_ws, sc1 * scale, mask=b < n1)
+            tl.store(ws + 2 * stride_ws, sc2 * scale, mask=b < n2)
+            tl.store(ws + 3 * stride_ws, sc3 * scale, mask=b < n3)
+    else:
+        for j in tl.static_range(4):
+            if t0 + j < rows:
+                _score_one(q_ptr, pooled_ptr, table_ptr, seq_ptr, pos_ptr, ws_ptr, t0 + j, b0, limit, stride_q,
+                           stride_table, stride_ws, pooled_unit, scale, H, D, PAGE, RATIO, BB, DC)
+
+
+@triton.jit
+def _score_weighted(q_ptr, w_ptr, pooled_ptr, table_ptr, seq_ptr, pos_ptr, ws_ptr, limit, stride_q, stride_w,
+                    stride_table, stride_ws, pooled_unit, scale, H: tl.constexpr, HP: tl.constexpr, D: tl.constexpr,
                     PAGE: tl.constexpr, RATIO: tl.constexpr, BB: tl.constexpr):
     """Scores of BB of a query's complete blocks with signed head weights (GLM's DSA): Σ_h w_h · relu(⟨q_h, k_b⟩) / √D.
     The products on tensor cores, the query's heads as the rows (q bfloat16): each float32 key is split into three
@@ -126,7 +239,7 @@ def _score_weighted(q_ptr, w_ptr, pooled_ptr, table_ptr, seq_ptr, pos_ptr, ws_pt
     t = tl.program_id(0).to(tl.int64)
     b = tl.program_id(1) * BB + tl.arange(0, BB)
     s = tl.load(seq_ptr + t)
-    n = (tl.load(pos_ptr + t) + 1) // RATIO
+    n = _blocks_of(pos_ptr, t, limit, RATIO)
     ok = (b < n) & (s >= 0)
     if tl.program_id(1) * BB < n:
         h = tl.arange(0, HP)
@@ -148,136 +261,131 @@ def _score_weighted(q_ptr, w_ptr, pooled_ptr, table_ptr, seq_ptr, pos_ptr, ws_pt
 
 
 @triton.jit
-def _keys(base, i, n, SIGNED: tl.constexpr):
-    """Scores as int32 keys in their float order: non-negative floats order as their bits; past n, −1 (below every
-    key). SIGNED (head weights): a negative float's bits with the magnitude bits flipped, −0.0 as +0.0 (a tie, as the
-    floats compare), past n the int32 minimum. (Unsigned scores keep the plain keys: the signed form's selects were
-    ≈ 2.3× slower in FN's decode at 32K, GLM step 6.)"""
+def _keys(base, blk, ok, SIGNED: tl.constexpr):
+    """The scores of blocks `blk` as int32 keys in their float order: non-negative floats order as their bits; where
+    not ok, −1 (below every key). SIGNED (head weights): a negative float's bits with the magnitude bits flipped, −0.0
+    as +0.0 (a tie, as the floats compare), where not ok the int32 minimum. (Unsigned scores keep the plain keys: the
+    signed form's selects were ≈ 2.3× slower in FN's decode at 32K, GLM step 6.)"""
     if SIGNED:
-        bits = tl.load(base + i, mask=i < n, other=0.0).to(tl.int32, bitcast=True)
+        bits = tl.load(base + blk, mask=ok, other=0.0).to(tl.int32, bitcast=True)
         key = tl.where(bits == -2147483648, 0, tl.where(bits < 0, bits ^ 0x7FFFFFFF, bits))
-        return tl.where(i < n, key, -2147483648)
-    return tl.load(base + i, mask=i < n, other=-1.0).to(tl.int32, bitcast=True)
+        return tl.where(ok, key, -2147483648)
+    return tl.load(base + blk, mask=ok, other=-1.0).to(tl.int32, bitcast=True)
 
 
 @triton.jit
-def _emit(out, key, i, kth, need, above, equal):
+def _blocks(ids, j, ok, GATHER: tl.constexpr):
+    """Candidates j's blocks: GATHER, listed at `ids` (written by other programs); else the candidates themselves."""
+    if GATHER:
+        return tl.load(ids + j, mask=ok, other=0, cache_modifier=".cg")
+    return j
+
+
+@triton.jit
+def _emit(out, key, blk, ok, kth, need, above, equal):
     """Write a tile's chosen blocks at their ranks: every key above the k-th, and the keys equal to it while fewer
     than `need` came before. One scan carries both counts (above in the low 16 bits, equal in the high); `above` and
     `equal` are the counts before the tile. Returns them after it."""
-    greater = (key > kth).to(tl.int32)
-    eq = (key == kth).to(tl.int32)
+    greater = ((key > kth) & ok).to(tl.int32)
+    eq = ((key == kth) & ok).to(tl.int32)
     packed = greater | (eq << 16)
     before = tl.cumsum(packed, 0) - packed
     eq_before = equal + (before >> 16)
     pick = (greater == 1) | ((eq == 1) & (eq_before < need))
-    tl.store(out + above + (before & 0xFFFF) + tl.minimum(eq_before, need), i, mask=pick)
+    tl.store(out + above + (before & 0xFFFF) + tl.minimum(eq_before, need), blk, mask=pick)
     total = tl.sum(packed, 0)
     return above + (total & 0xFFFF), equal + (total >> 16)
 
 
 @triton.jit
-def _at_least(key, tail, n, v, CHUNK: tl.constexpr, TAIL: tl.constexpr, STRICT: tl.constexpr = False):
-    """Keys ≥ v (> v with STRICT) in the row's registers: its first CHUNK keys, and with TAIL its next TAIL when the
-    row has them."""
-    if STRICT:
-        count = tl.sum((key > v).to(tl.int32), 0)
-    else:
-        count = tl.sum((key >= v).to(tl.int32), 0)
-    if TAIL:
-        if n > CHUNK:
-            if STRICT:
-                count += tl.sum((tail > v).to(tl.int32), 0)
-            else:
-                count += tl.sum((tail >= v).to(tl.int32), 0)
-    return count
-
-
-@triton.jit
-def _select(base, out, n, k, SIGNED: tl.constexpr, CHUNK: tl.constexpr, TAIL: tl.constexpr):
-    """`_topk`'s selection over a row held in registers: its first CHUNK keys, with TAIL its next TAIL as a second
-    tile. The k-th largest key a bit a round from the top (its sign first), with an early exit once exactly k keys
-    are at or above it; then the chosen blocks written in index order."""
-    i = tl.arange(0, CHUNK)
-    key = _keys(base, i, n, SIGNED)
-    j, tail = i, key
-    if TAIL:
-        j = CHUNK + tl.arange(0, TAIL)
-        tail = _keys(base, j, n, SIGNED)
-    kth = n * 0
+def _select(base, ids, lo, hi, k, out, TILE: tl.constexpr, GATHER: tl.constexpr, SIGNED: tl.constexpr):
+    """The top k of candidates lo … hi − 1 (at most TILE), key descending then candidate order, their blocks written
+    in candidate order at `out`. The k-th largest key a bit a round from the top over the keys held in registers (the
+    largest v with count(key ≥ v) ≥ k; its sign first: from 0 when k keys are non-negative, else from the int32
+    minimum), with an early exit once exactly k keys are at or above it; then the candidates re-read (cached) a
+    sub-tile at a time, so the scan's registers are a sub-tile's, writing every key above it and the first of those
+    equal to it."""
+    j = lo + tl.arange(0, TILE)
+    key = _keys(base, _blocks(ids, j, j < hi, GATHER), j < hi, SIGNED)
+    kth = k * 0
     if SIGNED:
-        kth = tl.where(_at_least(key, tail, n, 0, CHUNK, TAIL) >= k, 0, -2147483648)
-    settled = n * 0
+        kth = tl.where(tl.sum((key >= 0).to(tl.int32), 0) >= k, 0, -2147483648)
+    settled = k * 0
     for b in tl.static_range(31):
         if settled == 0:                        # until exactly k keys are at or above kth
-            count = _at_least(key, tail, n, kth + (1 << (30 - b)), CHUNK, TAIL)
+            count = tl.sum((key >= kth + (1 << (30 - b))).to(tl.int32), 0)
             if count >= k:
                 kth += 1 << (30 - b)
                 settled = (count == k).to(tl.int32)
     need = k                                    # settled: every key at or above kth, exactly k of them
     if settled == 0:
-        need = k - _at_least(key, tail, n, kth, CHUNK, TAIL, True)
-    above, equal = _emit(out, key, i, kth, need, 0, 0)
-    if TAIL:
-        if n > CHUNK:
-            _emit(out, tail, j, kth, need, above, equal)
+        need = k - tl.sum((key > kth).to(tl.int32), 0)
+    SUB: tl.constexpr = TILE if TILE < EMIT_TILE else EMIT_TILE
+    above = k * 0
+    equal = k * 0
+    for c0 in range(lo, hi, SUB):
+        i = c0 + tl.arange(0, SUB)
+        blk = _blocks(ids, i, i < hi, GATHER)
+        above, equal = _emit(out, _keys(base, blk, i < hi, SIGNED), blk, i < hi, kth, need, above, equal)
 
 
-@triton.jit
-def _topk(ws_ptr, seq_ptr, pos_ptr, out_ptr, stride_ws, stride_out, RATIO: tl.constexpr, TOP: tl.constexpr,
-          CHUNK: tl.constexpr, PAD: tl.constexpr, SIGNED: tl.constexpr, TAIL: tl.constexpr = 0):
-    """A query's top min(TOP, n) blocks, ties to the lower block, ascending, then its open block. The k-th largest
-    key is found exactly, a bit a round from the top (the largest v with count(key ≥ v) ≥ k; its sign first: from 0
-    when k keys are non-negative, else from the int32 minimum), over keys held in registers when the row fits CHUNK
-    (≤ 65,535) — with TAIL (`qsa.topk_tail`), CHUNK + TAIL, its last keys a second tile —, else re-read per round;
-    then one pass writes the chosen blocks in index order. A row in registers takes the smallest of CHUNK / 8, / 4,
-    / 2 and CHUNK that holds it (the work a round is the tile's width: 1,024 blocks at 4K tokens, not 8,192); the
-    same selection whichever."""
+@triton.jit(do_not_specialize=("limit", "stride_cand"))
+def _topk(ws_ptr, seq_ptr, pos_ptr, out_ptr, cand_ptr, done_ptr, err_ptr, limit, stride_ws, stride_out, stride_cand,
+          RATIO: tl.constexpr, TOP: tl.constexpr, PAD: tl.constexpr, SIGNED: tl.constexpr, TILE: tl.constexpr,
+          CAND: tl.constexpr):
+    """A query's top min(TOP, n) blocks, ties to the lower block, ascending, then its open block. A row of up to TILE
+    blocks is segment 0's program's, in the smallest of TILE / 8, / 4, / 2 and TILE that holds it (the work a round is
+    the tile's width); a longer row is split into segments of TILE blocks, a program each (the grid's second axis):
+    each writes its segment's top k to `cand_ptr` (a superset of the row's choices there: a block the row chooses has
+    fewer than k blocks before it in the segment's order too), and the last to finish chooses the row's among them
+    (at most CAND, in block order). A row past `limit` (the table's positions) adds 1 at `err_ptr` and chooses as
+    if at limit − 1."""
     row = tl.program_id(0).to(tl.int64)
+    seg = tl.program_id(1)
     out = out_ptr + row * stride_out
     pad = tl.arange(0, PAD)
     if tl.load(seq_ptr + row) < 0:                  # a padding token: all −1
-        tl.store(out + pad, -1, mask=pad <= TOP)
+        if seg == 0:
+            tl.store(out + pad, -1, mask=pad <= TOP)
         return
     p = tl.load(pos_ptr + row)
+    if (p >= limit) & (seg == 0):
+        tl.atomic_add(err_ptr, 1)
+    p = tl.minimum(p, limit - 1)
     n = ((p + 1) // RATIO).to(tl.int32)
     k = tl.minimum(n, TOP)
-    tl.store(out + pad, -1, mask=(pad >= k + ((p + 1) % RATIO != 0)) & (pad <= TOP))   # past what is written below
     base = ws_ptr + row * stride_ws
-    i = tl.arange(0, CHUNK)
-    if n <= TOP:
-        for c0 in range(0, n, CHUNK):
-            tl.store(out + c0 + i, c0 + i, mask=c0 + i < n)
-    elif n <= CHUNK + TAIL:                     # in registers, in the smallest tile that holds the row
-        if n <= CHUNK // 8:
-            _select(base, out, n, k, SIGNED, CHUNK // 8, 0)
-        elif n <= CHUNK // 4:
-            _select(base, out, n, k, SIGNED, CHUNK // 4, 0)
-        elif n <= CHUNK // 2:
-            _select(base, out, n, k, SIGNED, CHUNK // 2, 0)
-        else:
-            _select(base, out, n, k, SIGNED, CHUNK, TAIL)
-    else:
-        kth = n * 0
-        if SIGNED:
-            count = n * 0
-            for c0 in range(0, n, CHUNK):
-                count += tl.sum((_keys(base, c0 + i, n, SIGNED) >= 0).to(tl.int32), 0)
-            kth = tl.where(count >= k, 0, -2147483648)
-        for b in tl.static_range(31):
-            count = n * 0
-            for c0 in range(0, n, CHUNK):
-                count += tl.sum((_keys(base, c0 + i, n, SIGNED) >= kth + (1 << (30 - b))).to(tl.int32), 0)
-            kth += (count >= k).to(tl.int32) << (30 - b)
-        greater = n * 0
-        for c0 in range(0, n, CHUNK):
-            greater += tl.sum((_keys(base, c0 + i, n, SIGNED) > kth).to(tl.int32), 0)
-        above = n * 0
-        equal = n * 0
-        for c0 in range(0, n, CHUNK):
-            above, equal = _emit(out, _keys(base, c0 + i, n, SIGNED), c0 + i, kth, k - greater, above, equal)
-    if (p + 1) % RATIO:
-        tl.store(out + k, n)
+    if seg == 0:
+        tl.store(out + pad, -1, mask=(pad >= k + ((p + 1) % RATIO != 0)) & (pad <= TOP))  # past what is written below
+        if (p + 1) % RATIO:
+            tl.store(out + k, n)
+        if n <= TOP:
+            i = tl.arange(0, TILE)
+            for c0 in range(0, n, TILE):
+                tl.store(out + c0 + i, c0 + i, mask=c0 + i < n)
+        elif n <= TILE // 8:
+            _select(base, base, 0, n, k, out, TILE // 8, False, SIGNED)
+        elif n <= TILE // 4:
+            _select(base, base, 0, n, k, out, TILE // 4, False, SIGNED)
+        elif n <= TILE // 2:
+            _select(base, base, 0, n, k, out, TILE // 2, False, SIGNED)
+        elif n <= TILE:
+            _select(base, base, 0, n, k, out, TILE, False, SIGNED)
+    if (n > TOP) & (n > TILE):
+        segs = tl.cdiv(n, TILE)
+        if seg < segs:
+            per: tl.constexpr = TOP if TOP < TILE else TILE     # a full segment's candidates
+            cand = cand_ptr + row * stride_cand
+            lo = seg * TILE
+            hi = tl.minimum(lo + TILE, n)
+            _select(base, base, lo, hi, tl.minimum(k, hi - lo), cand + seg * per, TILE, False, SIGNED)
+            tl.debug_barrier()                          # every thread's candidates stored before the release
+            if tl.atomic_add(done_ptr + row, 1, sem="acq_rel") == segs - 1:
+                count = (segs - 1) * per + tl.minimum(k, n - (segs - 1) * TILE)
+                if count <= CAND // 2:
+                    _select(base, cand, 0, count, k, out, CAND // 2, True, SIGNED)
+                else:
+                    _select(base, cand, 0, count, k, out, CAND, True, SIGNED)
 
 
 @triton.jit
@@ -386,54 +494,125 @@ def _dense_rows(*views) -> None:
             raise ValueError(f"qsa: a unit's rows must be dense, not strides {v.stride()} for {tuple(v.shape)}")
 
 
-def qsa_index(k, raw, pooled, table, seq, positions, weight, cos_sin, ratio: int, eps: float) -> None:
+def qsa_index(k, raw, pooled, table, seq, positions, weight, cos_sin, ratio: int, eps: float,
+              raw_table: torch.Tensor | None = None) -> None:
+    """`qsa_index@2` (`@1`: `raw_table` None, the raw keys through `table`)."""
     _dense_rows(raw, pooled)
     t, d = k.shape
+    raw_table = table if raw_table is None else raw_table
     if t:
-        _index[(t,)](k, raw, pooled, table, seq, positions, weight, cos_sin, eps, k.stride(0), table.stride(0),
-                     raw.stride(0), pooled.stride(0), raw.shape[1], d, ratio, cos_sin.shape[1])
+        _index[(t,)](k, raw, pooled, table, raw_table, seq, positions, weight, cos_sin, eps, k.stride(0),
+                     table.stride(0), raw_table.stride(0), raw.stride(0), pooled.stride(0), pooled.shape[1] * ratio,
+                     raw.shape[1], d, ratio, cos_sin.shape[1])
+
+
+def _score_shape(t: int) -> tuple[int, int]:
+    """`_score`'s (queries, blocks) a program for a call of t queries."""
+    return (1, ONE_BLOCKS if t == 1 else FEW_BLOCKS) if t <= FEW_QUERIES else (SCORE_QUERIES, SCORE_BLOCKS)
 
 
 def scores(q, pooled, table, seq, positions, ratio: int, ws: torch.Tensor, w: torch.Tensor | None = None) -> None:
-    """Every query's block scores into `ws` [T, blocks] (`w` [T, H] f32: the rows' head weights): one program per
-    (query, tile of blocks), the same tile, chunk and warps for every shape, so a query's bits never depend on the
-    call's other rows or its row count."""
+    """Every query's block scores into `ws` [T, blocks] (`w` [T, H] f32: the rows' head weights; blocks: the table's,
+    a row's scores those of its blocks within the table): programs of (4 queries, or one with `w` or in a step of at
+    most FEW_QUERIES; tile of blocks) whose (query, block) steps are the same in any program, tile width and call (one
+    warp, its lanes splitting a key chunk the same way), so a query's bits never depend on the call's other rows or
+    its row count."""
     t, heads, d = q.shape
     page = pooled.shape[1] * ratio
+    limit = table.shape[1] * page                       # the positions the table holds
     if w is None:
-        _score[(t, triton.cdiv(ws.shape[1], SCORE_BLOCKS))](
-            q, pooled, table, seq, positions, ws, q.stride(0), table.stride(0), ws.stride(0), pooled.stride(0),
-            1.0 / math.sqrt(d), heads,
-            d, page, ratio, SCORE_BLOCKS, SCORE_CHUNK, num_warps=1)
+        # a short step (decode, verify) has few queries to share loads and runs one a program, in narrower tiles (more
+        # programs; for one query narrower still: RTX A5000, 16 against 32 blocks 86 against 95 µs at 256K, but 35
+        # against 29 µs for three queries at 32K in a 256K table, whose programs past the rows cost); a row's lanes
+        # take the same steps in any of these programs
+        queries, tile = _score_shape(t)
+        # keep `warm_select` in step with this launch's arguments: test_select_warm guards it
+        _score[(triton.cdiv(t, queries), triton.cdiv(ws.shape[1], tile))](
+            q, pooled, table, seq, positions, ws, t, limit, q.stride(0), table.stride(0), ws.stride(0),
+            pooled.stride(0), 1.0 / math.sqrt(d), heads, d, page, ratio, tile, SCORE_CHUNK, queries, num_warps=1)
         return
     if w.dtype != torch.float32 or w.stride(1) != 1 or q.dtype != torch.bfloat16:
         raise ValueError("qsa_select: head weights are float32 with contiguous heads, q bfloat16")
     _score_weighted[(t, triton.cdiv(ws.shape[1], WEIGHTED_BLOCKS))](
-        q, w, pooled, table, seq, positions, ws, q.stride(0), w.stride(0), table.stride(0), ws.stride(0),
+        q, w, pooled, table, seq, positions, ws, limit, q.stride(0), w.stride(0), table.stride(0), ws.stride(0),
         pooled.stride(0), 1.0 / math.sqrt(d), heads, max(16, triton.next_power_of_2(heads)), d, page, ratio,
         WEIGHTED_BLOCKS, num_warps=4)
 
 
 def qsa_select(q, pooled, table, seq, positions, ratio: int, budget: int, sub_batch: int,
-               w: torch.Tensor | None = None, tail: bool = False) -> torch.Tensor:
-    """`tail` (`qsa.topk_tail`): a row past TOPK_CHUNK blocks keeps the rest, up to TOPK_CHUNK more, in registers
-    as a second tile sized to the table's capacity, instead of re-reading the row from memory every round (the select
-    2.9x faster at 32,832 tokens on the RTX 5080). The same selection either way."""
+               w: torch.Tensor | None = None, error: torch.Tensor | None = None) -> torch.Tensor:
+    """The table's width bounds the rows (a caller narrows it to theirs): the score grid, the workspace and the
+    top-k's segments are sized by it, and when no row can pass the budget nothing is scored (every row selects all its
+    blocks). A row past the table is the caller's error: the kernels add 1 to `error` (int32 [1] on q's device, for
+    the caller to check; None: unchecked) and choose its blocks as if it ended at the table's last position (no open
+    block), every read and write within its row, the table and the workspace. Sub-batches of at most `sub_batch` rows
+    keep the workspace within WORKSPACE (a query's bits do not depend on its sub-batch)."""
     _dense_rows(pooled)
-    t, heads, d = q.shape
+    t = q.shape[0]
     top = budget // ratio
     out = torch.empty(t, top + 1, dtype=torch.int32, device=q.device)
-    blocks = table.shape[1] * pooled.shape[1]                  # the most complete blocks a query can see
-    extra = blocks - TOPK_CHUNK
-    tail_tile = triton.next_power_of_2(extra) if tail and 0 < extra <= TOPK_CHUNK else 0
-    q = q.contiguous()
-    for a in range(0, t, sub_batch):
-        rows = min(sub_batch, t - a)
-        ws = torch.empty(rows, blocks, dtype=torch.float32, device=q.device)
-        scores(q[a:a + rows], pooled, table, seq[a:], positions[a:], ratio, ws, None if w is None else w[a:a + rows])
-        _topk[(rows,)](ws, seq[a:], positions[a:], out[a:], ws.stride(0), out.stride(0), ratio, top, TOPK_CHUNK,
-                       triton.next_power_of_2(top + 1), w is not None, tail_tile, num_warps=8)
+    limit = table.shape[1] * pooled.shape[1] * ratio           # the positions the table holds
+    blocks = limit // ratio                                    # the most complete blocks a query can see
+    error = torch.empty(1, dtype=torch.int32, device=q.device) if error is None else error     # None: unread
+    if blocks <= top:
+        blocks = 0                                             # every row selects all its blocks: nothing to score
+    width = _ws_width(blocks)                                 # the workspace's row stride
+    step = max(1, min(sub_batch, WORKSPACE // (4 * width)))
+    step -= step % SCORE_QUERIES if step > SCORE_QUERIES else 0
+    segs = max(1, triton.cdiv(blocks, TOPK_TILE))
+    cands = min(top, TOPK_TILE) * segs                         # a long row's segments' choices, at most
+    # a long step's unweighted scores read q as float32 (exact), converted once here rather than by every program
+    q = (q.float() if w is None and blocks and t > FEW_QUERIES else q).contiguous()
+    for a in range(0, t, step):
+        rows = min(step, t - a)
+        ws = torch.empty(rows, width, dtype=torch.float32, device=q.device)[:, :blocks]
+        cand, done = out, out
+        if segs > 1:
+            cand = torch.empty(rows, cands, dtype=torch.int32, device=q.device)
+            done = torch.zeros(rows, dtype=torch.int32, device=q.device)
+        if blocks:
+            scores(q[a:a + rows], pooled, table, seq[a:], positions[a:], ratio, ws,
+                   None if w is None else w[a:a + rows])
+        # keep `warm_select` in step with this launch's arguments: test_select_warm guards it
+        _topk[(rows, segs)](ws, seq[a:], positions[a:], out[a:], cand, done, error, limit, ws.stride(0), out.stride(0),
+                            cand.stride(0), ratio, top, triton.next_power_of_2(top + 1), w is not None, TOPK_TILE,
+                            _merge_tile(top, segs), num_warps=16 if t <= FEW_QUERIES else 8)
     return out
+
+
+def _ws_width(blocks: int) -> int:
+    """The workspace's row stride for `blocks` columns: a multiple of 16, at least 16, so `_topk` and `_score` take one
+    Triton key (the stride %16) at every width, `warm_select`'s."""
+    return max(16, -(-blocks // 16) * 16)
+
+
+def _merge_tile(top: int, segs: int) -> int:
+    """`_topk`'s merge tile (CAND) for rows of `segs` segments: their choices, at most, to a power of two."""
+    return max(2, triton.next_power_of_2(min(top, TOPK_TILE) * segs))
+
+
+def warm_select(q, pooled, table, seq, positions, ratio: int, budget: int, w: torch.Tensor | None = None) -> None:
+    """Compile (or load) now, launching nothing, every `qsa_select` variant a narrower cut of `table` may take. A step's
+    width follows its rows' reach, so a reach longer than the start's steps took would otherwise compile while serving:
+    `_topk`'s merge tile (CAND) for every segment count up to the full width's (a cut is a view: its row stride), at
+    either warp count (a step of at most FEW_QUERIES rows, or more); `_score`'s every shape at float32 queries, which a
+    long step's last sub-batch takes at any row count, and a short step's two at q's own dtype. The ints a width sets
+    are unspecialized or, the workspace's stride, padded to one key."""
+    top, blocks = budget // ratio, max(table.stride(0), table.shape[1]) * pooled.shape[1]
+    ws, f32, t32 = _ws_width(blocks), torch.float32, torch.int32
+    for merge in {_merge_tile(top, s) for s in range(1, max(1, triton.cdiv(blocks, TOPK_TILE)) + 1)}:
+        for warps in (8, 16):
+            _topk.warmup(f32, seq.dtype, positions.dtype, t32, t32, t32, t32, blocks * ratio, ws, top + 1, top + 1,
+                         ratio, top, triton.next_power_of_2(top + 1), w is not None, TOPK_TILE, merge,
+                         num_warps=warps, grid=(1,))[(1, 1, 1)]
+    if blocks <= top or w is not None:
+        return                                            # nothing scored here, or by `_score_weighted` (no shapes)
+    _, heads, d = q.shape
+    for dtype, rows in ((f32, 1), (f32, FEW_QUERIES), (f32, FEW_QUERIES + 1), (q.dtype, 1), (q.dtype, 2)):
+        queries, tile = _score_shape(rows)
+        _score.warmup(dtype, pooled.dtype, table.dtype, seq.dtype, positions.dtype, f32, rows, blocks * ratio,
+                      heads * d, table.stride(0), ws, pooled.stride(0), 1.0, heads, d, pooled.shape[1] * ratio, ratio,
+                      tile, SCORE_CHUNK, queries, num_warps=1, grid=(1,))[(1, 1, 1)]
 
 
 def qsa_attend(q, kv, blocks, table, seq, positions, gate, ratio: int) -> torch.Tensor:

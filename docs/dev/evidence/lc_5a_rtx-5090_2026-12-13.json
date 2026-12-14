@@ -1,0 +1,253 @@
+{
+ "what": "acceptance 5(a): the agents milestone's trace (bench/agent_bench.py, its protocol), new lock against current lock, Qwen4-35B-A3B on the RTX 5090",
+ "gpu": "NVIDIA GeForce RTX 5090",
+ "head": "5816cd45465ff443c97d311ff66fe94b73dce4ad",
+ "current_head": "a748c69c9836bb57e66734e631b6e50ee61aa569",
+ "checkouts": "clean, empty porcelain at start and end; each arm its own venv importing its own tree",
+ "arms": {
+  "current": "a748c69c's holon serve of the 85a51187 file: its 9.lock (sha256 0dcaab0ce5207cd7\u2026), every start's log names it",
+  "new": "5816cd45's holon serve unsloth/Qwen4-35B-A3B-GGUF, no flag: the shipped 12.lock (262,144, device; sha256 9b7ad5fc620fab57\u2026), revision 85a51187 and the lock in every start's log"
+ },
+ "trace_sha256": "e4b6b6207e78d9dc\u2026",
+ "rounds": 3,
+ "abba": true,
+ "bar": "pass if, in the median round, every phase's decode ratio (new/current) \u2265 0.98 and TTFT-sum ratio (current/new) \u2265 0.95; fail if one phase is below in every round; else 3 more rounds",
+ "per_round": [
+  {
+   "round": 0,
+   "order": "current first",
+   "phases": {
+    "alternate": {
+     "decode_ratio_new_over_current": 1.0173,
+     "ttft_sum_ratio_current_over_new": 1.0121,
+     "current": {
+      "decode_tps": 386.9,
+      "ttft_sum_s": 6.67,
+      "requests": 38,
+      "errors": 0,
+      "prefix_hit": 0.9973
+     },
+     "new": {
+      "decode_tps": 393.6,
+      "ttft_sum_s": 6.59,
+      "requests": 38,
+      "errors": 0,
+      "prefix_hit": 0.9973
+     }
+    },
+    "concurrent": {
+     "decode_ratio_new_over_current": 1.0389,
+     "ttft_sum_ratio_current_over_new": 1.0144,
+     "current": {
+      "decode_tps": 180.0,
+      "ttft_sum_s": 11.94,
+      "requests": 34,
+      "errors": 0,
+      "prefix_hit": 0.9971
+     },
+     "new": {
+      "decode_tps": 187.0,
+      "ttft_sum_s": 11.77,
+      "requests": 34,
+      "errors": 0,
+      "prefix_hit": 0.9971
+     }
+    },
+    "side": {
+     "decode_ratio_new_over_current": 1.0178,
+     "ttft_sum_ratio_current_over_new": 1.0195,
+     "current": {
+      "decode_tps": 360.0,
+      "ttft_sum_s": 3.66,
+      "requests": 24,
+      "errors": 0,
+      "prefix_hit": 0.9974
+     },
+     "new": {
+      "decode_tps": 366.4,
+      "ttft_sum_s": 3.59,
+      "requests": 24,
+      "errors": 0,
+      "prefix_hit": 0.9974
+     }
+    }
+   },
+   "passes": true
+  },
+  {
+   "round": 1,
+   "order": "new first",
+   "phases": {
+    "alternate": {
+     "decode_ratio_new_over_current": 1.0179,
+     "ttft_sum_ratio_current_over_new": 1.0061,
+     "current": {
+      "decode_tps": 386.5,
+      "ttft_sum_s": 6.65,
+      "requests": 38,
+      "errors": 0,
+      "prefix_hit": 0.9973
+     },
+     "new": {
+      "decode_tps": 393.4,
+      "ttft_sum_s": 6.61,
+      "requests": 38,
+      "errors": 0,
+      "prefix_hit": 0.9973
+     }
+    },
+    "concurrent": {
+     "decode_ratio_new_over_current": 1.0141,
+     "ttft_sum_ratio_current_over_new": 1.0445,
+     "current": {
+      "decode_tps": 184.3,
+      "ttft_sum_s": 12.21,
+      "requests": 34,
+      "errors": 0,
+      "prefix_hit": 0.9971
+     },
+     "new": {
+      "decode_tps": 186.9,
+      "ttft_sum_s": 11.69,
+      "requests": 34,
+      "errors": 0,
+      "prefix_hit": 0.9971
+     }
+    },
+    "side": {
+     "decode_ratio_new_over_current": 1.0183,
+     "ttft_sum_ratio_current_over_new": 1.0111,
+     "current": {
+      "decode_tps": 359.9,
+      "ttft_sum_s": 3.63,
+      "requests": 24,
+      "errors": 0,
+      "prefix_hit": 0.9974
+     },
+     "new": {
+      "decode_tps": 366.5,
+      "ttft_sum_s": 3.59,
+      "requests": 24,
+      "errors": 0,
+      "prefix_hit": 0.9974
+     }
+    }
+   },
+   "passes": true
+  },
+  {
+   "round": 2,
+   "order": "current first",
+   "phases": {
+    "alternate": {
+     "decode_ratio_new_over_current": 1.0186,
+     "ttft_sum_ratio_current_over_new": 1.0076,
+     "current": {
+      "decode_tps": 386.4,
+      "ttft_sum_s": 6.65,
+      "requests": 38,
+      "errors": 0,
+      "prefix_hit": 0.9973
+     },
+     "new": {
+      "decode_tps": 393.6,
+      "ttft_sum_s": 6.6,
+      "requests": 38,
+      "errors": 0,
+      "prefix_hit": 0.9973
+     }
+    },
+    "concurrent": {
+     "decode_ratio_new_over_current": 1.0421,
+     "ttft_sum_ratio_current_over_new": 0.979,
+     "current": {
+      "decode_tps": 178.2,
+      "ttft_sum_s": 11.64,
+      "requests": 34,
+      "errors": 0,
+      "prefix_hit": 0.9971
+     },
+     "new": {
+      "decode_tps": 185.7,
+      "ttft_sum_s": 11.89,
+      "requests": 34,
+      "errors": 0,
+      "prefix_hit": 0.9971
+     }
+    },
+    "side": {
+     "decode_ratio_new_over_current": 1.0183,
+     "ttft_sum_ratio_current_over_new": 1.0084,
+     "current": {
+      "decode_tps": 359.8,
+      "ttft_sum_s": 3.6,
+      "requests": 24,
+      "errors": 0,
+      "prefix_hit": 0.9974
+     },
+     "new": {
+      "decode_tps": 366.4,
+      "ttft_sum_s": 3.57,
+      "requests": 24,
+      "errors": 0,
+      "prefix_hit": 0.9974
+     }
+    }
+   },
+   "passes": true
+  }
+ ],
+ "per_phase_median": {
+  "alternate": {
+   "decode_ratio": 1.0179,
+   "ttft_ratio": 1.0076
+  },
+  "concurrent": {
+   "decode_ratio": 1.0389,
+   "ttft_ratio": 1.0144
+  },
+  "side": {
+   "decode_ratio": 1.0183,
+   "ttft_ratio": 1.0111
+  }
+ },
+ "errors": {
+  "current": 0,
+  "new": 0
+ },
+ "ready_s": {
+  "current": [
+   120.0,
+   84.0,
+   52.0
+  ],
+  "new": [
+   82.0,
+   56.0,
+   80.0
+  ]
+ },
+ "clock": {
+  "before": {
+   "tok_s": 755.4,
+   "sm_mhz": {
+    "p10": 2827.0,
+    "p50": 2842.0,
+    "p90": 2865.0
+   },
+   "slowdown_share": 0.0,
+   "steady": true
+  },
+  "after": {
+   "tok_s": 759.9,
+   "sm_mhz": {
+    "p10": 2827.0,
+    "p50": 2835.0,
+    "p90": 2850.0
+   },
+   "slowdown_share": 0.0,
+   "steady": true
+  }
+ },
+ "verdict": "PASS: every round passes every phase (lowest: concurrent TTFT 0.979 in round 2; decode \u2265 1.014 throughout), so the median round passes"
+}

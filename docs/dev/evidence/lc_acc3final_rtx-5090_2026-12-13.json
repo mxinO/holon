@@ -1,0 +1,7363 @@
+{
+ "what": "acceptance 3 claimed cells against Strata S-long, final head (v1-long-context.md §1.3)",
+ "gpu": "NVIDIA GeForce RTX 5090",
+ "head": "fb03def47cdbe8bd8736c1ab058553e7b84e1cd8",
+ "method": "from final/acc3/<dir>/ (default main): prefill / TTFT from out_<row>_r<1-5>/ (cold distinct prompts, as served) and decode from out_<row>_<row>_d<N>k/ (a context a run: its prefix primed untimed, then 3 (off) / 8 (mtp) tails, prefix caches on); arms holon_device (12.lock as served: the claimed cell), holon_host (qsa.kv=host, reported), strata (S-long, serve default). Per row, Holon arm, metric, round and context the median over that context's spans of Holon / Strata (prefill tok/s; decode tok/s); r32 = the median over rounds of the 32K round medians; bar = min(0.95, r32 - 0.05) for 64K / 128K / 256K; pass if the worst round >= bar - 0.02, fail if the best round < bar, else 3 more rounds. A Holon arm-round with a device index drop, an evict_store or a Triton cache write in a timed request is void; a decode tail must reuse exactly its prefix, a prefill span nothing. TTFT = prompt / prefill tok/s. Local, untracked.",
+ "cells": {
+  "prefill off holon_device": {
+   "rounds": [
+    0,
+    1,
+    2
+   ],
+   "r32": 1.2159,
+   "bar": 0.95,
+   "contexts": {
+    "32768": {
+     "round_medians": {
+      "0": 1.2109,
+      "1": 1.2159,
+      "2": 1.2188
+     },
+     "prefill_tps": {
+      "holon": {
+       "0": 16015.7,
+       "1": 16050.3,
+       "2": 16033.3
+      },
+      "strata": {
+       "0": 13225.8,
+       "1": 13190.2,
+       "2": 13152.2
+      }
+     },
+     "spans": 3,
+     "ttft_ms": {
+      "holon": {
+       "0": 2046.0,
+       "1": 2041.6,
+       "2": 2043.7
+      },
+      "strata": {
+       "0": 2477.6,
+       "1": 2484.3,
+       "2": 2491.4
+      }
+     }
+    },
+    "65536": {
+     "round_medians": {
+      "0": 1.1697,
+      "1": 1.175,
+      "2": 1.1724
+     },
+     "prefill_tps": {
+      "holon": {
+       "0": 15380.5,
+       "1": 15402.4,
+       "2": 15398.6
+      },
+      "strata": {
+       "0": 13148.6,
+       "1": 13137.1,
+       "2": 13134.7
+      }
+     },
+     "spans": 3,
+     "ttft_ms": {
+      "holon": {
+       "0": 4261.0,
+       "1": 4254.9,
+       "2": 4256.0
+      },
+      "strata": {
+       "0": 4984.3,
+       "1": 4988.6,
+       "2": 4989.5
+      }
+     },
+     "verdict": "pass",
+     "margin_worst_round_vs_pass_line": 0.2397
+    },
+    "131072": {
+     "round_medians": {
+      "0": 1.1704,
+      "1": 1.1905,
+      "2": 1.1838
+     },
+     "prefill_tps": {
+      "holon": {
+       "0": 14404.7,
+       "1": 14464.7,
+       "2": 14440.5
+      },
+      "strata": {
+       "0": 12307.9,
+       "1": 12149.7,
+       "2": 12198.5
+      }
+     },
+     "spans": 3,
+     "ttft_ms": {
+      "holon": {
+       "0": 9099.3,
+       "1": 9061.5,
+       "2": 9076.7
+      },
+      "strata": {
+       "0": 10649.4,
+       "1": 10788.1,
+       "2": 10744.9
+      }
+     },
+     "verdict": "pass",
+     "margin_worst_round_vs_pass_line": 0.2404
+    },
+    "253952": {
+     "round_medians": {
+      "0": 1.1607,
+      "1": 1.169,
+      "2": 1.166
+     },
+     "prefill_tps": {
+      "holon": {
+       "0": 12897.5,
+       "1": 12954.7,
+       "2": 12956.5
+      },
+      "strata": {
+       "0": 11112.2,
+       "1": 11081.6,
+       "2": 11112.0
+      }
+     },
+     "spans": 2,
+     "ttft_ms": {
+      "holon": {
+       "0": 19690.1,
+       "1": 19603.0,
+       "2": 19600.3
+      },
+      "strata": {
+       "0": 22853.5,
+       "1": 22916.6,
+       "2": 22853.9
+      }
+     },
+     "verdict": "pass",
+     "margin_worst_round_vs_pass_line": 0.2307
+    }
+   }
+  },
+  "prefill off holon_host": {
+   "rounds": [
+    0,
+    1,
+    2
+   ],
+   "r32": 1.203,
+   "bar": 0.95,
+   "contexts": {
+    "32768": {
+     "round_medians": {
+      "0": 1.2003,
+      "1": 1.203,
+      "2": 1.2072
+     },
+     "prefill_tps": {
+      "holon": {
+       "0": 15874.5,
+       "1": 15868.1,
+       "2": 15880.0
+      },
+      "strata": {
+       "0": 13225.8,
+       "1": 13190.2,
+       "2": 13152.2
+      }
+     },
+     "spans": 3,
+     "ttft_ms": {
+      "holon": {
+       "0": 2064.2,
+       "1": 2065.0,
+       "2": 2063.5
+      },
+      "strata": {
+       "0": 2477.6,
+       "1": 2484.3,
+       "2": 2491.4
+      }
+     }
+    },
+    "65536": {
+     "round_medians": {
+      "0": 1.1391,
+      "1": 1.1586,
+      "2": 1.1488
+     },
+     "prefill_tps": {
+      "holon": {
+       "0": 15232.4,
+       "1": 15220.3,
+       "2": 15224.3
+      },
+      "strata": {
+       "0": 13148.6,
+       "1": 13137.1,
+       "2": 13134.7
+      }
+     },
+     "spans": 3,
+     "ttft_ms": {
+      "holon": {
+       "0": 4302.4,
+       "1": 4305.8,
+       "2": 4304.7
+      },
+      "strata": {
+       "0": 4984.3,
+       "1": 4988.6,
+       "2": 4989.5
+      }
+     },
+     "verdict": "pass",
+     "margin_worst_round_vs_pass_line": 0.2091
+    },
+    "131072": {
+     "round_medians": {
+      "0": 1.1099,
+      "1": 1.1231,
+      "2": 1.1201
+     },
+     "prefill_tps": {
+      "holon": {
+       "0": 13661.1,
+       "1": 13645.2,
+       "2": 13663.4
+      },
+      "strata": {
+       "0": 12307.9,
+       "1": 12149.7,
+       "2": 12198.5
+      }
+     },
+     "spans": 3,
+     "ttft_ms": {
+      "holon": {
+       "0": 9594.5,
+       "1": 9605.7,
+       "2": 9592.9
+      },
+      "strata": {
+       "0": 10649.4,
+       "1": 10788.1,
+       "2": 10744.9
+      }
+     },
+     "verdict": "pass",
+     "margin_worst_round_vs_pass_line": 0.1799
+    },
+    "253952": {
+     "round_medians": {
+      "0": 1.0929,
+      "1": 1.094,
+      "2": 1.0935
+     },
+     "prefill_tps": {
+      "holon": {
+       "0": 12144.0,
+       "1": 12123.7,
+       "2": 12150.6
+      },
+      "strata": {
+       "0": 11112.2,
+       "1": 11081.6,
+       "2": 11112.0
+      }
+     },
+     "spans": 2,
+     "ttft_ms": {
+      "holon": {
+       "0": 20911.8,
+       "1": 20946.7,
+       "2": 20900.4
+      },
+      "strata": {
+       "0": 22853.5,
+       "1": 22916.6,
+       "2": 22853.9
+      }
+     },
+     "verdict": "pass",
+     "margin_worst_round_vs_pass_line": 0.1629
+    }
+   }
+  },
+  "prefill mtp holon_device": {
+   "rounds": [
+    0,
+    1,
+    2
+   ],
+   "r32": 1.1694,
+   "bar": 0.95,
+   "contexts": {
+    "32768": {
+     "round_medians": {
+      "0": 1.1694,
+      "1": 1.1754,
+      "2": 1.1689
+     },
+     "prefill_tps": {
+      "holon": {
+       "0": 15776.3,
+       "1": 15796.7,
+       "2": 15787.6
+      },
+      "strata": {
+       "0": 13489.1,
+       "1": 13462.0,
+       "2": 13506.7
+      }
+     },
+     "spans": 3,
+     "ttft_ms": {
+      "holon": {
+       "0": 2077.0,
+       "1": 2074.4,
+       "2": 2075.6
+      },
+      "strata": {
+       "0": 2429.2,
+       "1": 2434.1,
+       "2": 2426.0
+      }
+     }
+    },
+    "65536": {
+     "round_medians": {
+      "0": 1.1374,
+      "1": 1.1422,
+      "2": 1.1432
+     },
+     "prefill_tps": {
+      "holon": {
+       "0": 15164.0,
+       "1": 15180.8,
+       "2": 15182.1
+      },
+      "strata": {
+       "0": 13269.4,
+       "1": 13243.8,
+       "2": 13276.0
+      }
+     },
+     "spans": 3,
+     "ttft_ms": {
+      "holon": {
+       "0": 4321.8,
+       "1": 4317.0,
+       "2": 4316.6
+      },
+      "strata": {
+       "0": 4938.9,
+       "1": 4948.4,
+       "2": 4936.4
+      }
+     },
+     "verdict": "pass",
+     "margin_worst_round_vs_pass_line": 0.2074
+    },
+    "131072": {
+     "round_medians": {
+      "0": 1.1448,
+      "1": 1.1564,
+      "2": 1.1487
+     },
+     "prefill_tps": {
+      "holon": {
+       "0": 14200.4,
+       "1": 14272.3,
+       "2": 14276.3
+      },
+      "strata": {
+       "0": 12369.6,
+       "1": 12342.2,
+       "2": 12368.6
+      }
+     },
+     "spans": 3,
+     "ttft_ms": {
+      "holon": {
+       "0": 9230.1,
+       "1": 9183.7,
+       "2": 9181.1
+      },
+      "strata": {
+       "0": 10596.3,
+       "1": 10619.9,
+       "2": 10597.2
+      }
+     },
+     "verdict": "pass",
+     "margin_worst_round_vs_pass_line": 0.2148
+    },
+    "253952": {
+     "round_medians": {
+      "0": 1.127,
+      "1": 1.1352,
+      "2": 1.1318
+     },
+     "prefill_tps": {
+      "holon": {
+       "0": 12525.6,
+       "1": 12595.2,
+       "2": 12582.1
+      },
+      "strata": {
+       "0": 11113.7,
+       "1": 11095.0,
+       "2": 11117.1
+      }
+     },
+     "spans": 2,
+     "ttft_ms": {
+      "holon": {
+       "0": 20274.6,
+       "1": 20162.5,
+       "2": 20183.6
+      },
+      "strata": {
+       "0": 22850.5,
+       "1": 22888.8,
+       "2": 22843.3
+      }
+     },
+     "verdict": "pass",
+     "margin_worst_round_vs_pass_line": 0.197
+    }
+   }
+  },
+  "prefill mtp holon_host": {
+   "rounds": [
+    0,
+    1,
+    2
+   ],
+   "r32": 1.1578,
+   "bar": 0.95,
+   "contexts": {
+    "32768": {
+     "round_medians": {
+      "0": 1.1601,
+      "1": 1.1516,
+      "2": 1.1578
+     },
+     "prefill_tps": {
+      "holon": {
+       "0": 15650.6,
+       "1": 15602.8,
+       "2": 15638.7
+      },
+      "strata": {
+       "0": 13489.1,
+       "1": 13462.0,
+       "2": 13506.7
+      }
+     },
+     "spans": 3,
+     "ttft_ms": {
+      "holon": {
+       "0": 2093.7,
+       "1": 2100.1,
+       "2": 2095.3
+      },
+      "strata": {
+       "0": 2429.2,
+       "1": 2434.1,
+       "2": 2426.0
+      }
+     }
+    },
+    "65536": {
+     "round_medians": {
+      "0": 1.0569,
+      "1": 1.0577,
+      "2": 1.0569
+     },
+     "prefill_tps": {
+      "holon": {
+       "0": 13749.1,
+       "1": 13719.9,
+       "2": 13735.9
+      },
+      "strata": {
+       "0": 13269.4,
+       "1": 13243.8,
+       "2": 13276.0
+      }
+     },
+     "spans": 3,
+     "ttft_ms": {
+      "holon": {
+       "0": 4766.6,
+       "1": 4776.7,
+       "2": 4771.2
+      },
+      "strata": {
+       "0": 4938.9,
+       "1": 4948.4,
+       "2": 4936.4
+      }
+     },
+     "verdict": "pass",
+     "margin_worst_round_vs_pass_line": 0.1269
+    },
+    "131072": {
+     "round_medians": {
+      "0": 1.0416,
+      "1": 1.0383,
+      "2": 1.0388
+     },
+     "prefill_tps": {
+      "holon": {
+       "0": 12922.5,
+       "1": 12898.3,
+       "2": 12912.8
+      },
+      "strata": {
+       "0": 12369.6,
+       "1": 12342.2,
+       "2": 12368.6
+      }
+     },
+     "spans": 3,
+     "ttft_ms": {
+      "holon": {
+       "0": 10142.9,
+       "1": 10162.0,
+       "2": 10150.6
+      },
+      "strata": {
+       "0": 10596.3,
+       "1": 10619.9,
+       "2": 10597.2
+      }
+     },
+     "verdict": "pass",
+     "margin_worst_round_vs_pass_line": 0.1083
+    },
+    "253952": {
+     "round_medians": {
+      "0": 1.0371,
+      "1": 1.0387,
+      "2": 1.038
+     },
+     "prefill_tps": {
+      "holon": {
+       "0": 11526.2,
+       "1": 11524.1,
+       "2": 11539.3
+      },
+      "strata": {
+       "0": 11113.7,
+       "1": 11095.0,
+       "2": 11117.1
+      }
+     },
+     "spans": 2,
+     "ttft_ms": {
+      "holon": {
+       "0": 22032.6,
+       "1": 22036.6,
+       "2": 22007.6
+      },
+      "strata": {
+       "0": 22850.5,
+       "1": 22888.8,
+       "2": 22843.3
+      }
+     },
+     "verdict": "pass",
+     "margin_worst_round_vs_pass_line": 0.1071
+    }
+   }
+  },
+  "decode off holon_device": {
+   "rounds": [
+    0,
+    1,
+    2
+   ],
+   "r32": 1.0246,
+   "bar": 0.95,
+   "contexts": {
+    "32768": {
+     "round_medians": {
+      "0": 1.0246,
+      "1": 1.0247,
+      "2": 1.0234
+     },
+     "decode_tps": {
+      "holon": {
+       "0": 264.6,
+       "1": 264.7,
+       "2": 264.7
+      },
+      "strata": {
+       "0": 258.2,
+       "1": 258.3,
+       "2": 258.6
+      }
+     },
+     "spans": 3
+    },
+    "65536": {
+     "round_medians": {
+      "0": 1.0332,
+      "1": 1.0343,
+      "2": 1.0333
+     },
+     "decode_tps": {
+      "holon": {
+       "0": 262.1,
+       "1": 262.1,
+       "2": 262.1
+      },
+      "strata": {
+       "0": 253.7,
+       "1": 253.4,
+       "2": 253.7
+      }
+     },
+     "spans": 3,
+     "verdict": "pass",
+     "margin_worst_round_vs_pass_line": 0.1032
+    },
+    "131072": {
+     "round_medians": {
+      "0": 1.0216,
+      "1": 1.0222,
+      "2": 1.0208
+     },
+     "decode_tps": {
+      "holon": {
+       "0": 255.0,
+       "1": 255.0,
+       "2": 255.0
+      },
+      "strata": {
+       "0": 249.6,
+       "1": 249.4,
+       "2": 249.8
+      }
+     },
+     "spans": 3,
+     "verdict": "pass",
+     "margin_worst_round_vs_pass_line": 0.0908
+    },
+    "253952": {
+     "round_medians": {
+      "0": 1.0171,
+      "1": 1.0172,
+      "2": 1.0182
+     },
+     "decode_tps": {
+      "holon": {
+       "0": 244.4,
+       "1": 244.5,
+       "2": 244.5
+      },
+      "strata": {
+       "0": 240.4,
+       "1": 240.4,
+       "2": 240.1
+      }
+     },
+     "spans": 3,
+     "verdict": "pass",
+     "margin_worst_round_vs_pass_line": 0.0871
+    }
+   }
+  },
+  "decode off holon_host": {
+   "rounds": [
+    0,
+    1,
+    2
+   ],
+   "r32": 1.0018,
+   "bar": 0.95,
+   "contexts": {
+    "32768": {
+     "round_medians": {
+      "0": 1.0025,
+      "1": 1.0018,
+      "2": 1.0006
+     },
+     "decode_tps": {
+      "holon": {
+       "0": 258.6,
+       "1": 258.6,
+       "2": 258.5
+      },
+      "strata": {
+       "0": 258.2,
+       "1": 258.3,
+       "2": 258.6
+      }
+     },
+     "spans": 3
+    },
+    "65536": {
+     "round_medians": {
+      "0": 0.9971,
+      "1": 0.9979,
+      "2": 0.9968
+     },
+     "decode_tps": {
+      "holon": {
+       "0": 252.9,
+       "1": 252.9,
+       "2": 252.9
+      },
+      "strata": {
+       "0": 253.7,
+       "1": 253.4,
+       "2": 253.7
+      }
+     },
+     "spans": 3,
+     "verdict": "pass",
+     "margin_worst_round_vs_pass_line": 0.0668
+    },
+    "131072": {
+     "round_medians": {
+      "0": 0.9881,
+      "1": 0.9892,
+      "2": 0.988
+     },
+     "decode_tps": {
+      "holon": {
+       "0": 246.3,
+       "1": 246.4,
+       "2": 246.4
+      },
+      "strata": {
+       "0": 249.6,
+       "1": 249.4,
+       "2": 249.8
+      }
+     },
+     "spans": 3,
+     "verdict": "pass",
+     "margin_worst_round_vs_pass_line": 0.058
+    },
+    "253952": {
+     "round_medians": {
+      "0": 0.9768,
+      "1": 0.9764,
+      "2": 0.9778
+     },
+     "decode_tps": {
+      "holon": {
+       "0": 234.6,
+       "1": 234.7,
+       "2": 234.8
+      },
+      "strata": {
+       "0": 240.4,
+       "1": 240.4,
+       "2": 240.1
+      }
+     },
+     "spans": 3,
+     "verdict": "pass",
+     "margin_worst_round_vs_pass_line": 0.0464
+    }
+   }
+  },
+  "decode mtp holon_device": {
+   "rounds": [
+    0,
+    1,
+    2
+   ],
+   "r32": 0.9492,
+   "bar": 0.8992,
+   "contexts": {
+    "32768": {
+     "round_medians": {
+      "0": 0.949,
+      "1": 0.9507,
+      "2": 0.9492
+     },
+     "decode_tps": {
+      "holon": {
+       "0": 346.3,
+       "1": 346.7,
+       "2": 346.6
+      },
+      "strata": {
+       "0": 369.6,
+       "1": 369.3,
+       "2": 369.6
+      }
+     },
+     "spans": 8
+    },
+    "65536": {
+     "round_medians": {
+      "0": 1.0706,
+      "1": 1.0728,
+      "2": 1.0729
+     },
+     "decode_tps": {
+      "holon": {
+       "0": 318.8,
+       "1": 319.2,
+       "2": 319.2
+      },
+      "strata": {
+       "0": 297.8,
+       "1": 297.5,
+       "2": 297.5
+      }
+     },
+     "spans": 8,
+     "verdict": "pass",
+     "margin_worst_round_vs_pass_line": 0.1914
+    },
+    "131072": {
+     "round_medians": {
+      "0": 1.1022,
+      "1": 1.1025,
+      "2": 1.1033
+     },
+     "decode_tps": {
+      "holon": {
+       "0": 320.9,
+       "1": 321.3,
+       "2": 321.2
+      },
+      "strata": {
+       "0": 323.1,
+       "1": 323.4,
+       "2": 323.6
+      }
+     },
+     "spans": 8,
+     "verdict": "pass",
+     "margin_worst_round_vs_pass_line": 0.223
+    },
+    "253952": {
+     "round_medians": {
+      "0": 1.0229,
+      "1": 1.0225,
+      "2": 1.0228
+     },
+     "decode_tps": {
+      "holon": {
+       "0": 309.5,
+       "1": 309.4,
+       "2": 309.5
+      },
+      "strata": {
+       "0": 306.4,
+       "1": 306.4,
+       "2": 306.5
+      }
+     },
+     "spans": 8,
+     "verdict": "pass",
+     "margin_worst_round_vs_pass_line": 0.1434
+    }
+   }
+  },
+  "decode mtp holon_host": {
+   "rounds": [
+    0,
+    1,
+    2
+   ],
+   "r32": 0.914,
+   "bar": 0.864,
+   "contexts": {
+    "32768": {
+     "round_medians": {
+      "0": 0.914,
+      "1": 0.9147,
+      "2": 0.9139
+     },
+     "decode_tps": {
+      "holon": {
+       "0": 333.2,
+       "1": 333.2,
+       "2": 333.2
+      },
+      "strata": {
+       "0": 369.6,
+       "1": 369.3,
+       "2": 369.6
+      }
+     },
+     "spans": 8
+    },
+    "65536": {
+     "round_medians": {
+      "0": 1.0127,
+      "1": 1.0137,
+      "2": 1.0141
+     },
+     "decode_tps": {
+      "holon": {
+       "0": 301.6,
+       "1": 301.6,
+       "2": 301.7
+      },
+      "strata": {
+       "0": 297.8,
+       "1": 297.5,
+       "2": 297.5
+      }
+     },
+     "spans": 8,
+     "verdict": "pass",
+     "margin_worst_round_vs_pass_line": 0.1687
+    },
+    "131072": {
+     "round_medians": {
+      "0": 1.0356,
+      "1": 1.0347,
+      "2": 1.0351
+     },
+     "decode_tps": {
+      "holon": {
+       "0": 301.4,
+       "1": 301.3,
+       "2": 301.3
+      },
+      "strata": {
+       "0": 323.1,
+       "1": 323.4,
+       "2": 323.6
+      }
+     },
+     "spans": 8,
+     "verdict": "pass",
+     "margin_worst_round_vs_pass_line": 0.1907
+    },
+    "253952": {
+     "round_medians": {
+      "0": 0.9432,
+      "1": 0.9465,
+      "2": 0.9461
+     },
+     "decode_tps": {
+      "holon": {
+       "0": 285.4,
+       "1": 286.0,
+       "2": 286.0
+      },
+      "strata": {
+       "0": 306.4,
+       "1": 306.4,
+       "2": 306.5
+      }
+     },
+     "spans": 8,
+     "verdict": "pass",
+     "margin_worst_round_vs_pass_line": 0.0992
+    }
+   }
+  }
+ },
+ "void_arm_rounds": [],
+ "errors": {},
+ "reuse_mismatches": [],
+ "peak_vram_mib": {
+  "out_mtp_mtp_d128k r0 holon_device": 31418,
+  "out_mtp_mtp_d128k r0 holon_host": 31430,
+  "out_mtp_mtp_d128k r0 strata": 26336,
+  "out_mtp_mtp_d128k r1 strata": 26336,
+  "out_mtp_mtp_d128k r1 holon_host": 31430,
+  "out_mtp_mtp_d128k r1 holon_device": 31418,
+  "out_mtp_mtp_d128k r2 holon_device": 31418,
+  "out_mtp_mtp_d128k r2 holon_host": 31430,
+  "out_mtp_mtp_d128k r2 strata": 26336,
+  "out_mtp_mtp_d248k r0 holon_device": 31418,
+  "out_mtp_mtp_d248k r0 holon_host": 31430,
+  "out_mtp_mtp_d248k r0 strata": 26336,
+  "out_mtp_mtp_d248k r1 strata": 26336,
+  "out_mtp_mtp_d248k r1 holon_host": 31430,
+  "out_mtp_mtp_d248k r1 holon_device": 31418,
+  "out_mtp_mtp_d248k r2 holon_device": 31418,
+  "out_mtp_mtp_d248k r2 holon_host": 31430,
+  "out_mtp_mtp_d248k r2 strata": 26336,
+  "out_mtp_mtp_d32k r0 holon_device": 31418,
+  "out_mtp_mtp_d32k r0 holon_host": 31428,
+  "out_mtp_mtp_d32k r0 strata": 26336,
+  "out_mtp_mtp_d32k r1 strata": 26336,
+  "out_mtp_mtp_d32k r1 holon_host": 31428,
+  "out_mtp_mtp_d32k r1 holon_device": 31418,
+  "out_mtp_mtp_d32k r2 holon_device": 31418,
+  "out_mtp_mtp_d32k r2 holon_host": 31428,
+  "out_mtp_mtp_d32k r2 strata": 26336,
+  "out_mtp_mtp_d64k r0 holon_device": 31418,
+  "out_mtp_mtp_d64k r0 holon_host": 31428,
+  "out_mtp_mtp_d64k r0 strata": 26336,
+  "out_mtp_mtp_d64k r1 strata": 26336,
+  "out_mtp_mtp_d64k r1 holon_host": 31428,
+  "out_mtp_mtp_d64k r1 holon_device": 31418,
+  "out_mtp_mtp_d64k r2 holon_device": 31418,
+  "out_mtp_mtp_d64k r2 holon_host": 31428,
+  "out_mtp_mtp_d64k r2 strata": 26336,
+  "out_mtp_r1 r0 holon_device": 31416,
+  "out_mtp_r1 r0 holon_host": 31426,
+  "out_mtp_r1 r0 strata": 26334,
+  "out_mtp_r1 r1 strata": 26334,
+  "out_mtp_r1 r1 holon_host": 31426,
+  "out_mtp_r1 r1 holon_device": 31416,
+  "out_mtp_r1 r2 holon_device": 31416,
+  "out_mtp_r1 r2 holon_host": 31426,
+  "out_mtp_r1 r2 strata": 26334,
+  "out_mtp_r2 r0 holon_device": 31416,
+  "out_mtp_r2 r0 holon_host": 31428,
+  "out_mtp_r2 r0 strata": 26334,
+  "out_mtp_r2 r1 strata": 26334,
+  "out_mtp_r2 r1 holon_host": 31428,
+  "out_mtp_r2 r1 holon_device": 31416,
+  "out_mtp_r2 r2 holon_device": 31416,
+  "out_mtp_r2 r2 holon_host": 31428,
+  "out_mtp_r2 r2 strata": 26334,
+  "out_mtp_r3 r0 holon_device": 31416,
+  "out_mtp_r3 r0 holon_host": 31428,
+  "out_mtp_r3 r0 strata": 26334,
+  "out_mtp_r3 r1 strata": 26334,
+  "out_mtp_r3 r1 holon_host": 31428,
+  "out_mtp_r3 r1 holon_device": 31416,
+  "out_mtp_r3 r2 holon_device": 31416,
+  "out_mtp_r3 r2 holon_host": 31428,
+  "out_mtp_r3 r2 strata": 26334,
+  "out_mtp_r4 r0 holon_device": 31416,
+  "out_mtp_r4 r0 holon_host": 31428,
+  "out_mtp_r4 r0 strata": 26334,
+  "out_mtp_r4 r1 strata": 26334,
+  "out_mtp_r4 r1 holon_host": 31428,
+  "out_mtp_r4 r1 holon_device": 31416,
+  "out_mtp_r4 r2 holon_device": 31416,
+  "out_mtp_r4 r2 holon_host": 31428,
+  "out_mtp_r4 r2 strata": 26334,
+  "out_mtp_r5 r0 holon_device": 31416,
+  "out_mtp_r5 r0 holon_host": 31428,
+  "out_mtp_r5 r0 strata": 26334,
+  "out_mtp_r5 r1 strata": 26334,
+  "out_mtp_r5 r1 holon_host": 31428,
+  "out_mtp_r5 r1 holon_device": 31416,
+  "out_mtp_r5 r2 holon_device": 31416,
+  "out_mtp_r5 r2 holon_host": 31428,
+  "out_mtp_r5 r2 strata": 26334,
+  "out_off_off_d128k r0 holon_device": 31390,
+  "out_off_off_d128k r0 holon_host": 31400,
+  "out_off_off_d128k r0 strata": 25110,
+  "out_off_off_d128k r1 strata": 25110,
+  "out_off_off_d128k r1 holon_host": 31400,
+  "out_off_off_d128k r1 holon_device": 31390,
+  "out_off_off_d128k r2 holon_device": 31390,
+  "out_off_off_d128k r2 holon_host": 31400,
+  "out_off_off_d128k r2 strata": 25110,
+  "out_off_off_d248k r0 holon_device": 31390,
+  "out_off_off_d248k r0 holon_host": 31400,
+  "out_off_off_d248k r0 strata": 25110,
+  "out_off_off_d248k r1 strata": 25110,
+  "out_off_off_d248k r1 holon_host": 31400,
+  "out_off_off_d248k r1 holon_device": 31390,
+  "out_off_off_d248k r2 holon_device": 31390,
+  "out_off_off_d248k r2 holon_host": 31400,
+  "out_off_off_d248k r2 strata": 25110,
+  "out_off_off_d32k r0 holon_device": 31390,
+  "out_off_off_d32k r0 holon_host": 31400,
+  "out_off_off_d32k r0 strata": 25110,
+  "out_off_off_d32k r1 strata": 25110,
+  "out_off_off_d32k r1 holon_host": 31400,
+  "out_off_off_d32k r1 holon_device": 31390,
+  "out_off_off_d32k r2 holon_device": 31390,
+  "out_off_off_d32k r2 holon_host": 31400,
+  "out_off_off_d32k r2 strata": 25110,
+  "out_off_off_d64k r0 holon_device": 31390,
+  "out_off_off_d64k r0 holon_host": 31400,
+  "out_off_off_d64k r0 strata": 25110,
+  "out_off_off_d64k r1 strata": 25110,
+  "out_off_off_d64k r1 holon_host": 31400,
+  "out_off_off_d64k r1 holon_device": 31390,
+  "out_off_off_d64k r2 holon_device": 31390,
+  "out_off_off_d64k r2 holon_host": 31400,
+  "out_off_off_d64k r2 strata": 25110,
+  "out_off_r1 r0 holon_device": 31388,
+  "out_off_r1 r0 holon_host": 31396,
+  "out_off_r1 r0 strata": 25330,
+  "out_off_r1 r1 strata": 25190,
+  "out_off_r1 r1 holon_host": 31396,
+  "out_off_r1 r1 holon_device": 31388,
+  "out_off_r1 r2 holon_device": 31388,
+  "out_off_r1 r2 holon_host": 31396,
+  "out_off_r1 r2 strata": 25110,
+  "out_off_r2 r0 holon_device": 31388,
+  "out_off_r2 r0 holon_host": 31396,
+  "out_off_r2 r0 strata": 25110,
+  "out_off_r2 r1 strata": 25110,
+  "out_off_r2 r1 holon_host": 31396,
+  "out_off_r2 r1 holon_device": 31388,
+  "out_off_r2 r2 holon_device": 31388,
+  "out_off_r2 r2 holon_host": 31396,
+  "out_off_r2 r2 strata": 25110,
+  "out_off_r3 r0 holon_device": 31388,
+  "out_off_r3 r0 holon_host": 31396,
+  "out_off_r3 r0 strata": 25110,
+  "out_off_r3 r1 strata": 25110,
+  "out_off_r3 r1 holon_host": 31396,
+  "out_off_r3 r1 holon_device": 31388,
+  "out_off_r3 r2 holon_device": 31388,
+  "out_off_r3 r2 holon_host": 31396,
+  "out_off_r3 r2 strata": 25110,
+  "out_off_r4 r0 holon_device": 31388,
+  "out_off_r4 r0 holon_host": 31396,
+  "out_off_r4 r0 strata": 25110,
+  "out_off_r4 r1 strata": 25110,
+  "out_off_r4 r1 holon_host": 31396,
+  "out_off_r4 r1 holon_device": 31388,
+  "out_off_r4 r2 holon_device": 31388,
+  "out_off_r4 r2 holon_host": 31396,
+  "out_off_r4 r2 strata": 25110,
+  "out_off_r5 r0 holon_device": 31388,
+  "out_off_r5 r0 holon_host": 31396,
+  "out_off_r5 r0 strata": 25110,
+  "out_off_r5 r1 strata": 25110,
+  "out_off_r5 r1 holon_host": 31396,
+  "out_off_r5 r1 holon_device": 31388,
+  "out_off_r5 r2 holon_device": 31388,
+  "out_off_r5 r2 holon_host": 31396,
+  "out_off_r5 r2 strata": 25110
+ },
+ "per_request": {
+  "out_mtp_mtp_d128k r0 holon_device": [
+   {
+    "key": "131072/prime",
+    "reused": null,
+    "cached_blocks": 2048,
+    "tier.page_stores": 2048,
+    "tier.payload_stores": 4,
+    "triton_compiles": 1
+   },
+   {
+    "key": "131072/0",
+    "reused": 131072,
+    "cached_blocks": 20,
+    "tier.page_stores": 20,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "131072/1",
+    "reused": 131072,
+    "cached_blocks": 20,
+    "tier.page_stores": 20,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "131072/2",
+    "reused": 131072,
+    "cached_blocks": 20,
+    "tier.page_stores": 20,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "131072/3",
+    "reused": 131072,
+    "cached_blocks": 20,
+    "tier.page_stores": 20,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "131072/4",
+    "reused": 131072,
+    "cached_blocks": 20,
+    "tier.page_stores": 20,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "131072/5",
+    "reused": 131072,
+    "cached_blocks": 20,
+    "tier.page_stores": 20,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "131072/6",
+    "reused": 131072,
+    "cached_blocks": 20,
+    "tier.page_stores": 20,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "131072/7",
+    "reused": 131072,
+    "cached_blocks": 20,
+    "tier.page_stores": 20,
+    "tier.payload_stores": 4
+   }
+  ],
+  "out_mtp_mtp_d128k r0 holon_host": [
+   {
+    "key": "131072/prime",
+    "reused": null,
+    "cached_blocks": 2048,
+    "tier.page_stores": 2048,
+    "tier.payload_stores": 4,
+    "qsa.dma.kv.dma_steps": 16,
+    "qsa.dma.kv.dma_runs": 16,
+    "qsa.dma.idx_raw.dma_steps": 16,
+    "qsa.dma.idx_raw.dma_runs": 16,
+    "qsa.dma.mtp.kv.dma_steps": 16,
+    "qsa.dma.mtp.kv.dma_runs": 16,
+    "qsa.dma.mtp.idx_raw.dma_steps": 16,
+    "qsa.dma.mtp.idx_raw.dma_runs": 16,
+    "qsa.dma.kv.sm_steps": 1,
+    "qsa.dma.kv.sm_runs": 1,
+    "qsa.dma.idx_raw.sm_steps": 1,
+    "qsa.dma.idx_raw.sm_runs": 1,
+    "qsa.dma.mtp.kv.sm_steps": 1,
+    "qsa.dma.mtp.kv.sm_runs": 1,
+    "qsa.dma.mtp.idx_raw.sm_steps": 1,
+    "qsa.dma.mtp.idx_raw.sm_runs": 1,
+    "triton_compiles": 1
+   },
+   {
+    "key": "131072/0",
+    "reused": 131072,
+    "cached_blocks": 20,
+    "tier.page_stores": 20,
+    "tier.payload_stores": 4,
+    "qsa.dma.kv.dma_steps": 1,
+    "qsa.dma.kv.dma_runs": 1,
+    "qsa.dma.idx_raw.dma_steps": 1,
+    "qsa.dma.idx_raw.dma_runs": 1,
+    "qsa.dma.mtp.kv.dma_steps": 1,
+    "qsa.dma.mtp.kv.dma_runs": 1,
+    "qsa.dma.mtp.idx_raw.dma_steps": 1,
+    "qsa.dma.mtp.idx_raw.dma_runs": 1
+   },
+   {
+    "key": "131072/1",
+    "reused": 131072,
+    "cached_blocks": 20,
+    "tier.page_stores": 20,
+    "tier.payload_stores": 4,
+    "qsa.dma.kv.dma_steps": 1,
+    "qsa.dma.kv.dma_runs": 1,
+    "qsa.dma.idx_raw.dma_steps": 1,
+    "qsa.dma.idx_raw.dma_runs": 1,
+    "qsa.dma.mtp.kv.dma_steps": 1,
+    "qsa.dma.mtp.kv.dma_runs": 1,
+    "qsa.dma.mtp.idx_raw.dma_steps": 1,
+    "qsa.dma.mtp.idx_raw.dma_runs": 1
+   },
+   {
+    "key": "131072/2",
+    "reused": 131072,
+    "cached_blocks": 20,
+    "tier.page_stores": 20,
+    "tier.payload_stores": 4,
+    "qsa.dma.kv.dma_steps": 1,
+    "qsa.dma.kv.dma_runs": 1,
+    "qsa.dma.idx_raw.dma_steps": 1,
+    "qsa.dma.idx_raw.dma_runs": 1,
+    "qsa.dma.mtp.kv.dma_steps": 1,
+    "qsa.dma.mtp.kv.dma_runs": 1,
+    "qsa.dma.mtp.idx_raw.dma_steps": 1,
+    "qsa.dma.mtp.idx_raw.dma_runs": 1
+   },
+   {
+    "key": "131072/3",
+    "reused": 131072,
+    "cached_blocks": 20,
+    "tier.page_stores": 20,
+    "tier.payload_stores": 4,
+    "qsa.dma.kv.dma_steps": 1,
+    "qsa.dma.kv.dma_runs": 1,
+    "qsa.dma.idx_raw.dma_steps": 1,
+    "qsa.dma.idx_raw.dma_runs": 1,
+    "qsa.dma.mtp.kv.dma_steps": 1,
+    "qsa.dma.mtp.kv.dma_runs": 1,
+    "qsa.dma.mtp.idx_raw.dma_steps": 1,
+    "qsa.dma.mtp.idx_raw.dma_runs": 1
+   },
+   {
+    "key": "131072/4",
+    "reused": 131072,
+    "cached_blocks": 20,
+    "tier.page_stores": 20,
+    "tier.payload_stores": 4,
+    "qsa.dma.kv.dma_steps": 1,
+    "qsa.dma.kv.dma_runs": 1,
+    "qsa.dma.idx_raw.dma_steps": 1,
+    "qsa.dma.idx_raw.dma_runs": 1,
+    "qsa.dma.mtp.kv.dma_steps": 1,
+    "qsa.dma.mtp.kv.dma_runs": 1,
+    "qsa.dma.mtp.idx_raw.dma_steps": 1,
+    "qsa.dma.mtp.idx_raw.dma_runs": 1
+   },
+   {
+    "key": "131072/5",
+    "reused": 131072,
+    "cached_blocks": 20,
+    "tier.page_stores": 20,
+    "tier.payload_stores": 4,
+    "qsa.dma.kv.dma_steps": 1,
+    "qsa.dma.kv.dma_runs": 1,
+    "qsa.dma.idx_raw.dma_steps": 1,
+    "qsa.dma.idx_raw.dma_runs": 1,
+    "qsa.dma.mtp.kv.dma_steps": 1,
+    "qsa.dma.mtp.kv.dma_runs": 1,
+    "qsa.dma.mtp.idx_raw.dma_steps": 1,
+    "qsa.dma.mtp.idx_raw.dma_runs": 1
+   },
+   {
+    "key": "131072/6",
+    "reused": 131072,
+    "cached_blocks": 20,
+    "tier.page_stores": 20,
+    "tier.payload_stores": 4,
+    "qsa.dma.kv.dma_steps": 1,
+    "qsa.dma.kv.dma_runs": 1,
+    "qsa.dma.idx_raw.dma_steps": 1,
+    "qsa.dma.idx_raw.dma_runs": 1,
+    "qsa.dma.mtp.kv.dma_steps": 1,
+    "qsa.dma.mtp.kv.dma_runs": 1,
+    "qsa.dma.mtp.idx_raw.dma_steps": 1,
+    "qsa.dma.mtp.idx_raw.dma_runs": 1
+   },
+   {
+    "key": "131072/7",
+    "reused": 131072,
+    "cached_blocks": 20,
+    "tier.page_stores": 20,
+    "tier.payload_stores": 4,
+    "qsa.dma.kv.dma_steps": 1,
+    "qsa.dma.kv.dma_runs": 1,
+    "qsa.dma.idx_raw.dma_steps": 1,
+    "qsa.dma.idx_raw.dma_runs": 1,
+    "qsa.dma.mtp.kv.dma_steps": 1,
+    "qsa.dma.mtp.kv.dma_runs": 1,
+    "qsa.dma.mtp.idx_raw.dma_steps": 1,
+    "qsa.dma.mtp.idx_raw.dma_runs": 1
+   }
+  ],
+  "out_mtp_mtp_d128k r0 strata": [
+   {
+    "key": "131072/0",
+    "reused": 131072
+   },
+   {
+    "key": "131072/1",
+    "reused": 131072
+   },
+   {
+    "key": "131072/2",
+    "reused": 131072
+   },
+   {
+    "key": "131072/3",
+    "reused": 131072
+   },
+   {
+    "key": "131072/4",
+    "reused": 131072
+   },
+   {
+    "key": "131072/5",
+    "reused": 131072
+   },
+   {
+    "key": "131072/6",
+    "reused": 131072
+   },
+   {
+    "key": "131072/7",
+    "reused": 131072
+   }
+  ],
+  "out_mtp_mtp_d128k r1 strata": [
+   {
+    "key": "131072/0",
+    "reused": 131072
+   },
+   {
+    "key": "131072/1",
+    "reused": 131072
+   },
+   {
+    "key": "131072/2",
+    "reused": 131072
+   },
+   {
+    "key": "131072/3",
+    "reused": 131072
+   },
+   {
+    "key": "131072/4",
+    "reused": 131072
+   },
+   {
+    "key": "131072/5",
+    "reused": 131072
+   },
+   {
+    "key": "131072/6",
+    "reused": 131072
+   },
+   {
+    "key": "131072/7",
+    "reused": 131072
+   }
+  ],
+  "out_mtp_mtp_d128k r1 holon_host": [
+   {
+    "key": "131072/prime",
+    "reused": null,
+    "cached_blocks": 2048,
+    "tier.page_stores": 2048,
+    "tier.payload_stores": 4,
+    "qsa.dma.kv.dma_steps": 16,
+    "qsa.dma.kv.dma_runs": 16,
+    "qsa.dma.idx_raw.dma_steps": 16,
+    "qsa.dma.idx_raw.dma_runs": 16,
+    "qsa.dma.mtp.kv.dma_steps": 16,
+    "qsa.dma.mtp.kv.dma_runs": 16,
+    "qsa.dma.mtp.idx_raw.dma_steps": 16,
+    "qsa.dma.mtp.idx_raw.dma_runs": 16,
+    "qsa.dma.kv.sm_steps": 1,
+    "qsa.dma.kv.sm_runs": 1,
+    "qsa.dma.idx_raw.sm_steps": 1,
+    "qsa.dma.idx_raw.sm_runs": 1,
+    "qsa.dma.mtp.kv.sm_steps": 1,
+    "qsa.dma.mtp.kv.sm_runs": 1,
+    "qsa.dma.mtp.idx_raw.sm_steps": 1,
+    "qsa.dma.mtp.idx_raw.sm_runs": 1,
+    "triton_compiles": 1
+   },
+   {
+    "key": "131072/0",
+    "reused": 131072,
+    "cached_blocks": 20,
+    "tier.page_stores": 20,
+    "tier.payload_stores": 4,
+    "qsa.dma.kv.dma_steps": 1,
+    "qsa.dma.kv.dma_runs": 1,
+    "qsa.dma.idx_raw.dma_steps": 1,
+    "qsa.dma.idx_raw.dma_runs": 1,
+    "qsa.dma.mtp.kv.dma_steps": 1,
+    "qsa.dma.mtp.kv.dma_runs": 1,
+    "qsa.dma.mtp.idx_raw.dma_steps": 1,
+    "qsa.dma.mtp.idx_raw.dma_runs": 1
+   },
+   {
+    "key": "131072/1",
+    "reused": 131072,
+    "cached_blocks": 20,
+    "tier.page_stores": 20,
+    "tier.payload_stores": 4,
+    "qsa.dma.kv.dma_steps": 1,
+    "qsa.dma.kv.dma_runs": 1,
+    "qsa.dma.idx_raw.dma_steps": 1,
+    "qsa.dma.idx_raw.dma_runs": 1,
+    "qsa.dma.mtp.kv.dma_steps": 1,
+    "qsa.dma.mtp.kv.dma_runs": 1,
+    "qsa.dma.mtp.idx_raw.dma_steps": 1,
+    "qsa.dma.mtp.idx_raw.dma_runs": 1
+   },
+   {
+    "key": "131072/2",
+    "reused": 131072,
+    "cached_blocks": 20,
+    "tier.page_stores": 20,
+    "tier.payload_stores": 4,
+    "qsa.dma.kv.dma_steps": 1,
+    "qsa.dma.kv.dma_runs": 1,
+    "qsa.dma.idx_raw.dma_steps": 1,
+    "qsa.dma.idx_raw.dma_runs": 1,
+    "qsa.dma.mtp.kv.dma_steps": 1,
+    "qsa.dma.mtp.kv.dma_runs": 1,
+    "qsa.dma.mtp.idx_raw.dma_steps": 1,
+    "qsa.dma.mtp.idx_raw.dma_runs": 1
+   },
+   {
+    "key": "131072/3",
+    "reused": 131072,
+    "cached_blocks": 20,
+    "tier.page_stores": 20,
+    "tier.payload_stores": 4,
+    "qsa.dma.kv.dma_steps": 1,
+    "qsa.dma.kv.dma_runs": 1,
+    "qsa.dma.idx_raw.dma_steps": 1,
+    "qsa.dma.idx_raw.dma_runs": 1,
+    "qsa.dma.mtp.kv.dma_steps": 1,
+    "qsa.dma.mtp.kv.dma_runs": 1,
+    "qsa.dma.mtp.idx_raw.dma_steps": 1,
+    "qsa.dma.mtp.idx_raw.dma_runs": 1
+   },
+   {
+    "key": "131072/4",
+    "reused": 131072,
+    "cached_blocks": 20,
+    "tier.page_stores": 20,
+    "tier.payload_stores": 4,
+    "qsa.dma.kv.dma_steps": 1,
+    "qsa.dma.kv.dma_runs": 1,
+    "qsa.dma.idx_raw.dma_steps": 1,
+    "qsa.dma.idx_raw.dma_runs": 1,
+    "qsa.dma.mtp.kv.dma_steps": 1,
+    "qsa.dma.mtp.kv.dma_runs": 1,
+    "qsa.dma.mtp.idx_raw.dma_steps": 1,
+    "qsa.dma.mtp.idx_raw.dma_runs": 1
+   },
+   {
+    "key": "131072/5",
+    "reused": 131072,
+    "cached_blocks": 20,
+    "tier.page_stores": 20,
+    "tier.payload_stores": 4,
+    "qsa.dma.kv.dma_steps": 1,
+    "qsa.dma.kv.dma_runs": 1,
+    "qsa.dma.idx_raw.dma_steps": 1,
+    "qsa.dma.idx_raw.dma_runs": 1,
+    "qsa.dma.mtp.kv.dma_steps": 1,
+    "qsa.dma.mtp.kv.dma_runs": 1,
+    "qsa.dma.mtp.idx_raw.dma_steps": 1,
+    "qsa.dma.mtp.idx_raw.dma_runs": 1
+   },
+   {
+    "key": "131072/6",
+    "reused": 131072,
+    "cached_blocks": 20,
+    "tier.page_stores": 20,
+    "tier.payload_stores": 4,
+    "qsa.dma.kv.dma_steps": 1,
+    "qsa.dma.kv.dma_runs": 1,
+    "qsa.dma.idx_raw.dma_steps": 1,
+    "qsa.dma.idx_raw.dma_runs": 1,
+    "qsa.dma.mtp.kv.dma_steps": 1,
+    "qsa.dma.mtp.kv.dma_runs": 1,
+    "qsa.dma.mtp.idx_raw.dma_steps": 1,
+    "qsa.dma.mtp.idx_raw.dma_runs": 1
+   },
+   {
+    "key": "131072/7",
+    "reused": 131072,
+    "cached_blocks": 20,
+    "tier.page_stores": 20,
+    "tier.payload_stores": 4,
+    "qsa.dma.kv.dma_steps": 1,
+    "qsa.dma.kv.dma_runs": 1,
+    "qsa.dma.idx_raw.dma_steps": 1,
+    "qsa.dma.idx_raw.dma_runs": 1,
+    "qsa.dma.mtp.kv.dma_steps": 1,
+    "qsa.dma.mtp.kv.dma_runs": 1,
+    "qsa.dma.mtp.idx_raw.dma_steps": 1,
+    "qsa.dma.mtp.idx_raw.dma_runs": 1
+   }
+  ],
+  "out_mtp_mtp_d128k r1 holon_device": [
+   {
+    "key": "131072/prime",
+    "reused": null,
+    "cached_blocks": 2048,
+    "tier.page_stores": 2048,
+    "tier.payload_stores": 4,
+    "triton_compiles": 1
+   },
+   {
+    "key": "131072/0",
+    "reused": 131072,
+    "cached_blocks": 20,
+    "tier.page_stores": 20,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "131072/1",
+    "reused": 131072,
+    "cached_blocks": 20,
+    "tier.page_stores": 20,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "131072/2",
+    "reused": 131072,
+    "cached_blocks": 20,
+    "tier.page_stores": 20,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "131072/3",
+    "reused": 131072,
+    "cached_blocks": 20,
+    "tier.page_stores": 20,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "131072/4",
+    "reused": 131072,
+    "cached_blocks": 20,
+    "tier.page_stores": 20,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "131072/5",
+    "reused": 131072,
+    "cached_blocks": 20,
+    "tier.page_stores": 20,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "131072/6",
+    "reused": 131072,
+    "cached_blocks": 20,
+    "tier.page_stores": 20,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "131072/7",
+    "reused": 131072,
+    "cached_blocks": 20,
+    "tier.page_stores": 20,
+    "tier.payload_stores": 4
+   }
+  ],
+  "out_mtp_mtp_d128k r2 holon_device": [
+   {
+    "key": "131072/prime",
+    "reused": null,
+    "cached_blocks": 2048,
+    "tier.page_stores": 2048,
+    "tier.payload_stores": 4,
+    "triton_compiles": 1
+   },
+   {
+    "key": "131072/0",
+    "reused": 131072,
+    "cached_blocks": 20,
+    "tier.page_stores": 20,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "131072/1",
+    "reused": 131072,
+    "cached_blocks": 20,
+    "tier.page_stores": 20,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "131072/2",
+    "reused": 131072,
+    "cached_blocks": 20,
+    "tier.page_stores": 20,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "131072/3",
+    "reused": 131072,
+    "cached_blocks": 20,
+    "tier.page_stores": 20,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "131072/4",
+    "reused": 131072,
+    "cached_blocks": 20,
+    "tier.page_stores": 20,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "131072/5",
+    "reused": 131072,
+    "cached_blocks": 20,
+    "tier.page_stores": 20,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "131072/6",
+    "reused": 131072,
+    "cached_blocks": 20,
+    "tier.page_stores": 20,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "131072/7",
+    "reused": 131072,
+    "cached_blocks": 20,
+    "tier.page_stores": 20,
+    "tier.payload_stores": 4
+   }
+  ],
+  "out_mtp_mtp_d128k r2 holon_host": [
+   {
+    "key": "131072/prime",
+    "reused": null,
+    "cached_blocks": 2048,
+    "tier.page_stores": 2048,
+    "tier.payload_stores": 4,
+    "qsa.dma.kv.dma_steps": 16,
+    "qsa.dma.kv.dma_runs": 16,
+    "qsa.dma.idx_raw.dma_steps": 16,
+    "qsa.dma.idx_raw.dma_runs": 16,
+    "qsa.dma.mtp.kv.dma_steps": 16,
+    "qsa.dma.mtp.kv.dma_runs": 16,
+    "qsa.dma.mtp.idx_raw.dma_steps": 16,
+    "qsa.dma.mtp.idx_raw.dma_runs": 16,
+    "qsa.dma.kv.sm_steps": 1,
+    "qsa.dma.kv.sm_runs": 1,
+    "qsa.dma.idx_raw.sm_steps": 1,
+    "qsa.dma.idx_raw.sm_runs": 1,
+    "qsa.dma.mtp.kv.sm_steps": 1,
+    "qsa.dma.mtp.kv.sm_runs": 1,
+    "qsa.dma.mtp.idx_raw.sm_steps": 1,
+    "qsa.dma.mtp.idx_raw.sm_runs": 1,
+    "triton_compiles": 1
+   },
+   {
+    "key": "131072/0",
+    "reused": 131072,
+    "cached_blocks": 20,
+    "tier.page_stores": 20,
+    "tier.payload_stores": 4,
+    "qsa.dma.kv.dma_steps": 1,
+    "qsa.dma.kv.dma_runs": 1,
+    "qsa.dma.idx_raw.dma_steps": 1,
+    "qsa.dma.idx_raw.dma_runs": 1,
+    "qsa.dma.mtp.kv.dma_steps": 1,
+    "qsa.dma.mtp.kv.dma_runs": 1,
+    "qsa.dma.mtp.idx_raw.dma_steps": 1,
+    "qsa.dma.mtp.idx_raw.dma_runs": 1
+   },
+   {
+    "key": "131072/1",
+    "reused": 131072,
+    "cached_blocks": 20,
+    "tier.page_stores": 20,
+    "tier.payload_stores": 4,
+    "qsa.dma.kv.dma_steps": 1,
+    "qsa.dma.kv.dma_runs": 1,
+    "qsa.dma.idx_raw.dma_steps": 1,
+    "qsa.dma.idx_raw.dma_runs": 1,
+    "qsa.dma.mtp.kv.dma_steps": 1,
+    "qsa.dma.mtp.kv.dma_runs": 1,
+    "qsa.dma.mtp.idx_raw.dma_steps": 1,
+    "qsa.dma.mtp.idx_raw.dma_runs": 1
+   },
+   {
+    "key": "131072/2",
+    "reused": 131072,
+    "cached_blocks": 20,
+    "tier.page_stores": 20,
+    "tier.payload_stores": 4,
+    "qsa.dma.kv.dma_steps": 1,
+    "qsa.dma.kv.dma_runs": 1,
+    "qsa.dma.idx_raw.dma_steps": 1,
+    "qsa.dma.idx_raw.dma_runs": 1,
+    "qsa.dma.mtp.kv.dma_steps": 1,
+    "qsa.dma.mtp.kv.dma_runs": 1,
+    "qsa.dma.mtp.idx_raw.dma_steps": 1,
+    "qsa.dma.mtp.idx_raw.dma_runs": 1
+   },
+   {
+    "key": "131072/3",
+    "reused": 131072,
+    "cached_blocks": 20,
+    "tier.page_stores": 20,
+    "tier.payload_stores": 4,
+    "qsa.dma.kv.dma_steps": 1,
+    "qsa.dma.kv.dma_runs": 1,
+    "qsa.dma.idx_raw.dma_steps": 1,
+    "qsa.dma.idx_raw.dma_runs": 1,
+    "qsa.dma.mtp.kv.dma_steps": 1,
+    "qsa.dma.mtp.kv.dma_runs": 1,
+    "qsa.dma.mtp.idx_raw.dma_steps": 1,
+    "qsa.dma.mtp.idx_raw.dma_runs": 1
+   },
+   {
+    "key": "131072/4",
+    "reused": 131072,
+    "cached_blocks": 20,
+    "tier.page_stores": 20,
+    "tier.payload_stores": 4,
+    "qsa.dma.kv.dma_steps": 1,
+    "qsa.dma.kv.dma_runs": 1,
+    "qsa.dma.idx_raw.dma_steps": 1,
+    "qsa.dma.idx_raw.dma_runs": 1,
+    "qsa.dma.mtp.kv.dma_steps": 1,
+    "qsa.dma.mtp.kv.dma_runs": 1,
+    "qsa.dma.mtp.idx_raw.dma_steps": 1,
+    "qsa.dma.mtp.idx_raw.dma_runs": 1
+   },
+   {
+    "key": "131072/5",
+    "reused": 131072,
+    "cached_blocks": 20,
+    "tier.page_stores": 20,
+    "tier.payload_stores": 4,
+    "qsa.dma.kv.dma_steps": 1,
+    "qsa.dma.kv.dma_runs": 1,
+    "qsa.dma.idx_raw.dma_steps": 1,
+    "qsa.dma.idx_raw.dma_runs": 1,
+    "qsa.dma.mtp.kv.dma_steps": 1,
+    "qsa.dma.mtp.kv.dma_runs": 1,
+    "qsa.dma.mtp.idx_raw.dma_steps": 1,
+    "qsa.dma.mtp.idx_raw.dma_runs": 1
+   },
+   {
+    "key": "131072/6",
+    "reused": 131072,
+    "cached_blocks": 20,
+    "tier.page_stores": 20,
+    "tier.payload_stores": 4,
+    "qsa.dma.kv.dma_steps": 1,
+    "qsa.dma.kv.dma_runs": 1,
+    "qsa.dma.idx_raw.dma_steps": 1,
+    "qsa.dma.idx_raw.dma_runs": 1,
+    "qsa.dma.mtp.kv.dma_steps": 1,
+    "qsa.dma.mtp.kv.dma_runs": 1,
+    "qsa.dma.mtp.idx_raw.dma_steps": 1,
+    "qsa.dma.mtp.idx_raw.dma_runs": 1
+   },
+   {
+    "key": "131072/7",
+    "reused": 131072,
+    "cached_blocks": 20,
+    "tier.page_stores": 20,
+    "tier.payload_stores": 4,
+    "qsa.dma.kv.dma_steps": 1,
+    "qsa.dma.kv.dma_runs": 1,
+    "qsa.dma.idx_raw.dma_steps": 1,
+    "qsa.dma.idx_raw.dma_runs": 1,
+    "qsa.dma.mtp.kv.dma_steps": 1,
+    "qsa.dma.mtp.kv.dma_runs": 1,
+    "qsa.dma.mtp.idx_raw.dma_steps": 1,
+    "qsa.dma.mtp.idx_raw.dma_runs": 1
+   }
+  ],
+  "out_mtp_mtp_d128k r2 strata": [
+   {
+    "key": "131072/0",
+    "reused": 131072
+   },
+   {
+    "key": "131072/1",
+    "reused": 131072
+   },
+   {
+    "key": "131072/2",
+    "reused": 131072
+   },
+   {
+    "key": "131072/3",
+    "reused": 131072
+   },
+   {
+    "key": "131072/4",
+    "reused": 131072
+   },
+   {
+    "key": "131072/5",
+    "reused": 131072
+   },
+   {
+    "key": "131072/6",
+    "reused": 131072
+   },
+   {
+    "key": "131072/7",
+    "reused": 131072
+   }
+  ],
+  "out_mtp_mtp_d248k r0 holon_device": [
+   {
+    "key": "253952/prime",
+    "reused": null,
+    "cached_blocks": 3968,
+    "tier.page_stores": 3968,
+    "tier.payload_stores": 4,
+    "tier.evicted_pages": 339,
+    "triton_compiles": 1
+   },
+   {
+    "key": "253952/0",
+    "reused": 253952,
+    "cached_blocks": 20,
+    "tier.page_stores": 20,
+    "tier.payload_stores": 4,
+    "tier.evicted_pages": 20
+   },
+   {
+    "key": "253952/1",
+    "reused": 253952,
+    "cached_blocks": 20,
+    "tier.page_stores": 20,
+    "tier.payload_stores": 4,
+    "tier.evicted_pages": 20
+   },
+   {
+    "key": "253952/2",
+    "reused": 253952,
+    "cached_blocks": 19,
+    "tier.page_stores": 19,
+    "tier.payload_stores": 4,
+    "tier.evicted_pages": 19
+   },
+   {
+    "key": "253952/3",
+    "reused": 253952,
+    "cached_blocks": 20,
+    "tier.page_stores": 20,
+    "tier.payload_stores": 4,
+    "tier.evicted_pages": 20
+   },
+   {
+    "key": "253952/4",
+    "reused": 253952,
+    "cached_blocks": 20,
+    "tier.page_stores": 20,
+    "tier.payload_stores": 4,
+    "tier.evicted_pages": 20
+   },
+   {
+    "key": "253952/5",
+    "reused": 253952,
+    "cached_blocks": 20,
+    "tier.page_stores": 20,
+    "tier.payload_stores": 4,
+    "tier.evicted_pages": 20
+   },
+   {
+    "key": "253952/6",
+    "reused": 253952,
+    "cached_blocks": 20,
+    "tier.page_stores": 20,
+    "tier.payload_stores": 4,
+    "tier.evicted_pages": 20
+   },
+   {
+    "key": "253952/7",
+    "reused": 253952,
+    "cached_blocks": 19,
+    "tier.page_stores": 19,
+    "tier.payload_stores": 4,
+    "tier.evicted_pages": 19
+   }
+  ],
+  "out_mtp_mtp_d248k r0 holon_host": [
+   {
+    "key": "253952/prime",
+    "reused": null,
+    "cached_blocks": 3968,
+    "tier.page_stores": 3968,
+    "tier.payload_stores": 4,
+    "tier.evicted_pages": 339,
+    "qsa.dma.kv.dma_steps": 31,
+    "qsa.dma.kv.dma_runs": 31,
+    "qsa.dma.idx_raw.dma_steps": 31,
+    "qsa.dma.idx_raw.dma_runs": 31,
+    "qsa.dma.mtp.kv.dma_steps": 31,
+    "qsa.dma.mtp.kv.dma_runs": 31,
+    "qsa.dma.mtp.idx_raw.dma_steps": 31,
+    "qsa.dma.mtp.idx_raw.dma_runs": 31,
+    "qsa.dma.kv.sm_steps": 1,
+    "qsa.dma.kv.sm_runs": 1,
+    "qsa.dma.idx_raw.sm_steps": 1,
+    "qsa.dma.idx_raw.sm_runs": 1,
+    "qsa.dma.mtp.kv.sm_steps": 1,
+    "qsa.dma.mtp.kv.sm_runs": 1,
+    "qsa.dma.mtp.idx_raw.sm_steps": 1,
+    "qsa.dma.mtp.idx_raw.sm_runs": 1,
+    "triton_compiles": 1
+   },
+   {
+    "key": "253952/0",
+    "reused": 253952,
+    "cached_blocks": 20,
+    "tier.page_stores": 20,
+    "tier.payload_stores": 4,
+    "tier.evicted_pages": 20,
+    "qsa.dma.kv.dma_steps": 1,
+    "qsa.dma.kv.dma_runs": 1,
+    "qsa.dma.idx_raw.dma_steps": 1,
+    "qsa.dma.idx_raw.dma_runs": 1,
+    "qsa.dma.mtp.kv.dma_steps": 1,
+    "qsa.dma.mtp.kv.dma_runs": 1,
+    "qsa.dma.mtp.idx_raw.dma_steps": 1,
+    "qsa.dma.mtp.idx_raw.dma_runs": 1
+   },
+   {
+    "key": "253952/1",
+    "reused": 253952,
+    "cached_blocks": 20,
+    "tier.page_stores": 20,
+    "tier.payload_stores": 4,
+    "tier.evicted_pages": 20,
+    "qsa.dma.kv.dma_steps": 1,
+    "qsa.dma.kv.dma_runs": 1,
+    "qsa.dma.idx_raw.dma_steps": 1,
+    "qsa.dma.idx_raw.dma_runs": 1,
+    "qsa.dma.mtp.kv.dma_steps": 1,
+    "qsa.dma.mtp.kv.dma_runs": 1,
+    "qsa.dma.mtp.idx_raw.dma_steps": 1,
+    "qsa.dma.mtp.idx_raw.dma_runs": 1
+   },
+   {
+    "key": "253952/2",
+    "reused": 253952,
+    "cached_blocks": 19,
+    "tier.page_stores": 19,
+    "tier.payload_stores": 4,
+    "tier.evicted_pages": 19,
+    "qsa.dma.kv.dma_steps": 1,
+    "qsa.dma.kv.dma_runs": 1,
+    "qsa.dma.idx_raw.dma_steps": 1,
+    "qsa.dma.idx_raw.dma_runs": 1,
+    "qsa.dma.mtp.kv.dma_steps": 1,
+    "qsa.dma.mtp.kv.dma_runs": 1,
+    "qsa.dma.mtp.idx_raw.dma_steps": 1,
+    "qsa.dma.mtp.idx_raw.dma_runs": 1
+   },
+   {
+    "key": "253952/3",
+    "reused": 253952,
+    "cached_blocks": 20,
+    "tier.page_stores": 20,
+    "tier.payload_stores": 4,
+    "tier.evicted_pages": 20,
+    "qsa.dma.kv.dma_steps": 1,
+    "qsa.dma.kv.dma_runs": 1,
+    "qsa.dma.idx_raw.dma_steps": 1,
+    "qsa.dma.idx_raw.dma_runs": 1,
+    "qsa.dma.mtp.kv.dma_steps": 1,
+    "qsa.dma.mtp.kv.dma_runs": 1,
+    "qsa.dma.mtp.idx_raw.dma_steps": 1,
+    "qsa.dma.mtp.idx_raw.dma_runs": 1
+   },
+   {
+    "key": "253952/4",
+    "reused": 253952,
+    "cached_blocks": 20,
+    "tier.page_stores": 20,
+    "tier.payload_stores": 4,
+    "tier.evicted_pages": 20,
+    "qsa.dma.kv.dma_steps": 1,
+    "qsa.dma.kv.dma_runs": 1,
+    "qsa.dma.idx_raw.dma_steps": 1,
+    "qsa.dma.idx_raw.dma_runs": 1,
+    "qsa.dma.mtp.kv.dma_steps": 1,
+    "qsa.dma.mtp.kv.dma_runs": 1,
+    "qsa.dma.mtp.idx_raw.dma_steps": 1,
+    "qsa.dma.mtp.idx_raw.dma_runs": 1
+   },
+   {
+    "key": "253952/5",
+    "reused": 253952,
+    "cached_blocks": 20,
+    "tier.page_stores": 20,
+    "tier.payload_stores": 4,
+    "tier.evicted_pages": 20,
+    "qsa.dma.kv.dma_steps": 1,
+    "qsa.dma.kv.dma_runs": 1,
+    "qsa.dma.idx_raw.dma_steps": 1,
+    "qsa.dma.idx_raw.dma_runs": 1,
+    "qsa.dma.mtp.kv.dma_steps": 1,
+    "qsa.dma.mtp.kv.dma_runs": 1,
+    "qsa.dma.mtp.idx_raw.dma_steps": 1,
+    "qsa.dma.mtp.idx_raw.dma_runs": 1
+   },
+   {
+    "key": "253952/6",
+    "reused": 253952,
+    "cached_blocks": 20,
+    "tier.page_stores": 20,
+    "tier.payload_stores": 4,
+    "tier.evicted_pages": 20,
+    "qsa.dma.kv.dma_steps": 1,
+    "qsa.dma.kv.dma_runs": 1,
+    "qsa.dma.idx_raw.dma_steps": 1,
+    "qsa.dma.idx_raw.dma_runs": 1,
+    "qsa.dma.mtp.kv.dma_steps": 1,
+    "qsa.dma.mtp.kv.dma_runs": 1,
+    "qsa.dma.mtp.idx_raw.dma_steps": 1,
+    "qsa.dma.mtp.idx_raw.dma_runs": 1
+   },
+   {
+    "key": "253952/7",
+    "reused": 253952,
+    "cached_blocks": 19,
+    "tier.page_stores": 19,
+    "tier.payload_stores": 4,
+    "tier.evicted_pages": 19,
+    "qsa.dma.kv.dma_steps": 1,
+    "qsa.dma.kv.dma_runs": 1,
+    "qsa.dma.idx_raw.dma_steps": 1,
+    "qsa.dma.idx_raw.dma_runs": 1,
+    "qsa.dma.mtp.kv.dma_steps": 1,
+    "qsa.dma.mtp.kv.dma_runs": 1,
+    "qsa.dma.mtp.idx_raw.dma_steps": 1,
+    "qsa.dma.mtp.idx_raw.dma_runs": 1
+   }
+  ],
+  "out_mtp_mtp_d248k r0 strata": [
+   {
+    "key": "253952/0",
+    "reused": 253952
+   },
+   {
+    "key": "253952/1",
+    "reused": 253952
+   },
+   {
+    "key": "253952/2",
+    "reused": 253952
+   },
+   {
+    "key": "253952/3",
+    "reused": 253952
+   },
+   {
+    "key": "253952/4",
+    "reused": 253952
+   },
+   {
+    "key": "253952/5",
+    "reused": 253952
+   },
+   {
+    "key": "253952/6",
+    "reused": 253952
+   },
+   {
+    "key": "253952/7",
+    "reused": 253952
+   }
+  ],
+  "out_mtp_mtp_d248k r1 strata": [
+   {
+    "key": "253952/0",
+    "reused": 253952
+   },
+   {
+    "key": "253952/1",
+    "reused": 253952
+   },
+   {
+    "key": "253952/2",
+    "reused": 253952
+   },
+   {
+    "key": "253952/3",
+    "reused": 253952
+   },
+   {
+    "key": "253952/4",
+    "reused": 253952
+   },
+   {
+    "key": "253952/5",
+    "reused": 253952
+   },
+   {
+    "key": "253952/6",
+    "reused": 253952
+   },
+   {
+    "key": "253952/7",
+    "reused": 253952
+   }
+  ],
+  "out_mtp_mtp_d248k r1 holon_host": [
+   {
+    "key": "253952/prime",
+    "reused": null,
+    "cached_blocks": 3968,
+    "tier.page_stores": 3968,
+    "tier.payload_stores": 4,
+    "tier.evicted_pages": 339,
+    "qsa.dma.kv.dma_steps": 31,
+    "qsa.dma.kv.dma_runs": 31,
+    "qsa.dma.idx_raw.dma_steps": 31,
+    "qsa.dma.idx_raw.dma_runs": 31,
+    "qsa.dma.mtp.kv.dma_steps": 31,
+    "qsa.dma.mtp.kv.dma_runs": 31,
+    "qsa.dma.mtp.idx_raw.dma_steps": 31,
+    "qsa.dma.mtp.idx_raw.dma_runs": 31,
+    "qsa.dma.kv.sm_steps": 1,
+    "qsa.dma.kv.sm_runs": 1,
+    "qsa.dma.idx_raw.sm_steps": 1,
+    "qsa.dma.idx_raw.sm_runs": 1,
+    "qsa.dma.mtp.kv.sm_steps": 1,
+    "qsa.dma.mtp.kv.sm_runs": 1,
+    "qsa.dma.mtp.idx_raw.sm_steps": 1,
+    "qsa.dma.mtp.idx_raw.sm_runs": 1,
+    "triton_compiles": 1
+   },
+   {
+    "key": "253952/0",
+    "reused": 253952,
+    "cached_blocks": 20,
+    "tier.page_stores": 20,
+    "tier.payload_stores": 4,
+    "tier.evicted_pages": 20,
+    "qsa.dma.kv.dma_steps": 1,
+    "qsa.dma.kv.dma_runs": 1,
+    "qsa.dma.idx_raw.dma_steps": 1,
+    "qsa.dma.idx_raw.dma_runs": 1,
+    "qsa.dma.mtp.kv.dma_steps": 1,
+    "qsa.dma.mtp.kv.dma_runs": 1,
+    "qsa.dma.mtp.idx_raw.dma_steps": 1,
+    "qsa.dma.mtp.idx_raw.dma_runs": 1
+   },
+   {
+    "key": "253952/1",
+    "reused": 253952,
+    "cached_blocks": 20,
+    "tier.page_stores": 20,
+    "tier.payload_stores": 4,
+    "tier.evicted_pages": 20,
+    "qsa.dma.kv.dma_steps": 1,
+    "qsa.dma.kv.dma_runs": 1,
+    "qsa.dma.idx_raw.dma_steps": 1,
+    "qsa.dma.idx_raw.dma_runs": 1,
+    "qsa.dma.mtp.kv.dma_steps": 1,
+    "qsa.dma.mtp.kv.dma_runs": 1,
+    "qsa.dma.mtp.idx_raw.dma_steps": 1,
+    "qsa.dma.mtp.idx_raw.dma_runs": 1
+   },
+   {
+    "key": "253952/2",
+    "reused": 253952,
+    "cached_blocks": 19,
+    "tier.page_stores": 19,
+    "tier.payload_stores": 4,
+    "tier.evicted_pages": 19,
+    "qsa.dma.kv.dma_steps": 1,
+    "qsa.dma.kv.dma_runs": 1,
+    "qsa.dma.idx_raw.dma_steps": 1,
+    "qsa.dma.idx_raw.dma_runs": 1,
+    "qsa.dma.mtp.kv.dma_steps": 1,
+    "qsa.dma.mtp.kv.dma_runs": 1,
+    "qsa.dma.mtp.idx_raw.dma_steps": 1,
+    "qsa.dma.mtp.idx_raw.dma_runs": 1
+   },
+   {
+    "key": "253952/3",
+    "reused": 253952,
+    "cached_blocks": 20,
+    "tier.page_stores": 20,
+    "tier.payload_stores": 4,
+    "tier.evicted_pages": 20,
+    "qsa.dma.kv.dma_steps": 1,
+    "qsa.dma.kv.dma_runs": 1,
+    "qsa.dma.idx_raw.dma_steps": 1,
+    "qsa.dma.idx_raw.dma_runs": 1,
+    "qsa.dma.mtp.kv.dma_steps": 1,
+    "qsa.dma.mtp.kv.dma_runs": 1,
+    "qsa.dma.mtp.idx_raw.dma_steps": 1,
+    "qsa.dma.mtp.idx_raw.dma_runs": 1
+   },
+   {
+    "key": "253952/4",
+    "reused": 253952,
+    "cached_blocks": 20,
+    "tier.page_stores": 20,
+    "tier.payload_stores": 4,
+    "tier.evicted_pages": 20,
+    "qsa.dma.kv.dma_steps": 1,
+    "qsa.dma.kv.dma_runs": 1,
+    "qsa.dma.idx_raw.dma_steps": 1,
+    "qsa.dma.idx_raw.dma_runs": 1,
+    "qsa.dma.mtp.kv.dma_steps": 1,
+    "qsa.dma.mtp.kv.dma_runs": 1,
+    "qsa.dma.mtp.idx_raw.dma_steps": 1,
+    "qsa.dma.mtp.idx_raw.dma_runs": 1
+   },
+   {
+    "key": "253952/5",
+    "reused": 253952,
+    "cached_blocks": 20,
+    "tier.page_stores": 20,
+    "tier.payload_stores": 4,
+    "tier.evicted_pages": 20,
+    "qsa.dma.kv.dma_steps": 1,
+    "qsa.dma.kv.dma_runs": 1,
+    "qsa.dma.idx_raw.dma_steps": 1,
+    "qsa.dma.idx_raw.dma_runs": 1,
+    "qsa.dma.mtp.kv.dma_steps": 1,
+    "qsa.dma.mtp.kv.dma_runs": 1,
+    "qsa.dma.mtp.idx_raw.dma_steps": 1,
+    "qsa.dma.mtp.idx_raw.dma_runs": 1
+   },
+   {
+    "key": "253952/6",
+    "reused": 253952,
+    "cached_blocks": 20,
+    "tier.page_stores": 20,
+    "tier.payload_stores": 4,
+    "tier.evicted_pages": 20,
+    "qsa.dma.kv.dma_steps": 1,
+    "qsa.dma.kv.dma_runs": 1,
+    "qsa.dma.idx_raw.dma_steps": 1,
+    "qsa.dma.idx_raw.dma_runs": 1,
+    "qsa.dma.mtp.kv.dma_steps": 1,
+    "qsa.dma.mtp.kv.dma_runs": 1,
+    "qsa.dma.mtp.idx_raw.dma_steps": 1,
+    "qsa.dma.mtp.idx_raw.dma_runs": 1
+   },
+   {
+    "key": "253952/7",
+    "reused": 253952,
+    "cached_blocks": 19,
+    "tier.page_stores": 19,
+    "tier.payload_stores": 4,
+    "tier.evicted_pages": 19,
+    "qsa.dma.kv.dma_steps": 1,
+    "qsa.dma.kv.dma_runs": 1,
+    "qsa.dma.idx_raw.dma_steps": 1,
+    "qsa.dma.idx_raw.dma_runs": 1,
+    "qsa.dma.mtp.kv.dma_steps": 1,
+    "qsa.dma.mtp.kv.dma_runs": 1,
+    "qsa.dma.mtp.idx_raw.dma_steps": 1,
+    "qsa.dma.mtp.idx_raw.dma_runs": 1
+   }
+  ],
+  "out_mtp_mtp_d248k r1 holon_device": [
+   {
+    "key": "253952/prime",
+    "reused": null,
+    "cached_blocks": 3968,
+    "tier.page_stores": 3968,
+    "tier.payload_stores": 4,
+    "tier.evicted_pages": 339,
+    "triton_compiles": 1
+   },
+   {
+    "key": "253952/0",
+    "reused": 253952,
+    "cached_blocks": 20,
+    "tier.page_stores": 20,
+    "tier.payload_stores": 4,
+    "tier.evicted_pages": 20
+   },
+   {
+    "key": "253952/1",
+    "reused": 253952,
+    "cached_blocks": 20,
+    "tier.page_stores": 20,
+    "tier.payload_stores": 4,
+    "tier.evicted_pages": 20
+   },
+   {
+    "key": "253952/2",
+    "reused": 253952,
+    "cached_blocks": 19,
+    "tier.page_stores": 19,
+    "tier.payload_stores": 4,
+    "tier.evicted_pages": 19
+   },
+   {
+    "key": "253952/3",
+    "reused": 253952,
+    "cached_blocks": 20,
+    "tier.page_stores": 20,
+    "tier.payload_stores": 4,
+    "tier.evicted_pages": 20
+   },
+   {
+    "key": "253952/4",
+    "reused": 253952,
+    "cached_blocks": 20,
+    "tier.page_stores": 20,
+    "tier.payload_stores": 4,
+    "tier.evicted_pages": 20
+   },
+   {
+    "key": "253952/5",
+    "reused": 253952,
+    "cached_blocks": 20,
+    "tier.page_stores": 20,
+    "tier.payload_stores": 4,
+    "tier.evicted_pages": 20
+   },
+   {
+    "key": "253952/6",
+    "reused": 253952,
+    "cached_blocks": 20,
+    "tier.page_stores": 20,
+    "tier.payload_stores": 4,
+    "tier.evicted_pages": 20
+   },
+   {
+    "key": "253952/7",
+    "reused": 253952,
+    "cached_blocks": 19,
+    "tier.page_stores": 19,
+    "tier.payload_stores": 4,
+    "tier.evicted_pages": 19
+   }
+  ],
+  "out_mtp_mtp_d248k r2 holon_device": [
+   {
+    "key": "253952/prime",
+    "reused": null,
+    "cached_blocks": 3968,
+    "tier.page_stores": 3968,
+    "tier.payload_stores": 4,
+    "tier.evicted_pages": 339,
+    "triton_compiles": 1
+   },
+   {
+    "key": "253952/0",
+    "reused": 253952,
+    "cached_blocks": 20,
+    "tier.page_stores": 20,
+    "tier.payload_stores": 4,
+    "tier.evicted_pages": 20
+   },
+   {
+    "key": "253952/1",
+    "reused": 253952,
+    "cached_blocks": 20,
+    "tier.page_stores": 20,
+    "tier.payload_stores": 4,
+    "tier.evicted_pages": 20
+   },
+   {
+    "key": "253952/2",
+    "reused": 253952,
+    "cached_blocks": 19,
+    "tier.page_stores": 19,
+    "tier.payload_stores": 4,
+    "tier.evicted_pages": 19
+   },
+   {
+    "key": "253952/3",
+    "reused": 253952,
+    "cached_blocks": 20,
+    "tier.page_stores": 20,
+    "tier.payload_stores": 4,
+    "tier.evicted_pages": 20
+   },
+   {
+    "key": "253952/4",
+    "reused": 253952,
+    "cached_blocks": 20,
+    "tier.page_stores": 20,
+    "tier.payload_stores": 4,
+    "tier.evicted_pages": 20
+   },
+   {
+    "key": "253952/5",
+    "reused": 253952,
+    "cached_blocks": 20,
+    "tier.page_stores": 20,
+    "tier.payload_stores": 4,
+    "tier.evicted_pages": 20
+   },
+   {
+    "key": "253952/6",
+    "reused": 253952,
+    "cached_blocks": 20,
+    "tier.page_stores": 20,
+    "tier.payload_stores": 4,
+    "tier.evicted_pages": 20
+   },
+   {
+    "key": "253952/7",
+    "reused": 253952,
+    "cached_blocks": 19,
+    "tier.page_stores": 19,
+    "tier.payload_stores": 4,
+    "tier.evicted_pages": 19
+   }
+  ],
+  "out_mtp_mtp_d248k r2 holon_host": [
+   {
+    "key": "253952/prime",
+    "reused": null,
+    "cached_blocks": 3968,
+    "tier.page_stores": 3968,
+    "tier.payload_stores": 4,
+    "tier.evicted_pages": 339,
+    "qsa.dma.kv.dma_steps": 31,
+    "qsa.dma.kv.dma_runs": 31,
+    "qsa.dma.idx_raw.dma_steps": 31,
+    "qsa.dma.idx_raw.dma_runs": 31,
+    "qsa.dma.mtp.kv.dma_steps": 31,
+    "qsa.dma.mtp.kv.dma_runs": 31,
+    "qsa.dma.mtp.idx_raw.dma_steps": 31,
+    "qsa.dma.mtp.idx_raw.dma_runs": 31,
+    "qsa.dma.kv.sm_steps": 1,
+    "qsa.dma.kv.sm_runs": 1,
+    "qsa.dma.idx_raw.sm_steps": 1,
+    "qsa.dma.idx_raw.sm_runs": 1,
+    "qsa.dma.mtp.kv.sm_steps": 1,
+    "qsa.dma.mtp.kv.sm_runs": 1,
+    "qsa.dma.mtp.idx_raw.sm_steps": 1,
+    "qsa.dma.mtp.idx_raw.sm_runs": 1,
+    "triton_compiles": 1
+   },
+   {
+    "key": "253952/0",
+    "reused": 253952,
+    "cached_blocks": 20,
+    "tier.page_stores": 20,
+    "tier.payload_stores": 4,
+    "tier.evicted_pages": 20,
+    "qsa.dma.kv.dma_steps": 1,
+    "qsa.dma.kv.dma_runs": 1,
+    "qsa.dma.idx_raw.dma_steps": 1,
+    "qsa.dma.idx_raw.dma_runs": 1,
+    "qsa.dma.mtp.kv.dma_steps": 1,
+    "qsa.dma.mtp.kv.dma_runs": 1,
+    "qsa.dma.mtp.idx_raw.dma_steps": 1,
+    "qsa.dma.mtp.idx_raw.dma_runs": 1
+   },
+   {
+    "key": "253952/1",
+    "reused": 253952,
+    "cached_blocks": 20,
+    "tier.page_stores": 20,
+    "tier.payload_stores": 4,
+    "tier.evicted_pages": 20,
+    "qsa.dma.kv.dma_steps": 1,
+    "qsa.dma.kv.dma_runs": 1,
+    "qsa.dma.idx_raw.dma_steps": 1,
+    "qsa.dma.idx_raw.dma_runs": 1,
+    "qsa.dma.mtp.kv.dma_steps": 1,
+    "qsa.dma.mtp.kv.dma_runs": 1,
+    "qsa.dma.mtp.idx_raw.dma_steps": 1,
+    "qsa.dma.mtp.idx_raw.dma_runs": 1
+   },
+   {
+    "key": "253952/2",
+    "reused": 253952,
+    "cached_blocks": 19,
+    "tier.page_stores": 19,
+    "tier.payload_stores": 4,
+    "tier.evicted_pages": 19,
+    "qsa.dma.kv.dma_steps": 1,
+    "qsa.dma.kv.dma_runs": 1,
+    "qsa.dma.idx_raw.dma_steps": 1,
+    "qsa.dma.idx_raw.dma_runs": 1,
+    "qsa.dma.mtp.kv.dma_steps": 1,
+    "qsa.dma.mtp.kv.dma_runs": 1,
+    "qsa.dma.mtp.idx_raw.dma_steps": 1,
+    "qsa.dma.mtp.idx_raw.dma_runs": 1
+   },
+   {
+    "key": "253952/3",
+    "reused": 253952,
+    "cached_blocks": 20,
+    "tier.page_stores": 20,
+    "tier.payload_stores": 4,
+    "tier.evicted_pages": 20,
+    "qsa.dma.kv.dma_steps": 1,
+    "qsa.dma.kv.dma_runs": 1,
+    "qsa.dma.idx_raw.dma_steps": 1,
+    "qsa.dma.idx_raw.dma_runs": 1,
+    "qsa.dma.mtp.kv.dma_steps": 1,
+    "qsa.dma.mtp.kv.dma_runs": 1,
+    "qsa.dma.mtp.idx_raw.dma_steps": 1,
+    "qsa.dma.mtp.idx_raw.dma_runs": 1
+   },
+   {
+    "key": "253952/4",
+    "reused": 253952,
+    "cached_blocks": 20,
+    "tier.page_stores": 20,
+    "tier.payload_stores": 4,
+    "tier.evicted_pages": 20,
+    "qsa.dma.kv.dma_steps": 1,
+    "qsa.dma.kv.dma_runs": 1,
+    "qsa.dma.idx_raw.dma_steps": 1,
+    "qsa.dma.idx_raw.dma_runs": 1,
+    "qsa.dma.mtp.kv.dma_steps": 1,
+    "qsa.dma.mtp.kv.dma_runs": 1,
+    "qsa.dma.mtp.idx_raw.dma_steps": 1,
+    "qsa.dma.mtp.idx_raw.dma_runs": 1
+   },
+   {
+    "key": "253952/5",
+    "reused": 253952,
+    "cached_blocks": 20,
+    "tier.page_stores": 20,
+    "tier.payload_stores": 4,
+    "tier.evicted_pages": 20,
+    "qsa.dma.kv.dma_steps": 1,
+    "qsa.dma.kv.dma_runs": 1,
+    "qsa.dma.idx_raw.dma_steps": 1,
+    "qsa.dma.idx_raw.dma_runs": 1,
+    "qsa.dma.mtp.kv.dma_steps": 1,
+    "qsa.dma.mtp.kv.dma_runs": 1,
+    "qsa.dma.mtp.idx_raw.dma_steps": 1,
+    "qsa.dma.mtp.idx_raw.dma_runs": 1
+   },
+   {
+    "key": "253952/6",
+    "reused": 253952,
+    "cached_blocks": 20,
+    "tier.page_stores": 20,
+    "tier.payload_stores": 4,
+    "tier.evicted_pages": 20,
+    "qsa.dma.kv.dma_steps": 1,
+    "qsa.dma.kv.dma_runs": 1,
+    "qsa.dma.idx_raw.dma_steps": 1,
+    "qsa.dma.idx_raw.dma_runs": 1,
+    "qsa.dma.mtp.kv.dma_steps": 1,
+    "qsa.dma.mtp.kv.dma_runs": 1,
+    "qsa.dma.mtp.idx_raw.dma_steps": 1,
+    "qsa.dma.mtp.idx_raw.dma_runs": 1
+   },
+   {
+    "key": "253952/7",
+    "reused": 253952,
+    "cached_blocks": 19,
+    "tier.page_stores": 19,
+    "tier.payload_stores": 4,
+    "tier.evicted_pages": 19,
+    "qsa.dma.kv.dma_steps": 1,
+    "qsa.dma.kv.dma_runs": 1,
+    "qsa.dma.idx_raw.dma_steps": 1,
+    "qsa.dma.idx_raw.dma_runs": 1,
+    "qsa.dma.mtp.kv.dma_steps": 1,
+    "qsa.dma.mtp.kv.dma_runs": 1,
+    "qsa.dma.mtp.idx_raw.dma_steps": 1,
+    "qsa.dma.mtp.idx_raw.dma_runs": 1
+   }
+  ],
+  "out_mtp_mtp_d248k r2 strata": [
+   {
+    "key": "253952/0",
+    "reused": 253952
+   },
+   {
+    "key": "253952/1",
+    "reused": 253952
+   },
+   {
+    "key": "253952/2",
+    "reused": 253952
+   },
+   {
+    "key": "253952/3",
+    "reused": 253952
+   },
+   {
+    "key": "253952/4",
+    "reused": 253952
+   },
+   {
+    "key": "253952/5",
+    "reused": 253952
+   },
+   {
+    "key": "253952/6",
+    "reused": 253952
+   },
+   {
+    "key": "253952/7",
+    "reused": 253952
+   }
+  ],
+  "out_mtp_mtp_d32k r0 holon_device": [
+   {
+    "key": "32768/prime",
+    "reused": null,
+    "cached_blocks": 512,
+    "tier.page_stores": 512,
+    "tier.payload_stores": 4,
+    "triton_compiles": 1
+   },
+   {
+    "key": "32768/0",
+    "reused": 32768,
+    "cached_blocks": 20,
+    "tier.page_stores": 20,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "32768/1",
+    "reused": 32768,
+    "cached_blocks": 20,
+    "tier.page_stores": 20,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "32768/2",
+    "reused": 32768,
+    "cached_blocks": 20,
+    "tier.page_stores": 20,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "32768/3",
+    "reused": 32768,
+    "cached_blocks": 20,
+    "tier.page_stores": 20,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "32768/4",
+    "reused": 32768,
+    "cached_blocks": 20,
+    "tier.page_stores": 20,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "32768/5",
+    "reused": 32768,
+    "cached_blocks": 20,
+    "tier.page_stores": 20,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "32768/6",
+    "reused": 32768,
+    "cached_blocks": 20,
+    "tier.page_stores": 20,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "32768/7",
+    "reused": 32768,
+    "cached_blocks": 20,
+    "tier.page_stores": 20,
+    "tier.payload_stores": 4
+   }
+  ],
+  "out_mtp_mtp_d32k r0 holon_host": [
+   {
+    "key": "32768/prime",
+    "reused": null,
+    "cached_blocks": 512,
+    "tier.page_stores": 512,
+    "tier.payload_stores": 4,
+    "qsa.dma.kv.dma_steps": 4,
+    "qsa.dma.kv.dma_runs": 4,
+    "qsa.dma.idx_raw.dma_steps": 4,
+    "qsa.dma.idx_raw.dma_runs": 4,
+    "qsa.dma.mtp.kv.dma_steps": 4,
+    "qsa.dma.mtp.kv.dma_runs": 4,
+    "qsa.dma.mtp.idx_raw.dma_steps": 4,
+    "qsa.dma.mtp.idx_raw.dma_runs": 4,
+    "qsa.dma.kv.sm_steps": 1,
+    "qsa.dma.kv.sm_runs": 1,
+    "qsa.dma.idx_raw.sm_steps": 1,
+    "qsa.dma.idx_raw.sm_runs": 1,
+    "qsa.dma.mtp.kv.sm_steps": 1,
+    "qsa.dma.mtp.kv.sm_runs": 1,
+    "qsa.dma.mtp.idx_raw.sm_steps": 1,
+    "qsa.dma.mtp.idx_raw.sm_runs": 1,
+    "triton_compiles": 1
+   },
+   {
+    "key": "32768/0",
+    "reused": 32768,
+    "cached_blocks": 20,
+    "tier.page_stores": 20,
+    "tier.payload_stores": 4,
+    "qsa.dma.kv.dma_steps": 1,
+    "qsa.dma.kv.dma_runs": 1,
+    "qsa.dma.idx_raw.dma_steps": 1,
+    "qsa.dma.idx_raw.dma_runs": 1,
+    "qsa.dma.mtp.kv.dma_steps": 1,
+    "qsa.dma.mtp.kv.dma_runs": 1,
+    "qsa.dma.mtp.idx_raw.dma_steps": 1,
+    "qsa.dma.mtp.idx_raw.dma_runs": 1
+   },
+   {
+    "key": "32768/1",
+    "reused": 32768,
+    "cached_blocks": 20,
+    "tier.page_stores": 20,
+    "tier.payload_stores": 4,
+    "qsa.dma.kv.dma_steps": 1,
+    "qsa.dma.kv.dma_runs": 1,
+    "qsa.dma.idx_raw.dma_steps": 1,
+    "qsa.dma.idx_raw.dma_runs": 1,
+    "qsa.dma.mtp.kv.dma_steps": 1,
+    "qsa.dma.mtp.kv.dma_runs": 1,
+    "qsa.dma.mtp.idx_raw.dma_steps": 1,
+    "qsa.dma.mtp.idx_raw.dma_runs": 1
+   },
+   {
+    "key": "32768/2",
+    "reused": 32768,
+    "cached_blocks": 20,
+    "tier.page_stores": 20,
+    "tier.payload_stores": 4,
+    "qsa.dma.kv.dma_steps": 1,
+    "qsa.dma.kv.dma_runs": 1,
+    "qsa.dma.idx_raw.dma_steps": 1,
+    "qsa.dma.idx_raw.dma_runs": 1,
+    "qsa.dma.mtp.kv.dma_steps": 1,
+    "qsa.dma.mtp.kv.dma_runs": 1,
+    "qsa.dma.mtp.idx_raw.dma_steps": 1,
+    "qsa.dma.mtp.idx_raw.dma_runs": 1
+   },
+   {
+    "key": "32768/3",
+    "reused": 32768,
+    "cached_blocks": 20,
+    "tier.page_stores": 20,
+    "tier.payload_stores": 4,
+    "qsa.dma.kv.dma_steps": 1,
+    "qsa.dma.kv.dma_runs": 1,
+    "qsa.dma.idx_raw.dma_steps": 1,
+    "qsa.dma.idx_raw.dma_runs": 1,
+    "qsa.dma.mtp.kv.dma_steps": 1,
+    "qsa.dma.mtp.kv.dma_runs": 1,
+    "qsa.dma.mtp.idx_raw.dma_steps": 1,
+    "qsa.dma.mtp.idx_raw.dma_runs": 1
+   },
+   {
+    "key": "32768/4",
+    "reused": 32768,
+    "cached_blocks": 20,
+    "tier.page_stores": 20,
+    "tier.payload_stores": 4,
+    "qsa.dma.kv.dma_steps": 1,
+    "qsa.dma.kv.dma_runs": 1,
+    "qsa.dma.idx_raw.dma_steps": 1,
+    "qsa.dma.idx_raw.dma_runs": 1,
+    "qsa.dma.mtp.kv.dma_steps": 1,
+    "qsa.dma.mtp.kv.dma_runs": 1,
+    "qsa.dma.mtp.idx_raw.dma_steps": 1,
+    "qsa.dma.mtp.idx_raw.dma_runs": 1
+   },
+   {
+    "key": "32768/5",
+    "reused": 32768,
+    "cached_blocks": 20,
+    "tier.page_stores": 20,
+    "tier.payload_stores": 4,
+    "qsa.dma.kv.dma_steps": 1,
+    "qsa.dma.kv.dma_runs": 1,
+    "qsa.dma.idx_raw.dma_steps": 1,
+    "qsa.dma.idx_raw.dma_runs": 1,
+    "qsa.dma.mtp.kv.dma_steps": 1,
+    "qsa.dma.mtp.kv.dma_runs": 1,
+    "qsa.dma.mtp.idx_raw.dma_steps": 1,
+    "qsa.dma.mtp.idx_raw.dma_runs": 1
+   },
+   {
+    "key": "32768/6",
+    "reused": 32768,
+    "cached_blocks": 20,
+    "tier.page_stores": 20,
+    "tier.payload_stores": 4,
+    "qsa.dma.kv.dma_steps": 1,
+    "qsa.dma.kv.dma_runs": 1,
+    "qsa.dma.idx_raw.dma_steps": 1,
+    "qsa.dma.idx_raw.dma_runs": 1,
+    "qsa.dma.mtp.kv.dma_steps": 1,
+    "qsa.dma.mtp.kv.dma_runs": 1,
+    "qsa.dma.mtp.idx_raw.dma_steps": 1,
+    "qsa.dma.mtp.idx_raw.dma_runs": 1
+   },
+   {
+    "key": "32768/7",
+    "reused": 32768,
+    "cached_blocks": 20,
+    "tier.page_stores": 20,
+    "tier.payload_stores": 4,
+    "qsa.dma.kv.dma_steps": 1,
+    "qsa.dma.kv.dma_runs": 1,
+    "qsa.dma.idx_raw.dma_steps": 1,
+    "qsa.dma.idx_raw.dma_runs": 1,
+    "qsa.dma.mtp.kv.dma_steps": 1,
+    "qsa.dma.mtp.kv.dma_runs": 1,
+    "qsa.dma.mtp.idx_raw.dma_steps": 1,
+    "qsa.dma.mtp.idx_raw.dma_runs": 1
+   }
+  ],
+  "out_mtp_mtp_d32k r0 strata": [
+   {
+    "key": "32768/0",
+    "reused": 32768
+   },
+   {
+    "key": "32768/1",
+    "reused": 32768
+   },
+   {
+    "key": "32768/2",
+    "reused": 32768
+   },
+   {
+    "key": "32768/3",
+    "reused": 32768
+   },
+   {
+    "key": "32768/4",
+    "reused": 32768
+   },
+   {
+    "key": "32768/5",
+    "reused": 32768
+   },
+   {
+    "key": "32768/6",
+    "reused": 32768
+   },
+   {
+    "key": "32768/7",
+    "reused": 32768
+   }
+  ],
+  "out_mtp_mtp_d32k r1 strata": [
+   {
+    "key": "32768/0",
+    "reused": 32768
+   },
+   {
+    "key": "32768/1",
+    "reused": 32768
+   },
+   {
+    "key": "32768/2",
+    "reused": 32768
+   },
+   {
+    "key": "32768/3",
+    "reused": 32768
+   },
+   {
+    "key": "32768/4",
+    "reused": 32768
+   },
+   {
+    "key": "32768/5",
+    "reused": 32768
+   },
+   {
+    "key": "32768/6",
+    "reused": 32768
+   },
+   {
+    "key": "32768/7",
+    "reused": 32768
+   }
+  ],
+  "out_mtp_mtp_d32k r1 holon_host": [
+   {
+    "key": "32768/prime",
+    "reused": null,
+    "cached_blocks": 512,
+    "tier.page_stores": 512,
+    "tier.payload_stores": 4,
+    "qsa.dma.kv.dma_steps": 4,
+    "qsa.dma.kv.dma_runs": 4,
+    "qsa.dma.idx_raw.dma_steps": 4,
+    "qsa.dma.idx_raw.dma_runs": 4,
+    "qsa.dma.mtp.kv.dma_steps": 4,
+    "qsa.dma.mtp.kv.dma_runs": 4,
+    "qsa.dma.mtp.idx_raw.dma_steps": 4,
+    "qsa.dma.mtp.idx_raw.dma_runs": 4,
+    "qsa.dma.kv.sm_steps": 1,
+    "qsa.dma.kv.sm_runs": 1,
+    "qsa.dma.idx_raw.sm_steps": 1,
+    "qsa.dma.idx_raw.sm_runs": 1,
+    "qsa.dma.mtp.kv.sm_steps": 1,
+    "qsa.dma.mtp.kv.sm_runs": 1,
+    "qsa.dma.mtp.idx_raw.sm_steps": 1,
+    "qsa.dma.mtp.idx_raw.sm_runs": 1,
+    "triton_compiles": 1
+   },
+   {
+    "key": "32768/0",
+    "reused": 32768,
+    "cached_blocks": 20,
+    "tier.page_stores": 20,
+    "tier.payload_stores": 4,
+    "qsa.dma.kv.dma_steps": 1,
+    "qsa.dma.kv.dma_runs": 1,
+    "qsa.dma.idx_raw.dma_steps": 1,
+    "qsa.dma.idx_raw.dma_runs": 1,
+    "qsa.dma.mtp.kv.dma_steps": 1,
+    "qsa.dma.mtp.kv.dma_runs": 1,
+    "qsa.dma.mtp.idx_raw.dma_steps": 1,
+    "qsa.dma.mtp.idx_raw.dma_runs": 1
+   },
+   {
+    "key": "32768/1",
+    "reused": 32768,
+    "cached_blocks": 20,
+    "tier.page_stores": 20,
+    "tier.payload_stores": 4,
+    "qsa.dma.kv.dma_steps": 1,
+    "qsa.dma.kv.dma_runs": 1,
+    "qsa.dma.idx_raw.dma_steps": 1,
+    "qsa.dma.idx_raw.dma_runs": 1,
+    "qsa.dma.mtp.kv.dma_steps": 1,
+    "qsa.dma.mtp.kv.dma_runs": 1,
+    "qsa.dma.mtp.idx_raw.dma_steps": 1,
+    "qsa.dma.mtp.idx_raw.dma_runs": 1
+   },
+   {
+    "key": "32768/2",
+    "reused": 32768,
+    "cached_blocks": 20,
+    "tier.page_stores": 20,
+    "tier.payload_stores": 4,
+    "qsa.dma.kv.dma_steps": 1,
+    "qsa.dma.kv.dma_runs": 1,
+    "qsa.dma.idx_raw.dma_steps": 1,
+    "qsa.dma.idx_raw.dma_runs": 1,
+    "qsa.dma.mtp.kv.dma_steps": 1,
+    "qsa.dma.mtp.kv.dma_runs": 1,
+    "qsa.dma.mtp.idx_raw.dma_steps": 1,
+    "qsa.dma.mtp.idx_raw.dma_runs": 1
+   },
+   {
+    "key": "32768/3",
+    "reused": 32768,
+    "cached_blocks": 20,
+    "tier.page_stores": 20,
+    "tier.payload_stores": 4,
+    "qsa.dma.kv.dma_steps": 1,
+    "qsa.dma.kv.dma_runs": 1,
+    "qsa.dma.idx_raw.dma_steps": 1,
+    "qsa.dma.idx_raw.dma_runs": 1,
+    "qsa.dma.mtp.kv.dma_steps": 1,
+    "qsa.dma.mtp.kv.dma_runs": 1,
+    "qsa.dma.mtp.idx_raw.dma_steps": 1,
+    "qsa.dma.mtp.idx_raw.dma_runs": 1
+   },
+   {
+    "key": "32768/4",
+    "reused": 32768,
+    "cached_blocks": 20,
+    "tier.page_stores": 20,
+    "tier.payload_stores": 4,
+    "qsa.dma.kv.dma_steps": 1,
+    "qsa.dma.kv.dma_runs": 1,
+    "qsa.dma.idx_raw.dma_steps": 1,
+    "qsa.dma.idx_raw.dma_runs": 1,
+    "qsa.dma.mtp.kv.dma_steps": 1,
+    "qsa.dma.mtp.kv.dma_runs": 1,
+    "qsa.dma.mtp.idx_raw.dma_steps": 1,
+    "qsa.dma.mtp.idx_raw.dma_runs": 1
+   },
+   {
+    "key": "32768/5",
+    "reused": 32768,
+    "cached_blocks": 20,
+    "tier.page_stores": 20,
+    "tier.payload_stores": 4,
+    "qsa.dma.kv.dma_steps": 1,
+    "qsa.dma.kv.dma_runs": 1,
+    "qsa.dma.idx_raw.dma_steps": 1,
+    "qsa.dma.idx_raw.dma_runs": 1,
+    "qsa.dma.mtp.kv.dma_steps": 1,
+    "qsa.dma.mtp.kv.dma_runs": 1,
+    "qsa.dma.mtp.idx_raw.dma_steps": 1,
+    "qsa.dma.mtp.idx_raw.dma_runs": 1
+   },
+   {
+    "key": "32768/6",
+    "reused": 32768,
+    "cached_blocks": 20,
+    "tier.page_stores": 20,
+    "tier.payload_stores": 4,
+    "qsa.dma.kv.dma_steps": 1,
+    "qsa.dma.kv.dma_runs": 1,
+    "qsa.dma.idx_raw.dma_steps": 1,
+    "qsa.dma.idx_raw.dma_runs": 1,
+    "qsa.dma.mtp.kv.dma_steps": 1,
+    "qsa.dma.mtp.kv.dma_runs": 1,
+    "qsa.dma.mtp.idx_raw.dma_steps": 1,
+    "qsa.dma.mtp.idx_raw.dma_runs": 1
+   },
+   {
+    "key": "32768/7",
+    "reused": 32768,
+    "cached_blocks": 20,
+    "tier.page_stores": 20,
+    "tier.payload_stores": 4,
+    "qsa.dma.kv.dma_steps": 1,
+    "qsa.dma.kv.dma_runs": 1,
+    "qsa.dma.idx_raw.dma_steps": 1,
+    "qsa.dma.idx_raw.dma_runs": 1,
+    "qsa.dma.mtp.kv.dma_steps": 1,
+    "qsa.dma.mtp.kv.dma_runs": 1,
+    "qsa.dma.mtp.idx_raw.dma_steps": 1,
+    "qsa.dma.mtp.idx_raw.dma_runs": 1
+   }
+  ],
+  "out_mtp_mtp_d32k r1 holon_device": [
+   {
+    "key": "32768/prime",
+    "reused": null,
+    "cached_blocks": 512,
+    "tier.page_stores": 512,
+    "tier.payload_stores": 4,
+    "triton_compiles": 1
+   },
+   {
+    "key": "32768/0",
+    "reused": 32768,
+    "cached_blocks": 20,
+    "tier.page_stores": 20,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "32768/1",
+    "reused": 32768,
+    "cached_blocks": 20,
+    "tier.page_stores": 20,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "32768/2",
+    "reused": 32768,
+    "cached_blocks": 20,
+    "tier.page_stores": 20,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "32768/3",
+    "reused": 32768,
+    "cached_blocks": 20,
+    "tier.page_stores": 20,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "32768/4",
+    "reused": 32768,
+    "cached_blocks": 20,
+    "tier.page_stores": 20,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "32768/5",
+    "reused": 32768,
+    "cached_blocks": 20,
+    "tier.page_stores": 20,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "32768/6",
+    "reused": 32768,
+    "cached_blocks": 20,
+    "tier.page_stores": 20,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "32768/7",
+    "reused": 32768,
+    "cached_blocks": 20,
+    "tier.page_stores": 20,
+    "tier.payload_stores": 4
+   }
+  ],
+  "out_mtp_mtp_d32k r2 holon_device": [
+   {
+    "key": "32768/prime",
+    "reused": null,
+    "cached_blocks": 512,
+    "tier.page_stores": 512,
+    "tier.payload_stores": 4,
+    "triton_compiles": 1
+   },
+   {
+    "key": "32768/0",
+    "reused": 32768,
+    "cached_blocks": 20,
+    "tier.page_stores": 20,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "32768/1",
+    "reused": 32768,
+    "cached_blocks": 20,
+    "tier.page_stores": 20,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "32768/2",
+    "reused": 32768,
+    "cached_blocks": 20,
+    "tier.page_stores": 20,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "32768/3",
+    "reused": 32768,
+    "cached_blocks": 20,
+    "tier.page_stores": 20,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "32768/4",
+    "reused": 32768,
+    "cached_blocks": 20,
+    "tier.page_stores": 20,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "32768/5",
+    "reused": 32768,
+    "cached_blocks": 20,
+    "tier.page_stores": 20,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "32768/6",
+    "reused": 32768,
+    "cached_blocks": 20,
+    "tier.page_stores": 20,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "32768/7",
+    "reused": 32768,
+    "cached_blocks": 20,
+    "tier.page_stores": 20,
+    "tier.payload_stores": 4
+   }
+  ],
+  "out_mtp_mtp_d32k r2 holon_host": [
+   {
+    "key": "32768/prime",
+    "reused": null,
+    "cached_blocks": 512,
+    "tier.page_stores": 512,
+    "tier.payload_stores": 4,
+    "qsa.dma.kv.dma_steps": 4,
+    "qsa.dma.kv.dma_runs": 4,
+    "qsa.dma.idx_raw.dma_steps": 4,
+    "qsa.dma.idx_raw.dma_runs": 4,
+    "qsa.dma.mtp.kv.dma_steps": 4,
+    "qsa.dma.mtp.kv.dma_runs": 4,
+    "qsa.dma.mtp.idx_raw.dma_steps": 4,
+    "qsa.dma.mtp.idx_raw.dma_runs": 4,
+    "qsa.dma.kv.sm_steps": 1,
+    "qsa.dma.kv.sm_runs": 1,
+    "qsa.dma.idx_raw.sm_steps": 1,
+    "qsa.dma.idx_raw.sm_runs": 1,
+    "qsa.dma.mtp.kv.sm_steps": 1,
+    "qsa.dma.mtp.kv.sm_runs": 1,
+    "qsa.dma.mtp.idx_raw.sm_steps": 1,
+    "qsa.dma.mtp.idx_raw.sm_runs": 1,
+    "triton_compiles": 1
+   },
+   {
+    "key": "32768/0",
+    "reused": 32768,
+    "cached_blocks": 20,
+    "tier.page_stores": 20,
+    "tier.payload_stores": 4,
+    "qsa.dma.kv.dma_steps": 1,
+    "qsa.dma.kv.dma_runs": 1,
+    "qsa.dma.idx_raw.dma_steps": 1,
+    "qsa.dma.idx_raw.dma_runs": 1,
+    "qsa.dma.mtp.kv.dma_steps": 1,
+    "qsa.dma.mtp.kv.dma_runs": 1,
+    "qsa.dma.mtp.idx_raw.dma_steps": 1,
+    "qsa.dma.mtp.idx_raw.dma_runs": 1
+   },
+   {
+    "key": "32768/1",
+    "reused": 32768,
+    "cached_blocks": 20,
+    "tier.page_stores": 20,
+    "tier.payload_stores": 4,
+    "qsa.dma.kv.dma_steps": 1,
+    "qsa.dma.kv.dma_runs": 1,
+    "qsa.dma.idx_raw.dma_steps": 1,
+    "qsa.dma.idx_raw.dma_runs": 1,
+    "qsa.dma.mtp.kv.dma_steps": 1,
+    "qsa.dma.mtp.kv.dma_runs": 1,
+    "qsa.dma.mtp.idx_raw.dma_steps": 1,
+    "qsa.dma.mtp.idx_raw.dma_runs": 1
+   },
+   {
+    "key": "32768/2",
+    "reused": 32768,
+    "cached_blocks": 20,
+    "tier.page_stores": 20,
+    "tier.payload_stores": 4,
+    "qsa.dma.kv.dma_steps": 1,
+    "qsa.dma.kv.dma_runs": 1,
+    "qsa.dma.idx_raw.dma_steps": 1,
+    "qsa.dma.idx_raw.dma_runs": 1,
+    "qsa.dma.mtp.kv.dma_steps": 1,
+    "qsa.dma.mtp.kv.dma_runs": 1,
+    "qsa.dma.mtp.idx_raw.dma_steps": 1,
+    "qsa.dma.mtp.idx_raw.dma_runs": 1
+   },
+   {
+    "key": "32768/3",
+    "reused": 32768,
+    "cached_blocks": 20,
+    "tier.page_stores": 20,
+    "tier.payload_stores": 4,
+    "qsa.dma.kv.dma_steps": 1,
+    "qsa.dma.kv.dma_runs": 1,
+    "qsa.dma.idx_raw.dma_steps": 1,
+    "qsa.dma.idx_raw.dma_runs": 1,
+    "qsa.dma.mtp.kv.dma_steps": 1,
+    "qsa.dma.mtp.kv.dma_runs": 1,
+    "qsa.dma.mtp.idx_raw.dma_steps": 1,
+    "qsa.dma.mtp.idx_raw.dma_runs": 1
+   },
+   {
+    "key": "32768/4",
+    "reused": 32768,
+    "cached_blocks": 20,
+    "tier.page_stores": 20,
+    "tier.payload_stores": 4,
+    "qsa.dma.kv.dma_steps": 1,
+    "qsa.dma.kv.dma_runs": 1,
+    "qsa.dma.idx_raw.dma_steps": 1,
+    "qsa.dma.idx_raw.dma_runs": 1,
+    "qsa.dma.mtp.kv.dma_steps": 1,
+    "qsa.dma.mtp.kv.dma_runs": 1,
+    "qsa.dma.mtp.idx_raw.dma_steps": 1,
+    "qsa.dma.mtp.idx_raw.dma_runs": 1
+   },
+   {
+    "key": "32768/5",
+    "reused": 32768,
+    "cached_blocks": 20,
+    "tier.page_stores": 20,
+    "tier.payload_stores": 4,
+    "qsa.dma.kv.dma_steps": 1,
+    "qsa.dma.kv.dma_runs": 1,
+    "qsa.dma.idx_raw.dma_steps": 1,
+    "qsa.dma.idx_raw.dma_runs": 1,
+    "qsa.dma.mtp.kv.dma_steps": 1,
+    "qsa.dma.mtp.kv.dma_runs": 1,
+    "qsa.dma.mtp.idx_raw.dma_steps": 1,
+    "qsa.dma.mtp.idx_raw.dma_runs": 1
+   },
+   {
+    "key": "32768/6",
+    "reused": 32768,
+    "cached_blocks": 20,
+    "tier.page_stores": 20,
+    "tier.payload_stores": 4,
+    "qsa.dma.kv.dma_steps": 1,
+    "qsa.dma.kv.dma_runs": 1,
+    "qsa.dma.idx_raw.dma_steps": 1,
+    "qsa.dma.idx_raw.dma_runs": 1,
+    "qsa.dma.mtp.kv.dma_steps": 1,
+    "qsa.dma.mtp.kv.dma_runs": 1,
+    "qsa.dma.mtp.idx_raw.dma_steps": 1,
+    "qsa.dma.mtp.idx_raw.dma_runs": 1
+   },
+   {
+    "key": "32768/7",
+    "reused": 32768,
+    "cached_blocks": 20,
+    "tier.page_stores": 20,
+    "tier.payload_stores": 4,
+    "qsa.dma.kv.dma_steps": 1,
+    "qsa.dma.kv.dma_runs": 1,
+    "qsa.dma.idx_raw.dma_steps": 1,
+    "qsa.dma.idx_raw.dma_runs": 1,
+    "qsa.dma.mtp.kv.dma_steps": 1,
+    "qsa.dma.mtp.kv.dma_runs": 1,
+    "qsa.dma.mtp.idx_raw.dma_steps": 1,
+    "qsa.dma.mtp.idx_raw.dma_runs": 1
+   }
+  ],
+  "out_mtp_mtp_d32k r2 strata": [
+   {
+    "key": "32768/0",
+    "reused": 32768
+   },
+   {
+    "key": "32768/1",
+    "reused": 32768
+   },
+   {
+    "key": "32768/2",
+    "reused": 32768
+   },
+   {
+    "key": "32768/3",
+    "reused": 32768
+   },
+   {
+    "key": "32768/4",
+    "reused": 32768
+   },
+   {
+    "key": "32768/5",
+    "reused": 32768
+   },
+   {
+    "key": "32768/6",
+    "reused": 32768
+   },
+   {
+    "key": "32768/7",
+    "reused": 32768
+   }
+  ],
+  "out_mtp_mtp_d64k r0 holon_device": [
+   {
+    "key": "65536/prime",
+    "reused": null,
+    "cached_blocks": 1024,
+    "tier.page_stores": 1024,
+    "tier.payload_stores": 4,
+    "triton_compiles": 1
+   },
+   {
+    "key": "65536/0",
+    "reused": 65536,
+    "cached_blocks": 20,
+    "tier.page_stores": 20,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "65536/1",
+    "reused": 65536,
+    "cached_blocks": 19,
+    "tier.page_stores": 19,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "65536/2",
+    "reused": 65536,
+    "cached_blocks": 20,
+    "tier.page_stores": 20,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "65536/3",
+    "reused": 65536,
+    "cached_blocks": 20,
+    "tier.page_stores": 20,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "65536/4",
+    "reused": 65536,
+    "cached_blocks": 20,
+    "tier.page_stores": 20,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "65536/5",
+    "reused": 65536,
+    "cached_blocks": 20,
+    "tier.page_stores": 20,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "65536/6",
+    "reused": 65536,
+    "cached_blocks": 19,
+    "tier.page_stores": 19,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "65536/7",
+    "reused": 65536,
+    "cached_blocks": 20,
+    "tier.page_stores": 20,
+    "tier.payload_stores": 4
+   }
+  ],
+  "out_mtp_mtp_d64k r0 holon_host": [
+   {
+    "key": "65536/prime",
+    "reused": null,
+    "cached_blocks": 1024,
+    "tier.page_stores": 1024,
+    "tier.payload_stores": 4,
+    "qsa.dma.kv.dma_steps": 8,
+    "qsa.dma.kv.dma_runs": 8,
+    "qsa.dma.idx_raw.dma_steps": 8,
+    "qsa.dma.idx_raw.dma_runs": 8,
+    "qsa.dma.mtp.kv.dma_steps": 8,
+    "qsa.dma.mtp.kv.dma_runs": 8,
+    "qsa.dma.mtp.idx_raw.dma_steps": 8,
+    "qsa.dma.mtp.idx_raw.dma_runs": 8,
+    "qsa.dma.kv.sm_steps": 1,
+    "qsa.dma.kv.sm_runs": 1,
+    "qsa.dma.idx_raw.sm_steps": 1,
+    "qsa.dma.idx_raw.sm_runs": 1,
+    "qsa.dma.mtp.kv.sm_steps": 1,
+    "qsa.dma.mtp.kv.sm_runs": 1,
+    "qsa.dma.mtp.idx_raw.sm_steps": 1,
+    "qsa.dma.mtp.idx_raw.sm_runs": 1,
+    "triton_compiles": 1
+   },
+   {
+    "key": "65536/0",
+    "reused": 65536,
+    "cached_blocks": 20,
+    "tier.page_stores": 20,
+    "tier.payload_stores": 4,
+    "qsa.dma.kv.dma_steps": 1,
+    "qsa.dma.kv.dma_runs": 1,
+    "qsa.dma.idx_raw.dma_steps": 1,
+    "qsa.dma.idx_raw.dma_runs": 1,
+    "qsa.dma.mtp.kv.dma_steps": 1,
+    "qsa.dma.mtp.kv.dma_runs": 1,
+    "qsa.dma.mtp.idx_raw.dma_steps": 1,
+    "qsa.dma.mtp.idx_raw.dma_runs": 1
+   },
+   {
+    "key": "65536/1",
+    "reused": 65536,
+    "cached_blocks": 19,
+    "tier.page_stores": 19,
+    "tier.payload_stores": 4,
+    "qsa.dma.kv.dma_steps": 1,
+    "qsa.dma.kv.dma_runs": 1,
+    "qsa.dma.idx_raw.dma_steps": 1,
+    "qsa.dma.idx_raw.dma_runs": 1,
+    "qsa.dma.mtp.kv.dma_steps": 1,
+    "qsa.dma.mtp.kv.dma_runs": 1,
+    "qsa.dma.mtp.idx_raw.dma_steps": 1,
+    "qsa.dma.mtp.idx_raw.dma_runs": 1
+   },
+   {
+    "key": "65536/2",
+    "reused": 65536,
+    "cached_blocks": 20,
+    "tier.page_stores": 20,
+    "tier.payload_stores": 4,
+    "qsa.dma.kv.dma_steps": 1,
+    "qsa.dma.kv.dma_runs": 1,
+    "qsa.dma.idx_raw.dma_steps": 1,
+    "qsa.dma.idx_raw.dma_runs": 1,
+    "qsa.dma.mtp.kv.dma_steps": 1,
+    "qsa.dma.mtp.kv.dma_runs": 1,
+    "qsa.dma.mtp.idx_raw.dma_steps": 1,
+    "qsa.dma.mtp.idx_raw.dma_runs": 1
+   },
+   {
+    "key": "65536/3",
+    "reused": 65536,
+    "cached_blocks": 20,
+    "tier.page_stores": 20,
+    "tier.payload_stores": 4,
+    "qsa.dma.kv.dma_steps": 1,
+    "qsa.dma.kv.dma_runs": 1,
+    "qsa.dma.idx_raw.dma_steps": 1,
+    "qsa.dma.idx_raw.dma_runs": 1,
+    "qsa.dma.mtp.kv.dma_steps": 1,
+    "qsa.dma.mtp.kv.dma_runs": 1,
+    "qsa.dma.mtp.idx_raw.dma_steps": 1,
+    "qsa.dma.mtp.idx_raw.dma_runs": 1
+   },
+   {
+    "key": "65536/4",
+    "reused": 65536,
+    "cached_blocks": 20,
+    "tier.page_stores": 20,
+    "tier.payload_stores": 4,
+    "qsa.dma.kv.dma_steps": 1,
+    "qsa.dma.kv.dma_runs": 1,
+    "qsa.dma.idx_raw.dma_steps": 1,
+    "qsa.dma.idx_raw.dma_runs": 1,
+    "qsa.dma.mtp.kv.dma_steps": 1,
+    "qsa.dma.mtp.kv.dma_runs": 1,
+    "qsa.dma.mtp.idx_raw.dma_steps": 1,
+    "qsa.dma.mtp.idx_raw.dma_runs": 1
+   },
+   {
+    "key": "65536/5",
+    "reused": 65536,
+    "cached_blocks": 20,
+    "tier.page_stores": 20,
+    "tier.payload_stores": 4,
+    "qsa.dma.kv.dma_steps": 1,
+    "qsa.dma.kv.dma_runs": 1,
+    "qsa.dma.idx_raw.dma_steps": 1,
+    "qsa.dma.idx_raw.dma_runs": 1,
+    "qsa.dma.mtp.kv.dma_steps": 1,
+    "qsa.dma.mtp.kv.dma_runs": 1,
+    "qsa.dma.mtp.idx_raw.dma_steps": 1,
+    "qsa.dma.mtp.idx_raw.dma_runs": 1
+   },
+   {
+    "key": "65536/6",
+    "reused": 65536,
+    "cached_blocks": 19,
+    "tier.page_stores": 19,
+    "tier.payload_stores": 4,
+    "qsa.dma.kv.dma_steps": 1,
+    "qsa.dma.kv.dma_runs": 1,
+    "qsa.dma.idx_raw.dma_steps": 1,
+    "qsa.dma.idx_raw.dma_runs": 1,
+    "qsa.dma.mtp.kv.dma_steps": 1,
+    "qsa.dma.mtp.kv.dma_runs": 1,
+    "qsa.dma.mtp.idx_raw.dma_steps": 1,
+    "qsa.dma.mtp.idx_raw.dma_runs": 1
+   },
+   {
+    "key": "65536/7",
+    "reused": 65536,
+    "cached_blocks": 20,
+    "tier.page_stores": 20,
+    "tier.payload_stores": 4,
+    "qsa.dma.kv.dma_steps": 1,
+    "qsa.dma.kv.dma_runs": 1,
+    "qsa.dma.idx_raw.dma_steps": 1,
+    "qsa.dma.idx_raw.dma_runs": 1,
+    "qsa.dma.mtp.kv.dma_steps": 1,
+    "qsa.dma.mtp.kv.dma_runs": 1,
+    "qsa.dma.mtp.idx_raw.dma_steps": 1,
+    "qsa.dma.mtp.idx_raw.dma_runs": 1
+   }
+  ],
+  "out_mtp_mtp_d64k r0 strata": [
+   {
+    "key": "65536/0",
+    "reused": 65536
+   },
+   {
+    "key": "65536/1",
+    "reused": 65536
+   },
+   {
+    "key": "65536/2",
+    "reused": 65536
+   },
+   {
+    "key": "65536/3",
+    "reused": 65536
+   },
+   {
+    "key": "65536/4",
+    "reused": 65536
+   },
+   {
+    "key": "65536/5",
+    "reused": 65536
+   },
+   {
+    "key": "65536/6",
+    "reused": 65536
+   },
+   {
+    "key": "65536/7",
+    "reused": 65536
+   }
+  ],
+  "out_mtp_mtp_d64k r1 strata": [
+   {
+    "key": "65536/0",
+    "reused": 65536
+   },
+   {
+    "key": "65536/1",
+    "reused": 65536
+   },
+   {
+    "key": "65536/2",
+    "reused": 65536
+   },
+   {
+    "key": "65536/3",
+    "reused": 65536
+   },
+   {
+    "key": "65536/4",
+    "reused": 65536
+   },
+   {
+    "key": "65536/5",
+    "reused": 65536
+   },
+   {
+    "key": "65536/6",
+    "reused": 65536
+   },
+   {
+    "key": "65536/7",
+    "reused": 65536
+   }
+  ],
+  "out_mtp_mtp_d64k r1 holon_host": [
+   {
+    "key": "65536/prime",
+    "reused": null,
+    "cached_blocks": 1024,
+    "tier.page_stores": 1024,
+    "tier.payload_stores": 4,
+    "qsa.dma.kv.dma_steps": 8,
+    "qsa.dma.kv.dma_runs": 8,
+    "qsa.dma.idx_raw.dma_steps": 8,
+    "qsa.dma.idx_raw.dma_runs": 8,
+    "qsa.dma.mtp.kv.dma_steps": 8,
+    "qsa.dma.mtp.kv.dma_runs": 8,
+    "qsa.dma.mtp.idx_raw.dma_steps": 8,
+    "qsa.dma.mtp.idx_raw.dma_runs": 8,
+    "qsa.dma.kv.sm_steps": 1,
+    "qsa.dma.kv.sm_runs": 1,
+    "qsa.dma.idx_raw.sm_steps": 1,
+    "qsa.dma.idx_raw.sm_runs": 1,
+    "qsa.dma.mtp.kv.sm_steps": 1,
+    "qsa.dma.mtp.kv.sm_runs": 1,
+    "qsa.dma.mtp.idx_raw.sm_steps": 1,
+    "qsa.dma.mtp.idx_raw.sm_runs": 1,
+    "triton_compiles": 1
+   },
+   {
+    "key": "65536/0",
+    "reused": 65536,
+    "cached_blocks": 20,
+    "tier.page_stores": 20,
+    "tier.payload_stores": 4,
+    "qsa.dma.kv.dma_steps": 1,
+    "qsa.dma.kv.dma_runs": 1,
+    "qsa.dma.idx_raw.dma_steps": 1,
+    "qsa.dma.idx_raw.dma_runs": 1,
+    "qsa.dma.mtp.kv.dma_steps": 1,
+    "qsa.dma.mtp.kv.dma_runs": 1,
+    "qsa.dma.mtp.idx_raw.dma_steps": 1,
+    "qsa.dma.mtp.idx_raw.dma_runs": 1
+   },
+   {
+    "key": "65536/1",
+    "reused": 65536,
+    "cached_blocks": 19,
+    "tier.page_stores": 19,
+    "tier.payload_stores": 4,
+    "qsa.dma.kv.dma_steps": 1,
+    "qsa.dma.kv.dma_runs": 1,
+    "qsa.dma.idx_raw.dma_steps": 1,
+    "qsa.dma.idx_raw.dma_runs": 1,
+    "qsa.dma.mtp.kv.dma_steps": 1,
+    "qsa.dma.mtp.kv.dma_runs": 1,
+    "qsa.dma.mtp.idx_raw.dma_steps": 1,
+    "qsa.dma.mtp.idx_raw.dma_runs": 1
+   },
+   {
+    "key": "65536/2",
+    "reused": 65536,
+    "cached_blocks": 20,
+    "tier.page_stores": 20,
+    "tier.payload_stores": 4,
+    "qsa.dma.kv.dma_steps": 1,
+    "qsa.dma.kv.dma_runs": 1,
+    "qsa.dma.idx_raw.dma_steps": 1,
+    "qsa.dma.idx_raw.dma_runs": 1,
+    "qsa.dma.mtp.kv.dma_steps": 1,
+    "qsa.dma.mtp.kv.dma_runs": 1,
+    "qsa.dma.mtp.idx_raw.dma_steps": 1,
+    "qsa.dma.mtp.idx_raw.dma_runs": 1
+   },
+   {
+    "key": "65536/3",
+    "reused": 65536,
+    "cached_blocks": 20,
+    "tier.page_stores": 20,
+    "tier.payload_stores": 4,
+    "qsa.dma.kv.dma_steps": 1,
+    "qsa.dma.kv.dma_runs": 1,
+    "qsa.dma.idx_raw.dma_steps": 1,
+    "qsa.dma.idx_raw.dma_runs": 1,
+    "qsa.dma.mtp.kv.dma_steps": 1,
+    "qsa.dma.mtp.kv.dma_runs": 1,
+    "qsa.dma.mtp.idx_raw.dma_steps": 1,
+    "qsa.dma.mtp.idx_raw.dma_runs": 1
+   },
+   {
+    "key": "65536/4",
+    "reused": 65536,
+    "cached_blocks": 20,
+    "tier.page_stores": 20,
+    "tier.payload_stores": 4,
+    "qsa.dma.kv.dma_steps": 1,
+    "qsa.dma.kv.dma_runs": 1,
+    "qsa.dma.idx_raw.dma_steps": 1,
+    "qsa.dma.idx_raw.dma_runs": 1,
+    "qsa.dma.mtp.kv.dma_steps": 1,
+    "qsa.dma.mtp.kv.dma_runs": 1,
+    "qsa.dma.mtp.idx_raw.dma_steps": 1,
+    "qsa.dma.mtp.idx_raw.dma_runs": 1
+   },
+   {
+    "key": "65536/5",
+    "reused": 65536,
+    "cached_blocks": 20,
+    "tier.page_stores": 20,
+    "tier.payload_stores": 4,
+    "qsa.dma.kv.dma_steps": 1,
+    "qsa.dma.kv.dma_runs": 1,
+    "qsa.dma.idx_raw.dma_steps": 1,
+    "qsa.dma.idx_raw.dma_runs": 1,
+    "qsa.dma.mtp.kv.dma_steps": 1,
+    "qsa.dma.mtp.kv.dma_runs": 1,
+    "qsa.dma.mtp.idx_raw.dma_steps": 1,
+    "qsa.dma.mtp.idx_raw.dma_runs": 1
+   },
+   {
+    "key": "65536/6",
+    "reused": 65536,
+    "cached_blocks": 19,
+    "tier.page_stores": 19,
+    "tier.payload_stores": 4,
+    "qsa.dma.kv.dma_steps": 1,
+    "qsa.dma.kv.dma_runs": 1,
+    "qsa.dma.idx_raw.dma_steps": 1,
+    "qsa.dma.idx_raw.dma_runs": 1,
+    "qsa.dma.mtp.kv.dma_steps": 1,
+    "qsa.dma.mtp.kv.dma_runs": 1,
+    "qsa.dma.mtp.idx_raw.dma_steps": 1,
+    "qsa.dma.mtp.idx_raw.dma_runs": 1
+   },
+   {
+    "key": "65536/7",
+    "reused": 65536,
+    "cached_blocks": 20,
+    "tier.page_stores": 20,
+    "tier.payload_stores": 4,
+    "qsa.dma.kv.dma_steps": 1,
+    "qsa.dma.kv.dma_runs": 1,
+    "qsa.dma.idx_raw.dma_steps": 1,
+    "qsa.dma.idx_raw.dma_runs": 1,
+    "qsa.dma.mtp.kv.dma_steps": 1,
+    "qsa.dma.mtp.kv.dma_runs": 1,
+    "qsa.dma.mtp.idx_raw.dma_steps": 1,
+    "qsa.dma.mtp.idx_raw.dma_runs": 1
+   }
+  ],
+  "out_mtp_mtp_d64k r1 holon_device": [
+   {
+    "key": "65536/prime",
+    "reused": null,
+    "cached_blocks": 1024,
+    "tier.page_stores": 1024,
+    "tier.payload_stores": 4,
+    "triton_compiles": 1
+   },
+   {
+    "key": "65536/0",
+    "reused": 65536,
+    "cached_blocks": 20,
+    "tier.page_stores": 20,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "65536/1",
+    "reused": 65536,
+    "cached_blocks": 19,
+    "tier.page_stores": 19,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "65536/2",
+    "reused": 65536,
+    "cached_blocks": 20,
+    "tier.page_stores": 20,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "65536/3",
+    "reused": 65536,
+    "cached_blocks": 20,
+    "tier.page_stores": 20,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "65536/4",
+    "reused": 65536,
+    "cached_blocks": 20,
+    "tier.page_stores": 20,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "65536/5",
+    "reused": 65536,
+    "cached_blocks": 20,
+    "tier.page_stores": 20,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "65536/6",
+    "reused": 65536,
+    "cached_blocks": 19,
+    "tier.page_stores": 19,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "65536/7",
+    "reused": 65536,
+    "cached_blocks": 20,
+    "tier.page_stores": 20,
+    "tier.payload_stores": 4
+   }
+  ],
+  "out_mtp_mtp_d64k r2 holon_device": [
+   {
+    "key": "65536/prime",
+    "reused": null,
+    "cached_blocks": 1024,
+    "tier.page_stores": 1024,
+    "tier.payload_stores": 4,
+    "triton_compiles": 1
+   },
+   {
+    "key": "65536/0",
+    "reused": 65536,
+    "cached_blocks": 20,
+    "tier.page_stores": 20,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "65536/1",
+    "reused": 65536,
+    "cached_blocks": 19,
+    "tier.page_stores": 19,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "65536/2",
+    "reused": 65536,
+    "cached_blocks": 20,
+    "tier.page_stores": 20,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "65536/3",
+    "reused": 65536,
+    "cached_blocks": 20,
+    "tier.page_stores": 20,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "65536/4",
+    "reused": 65536,
+    "cached_blocks": 20,
+    "tier.page_stores": 20,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "65536/5",
+    "reused": 65536,
+    "cached_blocks": 20,
+    "tier.page_stores": 20,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "65536/6",
+    "reused": 65536,
+    "cached_blocks": 19,
+    "tier.page_stores": 19,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "65536/7",
+    "reused": 65536,
+    "cached_blocks": 20,
+    "tier.page_stores": 20,
+    "tier.payload_stores": 4
+   }
+  ],
+  "out_mtp_mtp_d64k r2 holon_host": [
+   {
+    "key": "65536/prime",
+    "reused": null,
+    "cached_blocks": 1024,
+    "tier.page_stores": 1024,
+    "tier.payload_stores": 4,
+    "qsa.dma.kv.dma_steps": 8,
+    "qsa.dma.kv.dma_runs": 8,
+    "qsa.dma.idx_raw.dma_steps": 8,
+    "qsa.dma.idx_raw.dma_runs": 8,
+    "qsa.dma.mtp.kv.dma_steps": 8,
+    "qsa.dma.mtp.kv.dma_runs": 8,
+    "qsa.dma.mtp.idx_raw.dma_steps": 8,
+    "qsa.dma.mtp.idx_raw.dma_runs": 8,
+    "qsa.dma.kv.sm_steps": 1,
+    "qsa.dma.kv.sm_runs": 1,
+    "qsa.dma.idx_raw.sm_steps": 1,
+    "qsa.dma.idx_raw.sm_runs": 1,
+    "qsa.dma.mtp.kv.sm_steps": 1,
+    "qsa.dma.mtp.kv.sm_runs": 1,
+    "qsa.dma.mtp.idx_raw.sm_steps": 1,
+    "qsa.dma.mtp.idx_raw.sm_runs": 1,
+    "triton_compiles": 1
+   },
+   {
+    "key": "65536/0",
+    "reused": 65536,
+    "cached_blocks": 20,
+    "tier.page_stores": 20,
+    "tier.payload_stores": 4,
+    "qsa.dma.kv.dma_steps": 1,
+    "qsa.dma.kv.dma_runs": 1,
+    "qsa.dma.idx_raw.dma_steps": 1,
+    "qsa.dma.idx_raw.dma_runs": 1,
+    "qsa.dma.mtp.kv.dma_steps": 1,
+    "qsa.dma.mtp.kv.dma_runs": 1,
+    "qsa.dma.mtp.idx_raw.dma_steps": 1,
+    "qsa.dma.mtp.idx_raw.dma_runs": 1
+   },
+   {
+    "key": "65536/1",
+    "reused": 65536,
+    "cached_blocks": 19,
+    "tier.page_stores": 19,
+    "tier.payload_stores": 4,
+    "qsa.dma.kv.dma_steps": 1,
+    "qsa.dma.kv.dma_runs": 1,
+    "qsa.dma.idx_raw.dma_steps": 1,
+    "qsa.dma.idx_raw.dma_runs": 1,
+    "qsa.dma.mtp.kv.dma_steps": 1,
+    "qsa.dma.mtp.kv.dma_runs": 1,
+    "qsa.dma.mtp.idx_raw.dma_steps": 1,
+    "qsa.dma.mtp.idx_raw.dma_runs": 1
+   },
+   {
+    "key": "65536/2",
+    "reused": 65536,
+    "cached_blocks": 20,
+    "tier.page_stores": 20,
+    "tier.payload_stores": 4,
+    "qsa.dma.kv.dma_steps": 1,
+    "qsa.dma.kv.dma_runs": 1,
+    "qsa.dma.idx_raw.dma_steps": 1,
+    "qsa.dma.idx_raw.dma_runs": 1,
+    "qsa.dma.mtp.kv.dma_steps": 1,
+    "qsa.dma.mtp.kv.dma_runs": 1,
+    "qsa.dma.mtp.idx_raw.dma_steps": 1,
+    "qsa.dma.mtp.idx_raw.dma_runs": 1
+   },
+   {
+    "key": "65536/3",
+    "reused": 65536,
+    "cached_blocks": 20,
+    "tier.page_stores": 20,
+    "tier.payload_stores": 4,
+    "qsa.dma.kv.dma_steps": 1,
+    "qsa.dma.kv.dma_runs": 1,
+    "qsa.dma.idx_raw.dma_steps": 1,
+    "qsa.dma.idx_raw.dma_runs": 1,
+    "qsa.dma.mtp.kv.dma_steps": 1,
+    "qsa.dma.mtp.kv.dma_runs": 1,
+    "qsa.dma.mtp.idx_raw.dma_steps": 1,
+    "qsa.dma.mtp.idx_raw.dma_runs": 1
+   },
+   {
+    "key": "65536/4",
+    "reused": 65536,
+    "cached_blocks": 20,
+    "tier.page_stores": 20,
+    "tier.payload_stores": 4,
+    "qsa.dma.kv.dma_steps": 1,
+    "qsa.dma.kv.dma_runs": 1,
+    "qsa.dma.idx_raw.dma_steps": 1,
+    "qsa.dma.idx_raw.dma_runs": 1,
+    "qsa.dma.mtp.kv.dma_steps": 1,
+    "qsa.dma.mtp.kv.dma_runs": 1,
+    "qsa.dma.mtp.idx_raw.dma_steps": 1,
+    "qsa.dma.mtp.idx_raw.dma_runs": 1
+   },
+   {
+    "key": "65536/5",
+    "reused": 65536,
+    "cached_blocks": 20,
+    "tier.page_stores": 20,
+    "tier.payload_stores": 4,
+    "qsa.dma.kv.dma_steps": 1,
+    "qsa.dma.kv.dma_runs": 1,
+    "qsa.dma.idx_raw.dma_steps": 1,
+    "qsa.dma.idx_raw.dma_runs": 1,
+    "qsa.dma.mtp.kv.dma_steps": 1,
+    "qsa.dma.mtp.kv.dma_runs": 1,
+    "qsa.dma.mtp.idx_raw.dma_steps": 1,
+    "qsa.dma.mtp.idx_raw.dma_runs": 1
+   },
+   {
+    "key": "65536/6",
+    "reused": 65536,
+    "cached_blocks": 19,
+    "tier.page_stores": 19,
+    "tier.payload_stores": 4,
+    "qsa.dma.kv.dma_steps": 1,
+    "qsa.dma.kv.dma_runs": 1,
+    "qsa.dma.idx_raw.dma_steps": 1,
+    "qsa.dma.idx_raw.dma_runs": 1,
+    "qsa.dma.mtp.kv.dma_steps": 1,
+    "qsa.dma.mtp.kv.dma_runs": 1,
+    "qsa.dma.mtp.idx_raw.dma_steps": 1,
+    "qsa.dma.mtp.idx_raw.dma_runs": 1
+   },
+   {
+    "key": "65536/7",
+    "reused": 65536,
+    "cached_blocks": 20,
+    "tier.page_stores": 20,
+    "tier.payload_stores": 4,
+    "qsa.dma.kv.dma_steps": 1,
+    "qsa.dma.kv.dma_runs": 1,
+    "qsa.dma.idx_raw.dma_steps": 1,
+    "qsa.dma.idx_raw.dma_runs": 1,
+    "qsa.dma.mtp.kv.dma_steps": 1,
+    "qsa.dma.mtp.kv.dma_runs": 1,
+    "qsa.dma.mtp.idx_raw.dma_steps": 1,
+    "qsa.dma.mtp.idx_raw.dma_runs": 1
+   }
+  ],
+  "out_mtp_mtp_d64k r2 strata": [
+   {
+    "key": "65536/0",
+    "reused": 65536
+   },
+   {
+    "key": "65536/1",
+    "reused": 65536
+   },
+   {
+    "key": "65536/2",
+    "reused": 65536
+   },
+   {
+    "key": "65536/3",
+    "reused": 65536
+   },
+   {
+    "key": "65536/4",
+    "reused": 65536
+   },
+   {
+    "key": "65536/5",
+    "reused": 65536
+   },
+   {
+    "key": "65536/6",
+    "reused": 65536
+   },
+   {
+    "key": "65536/7",
+    "reused": 65536
+   }
+  ],
+  "out_mtp_r1 r0 holon_device": [
+   {
+    "key": "32768/0",
+    "reused": 0,
+    "cached_blocks": 516,
+    "tier.page_stores": 516,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "32768/1",
+    "reused": 0,
+    "cached_blocks": 515,
+    "tier.page_stores": 515,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "32768/2",
+    "reused": 0,
+    "cached_blocks": 516,
+    "tier.page_stores": 516,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "65536/0",
+    "reused": 0,
+    "cached_blocks": 1027,
+    "tier.page_stores": 1027,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "65536/1",
+    "reused": 0,
+    "cached_blocks": 1027,
+    "tier.page_stores": 1027,
+    "tier.payload_stores": 4
+   }
+  ],
+  "out_mtp_r1 r0 holon_host": [
+   {
+    "key": "32768/0",
+    "reused": 0,
+    "cached_blocks": 516,
+    "tier.page_stores": 516,
+    "tier.payload_stores": 4,
+    "qsa.dma.kv.dma_steps": 4,
+    "qsa.dma.kv.dma_runs": 4,
+    "qsa.dma.idx_raw.dma_steps": 4,
+    "qsa.dma.idx_raw.dma_runs": 4,
+    "qsa.dma.mtp.kv.dma_steps": 4,
+    "qsa.dma.mtp.kv.dma_runs": 4,
+    "qsa.dma.mtp.idx_raw.dma_steps": 4,
+    "qsa.dma.mtp.idx_raw.dma_runs": 4
+   },
+   {
+    "key": "32768/1",
+    "reused": 0,
+    "cached_blocks": 515,
+    "tier.page_stores": 515,
+    "tier.payload_stores": 4,
+    "qsa.dma.kv.dma_steps": 4,
+    "qsa.dma.kv.dma_runs": 4,
+    "qsa.dma.idx_raw.dma_steps": 4,
+    "qsa.dma.idx_raw.dma_runs": 4,
+    "qsa.dma.mtp.kv.dma_steps": 4,
+    "qsa.dma.mtp.kv.dma_runs": 4,
+    "qsa.dma.mtp.idx_raw.dma_steps": 4,
+    "qsa.dma.mtp.idx_raw.dma_runs": 4
+   },
+   {
+    "key": "32768/2",
+    "reused": 0,
+    "cached_blocks": 516,
+    "tier.page_stores": 516,
+    "tier.payload_stores": 4,
+    "qsa.dma.kv.dma_steps": 4,
+    "qsa.dma.kv.dma_runs": 4,
+    "qsa.dma.idx_raw.dma_steps": 4,
+    "qsa.dma.idx_raw.dma_runs": 4,
+    "qsa.dma.mtp.kv.dma_steps": 4,
+    "qsa.dma.mtp.kv.dma_runs": 4,
+    "qsa.dma.mtp.idx_raw.dma_steps": 4,
+    "qsa.dma.mtp.idx_raw.dma_runs": 4
+   },
+   {
+    "key": "65536/0",
+    "reused": 0,
+    "cached_blocks": 1027,
+    "tier.page_stores": 1027,
+    "tier.payload_stores": 4,
+    "qsa.dma.kv.dma_steps": 8,
+    "qsa.dma.kv.dma_runs": 8,
+    "qsa.dma.idx_raw.dma_steps": 8,
+    "qsa.dma.idx_raw.dma_runs": 8,
+    "qsa.dma.mtp.kv.dma_steps": 8,
+    "qsa.dma.mtp.kv.dma_runs": 8,
+    "qsa.dma.mtp.idx_raw.dma_steps": 8,
+    "qsa.dma.mtp.idx_raw.dma_runs": 8
+   },
+   {
+    "key": "65536/1",
+    "reused": 0,
+    "cached_blocks": 1027,
+    "tier.page_stores": 1027,
+    "tier.payload_stores": 4,
+    "qsa.dma.kv.dma_steps": 8,
+    "qsa.dma.kv.dma_runs": 8,
+    "qsa.dma.idx_raw.dma_steps": 8,
+    "qsa.dma.idx_raw.dma_runs": 8,
+    "qsa.dma.mtp.kv.dma_steps": 8,
+    "qsa.dma.mtp.kv.dma_runs": 8,
+    "qsa.dma.mtp.idx_raw.dma_steps": 8,
+    "qsa.dma.mtp.idx_raw.dma_runs": 8
+   }
+  ],
+  "out_mtp_r1 r0 strata": [
+   {
+    "key": "32768/0",
+    "reused": 0
+   },
+   {
+    "key": "32768/1",
+    "reused": 0
+   },
+   {
+    "key": "32768/2",
+    "reused": 0
+   },
+   {
+    "key": "65536/0",
+    "reused": 0
+   },
+   {
+    "key": "65536/1",
+    "reused": 0
+   }
+  ],
+  "out_mtp_r1 r1 strata": [
+   {
+    "key": "32768/0",
+    "reused": 0
+   },
+   {
+    "key": "32768/1",
+    "reused": 0
+   },
+   {
+    "key": "32768/2",
+    "reused": 0
+   },
+   {
+    "key": "65536/0",
+    "reused": 0
+   },
+   {
+    "key": "65536/1",
+    "reused": 0
+   }
+  ],
+  "out_mtp_r1 r1 holon_host": [
+   {
+    "key": "32768/0",
+    "reused": 0,
+    "cached_blocks": 516,
+    "tier.page_stores": 516,
+    "tier.payload_stores": 4,
+    "qsa.dma.kv.dma_steps": 4,
+    "qsa.dma.kv.dma_runs": 4,
+    "qsa.dma.idx_raw.dma_steps": 4,
+    "qsa.dma.idx_raw.dma_runs": 4,
+    "qsa.dma.mtp.kv.dma_steps": 4,
+    "qsa.dma.mtp.kv.dma_runs": 4,
+    "qsa.dma.mtp.idx_raw.dma_steps": 4,
+    "qsa.dma.mtp.idx_raw.dma_runs": 4
+   },
+   {
+    "key": "32768/1",
+    "reused": 0,
+    "cached_blocks": 515,
+    "tier.page_stores": 515,
+    "tier.payload_stores": 4,
+    "qsa.dma.kv.dma_steps": 4,
+    "qsa.dma.kv.dma_runs": 4,
+    "qsa.dma.idx_raw.dma_steps": 4,
+    "qsa.dma.idx_raw.dma_runs": 4,
+    "qsa.dma.mtp.kv.dma_steps": 4,
+    "qsa.dma.mtp.kv.dma_runs": 4,
+    "qsa.dma.mtp.idx_raw.dma_steps": 4,
+    "qsa.dma.mtp.idx_raw.dma_runs": 4
+   },
+   {
+    "key": "32768/2",
+    "reused": 0,
+    "cached_blocks": 516,
+    "tier.page_stores": 516,
+    "tier.payload_stores": 4,
+    "qsa.dma.kv.dma_steps": 4,
+    "qsa.dma.kv.dma_runs": 4,
+    "qsa.dma.idx_raw.dma_steps": 4,
+    "qsa.dma.idx_raw.dma_runs": 4,
+    "qsa.dma.mtp.kv.dma_steps": 4,
+    "qsa.dma.mtp.kv.dma_runs": 4,
+    "qsa.dma.mtp.idx_raw.dma_steps": 4,
+    "qsa.dma.mtp.idx_raw.dma_runs": 4
+   },
+   {
+    "key": "65536/0",
+    "reused": 0,
+    "cached_blocks": 1027,
+    "tier.page_stores": 1027,
+    "tier.payload_stores": 4,
+    "qsa.dma.kv.dma_steps": 8,
+    "qsa.dma.kv.dma_runs": 8,
+    "qsa.dma.idx_raw.dma_steps": 8,
+    "qsa.dma.idx_raw.dma_runs": 8,
+    "qsa.dma.mtp.kv.dma_steps": 8,
+    "qsa.dma.mtp.kv.dma_runs": 8,
+    "qsa.dma.mtp.idx_raw.dma_steps": 8,
+    "qsa.dma.mtp.idx_raw.dma_runs": 8
+   },
+   {
+    "key": "65536/1",
+    "reused": 0,
+    "cached_blocks": 1027,
+    "tier.page_stores": 1027,
+    "tier.payload_stores": 4,
+    "qsa.dma.kv.dma_steps": 8,
+    "qsa.dma.kv.dma_runs": 8,
+    "qsa.dma.idx_raw.dma_steps": 8,
+    "qsa.dma.idx_raw.dma_runs": 8,
+    "qsa.dma.mtp.kv.dma_steps": 8,
+    "qsa.dma.mtp.kv.dma_runs": 8,
+    "qsa.dma.mtp.idx_raw.dma_steps": 8,
+    "qsa.dma.mtp.idx_raw.dma_runs": 8
+   }
+  ],
+  "out_mtp_r1 r1 holon_device": [
+   {
+    "key": "32768/0",
+    "reused": 0,
+    "cached_blocks": 516,
+    "tier.page_stores": 516,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "32768/1",
+    "reused": 0,
+    "cached_blocks": 515,
+    "tier.page_stores": 515,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "32768/2",
+    "reused": 0,
+    "cached_blocks": 516,
+    "tier.page_stores": 516,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "65536/0",
+    "reused": 0,
+    "cached_blocks": 1027,
+    "tier.page_stores": 1027,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "65536/1",
+    "reused": 0,
+    "cached_blocks": 1027,
+    "tier.page_stores": 1027,
+    "tier.payload_stores": 4
+   }
+  ],
+  "out_mtp_r1 r2 holon_device": [
+   {
+    "key": "32768/0",
+    "reused": 0,
+    "cached_blocks": 516,
+    "tier.page_stores": 516,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "32768/1",
+    "reused": 0,
+    "cached_blocks": 515,
+    "tier.page_stores": 515,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "32768/2",
+    "reused": 0,
+    "cached_blocks": 516,
+    "tier.page_stores": 516,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "65536/0",
+    "reused": 0,
+    "cached_blocks": 1027,
+    "tier.page_stores": 1027,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "65536/1",
+    "reused": 0,
+    "cached_blocks": 1027,
+    "tier.page_stores": 1027,
+    "tier.payload_stores": 4
+   }
+  ],
+  "out_mtp_r1 r2 holon_host": [
+   {
+    "key": "32768/0",
+    "reused": 0,
+    "cached_blocks": 516,
+    "tier.page_stores": 516,
+    "tier.payload_stores": 4,
+    "qsa.dma.kv.dma_steps": 4,
+    "qsa.dma.kv.dma_runs": 4,
+    "qsa.dma.idx_raw.dma_steps": 4,
+    "qsa.dma.idx_raw.dma_runs": 4,
+    "qsa.dma.mtp.kv.dma_steps": 4,
+    "qsa.dma.mtp.kv.dma_runs": 4,
+    "qsa.dma.mtp.idx_raw.dma_steps": 4,
+    "qsa.dma.mtp.idx_raw.dma_runs": 4
+   },
+   {
+    "key": "32768/1",
+    "reused": 0,
+    "cached_blocks": 515,
+    "tier.page_stores": 515,
+    "tier.payload_stores": 4,
+    "qsa.dma.kv.dma_steps": 4,
+    "qsa.dma.kv.dma_runs": 4,
+    "qsa.dma.idx_raw.dma_steps": 4,
+    "qsa.dma.idx_raw.dma_runs": 4,
+    "qsa.dma.mtp.kv.dma_steps": 4,
+    "qsa.dma.mtp.kv.dma_runs": 4,
+    "qsa.dma.mtp.idx_raw.dma_steps": 4,
+    "qsa.dma.mtp.idx_raw.dma_runs": 4
+   },
+   {
+    "key": "32768/2",
+    "reused": 0,
+    "cached_blocks": 516,
+    "tier.page_stores": 516,
+    "tier.payload_stores": 4,
+    "qsa.dma.kv.dma_steps": 4,
+    "qsa.dma.kv.dma_runs": 4,
+    "qsa.dma.idx_raw.dma_steps": 4,
+    "qsa.dma.idx_raw.dma_runs": 4,
+    "qsa.dma.mtp.kv.dma_steps": 4,
+    "qsa.dma.mtp.kv.dma_runs": 4,
+    "qsa.dma.mtp.idx_raw.dma_steps": 4,
+    "qsa.dma.mtp.idx_raw.dma_runs": 4
+   },
+   {
+    "key": "65536/0",
+    "reused": 0,
+    "cached_blocks": 1027,
+    "tier.page_stores": 1027,
+    "tier.payload_stores": 4,
+    "qsa.dma.kv.dma_steps": 8,
+    "qsa.dma.kv.dma_runs": 8,
+    "qsa.dma.idx_raw.dma_steps": 8,
+    "qsa.dma.idx_raw.dma_runs": 8,
+    "qsa.dma.mtp.kv.dma_steps": 8,
+    "qsa.dma.mtp.kv.dma_runs": 8,
+    "qsa.dma.mtp.idx_raw.dma_steps": 8,
+    "qsa.dma.mtp.idx_raw.dma_runs": 8
+   },
+   {
+    "key": "65536/1",
+    "reused": 0,
+    "cached_blocks": 1027,
+    "tier.page_stores": 1027,
+    "tier.payload_stores": 4,
+    "qsa.dma.kv.dma_steps": 8,
+    "qsa.dma.kv.dma_runs": 8,
+    "qsa.dma.idx_raw.dma_steps": 8,
+    "qsa.dma.idx_raw.dma_runs": 8,
+    "qsa.dma.mtp.kv.dma_steps": 8,
+    "qsa.dma.mtp.kv.dma_runs": 8,
+    "qsa.dma.mtp.idx_raw.dma_steps": 8,
+    "qsa.dma.mtp.idx_raw.dma_runs": 8
+   }
+  ],
+  "out_mtp_r1 r2 strata": [
+   {
+    "key": "32768/0",
+    "reused": 0
+   },
+   {
+    "key": "32768/1",
+    "reused": 0
+   },
+   {
+    "key": "32768/2",
+    "reused": 0
+   },
+   {
+    "key": "65536/0",
+    "reused": 0
+   },
+   {
+    "key": "65536/1",
+    "reused": 0
+   }
+  ],
+  "out_mtp_r2 r0 holon_device": [
+   {
+    "key": "131072/0",
+    "reused": 0,
+    "cached_blocks": 2051,
+    "tier.page_stores": 2051,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "131072/1",
+    "reused": 0,
+    "cached_blocks": 2052,
+    "tier.page_stores": 2052,
+    "tier.payload_stores": 4,
+    "tier.evicted_pages": 474
+   }
+  ],
+  "out_mtp_r2 r0 holon_host": [
+   {
+    "key": "131072/0",
+    "reused": 0,
+    "cached_blocks": 2051,
+    "tier.page_stores": 2051,
+    "tier.payload_stores": 4,
+    "qsa.dma.kv.dma_steps": 16,
+    "qsa.dma.kv.dma_runs": 16,
+    "qsa.dma.idx_raw.dma_steps": 16,
+    "qsa.dma.idx_raw.dma_runs": 16,
+    "qsa.dma.mtp.kv.dma_steps": 16,
+    "qsa.dma.mtp.kv.dma_runs": 16,
+    "qsa.dma.mtp.idx_raw.dma_steps": 16,
+    "qsa.dma.mtp.idx_raw.dma_runs": 16
+   },
+   {
+    "key": "131072/1",
+    "reused": 0,
+    "cached_blocks": 2052,
+    "tier.page_stores": 2052,
+    "tier.payload_stores": 4,
+    "tier.evicted_pages": 474,
+    "qsa.dma.kv.dma_steps": 16,
+    "qsa.dma.kv.dma_runs": 16,
+    "qsa.dma.idx_raw.dma_steps": 16,
+    "qsa.dma.idx_raw.dma_runs": 16,
+    "qsa.dma.mtp.kv.dma_steps": 16,
+    "qsa.dma.mtp.kv.dma_runs": 16,
+    "qsa.dma.mtp.idx_raw.dma_steps": 16,
+    "qsa.dma.mtp.idx_raw.dma_runs": 16
+   }
+  ],
+  "out_mtp_r2 r0 strata": [
+   {
+    "key": "131072/0",
+    "reused": 0
+   },
+   {
+    "key": "131072/1",
+    "reused": 0
+   }
+  ],
+  "out_mtp_r2 r1 strata": [
+   {
+    "key": "131072/0",
+    "reused": 0
+   },
+   {
+    "key": "131072/1",
+    "reused": 0
+   }
+  ],
+  "out_mtp_r2 r1 holon_host": [
+   {
+    "key": "131072/0",
+    "reused": 0,
+    "cached_blocks": 2051,
+    "tier.page_stores": 2051,
+    "tier.payload_stores": 4,
+    "qsa.dma.kv.dma_steps": 16,
+    "qsa.dma.kv.dma_runs": 16,
+    "qsa.dma.idx_raw.dma_steps": 16,
+    "qsa.dma.idx_raw.dma_runs": 16,
+    "qsa.dma.mtp.kv.dma_steps": 16,
+    "qsa.dma.mtp.kv.dma_runs": 16,
+    "qsa.dma.mtp.idx_raw.dma_steps": 16,
+    "qsa.dma.mtp.idx_raw.dma_runs": 16
+   },
+   {
+    "key": "131072/1",
+    "reused": 0,
+    "cached_blocks": 2052,
+    "tier.page_stores": 2052,
+    "tier.payload_stores": 4,
+    "tier.evicted_pages": 474,
+    "qsa.dma.kv.dma_steps": 16,
+    "qsa.dma.kv.dma_runs": 16,
+    "qsa.dma.idx_raw.dma_steps": 16,
+    "qsa.dma.idx_raw.dma_runs": 16,
+    "qsa.dma.mtp.kv.dma_steps": 16,
+    "qsa.dma.mtp.kv.dma_runs": 16,
+    "qsa.dma.mtp.idx_raw.dma_steps": 16,
+    "qsa.dma.mtp.idx_raw.dma_runs": 16
+   }
+  ],
+  "out_mtp_r2 r1 holon_device": [
+   {
+    "key": "131072/0",
+    "reused": 0,
+    "cached_blocks": 2051,
+    "tier.page_stores": 2051,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "131072/1",
+    "reused": 0,
+    "cached_blocks": 2052,
+    "tier.page_stores": 2052,
+    "tier.payload_stores": 4,
+    "tier.evicted_pages": 474
+   }
+  ],
+  "out_mtp_r2 r2 holon_device": [
+   {
+    "key": "131072/0",
+    "reused": 0,
+    "cached_blocks": 2051,
+    "tier.page_stores": 2051,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "131072/1",
+    "reused": 0,
+    "cached_blocks": 2052,
+    "tier.page_stores": 2052,
+    "tier.payload_stores": 4,
+    "tier.evicted_pages": 474
+   }
+  ],
+  "out_mtp_r2 r2 holon_host": [
+   {
+    "key": "131072/0",
+    "reused": 0,
+    "cached_blocks": 2051,
+    "tier.page_stores": 2051,
+    "tier.payload_stores": 4,
+    "qsa.dma.kv.dma_steps": 16,
+    "qsa.dma.kv.dma_runs": 16,
+    "qsa.dma.idx_raw.dma_steps": 16,
+    "qsa.dma.idx_raw.dma_runs": 16,
+    "qsa.dma.mtp.kv.dma_steps": 16,
+    "qsa.dma.mtp.kv.dma_runs": 16,
+    "qsa.dma.mtp.idx_raw.dma_steps": 16,
+    "qsa.dma.mtp.idx_raw.dma_runs": 16
+   },
+   {
+    "key": "131072/1",
+    "reused": 0,
+    "cached_blocks": 2052,
+    "tier.page_stores": 2052,
+    "tier.payload_stores": 4,
+    "tier.evicted_pages": 474,
+    "qsa.dma.kv.dma_steps": 16,
+    "qsa.dma.kv.dma_runs": 16,
+    "qsa.dma.idx_raw.dma_steps": 16,
+    "qsa.dma.idx_raw.dma_runs": 16,
+    "qsa.dma.mtp.kv.dma_steps": 16,
+    "qsa.dma.mtp.kv.dma_runs": 16,
+    "qsa.dma.mtp.idx_raw.dma_steps": 16,
+    "qsa.dma.mtp.idx_raw.dma_runs": 16
+   }
+  ],
+  "out_mtp_r2 r2 strata": [
+   {
+    "key": "131072/0",
+    "reused": 0
+   },
+   {
+    "key": "131072/1",
+    "reused": 0
+   }
+  ],
+  "out_mtp_r3 r0 holon_device": [
+   {
+    "key": "65536/2",
+    "reused": 0,
+    "cached_blocks": 1028,
+    "tier.page_stores": 1028,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "131072/2",
+    "reused": 0,
+    "cached_blocks": 2052,
+    "tier.page_stores": 2052,
+    "tier.payload_stores": 4
+   }
+  ],
+  "out_mtp_r3 r0 holon_host": [
+   {
+    "key": "65536/2",
+    "reused": 0,
+    "cached_blocks": 1028,
+    "tier.page_stores": 1028,
+    "tier.payload_stores": 4,
+    "qsa.dma.kv.dma_steps": 8,
+    "qsa.dma.kv.dma_runs": 8,
+    "qsa.dma.idx_raw.dma_steps": 8,
+    "qsa.dma.idx_raw.dma_runs": 8,
+    "qsa.dma.mtp.kv.dma_steps": 8,
+    "qsa.dma.mtp.kv.dma_runs": 8,
+    "qsa.dma.mtp.idx_raw.dma_steps": 8,
+    "qsa.dma.mtp.idx_raw.dma_runs": 8
+   },
+   {
+    "key": "131072/2",
+    "reused": 0,
+    "cached_blocks": 2052,
+    "tier.page_stores": 2052,
+    "tier.payload_stores": 4,
+    "qsa.dma.kv.dma_steps": 16,
+    "qsa.dma.kv.dma_runs": 16,
+    "qsa.dma.idx_raw.dma_steps": 16,
+    "qsa.dma.idx_raw.dma_runs": 16,
+    "qsa.dma.mtp.kv.dma_steps": 16,
+    "qsa.dma.mtp.kv.dma_runs": 16,
+    "qsa.dma.mtp.idx_raw.dma_steps": 16,
+    "qsa.dma.mtp.idx_raw.dma_runs": 16
+   }
+  ],
+  "out_mtp_r3 r0 strata": [
+   {
+    "key": "65536/2",
+    "reused": 0
+   },
+   {
+    "key": "131072/2",
+    "reused": 0
+   }
+  ],
+  "out_mtp_r3 r1 strata": [
+   {
+    "key": "65536/2",
+    "reused": 0
+   },
+   {
+    "key": "131072/2",
+    "reused": 0
+   }
+  ],
+  "out_mtp_r3 r1 holon_host": [
+   {
+    "key": "65536/2",
+    "reused": 0,
+    "cached_blocks": 1028,
+    "tier.page_stores": 1028,
+    "tier.payload_stores": 4,
+    "qsa.dma.kv.dma_steps": 8,
+    "qsa.dma.kv.dma_runs": 8,
+    "qsa.dma.idx_raw.dma_steps": 8,
+    "qsa.dma.idx_raw.dma_runs": 8,
+    "qsa.dma.mtp.kv.dma_steps": 8,
+    "qsa.dma.mtp.kv.dma_runs": 8,
+    "qsa.dma.mtp.idx_raw.dma_steps": 8,
+    "qsa.dma.mtp.idx_raw.dma_runs": 8
+   },
+   {
+    "key": "131072/2",
+    "reused": 0,
+    "cached_blocks": 2052,
+    "tier.page_stores": 2052,
+    "tier.payload_stores": 4,
+    "qsa.dma.kv.dma_steps": 16,
+    "qsa.dma.kv.dma_runs": 16,
+    "qsa.dma.idx_raw.dma_steps": 16,
+    "qsa.dma.idx_raw.dma_runs": 16,
+    "qsa.dma.mtp.kv.dma_steps": 16,
+    "qsa.dma.mtp.kv.dma_runs": 16,
+    "qsa.dma.mtp.idx_raw.dma_steps": 16,
+    "qsa.dma.mtp.idx_raw.dma_runs": 16
+   }
+  ],
+  "out_mtp_r3 r1 holon_device": [
+   {
+    "key": "65536/2",
+    "reused": 0,
+    "cached_blocks": 1028,
+    "tier.page_stores": 1028,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "131072/2",
+    "reused": 0,
+    "cached_blocks": 2052,
+    "tier.page_stores": 2052,
+    "tier.payload_stores": 4
+   }
+  ],
+  "out_mtp_r3 r2 holon_device": [
+   {
+    "key": "65536/2",
+    "reused": 0,
+    "cached_blocks": 1028,
+    "tier.page_stores": 1028,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "131072/2",
+    "reused": 0,
+    "cached_blocks": 2052,
+    "tier.page_stores": 2052,
+    "tier.payload_stores": 4
+   }
+  ],
+  "out_mtp_r3 r2 holon_host": [
+   {
+    "key": "65536/2",
+    "reused": 0,
+    "cached_blocks": 1028,
+    "tier.page_stores": 1028,
+    "tier.payload_stores": 4,
+    "qsa.dma.kv.dma_steps": 8,
+    "qsa.dma.kv.dma_runs": 8,
+    "qsa.dma.idx_raw.dma_steps": 8,
+    "qsa.dma.idx_raw.dma_runs": 8,
+    "qsa.dma.mtp.kv.dma_steps": 8,
+    "qsa.dma.mtp.kv.dma_runs": 8,
+    "qsa.dma.mtp.idx_raw.dma_steps": 8,
+    "qsa.dma.mtp.idx_raw.dma_runs": 8
+   },
+   {
+    "key": "131072/2",
+    "reused": 0,
+    "cached_blocks": 2052,
+    "tier.page_stores": 2052,
+    "tier.payload_stores": 4,
+    "qsa.dma.kv.dma_steps": 16,
+    "qsa.dma.kv.dma_runs": 16,
+    "qsa.dma.idx_raw.dma_steps": 16,
+    "qsa.dma.idx_raw.dma_runs": 16,
+    "qsa.dma.mtp.kv.dma_steps": 16,
+    "qsa.dma.mtp.kv.dma_runs": 16,
+    "qsa.dma.mtp.idx_raw.dma_steps": 16,
+    "qsa.dma.mtp.idx_raw.dma_runs": 16
+   }
+  ],
+  "out_mtp_r3 r2 strata": [
+   {
+    "key": "65536/2",
+    "reused": 0
+   },
+   {
+    "key": "131072/2",
+    "reused": 0
+   }
+  ],
+  "out_mtp_r4 r0 holon_device": [
+   {
+    "key": "253952/0",
+    "reused": 0,
+    "cached_blocks": 3971,
+    "tier.page_stores": 3971,
+    "tier.payload_stores": 4,
+    "tier.evicted_pages": 342
+   }
+  ],
+  "out_mtp_r4 r0 holon_host": [
+   {
+    "key": "253952/0",
+    "reused": 0,
+    "cached_blocks": 3971,
+    "tier.page_stores": 3971,
+    "tier.payload_stores": 4,
+    "tier.evicted_pages": 342,
+    "qsa.dma.kv.dma_steps": 31,
+    "qsa.dma.kv.dma_runs": 31,
+    "qsa.dma.idx_raw.dma_steps": 31,
+    "qsa.dma.idx_raw.dma_runs": 31,
+    "qsa.dma.mtp.kv.dma_steps": 31,
+    "qsa.dma.mtp.kv.dma_runs": 31,
+    "qsa.dma.mtp.idx_raw.dma_steps": 31,
+    "qsa.dma.mtp.idx_raw.dma_runs": 31
+   }
+  ],
+  "out_mtp_r4 r0 strata": [
+   {
+    "key": "253952/0",
+    "reused": 0
+   }
+  ],
+  "out_mtp_r4 r1 strata": [
+   {
+    "key": "253952/0",
+    "reused": 0
+   }
+  ],
+  "out_mtp_r4 r1 holon_host": [
+   {
+    "key": "253952/0",
+    "reused": 0,
+    "cached_blocks": 3971,
+    "tier.page_stores": 3971,
+    "tier.payload_stores": 4,
+    "tier.evicted_pages": 342,
+    "qsa.dma.kv.dma_steps": 31,
+    "qsa.dma.kv.dma_runs": 31,
+    "qsa.dma.idx_raw.dma_steps": 31,
+    "qsa.dma.idx_raw.dma_runs": 31,
+    "qsa.dma.mtp.kv.dma_steps": 31,
+    "qsa.dma.mtp.kv.dma_runs": 31,
+    "qsa.dma.mtp.idx_raw.dma_steps": 31,
+    "qsa.dma.mtp.idx_raw.dma_runs": 31
+   }
+  ],
+  "out_mtp_r4 r1 holon_device": [
+   {
+    "key": "253952/0",
+    "reused": 0,
+    "cached_blocks": 3971,
+    "tier.page_stores": 3971,
+    "tier.payload_stores": 4,
+    "tier.evicted_pages": 342
+   }
+  ],
+  "out_mtp_r4 r2 holon_device": [
+   {
+    "key": "253952/0",
+    "reused": 0,
+    "cached_blocks": 3971,
+    "tier.page_stores": 3971,
+    "tier.payload_stores": 4,
+    "tier.evicted_pages": 342
+   }
+  ],
+  "out_mtp_r4 r2 holon_host": [
+   {
+    "key": "253952/0",
+    "reused": 0,
+    "cached_blocks": 3971,
+    "tier.page_stores": 3971,
+    "tier.payload_stores": 4,
+    "tier.evicted_pages": 342,
+    "qsa.dma.kv.dma_steps": 31,
+    "qsa.dma.kv.dma_runs": 31,
+    "qsa.dma.idx_raw.dma_steps": 31,
+    "qsa.dma.idx_raw.dma_runs": 31,
+    "qsa.dma.mtp.kv.dma_steps": 31,
+    "qsa.dma.mtp.kv.dma_runs": 31,
+    "qsa.dma.mtp.idx_raw.dma_steps": 31,
+    "qsa.dma.mtp.idx_raw.dma_runs": 31
+   }
+  ],
+  "out_mtp_r4 r2 strata": [
+   {
+    "key": "253952/0",
+    "reused": 0
+   }
+  ],
+  "out_mtp_r5 r0 holon_device": [
+   {
+    "key": "253952/1",
+    "reused": 0,
+    "cached_blocks": 3972,
+    "tier.page_stores": 3972,
+    "tier.payload_stores": 4,
+    "tier.evicted_pages": 343
+   }
+  ],
+  "out_mtp_r5 r0 holon_host": [
+   {
+    "key": "253952/1",
+    "reused": 0,
+    "cached_blocks": 3972,
+    "tier.page_stores": 3972,
+    "tier.payload_stores": 4,
+    "tier.evicted_pages": 343,
+    "qsa.dma.kv.dma_steps": 31,
+    "qsa.dma.kv.dma_runs": 31,
+    "qsa.dma.idx_raw.dma_steps": 31,
+    "qsa.dma.idx_raw.dma_runs": 31,
+    "qsa.dma.mtp.kv.dma_steps": 31,
+    "qsa.dma.mtp.kv.dma_runs": 31,
+    "qsa.dma.mtp.idx_raw.dma_steps": 31,
+    "qsa.dma.mtp.idx_raw.dma_runs": 31
+   }
+  ],
+  "out_mtp_r5 r0 strata": [
+   {
+    "key": "253952/1",
+    "reused": 0
+   }
+  ],
+  "out_mtp_r5 r1 strata": [
+   {
+    "key": "253952/1",
+    "reused": 0
+   }
+  ],
+  "out_mtp_r5 r1 holon_host": [
+   {
+    "key": "253952/1",
+    "reused": 0,
+    "cached_blocks": 3972,
+    "tier.page_stores": 3972,
+    "tier.payload_stores": 4,
+    "tier.evicted_pages": 343,
+    "qsa.dma.kv.dma_steps": 31,
+    "qsa.dma.kv.dma_runs": 31,
+    "qsa.dma.idx_raw.dma_steps": 31,
+    "qsa.dma.idx_raw.dma_runs": 31,
+    "qsa.dma.mtp.kv.dma_steps": 31,
+    "qsa.dma.mtp.kv.dma_runs": 31,
+    "qsa.dma.mtp.idx_raw.dma_steps": 31,
+    "qsa.dma.mtp.idx_raw.dma_runs": 31
+   }
+  ],
+  "out_mtp_r5 r1 holon_device": [
+   {
+    "key": "253952/1",
+    "reused": 0,
+    "cached_blocks": 3972,
+    "tier.page_stores": 3972,
+    "tier.payload_stores": 4,
+    "tier.evicted_pages": 343
+   }
+  ],
+  "out_mtp_r5 r2 holon_device": [
+   {
+    "key": "253952/1",
+    "reused": 0,
+    "cached_blocks": 3972,
+    "tier.page_stores": 3972,
+    "tier.payload_stores": 4,
+    "tier.evicted_pages": 343
+   }
+  ],
+  "out_mtp_r5 r2 holon_host": [
+   {
+    "key": "253952/1",
+    "reused": 0,
+    "cached_blocks": 3972,
+    "tier.page_stores": 3972,
+    "tier.payload_stores": 4,
+    "tier.evicted_pages": 343,
+    "qsa.dma.kv.dma_steps": 31,
+    "qsa.dma.kv.dma_runs": 31,
+    "qsa.dma.idx_raw.dma_steps": 31,
+    "qsa.dma.idx_raw.dma_runs": 31,
+    "qsa.dma.mtp.kv.dma_steps": 31,
+    "qsa.dma.mtp.kv.dma_runs": 31,
+    "qsa.dma.mtp.idx_raw.dma_steps": 31,
+    "qsa.dma.mtp.idx_raw.dma_runs": 31
+   }
+  ],
+  "out_mtp_r5 r2 strata": [
+   {
+    "key": "253952/1",
+    "reused": 0
+   }
+  ],
+  "out_off_off_d128k r0 holon_device": [
+   {
+    "key": "131072/prime",
+    "reused": null,
+    "cached_blocks": 2048,
+    "tier.page_stores": 2048,
+    "tier.payload_stores": 4,
+    "triton_compiles": 1
+   },
+   {
+    "key": "131072/0",
+    "reused": 131072,
+    "cached_blocks": 19,
+    "tier.page_stores": 19,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "131072/1",
+    "reused": 131072,
+    "cached_blocks": 19,
+    "tier.page_stores": 19,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "131072/2",
+    "reused": 131072,
+    "cached_blocks": 19,
+    "tier.page_stores": 19,
+    "tier.payload_stores": 4
+   }
+  ],
+  "out_off_off_d128k r0 holon_host": [
+   {
+    "key": "131072/prime",
+    "reused": null,
+    "cached_blocks": 2048,
+    "tier.page_stores": 2048,
+    "tier.payload_stores": 4,
+    "qsa.dma.kv.dma_steps": 16,
+    "qsa.dma.kv.dma_runs": 16,
+    "qsa.dma.idx_raw.dma_steps": 16,
+    "qsa.dma.idx_raw.dma_runs": 16,
+    "qsa.dma.kv.sm_steps": 1,
+    "qsa.dma.kv.sm_runs": 1,
+    "qsa.dma.idx_raw.sm_steps": 1,
+    "qsa.dma.idx_raw.sm_runs": 1,
+    "triton_compiles": 1
+   },
+   {
+    "key": "131072/0",
+    "reused": 131072,
+    "cached_blocks": 19,
+    "tier.page_stores": 19,
+    "tier.payload_stores": 4,
+    "qsa.dma.kv.dma_steps": 1,
+    "qsa.dma.kv.dma_runs": 1,
+    "qsa.dma.idx_raw.dma_steps": 1,
+    "qsa.dma.idx_raw.dma_runs": 1
+   },
+   {
+    "key": "131072/1",
+    "reused": 131072,
+    "cached_blocks": 19,
+    "tier.page_stores": 19,
+    "tier.payload_stores": 4,
+    "qsa.dma.kv.dma_steps": 1,
+    "qsa.dma.kv.dma_runs": 1,
+    "qsa.dma.idx_raw.dma_steps": 1,
+    "qsa.dma.idx_raw.dma_runs": 1
+   },
+   {
+    "key": "131072/2",
+    "reused": 131072,
+    "cached_blocks": 19,
+    "tier.page_stores": 19,
+    "tier.payload_stores": 4,
+    "qsa.dma.kv.dma_steps": 1,
+    "qsa.dma.kv.dma_runs": 1,
+    "qsa.dma.idx_raw.dma_steps": 1,
+    "qsa.dma.idx_raw.dma_runs": 1
+   }
+  ],
+  "out_off_off_d128k r0 strata": [
+   {
+    "key": "131072/0",
+    "reused": 131072
+   },
+   {
+    "key": "131072/1",
+    "reused": 131072
+   },
+   {
+    "key": "131072/2",
+    "reused": 131072
+   }
+  ],
+  "out_off_off_d128k r1 strata": [
+   {
+    "key": "131072/0",
+    "reused": 131072
+   },
+   {
+    "key": "131072/1",
+    "reused": 131072
+   },
+   {
+    "key": "131072/2",
+    "reused": 131072
+   }
+  ],
+  "out_off_off_d128k r1 holon_host": [
+   {
+    "key": "131072/prime",
+    "reused": null,
+    "cached_blocks": 2048,
+    "tier.page_stores": 2048,
+    "tier.payload_stores": 4,
+    "qsa.dma.kv.dma_steps": 16,
+    "qsa.dma.kv.dma_runs": 16,
+    "qsa.dma.idx_raw.dma_steps": 16,
+    "qsa.dma.idx_raw.dma_runs": 16,
+    "qsa.dma.kv.sm_steps": 1,
+    "qsa.dma.kv.sm_runs": 1,
+    "qsa.dma.idx_raw.sm_steps": 1,
+    "qsa.dma.idx_raw.sm_runs": 1,
+    "triton_compiles": 1
+   },
+   {
+    "key": "131072/0",
+    "reused": 131072,
+    "cached_blocks": 19,
+    "tier.page_stores": 19,
+    "tier.payload_stores": 4,
+    "qsa.dma.kv.dma_steps": 1,
+    "qsa.dma.kv.dma_runs": 1,
+    "qsa.dma.idx_raw.dma_steps": 1,
+    "qsa.dma.idx_raw.dma_runs": 1
+   },
+   {
+    "key": "131072/1",
+    "reused": 131072,
+    "cached_blocks": 19,
+    "tier.page_stores": 19,
+    "tier.payload_stores": 4,
+    "qsa.dma.kv.dma_steps": 1,
+    "qsa.dma.kv.dma_runs": 1,
+    "qsa.dma.idx_raw.dma_steps": 1,
+    "qsa.dma.idx_raw.dma_runs": 1
+   },
+   {
+    "key": "131072/2",
+    "reused": 131072,
+    "cached_blocks": 19,
+    "tier.page_stores": 19,
+    "tier.payload_stores": 4,
+    "qsa.dma.kv.dma_steps": 1,
+    "qsa.dma.kv.dma_runs": 1,
+    "qsa.dma.idx_raw.dma_steps": 1,
+    "qsa.dma.idx_raw.dma_runs": 1
+   }
+  ],
+  "out_off_off_d128k r1 holon_device": [
+   {
+    "key": "131072/prime",
+    "reused": null,
+    "cached_blocks": 2048,
+    "tier.page_stores": 2048,
+    "tier.payload_stores": 4,
+    "triton_compiles": 1
+   },
+   {
+    "key": "131072/0",
+    "reused": 131072,
+    "cached_blocks": 19,
+    "tier.page_stores": 19,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "131072/1",
+    "reused": 131072,
+    "cached_blocks": 19,
+    "tier.page_stores": 19,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "131072/2",
+    "reused": 131072,
+    "cached_blocks": 19,
+    "tier.page_stores": 19,
+    "tier.payload_stores": 4
+   }
+  ],
+  "out_off_off_d128k r2 holon_device": [
+   {
+    "key": "131072/prime",
+    "reused": null,
+    "cached_blocks": 2048,
+    "tier.page_stores": 2048,
+    "tier.payload_stores": 4,
+    "triton_compiles": 1
+   },
+   {
+    "key": "131072/0",
+    "reused": 131072,
+    "cached_blocks": 19,
+    "tier.page_stores": 19,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "131072/1",
+    "reused": 131072,
+    "cached_blocks": 19,
+    "tier.page_stores": 19,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "131072/2",
+    "reused": 131072,
+    "cached_blocks": 19,
+    "tier.page_stores": 19,
+    "tier.payload_stores": 4
+   }
+  ],
+  "out_off_off_d128k r2 holon_host": [
+   {
+    "key": "131072/prime",
+    "reused": null,
+    "cached_blocks": 2048,
+    "tier.page_stores": 2048,
+    "tier.payload_stores": 4,
+    "qsa.dma.kv.dma_steps": 16,
+    "qsa.dma.kv.dma_runs": 16,
+    "qsa.dma.idx_raw.dma_steps": 16,
+    "qsa.dma.idx_raw.dma_runs": 16,
+    "qsa.dma.kv.sm_steps": 1,
+    "qsa.dma.kv.sm_runs": 1,
+    "qsa.dma.idx_raw.sm_steps": 1,
+    "qsa.dma.idx_raw.sm_runs": 1,
+    "triton_compiles": 1
+   },
+   {
+    "key": "131072/0",
+    "reused": 131072,
+    "cached_blocks": 19,
+    "tier.page_stores": 19,
+    "tier.payload_stores": 4,
+    "qsa.dma.kv.dma_steps": 1,
+    "qsa.dma.kv.dma_runs": 1,
+    "qsa.dma.idx_raw.dma_steps": 1,
+    "qsa.dma.idx_raw.dma_runs": 1
+   },
+   {
+    "key": "131072/1",
+    "reused": 131072,
+    "cached_blocks": 19,
+    "tier.page_stores": 19,
+    "tier.payload_stores": 4,
+    "qsa.dma.kv.dma_steps": 1,
+    "qsa.dma.kv.dma_runs": 1,
+    "qsa.dma.idx_raw.dma_steps": 1,
+    "qsa.dma.idx_raw.dma_runs": 1
+   },
+   {
+    "key": "131072/2",
+    "reused": 131072,
+    "cached_blocks": 19,
+    "tier.page_stores": 19,
+    "tier.payload_stores": 4,
+    "qsa.dma.kv.dma_steps": 1,
+    "qsa.dma.kv.dma_runs": 1,
+    "qsa.dma.idx_raw.dma_steps": 1,
+    "qsa.dma.idx_raw.dma_runs": 1
+   }
+  ],
+  "out_off_off_d128k r2 strata": [
+   {
+    "key": "131072/0",
+    "reused": 131072
+   },
+   {
+    "key": "131072/1",
+    "reused": 131072
+   },
+   {
+    "key": "131072/2",
+    "reused": 131072
+   }
+  ],
+  "out_off_off_d248k r0 holon_device": [
+   {
+    "key": "253952/prime",
+    "reused": null,
+    "cached_blocks": 3968,
+    "tier.page_stores": 3968,
+    "tier.payload_stores": 4,
+    "triton_compiles": 1
+   },
+   {
+    "key": "253952/0",
+    "reused": 253952,
+    "cached_blocks": 19,
+    "tier.page_stores": 19,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "253952/1",
+    "reused": 253952,
+    "cached_blocks": 19,
+    "tier.page_stores": 19,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "253952/2",
+    "reused": 253952,
+    "cached_blocks": 19,
+    "tier.page_stores": 19,
+    "tier.payload_stores": 4
+   }
+  ],
+  "out_off_off_d248k r0 holon_host": [
+   {
+    "key": "253952/prime",
+    "reused": null,
+    "cached_blocks": 3968,
+    "tier.page_stores": 3968,
+    "tier.payload_stores": 4,
+    "qsa.dma.kv.dma_steps": 31,
+    "qsa.dma.kv.dma_runs": 31,
+    "qsa.dma.idx_raw.dma_steps": 31,
+    "qsa.dma.idx_raw.dma_runs": 31,
+    "qsa.dma.kv.sm_steps": 1,
+    "qsa.dma.kv.sm_runs": 1,
+    "qsa.dma.idx_raw.sm_steps": 1,
+    "qsa.dma.idx_raw.sm_runs": 1,
+    "triton_compiles": 1
+   },
+   {
+    "key": "253952/0",
+    "reused": 253952,
+    "cached_blocks": 19,
+    "tier.page_stores": 19,
+    "tier.payload_stores": 4,
+    "qsa.dma.kv.dma_steps": 1,
+    "qsa.dma.kv.dma_runs": 1,
+    "qsa.dma.idx_raw.dma_steps": 1,
+    "qsa.dma.idx_raw.dma_runs": 1
+   },
+   {
+    "key": "253952/1",
+    "reused": 253952,
+    "cached_blocks": 19,
+    "tier.page_stores": 19,
+    "tier.payload_stores": 4,
+    "qsa.dma.kv.dma_steps": 1,
+    "qsa.dma.kv.dma_runs": 1,
+    "qsa.dma.idx_raw.dma_steps": 1,
+    "qsa.dma.idx_raw.dma_runs": 1
+   },
+   {
+    "key": "253952/2",
+    "reused": 253952,
+    "cached_blocks": 19,
+    "tier.page_stores": 19,
+    "tier.payload_stores": 4,
+    "qsa.dma.kv.dma_steps": 1,
+    "qsa.dma.kv.dma_runs": 1,
+    "qsa.dma.idx_raw.dma_steps": 1,
+    "qsa.dma.idx_raw.dma_runs": 1
+   }
+  ],
+  "out_off_off_d248k r0 strata": [
+   {
+    "key": "253952/0",
+    "reused": 253952
+   },
+   {
+    "key": "253952/1",
+    "reused": 253952
+   },
+   {
+    "key": "253952/2",
+    "reused": 253952
+   }
+  ],
+  "out_off_off_d248k r1 strata": [
+   {
+    "key": "253952/0",
+    "reused": 253952
+   },
+   {
+    "key": "253952/1",
+    "reused": 253952
+   },
+   {
+    "key": "253952/2",
+    "reused": 253952
+   }
+  ],
+  "out_off_off_d248k r1 holon_host": [
+   {
+    "key": "253952/prime",
+    "reused": null,
+    "cached_blocks": 3968,
+    "tier.page_stores": 3968,
+    "tier.payload_stores": 4,
+    "qsa.dma.kv.dma_steps": 31,
+    "qsa.dma.kv.dma_runs": 31,
+    "qsa.dma.idx_raw.dma_steps": 31,
+    "qsa.dma.idx_raw.dma_runs": 31,
+    "qsa.dma.kv.sm_steps": 1,
+    "qsa.dma.kv.sm_runs": 1,
+    "qsa.dma.idx_raw.sm_steps": 1,
+    "qsa.dma.idx_raw.sm_runs": 1,
+    "triton_compiles": 1
+   },
+   {
+    "key": "253952/0",
+    "reused": 253952,
+    "cached_blocks": 19,
+    "tier.page_stores": 19,
+    "tier.payload_stores": 4,
+    "qsa.dma.kv.dma_steps": 1,
+    "qsa.dma.kv.dma_runs": 1,
+    "qsa.dma.idx_raw.dma_steps": 1,
+    "qsa.dma.idx_raw.dma_runs": 1
+   },
+   {
+    "key": "253952/1",
+    "reused": 253952,
+    "cached_blocks": 19,
+    "tier.page_stores": 19,
+    "tier.payload_stores": 4,
+    "qsa.dma.kv.dma_steps": 1,
+    "qsa.dma.kv.dma_runs": 1,
+    "qsa.dma.idx_raw.dma_steps": 1,
+    "qsa.dma.idx_raw.dma_runs": 1
+   },
+   {
+    "key": "253952/2",
+    "reused": 253952,
+    "cached_blocks": 19,
+    "tier.page_stores": 19,
+    "tier.payload_stores": 4,
+    "qsa.dma.kv.dma_steps": 1,
+    "qsa.dma.kv.dma_runs": 1,
+    "qsa.dma.idx_raw.dma_steps": 1,
+    "qsa.dma.idx_raw.dma_runs": 1
+   }
+  ],
+  "out_off_off_d248k r1 holon_device": [
+   {
+    "key": "253952/prime",
+    "reused": null,
+    "cached_blocks": 3968,
+    "tier.page_stores": 3968,
+    "tier.payload_stores": 4,
+    "triton_compiles": 1
+   },
+   {
+    "key": "253952/0",
+    "reused": 253952,
+    "cached_blocks": 19,
+    "tier.page_stores": 19,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "253952/1",
+    "reused": 253952,
+    "cached_blocks": 19,
+    "tier.page_stores": 19,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "253952/2",
+    "reused": 253952,
+    "cached_blocks": 19,
+    "tier.page_stores": 19,
+    "tier.payload_stores": 4
+   }
+  ],
+  "out_off_off_d248k r2 holon_device": [
+   {
+    "key": "253952/prime",
+    "reused": null,
+    "cached_blocks": 3968,
+    "tier.page_stores": 3968,
+    "tier.payload_stores": 4,
+    "triton_compiles": 1
+   },
+   {
+    "key": "253952/0",
+    "reused": 253952,
+    "cached_blocks": 19,
+    "tier.page_stores": 19,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "253952/1",
+    "reused": 253952,
+    "cached_blocks": 19,
+    "tier.page_stores": 19,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "253952/2",
+    "reused": 253952,
+    "cached_blocks": 19,
+    "tier.page_stores": 19,
+    "tier.payload_stores": 4
+   }
+  ],
+  "out_off_off_d248k r2 holon_host": [
+   {
+    "key": "253952/prime",
+    "reused": null,
+    "cached_blocks": 3968,
+    "tier.page_stores": 3968,
+    "tier.payload_stores": 4,
+    "qsa.dma.kv.dma_steps": 31,
+    "qsa.dma.kv.dma_runs": 31,
+    "qsa.dma.idx_raw.dma_steps": 31,
+    "qsa.dma.idx_raw.dma_runs": 31,
+    "qsa.dma.kv.sm_steps": 1,
+    "qsa.dma.kv.sm_runs": 1,
+    "qsa.dma.idx_raw.sm_steps": 1,
+    "qsa.dma.idx_raw.sm_runs": 1,
+    "triton_compiles": 1
+   },
+   {
+    "key": "253952/0",
+    "reused": 253952,
+    "cached_blocks": 19,
+    "tier.page_stores": 19,
+    "tier.payload_stores": 4,
+    "qsa.dma.kv.dma_steps": 1,
+    "qsa.dma.kv.dma_runs": 1,
+    "qsa.dma.idx_raw.dma_steps": 1,
+    "qsa.dma.idx_raw.dma_runs": 1
+   },
+   {
+    "key": "253952/1",
+    "reused": 253952,
+    "cached_blocks": 19,
+    "tier.page_stores": 19,
+    "tier.payload_stores": 4,
+    "qsa.dma.kv.dma_steps": 1,
+    "qsa.dma.kv.dma_runs": 1,
+    "qsa.dma.idx_raw.dma_steps": 1,
+    "qsa.dma.idx_raw.dma_runs": 1
+   },
+   {
+    "key": "253952/2",
+    "reused": 253952,
+    "cached_blocks": 19,
+    "tier.page_stores": 19,
+    "tier.payload_stores": 4,
+    "qsa.dma.kv.dma_steps": 1,
+    "qsa.dma.kv.dma_runs": 1,
+    "qsa.dma.idx_raw.dma_steps": 1,
+    "qsa.dma.idx_raw.dma_runs": 1
+   }
+  ],
+  "out_off_off_d248k r2 strata": [
+   {
+    "key": "253952/0",
+    "reused": 253952
+   },
+   {
+    "key": "253952/1",
+    "reused": 253952
+   },
+   {
+    "key": "253952/2",
+    "reused": 253952
+   }
+  ],
+  "out_off_off_d32k r0 holon_device": [
+   {
+    "key": "32768/prime",
+    "reused": null,
+    "cached_blocks": 512,
+    "tier.page_stores": 512,
+    "tier.payload_stores": 4,
+    "triton_compiles": 1
+   },
+   {
+    "key": "32768/0",
+    "reused": 32768,
+    "cached_blocks": 19,
+    "tier.page_stores": 19,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "32768/1",
+    "reused": 32768,
+    "cached_blocks": 19,
+    "tier.page_stores": 19,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "32768/2",
+    "reused": 32768,
+    "cached_blocks": 19,
+    "tier.page_stores": 19,
+    "tier.payload_stores": 4
+   }
+  ],
+  "out_off_off_d32k r0 holon_host": [
+   {
+    "key": "32768/prime",
+    "reused": null,
+    "cached_blocks": 512,
+    "tier.page_stores": 512,
+    "tier.payload_stores": 4,
+    "qsa.dma.kv.dma_steps": 4,
+    "qsa.dma.kv.dma_runs": 4,
+    "qsa.dma.idx_raw.dma_steps": 4,
+    "qsa.dma.idx_raw.dma_runs": 4,
+    "qsa.dma.kv.sm_steps": 1,
+    "qsa.dma.kv.sm_runs": 1,
+    "qsa.dma.idx_raw.sm_steps": 1,
+    "qsa.dma.idx_raw.sm_runs": 1,
+    "triton_compiles": 1
+   },
+   {
+    "key": "32768/0",
+    "reused": 32768,
+    "cached_blocks": 19,
+    "tier.page_stores": 19,
+    "tier.payload_stores": 4,
+    "qsa.dma.kv.dma_steps": 1,
+    "qsa.dma.kv.dma_runs": 1,
+    "qsa.dma.idx_raw.dma_steps": 1,
+    "qsa.dma.idx_raw.dma_runs": 1
+   },
+   {
+    "key": "32768/1",
+    "reused": 32768,
+    "cached_blocks": 19,
+    "tier.page_stores": 19,
+    "tier.payload_stores": 4,
+    "qsa.dma.kv.dma_steps": 1,
+    "qsa.dma.kv.dma_runs": 1,
+    "qsa.dma.idx_raw.dma_steps": 1,
+    "qsa.dma.idx_raw.dma_runs": 1
+   },
+   {
+    "key": "32768/2",
+    "reused": 32768,
+    "cached_blocks": 19,
+    "tier.page_stores": 19,
+    "tier.payload_stores": 4,
+    "qsa.dma.kv.dma_steps": 1,
+    "qsa.dma.kv.dma_runs": 1,
+    "qsa.dma.idx_raw.dma_steps": 1,
+    "qsa.dma.idx_raw.dma_runs": 1
+   }
+  ],
+  "out_off_off_d32k r0 strata": [
+   {
+    "key": "32768/0",
+    "reused": 32768
+   },
+   {
+    "key": "32768/1",
+    "reused": 32768
+   },
+   {
+    "key": "32768/2",
+    "reused": 32768
+   }
+  ],
+  "out_off_off_d32k r1 strata": [
+   {
+    "key": "32768/0",
+    "reused": 32768
+   },
+   {
+    "key": "32768/1",
+    "reused": 32768
+   },
+   {
+    "key": "32768/2",
+    "reused": 32768
+   }
+  ],
+  "out_off_off_d32k r1 holon_host": [
+   {
+    "key": "32768/prime",
+    "reused": null,
+    "cached_blocks": 512,
+    "tier.page_stores": 512,
+    "tier.payload_stores": 4,
+    "qsa.dma.kv.dma_steps": 4,
+    "qsa.dma.kv.dma_runs": 4,
+    "qsa.dma.idx_raw.dma_steps": 4,
+    "qsa.dma.idx_raw.dma_runs": 4,
+    "qsa.dma.kv.sm_steps": 1,
+    "qsa.dma.kv.sm_runs": 1,
+    "qsa.dma.idx_raw.sm_steps": 1,
+    "qsa.dma.idx_raw.sm_runs": 1,
+    "triton_compiles": 1
+   },
+   {
+    "key": "32768/0",
+    "reused": 32768,
+    "cached_blocks": 19,
+    "tier.page_stores": 19,
+    "tier.payload_stores": 4,
+    "qsa.dma.kv.dma_steps": 1,
+    "qsa.dma.kv.dma_runs": 1,
+    "qsa.dma.idx_raw.dma_steps": 1,
+    "qsa.dma.idx_raw.dma_runs": 1
+   },
+   {
+    "key": "32768/1",
+    "reused": 32768,
+    "cached_blocks": 19,
+    "tier.page_stores": 19,
+    "tier.payload_stores": 4,
+    "qsa.dma.kv.dma_steps": 1,
+    "qsa.dma.kv.dma_runs": 1,
+    "qsa.dma.idx_raw.dma_steps": 1,
+    "qsa.dma.idx_raw.dma_runs": 1
+   },
+   {
+    "key": "32768/2",
+    "reused": 32768,
+    "cached_blocks": 19,
+    "tier.page_stores": 19,
+    "tier.payload_stores": 4,
+    "qsa.dma.kv.dma_steps": 1,
+    "qsa.dma.kv.dma_runs": 1,
+    "qsa.dma.idx_raw.dma_steps": 1,
+    "qsa.dma.idx_raw.dma_runs": 1
+   }
+  ],
+  "out_off_off_d32k r1 holon_device": [
+   {
+    "key": "32768/prime",
+    "reused": null,
+    "cached_blocks": 512,
+    "tier.page_stores": 512,
+    "tier.payload_stores": 4,
+    "triton_compiles": 1
+   },
+   {
+    "key": "32768/0",
+    "reused": 32768,
+    "cached_blocks": 19,
+    "tier.page_stores": 19,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "32768/1",
+    "reused": 32768,
+    "cached_blocks": 19,
+    "tier.page_stores": 19,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "32768/2",
+    "reused": 32768,
+    "cached_blocks": 19,
+    "tier.page_stores": 19,
+    "tier.payload_stores": 4
+   }
+  ],
+  "out_off_off_d32k r2 holon_device": [
+   {
+    "key": "32768/prime",
+    "reused": null,
+    "cached_blocks": 512,
+    "tier.page_stores": 512,
+    "tier.payload_stores": 4,
+    "triton_compiles": 1
+   },
+   {
+    "key": "32768/0",
+    "reused": 32768,
+    "cached_blocks": 19,
+    "tier.page_stores": 19,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "32768/1",
+    "reused": 32768,
+    "cached_blocks": 19,
+    "tier.page_stores": 19,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "32768/2",
+    "reused": 32768,
+    "cached_blocks": 19,
+    "tier.page_stores": 19,
+    "tier.payload_stores": 4
+   }
+  ],
+  "out_off_off_d32k r2 holon_host": [
+   {
+    "key": "32768/prime",
+    "reused": null,
+    "cached_blocks": 512,
+    "tier.page_stores": 512,
+    "tier.payload_stores": 4,
+    "qsa.dma.kv.dma_steps": 4,
+    "qsa.dma.kv.dma_runs": 4,
+    "qsa.dma.idx_raw.dma_steps": 4,
+    "qsa.dma.idx_raw.dma_runs": 4,
+    "qsa.dma.kv.sm_steps": 1,
+    "qsa.dma.kv.sm_runs": 1,
+    "qsa.dma.idx_raw.sm_steps": 1,
+    "qsa.dma.idx_raw.sm_runs": 1,
+    "triton_compiles": 1
+   },
+   {
+    "key": "32768/0",
+    "reused": 32768,
+    "cached_blocks": 19,
+    "tier.page_stores": 19,
+    "tier.payload_stores": 4,
+    "qsa.dma.kv.dma_steps": 1,
+    "qsa.dma.kv.dma_runs": 1,
+    "qsa.dma.idx_raw.dma_steps": 1,
+    "qsa.dma.idx_raw.dma_runs": 1
+   },
+   {
+    "key": "32768/1",
+    "reused": 32768,
+    "cached_blocks": 19,
+    "tier.page_stores": 19,
+    "tier.payload_stores": 4,
+    "qsa.dma.kv.dma_steps": 1,
+    "qsa.dma.kv.dma_runs": 1,
+    "qsa.dma.idx_raw.dma_steps": 1,
+    "qsa.dma.idx_raw.dma_runs": 1
+   },
+   {
+    "key": "32768/2",
+    "reused": 32768,
+    "cached_blocks": 19,
+    "tier.page_stores": 19,
+    "tier.payload_stores": 4,
+    "qsa.dma.kv.dma_steps": 1,
+    "qsa.dma.kv.dma_runs": 1,
+    "qsa.dma.idx_raw.dma_steps": 1,
+    "qsa.dma.idx_raw.dma_runs": 1
+   }
+  ],
+  "out_off_off_d32k r2 strata": [
+   {
+    "key": "32768/0",
+    "reused": 32768
+   },
+   {
+    "key": "32768/1",
+    "reused": 32768
+   },
+   {
+    "key": "32768/2",
+    "reused": 32768
+   }
+  ],
+  "out_off_off_d64k r0 holon_device": [
+   {
+    "key": "65536/prime",
+    "reused": null,
+    "cached_blocks": 1024,
+    "tier.page_stores": 1024,
+    "tier.payload_stores": 4,
+    "triton_compiles": 1
+   },
+   {
+    "key": "65536/0",
+    "reused": 65536,
+    "cached_blocks": 19,
+    "tier.page_stores": 19,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "65536/1",
+    "reused": 65536,
+    "cached_blocks": 19,
+    "tier.page_stores": 19,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "65536/2",
+    "reused": 65536,
+    "cached_blocks": 19,
+    "tier.page_stores": 19,
+    "tier.payload_stores": 4
+   }
+  ],
+  "out_off_off_d64k r0 holon_host": [
+   {
+    "key": "65536/prime",
+    "reused": null,
+    "cached_blocks": 1024,
+    "tier.page_stores": 1024,
+    "tier.payload_stores": 4,
+    "qsa.dma.kv.dma_steps": 8,
+    "qsa.dma.kv.dma_runs": 8,
+    "qsa.dma.idx_raw.dma_steps": 8,
+    "qsa.dma.idx_raw.dma_runs": 8,
+    "qsa.dma.kv.sm_steps": 1,
+    "qsa.dma.kv.sm_runs": 1,
+    "qsa.dma.idx_raw.sm_steps": 1,
+    "qsa.dma.idx_raw.sm_runs": 1,
+    "triton_compiles": 1
+   },
+   {
+    "key": "65536/0",
+    "reused": 65536,
+    "cached_blocks": 19,
+    "tier.page_stores": 19,
+    "tier.payload_stores": 4,
+    "qsa.dma.kv.dma_steps": 1,
+    "qsa.dma.kv.dma_runs": 1,
+    "qsa.dma.idx_raw.dma_steps": 1,
+    "qsa.dma.idx_raw.dma_runs": 1
+   },
+   {
+    "key": "65536/1",
+    "reused": 65536,
+    "cached_blocks": 19,
+    "tier.page_stores": 19,
+    "tier.payload_stores": 4,
+    "qsa.dma.kv.dma_steps": 1,
+    "qsa.dma.kv.dma_runs": 1,
+    "qsa.dma.idx_raw.dma_steps": 1,
+    "qsa.dma.idx_raw.dma_runs": 1
+   },
+   {
+    "key": "65536/2",
+    "reused": 65536,
+    "cached_blocks": 19,
+    "tier.page_stores": 19,
+    "tier.payload_stores": 4,
+    "qsa.dma.kv.dma_steps": 1,
+    "qsa.dma.kv.dma_runs": 1,
+    "qsa.dma.idx_raw.dma_steps": 1,
+    "qsa.dma.idx_raw.dma_runs": 1
+   }
+  ],
+  "out_off_off_d64k r0 strata": [
+   {
+    "key": "65536/0",
+    "reused": 65536
+   },
+   {
+    "key": "65536/1",
+    "reused": 65536
+   },
+   {
+    "key": "65536/2",
+    "reused": 65536
+   }
+  ],
+  "out_off_off_d64k r1 strata": [
+   {
+    "key": "65536/0",
+    "reused": 65536
+   },
+   {
+    "key": "65536/1",
+    "reused": 65536
+   },
+   {
+    "key": "65536/2",
+    "reused": 65536
+   }
+  ],
+  "out_off_off_d64k r1 holon_host": [
+   {
+    "key": "65536/prime",
+    "reused": null,
+    "cached_blocks": 1024,
+    "tier.page_stores": 1024,
+    "tier.payload_stores": 4,
+    "qsa.dma.kv.dma_steps": 8,
+    "qsa.dma.kv.dma_runs": 8,
+    "qsa.dma.idx_raw.dma_steps": 8,
+    "qsa.dma.idx_raw.dma_runs": 8,
+    "qsa.dma.kv.sm_steps": 1,
+    "qsa.dma.kv.sm_runs": 1,
+    "qsa.dma.idx_raw.sm_steps": 1,
+    "qsa.dma.idx_raw.sm_runs": 1,
+    "triton_compiles": 1
+   },
+   {
+    "key": "65536/0",
+    "reused": 65536,
+    "cached_blocks": 19,
+    "tier.page_stores": 19,
+    "tier.payload_stores": 4,
+    "qsa.dma.kv.dma_steps": 1,
+    "qsa.dma.kv.dma_runs": 1,
+    "qsa.dma.idx_raw.dma_steps": 1,
+    "qsa.dma.idx_raw.dma_runs": 1
+   },
+   {
+    "key": "65536/1",
+    "reused": 65536,
+    "cached_blocks": 19,
+    "tier.page_stores": 19,
+    "tier.payload_stores": 4,
+    "qsa.dma.kv.dma_steps": 1,
+    "qsa.dma.kv.dma_runs": 1,
+    "qsa.dma.idx_raw.dma_steps": 1,
+    "qsa.dma.idx_raw.dma_runs": 1
+   },
+   {
+    "key": "65536/2",
+    "reused": 65536,
+    "cached_blocks": 19,
+    "tier.page_stores": 19,
+    "tier.payload_stores": 4,
+    "qsa.dma.kv.dma_steps": 1,
+    "qsa.dma.kv.dma_runs": 1,
+    "qsa.dma.idx_raw.dma_steps": 1,
+    "qsa.dma.idx_raw.dma_runs": 1
+   }
+  ],
+  "out_off_off_d64k r1 holon_device": [
+   {
+    "key": "65536/prime",
+    "reused": null,
+    "cached_blocks": 1024,
+    "tier.page_stores": 1024,
+    "tier.payload_stores": 4,
+    "triton_compiles": 1
+   },
+   {
+    "key": "65536/0",
+    "reused": 65536,
+    "cached_blocks": 19,
+    "tier.page_stores": 19,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "65536/1",
+    "reused": 65536,
+    "cached_blocks": 19,
+    "tier.page_stores": 19,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "65536/2",
+    "reused": 65536,
+    "cached_blocks": 19,
+    "tier.page_stores": 19,
+    "tier.payload_stores": 4
+   }
+  ],
+  "out_off_off_d64k r2 holon_device": [
+   {
+    "key": "65536/prime",
+    "reused": null,
+    "cached_blocks": 1024,
+    "tier.page_stores": 1024,
+    "tier.payload_stores": 4,
+    "triton_compiles": 1
+   },
+   {
+    "key": "65536/0",
+    "reused": 65536,
+    "cached_blocks": 19,
+    "tier.page_stores": 19,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "65536/1",
+    "reused": 65536,
+    "cached_blocks": 19,
+    "tier.page_stores": 19,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "65536/2",
+    "reused": 65536,
+    "cached_blocks": 19,
+    "tier.page_stores": 19,
+    "tier.payload_stores": 4
+   }
+  ],
+  "out_off_off_d64k r2 holon_host": [
+   {
+    "key": "65536/prime",
+    "reused": null,
+    "cached_blocks": 1024,
+    "tier.page_stores": 1024,
+    "tier.payload_stores": 4,
+    "qsa.dma.kv.dma_steps": 8,
+    "qsa.dma.kv.dma_runs": 8,
+    "qsa.dma.idx_raw.dma_steps": 8,
+    "qsa.dma.idx_raw.dma_runs": 8,
+    "qsa.dma.kv.sm_steps": 1,
+    "qsa.dma.kv.sm_runs": 1,
+    "qsa.dma.idx_raw.sm_steps": 1,
+    "qsa.dma.idx_raw.sm_runs": 1,
+    "triton_compiles": 1
+   },
+   {
+    "key": "65536/0",
+    "reused": 65536,
+    "cached_blocks": 19,
+    "tier.page_stores": 19,
+    "tier.payload_stores": 4,
+    "qsa.dma.kv.dma_steps": 1,
+    "qsa.dma.kv.dma_runs": 1,
+    "qsa.dma.idx_raw.dma_steps": 1,
+    "qsa.dma.idx_raw.dma_runs": 1
+   },
+   {
+    "key": "65536/1",
+    "reused": 65536,
+    "cached_blocks": 19,
+    "tier.page_stores": 19,
+    "tier.payload_stores": 4,
+    "qsa.dma.kv.dma_steps": 1,
+    "qsa.dma.kv.dma_runs": 1,
+    "qsa.dma.idx_raw.dma_steps": 1,
+    "qsa.dma.idx_raw.dma_runs": 1
+   },
+   {
+    "key": "65536/2",
+    "reused": 65536,
+    "cached_blocks": 19,
+    "tier.page_stores": 19,
+    "tier.payload_stores": 4,
+    "qsa.dma.kv.dma_steps": 1,
+    "qsa.dma.kv.dma_runs": 1,
+    "qsa.dma.idx_raw.dma_steps": 1,
+    "qsa.dma.idx_raw.dma_runs": 1
+   }
+  ],
+  "out_off_off_d64k r2 strata": [
+   {
+    "key": "65536/0",
+    "reused": 65536
+   },
+   {
+    "key": "65536/1",
+    "reused": 65536
+   },
+   {
+    "key": "65536/2",
+    "reused": 65536
+   }
+  ],
+  "out_off_r1 r0 holon_device": [
+   {
+    "key": "32768/0",
+    "reused": 0,
+    "cached_blocks": 515,
+    "tier.page_stores": 515,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "32768/1",
+    "reused": 0,
+    "cached_blocks": 515,
+    "tier.page_stores": 515,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "32768/2",
+    "reused": 0,
+    "cached_blocks": 515,
+    "tier.page_stores": 515,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "65536/0",
+    "reused": 0,
+    "cached_blocks": 1027,
+    "tier.page_stores": 1027,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "65536/1",
+    "reused": 0,
+    "cached_blocks": 1027,
+    "tier.page_stores": 1027,
+    "tier.payload_stores": 4
+   }
+  ],
+  "out_off_r1 r0 holon_host": [
+   {
+    "key": "32768/0",
+    "reused": 0,
+    "cached_blocks": 515,
+    "tier.page_stores": 515,
+    "tier.payload_stores": 4,
+    "qsa.dma.kv.dma_steps": 4,
+    "qsa.dma.kv.dma_runs": 4,
+    "qsa.dma.idx_raw.dma_steps": 4,
+    "qsa.dma.idx_raw.dma_runs": 4
+   },
+   {
+    "key": "32768/1",
+    "reused": 0,
+    "cached_blocks": 515,
+    "tier.page_stores": 515,
+    "tier.payload_stores": 4,
+    "qsa.dma.kv.dma_steps": 4,
+    "qsa.dma.kv.dma_runs": 4,
+    "qsa.dma.idx_raw.dma_steps": 4,
+    "qsa.dma.idx_raw.dma_runs": 4
+   },
+   {
+    "key": "32768/2",
+    "reused": 0,
+    "cached_blocks": 515,
+    "tier.page_stores": 515,
+    "tier.payload_stores": 4,
+    "qsa.dma.kv.dma_steps": 4,
+    "qsa.dma.kv.dma_runs": 4,
+    "qsa.dma.idx_raw.dma_steps": 4,
+    "qsa.dma.idx_raw.dma_runs": 4
+   },
+   {
+    "key": "65536/0",
+    "reused": 0,
+    "cached_blocks": 1027,
+    "tier.page_stores": 1027,
+    "tier.payload_stores": 4,
+    "qsa.dma.kv.dma_steps": 8,
+    "qsa.dma.kv.dma_runs": 8,
+    "qsa.dma.idx_raw.dma_steps": 8,
+    "qsa.dma.idx_raw.dma_runs": 8
+   },
+   {
+    "key": "65536/1",
+    "reused": 0,
+    "cached_blocks": 1027,
+    "tier.page_stores": 1027,
+    "tier.payload_stores": 4,
+    "qsa.dma.kv.dma_steps": 8,
+    "qsa.dma.kv.dma_runs": 8,
+    "qsa.dma.idx_raw.dma_steps": 8,
+    "qsa.dma.idx_raw.dma_runs": 8
+   }
+  ],
+  "out_off_r1 r0 strata": [
+   {
+    "key": "32768/0",
+    "reused": 0
+   },
+   {
+    "key": "32768/1",
+    "reused": 0
+   },
+   {
+    "key": "32768/2",
+    "reused": 0
+   },
+   {
+    "key": "65536/0",
+    "reused": 0
+   },
+   {
+    "key": "65536/1",
+    "reused": 0
+   }
+  ],
+  "out_off_r1 r1 strata": [
+   {
+    "key": "32768/0",
+    "reused": 0
+   },
+   {
+    "key": "32768/1",
+    "reused": 0
+   },
+   {
+    "key": "32768/2",
+    "reused": 0
+   },
+   {
+    "key": "65536/0",
+    "reused": 0
+   },
+   {
+    "key": "65536/1",
+    "reused": 0
+   }
+  ],
+  "out_off_r1 r1 holon_host": [
+   {
+    "key": "32768/0",
+    "reused": 0,
+    "cached_blocks": 515,
+    "tier.page_stores": 515,
+    "tier.payload_stores": 4,
+    "qsa.dma.kv.dma_steps": 4,
+    "qsa.dma.kv.dma_runs": 4,
+    "qsa.dma.idx_raw.dma_steps": 4,
+    "qsa.dma.idx_raw.dma_runs": 4
+   },
+   {
+    "key": "32768/1",
+    "reused": 0,
+    "cached_blocks": 515,
+    "tier.page_stores": 515,
+    "tier.payload_stores": 4,
+    "qsa.dma.kv.dma_steps": 4,
+    "qsa.dma.kv.dma_runs": 4,
+    "qsa.dma.idx_raw.dma_steps": 4,
+    "qsa.dma.idx_raw.dma_runs": 4
+   },
+   {
+    "key": "32768/2",
+    "reused": 0,
+    "cached_blocks": 515,
+    "tier.page_stores": 515,
+    "tier.payload_stores": 4,
+    "qsa.dma.kv.dma_steps": 4,
+    "qsa.dma.kv.dma_runs": 4,
+    "qsa.dma.idx_raw.dma_steps": 4,
+    "qsa.dma.idx_raw.dma_runs": 4
+   },
+   {
+    "key": "65536/0",
+    "reused": 0,
+    "cached_blocks": 1027,
+    "tier.page_stores": 1027,
+    "tier.payload_stores": 4,
+    "qsa.dma.kv.dma_steps": 8,
+    "qsa.dma.kv.dma_runs": 8,
+    "qsa.dma.idx_raw.dma_steps": 8,
+    "qsa.dma.idx_raw.dma_runs": 8
+   },
+   {
+    "key": "65536/1",
+    "reused": 0,
+    "cached_blocks": 1027,
+    "tier.page_stores": 1027,
+    "tier.payload_stores": 4,
+    "qsa.dma.kv.dma_steps": 8,
+    "qsa.dma.kv.dma_runs": 8,
+    "qsa.dma.idx_raw.dma_steps": 8,
+    "qsa.dma.idx_raw.dma_runs": 8
+   }
+  ],
+  "out_off_r1 r1 holon_device": [
+   {
+    "key": "32768/0",
+    "reused": 0,
+    "cached_blocks": 515,
+    "tier.page_stores": 515,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "32768/1",
+    "reused": 0,
+    "cached_blocks": 515,
+    "tier.page_stores": 515,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "32768/2",
+    "reused": 0,
+    "cached_blocks": 515,
+    "tier.page_stores": 515,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "65536/0",
+    "reused": 0,
+    "cached_blocks": 1027,
+    "tier.page_stores": 1027,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "65536/1",
+    "reused": 0,
+    "cached_blocks": 1027,
+    "tier.page_stores": 1027,
+    "tier.payload_stores": 4
+   }
+  ],
+  "out_off_r1 r2 holon_device": [
+   {
+    "key": "32768/0",
+    "reused": 0,
+    "cached_blocks": 515,
+    "tier.page_stores": 515,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "32768/1",
+    "reused": 0,
+    "cached_blocks": 515,
+    "tier.page_stores": 515,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "32768/2",
+    "reused": 0,
+    "cached_blocks": 515,
+    "tier.page_stores": 515,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "65536/0",
+    "reused": 0,
+    "cached_blocks": 1027,
+    "tier.page_stores": 1027,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "65536/1",
+    "reused": 0,
+    "cached_blocks": 1027,
+    "tier.page_stores": 1027,
+    "tier.payload_stores": 4
+   }
+  ],
+  "out_off_r1 r2 holon_host": [
+   {
+    "key": "32768/0",
+    "reused": 0,
+    "cached_blocks": 515,
+    "tier.page_stores": 515,
+    "tier.payload_stores": 4,
+    "qsa.dma.kv.dma_steps": 4,
+    "qsa.dma.kv.dma_runs": 4,
+    "qsa.dma.idx_raw.dma_steps": 4,
+    "qsa.dma.idx_raw.dma_runs": 4
+   },
+   {
+    "key": "32768/1",
+    "reused": 0,
+    "cached_blocks": 515,
+    "tier.page_stores": 515,
+    "tier.payload_stores": 4,
+    "qsa.dma.kv.dma_steps": 4,
+    "qsa.dma.kv.dma_runs": 4,
+    "qsa.dma.idx_raw.dma_steps": 4,
+    "qsa.dma.idx_raw.dma_runs": 4
+   },
+   {
+    "key": "32768/2",
+    "reused": 0,
+    "cached_blocks": 515,
+    "tier.page_stores": 515,
+    "tier.payload_stores": 4,
+    "qsa.dma.kv.dma_steps": 4,
+    "qsa.dma.kv.dma_runs": 4,
+    "qsa.dma.idx_raw.dma_steps": 4,
+    "qsa.dma.idx_raw.dma_runs": 4
+   },
+   {
+    "key": "65536/0",
+    "reused": 0,
+    "cached_blocks": 1027,
+    "tier.page_stores": 1027,
+    "tier.payload_stores": 4,
+    "qsa.dma.kv.dma_steps": 8,
+    "qsa.dma.kv.dma_runs": 8,
+    "qsa.dma.idx_raw.dma_steps": 8,
+    "qsa.dma.idx_raw.dma_runs": 8
+   },
+   {
+    "key": "65536/1",
+    "reused": 0,
+    "cached_blocks": 1027,
+    "tier.page_stores": 1027,
+    "tier.payload_stores": 4,
+    "qsa.dma.kv.dma_steps": 8,
+    "qsa.dma.kv.dma_runs": 8,
+    "qsa.dma.idx_raw.dma_steps": 8,
+    "qsa.dma.idx_raw.dma_runs": 8
+   }
+  ],
+  "out_off_r1 r2 strata": [
+   {
+    "key": "32768/0",
+    "reused": 0
+   },
+   {
+    "key": "32768/1",
+    "reused": 0
+   },
+   {
+    "key": "32768/2",
+    "reused": 0
+   },
+   {
+    "key": "65536/0",
+    "reused": 0
+   },
+   {
+    "key": "65536/1",
+    "reused": 0
+   }
+  ],
+  "out_off_r2 r0 holon_device": [
+   {
+    "key": "131072/0",
+    "reused": 0,
+    "cached_blocks": 2051,
+    "tier.page_stores": 2051,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "131072/1",
+    "reused": 0,
+    "cached_blocks": 2051,
+    "tier.page_stores": 2051,
+    "tier.payload_stores": 4,
+    "tier.evicted_pages": 58
+   }
+  ],
+  "out_off_r2 r0 holon_host": [
+   {
+    "key": "131072/0",
+    "reused": 0,
+    "cached_blocks": 2051,
+    "tier.page_stores": 2051,
+    "tier.payload_stores": 4,
+    "qsa.dma.kv.dma_steps": 16,
+    "qsa.dma.kv.dma_runs": 16,
+    "qsa.dma.idx_raw.dma_steps": 16,
+    "qsa.dma.idx_raw.dma_runs": 16
+   },
+   {
+    "key": "131072/1",
+    "reused": 0,
+    "cached_blocks": 2051,
+    "tier.page_stores": 2051,
+    "tier.payload_stores": 4,
+    "tier.evicted_pages": 58,
+    "qsa.dma.kv.dma_steps": 16,
+    "qsa.dma.kv.dma_runs": 16,
+    "qsa.dma.idx_raw.dma_steps": 16,
+    "qsa.dma.idx_raw.dma_runs": 16
+   }
+  ],
+  "out_off_r2 r0 strata": [
+   {
+    "key": "131072/0",
+    "reused": 0
+   },
+   {
+    "key": "131072/1",
+    "reused": 0
+   }
+  ],
+  "out_off_r2 r1 strata": [
+   {
+    "key": "131072/0",
+    "reused": 0
+   },
+   {
+    "key": "131072/1",
+    "reused": 0
+   }
+  ],
+  "out_off_r2 r1 holon_host": [
+   {
+    "key": "131072/0",
+    "reused": 0,
+    "cached_blocks": 2051,
+    "tier.page_stores": 2051,
+    "tier.payload_stores": 4,
+    "qsa.dma.kv.dma_steps": 16,
+    "qsa.dma.kv.dma_runs": 16,
+    "qsa.dma.idx_raw.dma_steps": 16,
+    "qsa.dma.idx_raw.dma_runs": 16
+   },
+   {
+    "key": "131072/1",
+    "reused": 0,
+    "cached_blocks": 2051,
+    "tier.page_stores": 2051,
+    "tier.payload_stores": 4,
+    "tier.evicted_pages": 58,
+    "qsa.dma.kv.dma_steps": 16,
+    "qsa.dma.kv.dma_runs": 16,
+    "qsa.dma.idx_raw.dma_steps": 16,
+    "qsa.dma.idx_raw.dma_runs": 16
+   }
+  ],
+  "out_off_r2 r1 holon_device": [
+   {
+    "key": "131072/0",
+    "reused": 0,
+    "cached_blocks": 2051,
+    "tier.page_stores": 2051,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "131072/1",
+    "reused": 0,
+    "cached_blocks": 2051,
+    "tier.page_stores": 2051,
+    "tier.payload_stores": 4,
+    "tier.evicted_pages": 58
+   }
+  ],
+  "out_off_r2 r2 holon_device": [
+   {
+    "key": "131072/0",
+    "reused": 0,
+    "cached_blocks": 2051,
+    "tier.page_stores": 2051,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "131072/1",
+    "reused": 0,
+    "cached_blocks": 2051,
+    "tier.page_stores": 2051,
+    "tier.payload_stores": 4,
+    "tier.evicted_pages": 58
+   }
+  ],
+  "out_off_r2 r2 holon_host": [
+   {
+    "key": "131072/0",
+    "reused": 0,
+    "cached_blocks": 2051,
+    "tier.page_stores": 2051,
+    "tier.payload_stores": 4,
+    "qsa.dma.kv.dma_steps": 16,
+    "qsa.dma.kv.dma_runs": 16,
+    "qsa.dma.idx_raw.dma_steps": 16,
+    "qsa.dma.idx_raw.dma_runs": 16
+   },
+   {
+    "key": "131072/1",
+    "reused": 0,
+    "cached_blocks": 2051,
+    "tier.page_stores": 2051,
+    "tier.payload_stores": 4,
+    "tier.evicted_pages": 58,
+    "qsa.dma.kv.dma_steps": 16,
+    "qsa.dma.kv.dma_runs": 16,
+    "qsa.dma.idx_raw.dma_steps": 16,
+    "qsa.dma.idx_raw.dma_runs": 16
+   }
+  ],
+  "out_off_r2 r2 strata": [
+   {
+    "key": "131072/0",
+    "reused": 0
+   },
+   {
+    "key": "131072/1",
+    "reused": 0
+   }
+  ],
+  "out_off_r3 r0 holon_device": [
+   {
+    "key": "65536/2",
+    "reused": 0,
+    "cached_blocks": 1027,
+    "tier.page_stores": 1027,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "131072/2",
+    "reused": 0,
+    "cached_blocks": 2051,
+    "tier.page_stores": 2051,
+    "tier.payload_stores": 4
+   }
+  ],
+  "out_off_r3 r0 holon_host": [
+   {
+    "key": "65536/2",
+    "reused": 0,
+    "cached_blocks": 1027,
+    "tier.page_stores": 1027,
+    "tier.payload_stores": 4,
+    "qsa.dma.kv.dma_steps": 8,
+    "qsa.dma.kv.dma_runs": 8,
+    "qsa.dma.idx_raw.dma_steps": 8,
+    "qsa.dma.idx_raw.dma_runs": 8
+   },
+   {
+    "key": "131072/2",
+    "reused": 0,
+    "cached_blocks": 2051,
+    "tier.page_stores": 2051,
+    "tier.payload_stores": 4,
+    "qsa.dma.kv.dma_steps": 16,
+    "qsa.dma.kv.dma_runs": 16,
+    "qsa.dma.idx_raw.dma_steps": 16,
+    "qsa.dma.idx_raw.dma_runs": 16
+   }
+  ],
+  "out_off_r3 r0 strata": [
+   {
+    "key": "65536/2",
+    "reused": 0
+   },
+   {
+    "key": "131072/2",
+    "reused": 0
+   }
+  ],
+  "out_off_r3 r1 strata": [
+   {
+    "key": "65536/2",
+    "reused": 0
+   },
+   {
+    "key": "131072/2",
+    "reused": 0
+   }
+  ],
+  "out_off_r3 r1 holon_host": [
+   {
+    "key": "65536/2",
+    "reused": 0,
+    "cached_blocks": 1027,
+    "tier.page_stores": 1027,
+    "tier.payload_stores": 4,
+    "qsa.dma.kv.dma_steps": 8,
+    "qsa.dma.kv.dma_runs": 8,
+    "qsa.dma.idx_raw.dma_steps": 8,
+    "qsa.dma.idx_raw.dma_runs": 8
+   },
+   {
+    "key": "131072/2",
+    "reused": 0,
+    "cached_blocks": 2051,
+    "tier.page_stores": 2051,
+    "tier.payload_stores": 4,
+    "qsa.dma.kv.dma_steps": 16,
+    "qsa.dma.kv.dma_runs": 16,
+    "qsa.dma.idx_raw.dma_steps": 16,
+    "qsa.dma.idx_raw.dma_runs": 16
+   }
+  ],
+  "out_off_r3 r1 holon_device": [
+   {
+    "key": "65536/2",
+    "reused": 0,
+    "cached_blocks": 1027,
+    "tier.page_stores": 1027,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "131072/2",
+    "reused": 0,
+    "cached_blocks": 2051,
+    "tier.page_stores": 2051,
+    "tier.payload_stores": 4
+   }
+  ],
+  "out_off_r3 r2 holon_device": [
+   {
+    "key": "65536/2",
+    "reused": 0,
+    "cached_blocks": 1027,
+    "tier.page_stores": 1027,
+    "tier.payload_stores": 4
+   },
+   {
+    "key": "131072/2",
+    "reused": 0,
+    "cached_blocks": 2051,
+    "tier.page_stores": 2051,
+    "tier.payload_stores": 4
+   }
+  ],
+  "out_off_r3 r2 holon_host": [
+   {
+    "key": "65536/2",
+    "reused": 0,
+    "cached_blocks": 1027,
+    "tier.page_stores": 1027,
+    "tier.payload_stores": 4,
+    "qsa.dma.kv.dma_steps": 8,
+    "qsa.dma.kv.dma_runs": 8,
+    "qsa.dma.idx_raw.dma_steps": 8,
+    "qsa.dma.idx_raw.dma_runs": 8
+   },
+   {
+    "key": "131072/2",
+    "reused": 0,
+    "cached_blocks": 2051,
+    "tier.page_stores": 2051,
+    "tier.payload_stores": 4,
+    "qsa.dma.kv.dma_steps": 16,
+    "qsa.dma.kv.dma_runs": 16,
+    "qsa.dma.idx_raw.dma_steps": 16,
+    "qsa.dma.idx_raw.dma_runs": 16
+   }
+  ],
+  "out_off_r3 r2 strata": [
+   {
+    "key": "65536/2",
+    "reused": 0
+   },
+   {
+    "key": "131072/2",
+    "reused": 0
+   }
+  ],
+  "out_off_r4 r0 holon_device": [
+   {
+    "key": "253952/0",
+    "reused": 0,
+    "cached_blocks": 3971,
+    "tier.page_stores": 3971,
+    "tier.payload_stores": 4
+   }
+  ],
+  "out_off_r4 r0 holon_host": [
+   {
+    "key": "253952/0",
+    "reused": 0,
+    "cached_blocks": 3971,
+    "tier.page_stores": 3971,
+    "tier.payload_stores": 4,
+    "qsa.dma.kv.dma_steps": 31,
+    "qsa.dma.kv.dma_runs": 31,
+    "qsa.dma.idx_raw.dma_steps": 31,
+    "qsa.dma.idx_raw.dma_runs": 31
+   }
+  ],
+  "out_off_r4 r0 strata": [
+   {
+    "key": "253952/0",
+    "reused": 0
+   }
+  ],
+  "out_off_r4 r1 strata": [
+   {
+    "key": "253952/0",
+    "reused": 0
+   }
+  ],
+  "out_off_r4 r1 holon_host": [
+   {
+    "key": "253952/0",
+    "reused": 0,
+    "cached_blocks": 3971,
+    "tier.page_stores": 3971,
+    "tier.payload_stores": 4,
+    "qsa.dma.kv.dma_steps": 31,
+    "qsa.dma.kv.dma_runs": 31,
+    "qsa.dma.idx_raw.dma_steps": 31,
+    "qsa.dma.idx_raw.dma_runs": 31
+   }
+  ],
+  "out_off_r4 r1 holon_device": [
+   {
+    "key": "253952/0",
+    "reused": 0,
+    "cached_blocks": 3971,
+    "tier.page_stores": 3971,
+    "tier.payload_stores": 4
+   }
+  ],
+  "out_off_r4 r2 holon_device": [
+   {
+    "key": "253952/0",
+    "reused": 0,
+    "cached_blocks": 3971,
+    "tier.page_stores": 3971,
+    "tier.payload_stores": 4
+   }
+  ],
+  "out_off_r4 r2 holon_host": [
+   {
+    "key": "253952/0",
+    "reused": 0,
+    "cached_blocks": 3971,
+    "tier.page_stores": 3971,
+    "tier.payload_stores": 4,
+    "qsa.dma.kv.dma_steps": 31,
+    "qsa.dma.kv.dma_runs": 31,
+    "qsa.dma.idx_raw.dma_steps": 31,
+    "qsa.dma.idx_raw.dma_runs": 31
+   }
+  ],
+  "out_off_r4 r2 strata": [
+   {
+    "key": "253952/0",
+    "reused": 0
+   }
+  ],
+  "out_off_r5 r0 holon_device": [
+   {
+    "key": "253952/1",
+    "reused": 0,
+    "cached_blocks": 3971,
+    "tier.page_stores": 3971,
+    "tier.payload_stores": 4
+   }
+  ],
+  "out_off_r5 r0 holon_host": [
+   {
+    "key": "253952/1",
+    "reused": 0,
+    "cached_blocks": 3971,
+    "tier.page_stores": 3971,
+    "tier.payload_stores": 4,
+    "qsa.dma.kv.dma_steps": 31,
+    "qsa.dma.kv.dma_runs": 31,
+    "qsa.dma.idx_raw.dma_steps": 31,
+    "qsa.dma.idx_raw.dma_runs": 31
+   }
+  ],
+  "out_off_r5 r0 strata": [
+   {
+    "key": "253952/1",
+    "reused": 0
+   }
+  ],
+  "out_off_r5 r1 strata": [
+   {
+    "key": "253952/1",
+    "reused": 0
+   }
+  ],
+  "out_off_r5 r1 holon_host": [
+   {
+    "key": "253952/1",
+    "reused": 0,
+    "cached_blocks": 3971,
+    "tier.page_stores": 3971,
+    "tier.payload_stores": 4,
+    "qsa.dma.kv.dma_steps": 31,
+    "qsa.dma.kv.dma_runs": 31,
+    "qsa.dma.idx_raw.dma_steps": 31,
+    "qsa.dma.idx_raw.dma_runs": 31
+   }
+  ],
+  "out_off_r5 r1 holon_device": [
+   {
+    "key": "253952/1",
+    "reused": 0,
+    "cached_blocks": 3971,
+    "tier.page_stores": 3971,
+    "tier.payload_stores": 4
+   }
+  ],
+  "out_off_r5 r2 holon_device": [
+   {
+    "key": "253952/1",
+    "reused": 0,
+    "cached_blocks": 3971,
+    "tier.page_stores": 3971,
+    "tier.payload_stores": 4
+   }
+  ],
+  "out_off_r5 r2 holon_host": [
+   {
+    "key": "253952/1",
+    "reused": 0,
+    "cached_blocks": 3971,
+    "tier.page_stores": 3971,
+    "tier.payload_stores": 4,
+    "qsa.dma.kv.dma_steps": 31,
+    "qsa.dma.kv.dma_runs": 31,
+    "qsa.dma.idx_raw.dma_steps": 31,
+    "qsa.dma.idx_raw.dma_runs": 31
+   }
+  ],
+  "out_off_r5 r2 strata": [
+   {
+    "key": "253952/1",
+    "reused": 0
+   }
+  ]
+ },
+ "strata_prompt_cache": "serve default: no --prompt-cache given, so 6 checkpoints (engine default); Strata exposes no eviction counters",
+ "arms": {
+  "off": [
+   {
+    "name": "holon_device",
+    "engine": "holon",
+    "lock": "plans/unsloth/Qwen4-35B-A3B-GGUF/Qwen4-35B-A3B-UD-Q4_K_XL@1de1def5050b865f/rtx-5090/cu130-torch2.11/12.lock",
+    "ctx": 262144,
+    "seqs": 4,
+    "flags": "--auto --max-draft-tokens 0",
+    "lock_sha256": "9b7ad5fc620fab571e4e65698ef826739665e923d6d467f54a8c864ca186c739"
+   },
+   {
+    "name": "holon_host",
+    "engine": "holon",
+    "lock": "plans/unsloth/Qwen4-35B-A3B-GGUF/Qwen4-35B-A3B-UD-Q4_K_XL@1de1def5050b865f/rtx-5090/cu130-torch2.11/12.lock",
+    "ctx": 262144,
+    "seqs": 4,
+    "flags": "--auto --max-draft-tokens 0 --plugin-options qsa.kv=host",
+    "lock_sha256": "9b7ad5fc620fab571e4e65698ef826739665e923d6d467f54a8c864ca186c739"
+   },
+   {
+    "name": "strata",
+    "engine": "strata",
+    "ctx": 262144,
+    "flags": "--pack <dir>/pack-UD-Q4_K_XL --expert-profile <dir>/expert-profile-40x256.bin --expert-cache auto --prefill 4096 --vram-reserve-mib 512 --kv int8 --kv-resident 32768 --spec 2 --suffix-draft 0"
+   }
+  ],
+  "mtp": [
+   {
+    "name": "holon_device",
+    "engine": "holon",
+    "lock": "plans/unsloth/Qwen4-35B-A3B-GGUF/Qwen4-35B-A3B-UD-Q4_K_XL@1de1def5050b865f/rtx-5090/cu130-torch2.11/12.lock",
+    "ctx": 262144,
+    "seqs": 4,
+    "flags": "--auto",
+    "lock_sha256": "9b7ad5fc620fab571e4e65698ef826739665e923d6d467f54a8c864ca186c739"
+   },
+   {
+    "name": "holon_host",
+    "engine": "holon",
+    "lock": "plans/unsloth/Qwen4-35B-A3B-GGUF/Qwen4-35B-A3B-UD-Q4_K_XL@1de1def5050b865f/rtx-5090/cu130-torch2.11/12.lock",
+    "ctx": 262144,
+    "seqs": 4,
+    "flags": "--auto --plugin-options qsa.kv=host",
+    "lock_sha256": "9b7ad5fc620fab571e4e65698ef826739665e923d6d467f54a8c864ca186c739"
+   },
+   {
+    "name": "strata",
+    "engine": "strata",
+    "ctx": 262144,
+    "flags": "--pack <dir>/pack-UD-Q4_K_XL --expert-profile <dir>/expert-profile-40x256.bin --expert-cache auto --prefill 4096 --vram-reserve-mib 512 --kv int8 --kv-resident 32768 --mtp <dir>/strata-setup-rt --spec 3 --spec-min-p 0.5"
+   }
+  ]
+ },
+ "date": "2026-12-13",
+ "model": "unsloth/Qwen4-35B-A3B-GGUF UD-Q4_K_XL, hub revision 85a51187 (file @1de1def5050b865f)",
+ "lock": "rtx-5090 12.lock (262144, device), as served; holon_host adds qsa.kv=host (reported)",
+ "protocol": "offload_ctx ABBA 3 rounds at --ctx 262144; every process's untimed warm-up the first 32,768 ids of qwen4-long's 253952/2 (256 generated); prefill: 5 run plans of cold distinct prompts within the device index pool (313,920 tokens); decode: a context a run, its prefix primed once untimed, 3 (off) / 8 (mtp) 1,024-token tails, 256 greedy ignoring EOS; clocks screened before and after each item",
+ "clock_screens": {
+  "before": {
+   "tok_s": 763.7,
+   "sm_mhz": {
+    "p10": 2827.0,
+    "p50": 2872.0,
+    "p90": 2895.0
+   },
+   "slowdown_share": 0.003,
+   "power_cap_share": 0.472,
+   "steady": true
+  },
+  "after_off_r1": {
+   "tok_s": 761.8,
+   "sm_mhz": {
+    "p10": 2820.0,
+    "p50": 2827.0,
+    "p90": 2872.0
+   },
+   "slowdown_share": 0.0,
+   "power_cap_share": 0.795,
+   "steady": true
+  },
+  "after_off_r2": {
+   "tok_s": 761.7,
+   "sm_mhz": {
+    "p10": 2820.0,
+    "p50": 2827.0,
+    "p90": 2872.0
+   },
+   "slowdown_share": 0.0,
+   "power_cap_share": 0.861,
+   "steady": true
+  },
+  "after_off_r3": {
+   "tok_s": 762.0,
+   "sm_mhz": {
+    "p10": 2820.0,
+    "p50": 2850.0,
+    "p90": 2872.0
+   },
+   "slowdown_share": 0.005,
+   "power_cap_share": 0.834,
+   "steady": true
+  },
+  "after_off_r4": {
+   "tok_s": 761.8,
+   "sm_mhz": {
+    "p10": 2820.0,
+    "p50": 2835.0,
+    "p90": 2872.0
+   },
+   "slowdown_share": 0.005,
+   "power_cap_share": 0.784,
+   "steady": true
+  },
+  "after_off_r5": {
+   "tok_s": 762.4,
+   "sm_mhz": {
+    "p10": 2820.0,
+    "p50": 2850.0,
+    "p90": 2872.0
+   },
+   "slowdown_share": 0.0,
+   "power_cap_share": 0.83,
+   "steady": true
+  },
+  "after_mtp_r1": {
+   "tok_s": 761.7,
+   "sm_mhz": {
+    "p10": 2820.0,
+    "p50": 2827.0,
+    "p90": 2872.0
+   },
+   "slowdown_share": 0.0,
+   "power_cap_share": 0.811,
+   "steady": true
+  },
+  "after_mtp_r2": {
+   "tok_s": 761.6,
+   "sm_mhz": {
+    "p10": 2820.0,
+    "p50": 2827.0,
+    "p90": 2872.0
+   },
+   "slowdown_share": 0.0,
+   "power_cap_share": 0.81,
+   "steady": true
+  },
+  "after_mtp_r3": {
+   "tok_s": 761.7,
+   "sm_mhz": {
+    "p10": 2820.0,
+    "p50": 2850.0,
+    "p90": 2872.0
+   },
+   "slowdown_share": 0.0,
+   "power_cap_share": 0.811,
+   "steady": true
+  },
+  "after_mtp_r4": {
+   "tok_s": 761.9,
+   "sm_mhz": {
+    "p10": 2820.0,
+    "p50": 2850.0,
+    "p90": 2872.0
+   },
+   "slowdown_share": 0.005,
+   "power_cap_share": 0.837,
+   "steady": true
+  },
+  "after_mtp_r5": {
+   "tok_s": 761.6,
+   "sm_mhz": {
+    "p10": 2820.0,
+    "p50": 2850.0,
+    "p90": 2872.0
+   },
+   "slowdown_share": 0.005,
+   "power_cap_share": 0.821,
+   "steady": true
+  },
+  "after_off_off_d32k": {
+   "tok_s": 762.7,
+   "sm_mhz": {
+    "p10": 2820.0,
+    "p50": 2857.0,
+    "p90": 2880.0
+   },
+   "slowdown_share": 0.0,
+   "power_cap_share": 0.816,
+   "steady": true
+  },
+  "after_off_off_d64k": {
+   "tok_s": 762.4,
+   "sm_mhz": {
+    "p10": 2820.0,
+    "p50": 2850.0,
+    "p90": 2880.0
+   },
+   "slowdown_share": 0.0,
+   "power_cap_share": 0.772,
+   "steady": true
+  },
+  "after_off_off_d128k": {
+   "tok_s": 761.8,
+   "sm_mhz": {
+    "p10": 2820.0,
+    "p50": 2850.0,
+    "p90": 2872.0
+   },
+   "slowdown_share": 0.0,
+   "power_cap_share": 0.838,
+   "steady": true
+  },
+  "after_off_off_d248k": {
+   "tok_s": 761.8,
+   "sm_mhz": {
+    "p10": 2820.0,
+    "p50": 2842.0,
+    "p90": 2872.0
+   },
+   "slowdown_share": 0.0,
+   "power_cap_share": 0.822,
+   "steady": true
+  },
+  "after_mtp_mtp_d32k": {
+   "tok_s": 762.2,
+   "sm_mhz": {
+    "p10": 2820.0,
+    "p50": 2850.0,
+    "p90": 2880.0
+   },
+   "slowdown_share": 0.0,
+   "power_cap_share": 0.77,
+   "steady": true
+  },
+  "after_mtp_mtp_d64k": {
+   "tok_s": 762.0,
+   "sm_mhz": {
+    "p10": 2820.0,
+    "p50": 2850.0,
+    "p90": 2880.0
+   },
+   "slowdown_share": 0.005,
+   "power_cap_share": 0.763,
+   "steady": true
+  },
+  "after_mtp_mtp_d128k": {
+   "tok_s": 761.7,
+   "sm_mhz": {
+    "p10": 2820.0,
+    "p50": 2850.0,
+    "p90": 2872.0
+   },
+   "slowdown_share": 0.0,
+   "power_cap_share": 0.826,
+   "steady": true
+  },
+  "after_mtp_mtp_d248k": {
+   "tok_s": 761.6,
+   "sm_mhz": {
+    "p10": 2820.0,
+    "p50": 2827.0,
+    "p90": 2872.0
+   },
+   "slowdown_share": 0.0,
+   "power_cap_share": 0.822,
+   "steady": true
+  }
+ },
+ "triton_cache_writes_in_timed_spans": 0,
+ "host_mtp_32k_note": "holon_host MTP prefill span 32768/2 (and 65536/0) about 13.1K / 12.8K tok/s against 15.8K / 15.2K on device in every round; its per-span counters equal the fast spans' (qsa kv / idx_raw / mtp.kv / mtp.idx_raw dma_steps and dma_runs 4 each, tier page_stores 516, payload_stores 4); stats() exposes no DMA bytes or stage host reads vs hits"
+}

@@ -15,7 +15,9 @@ the file as `blk.8.*`, docs/dev/v1-qwen4-35b.md acceptance 2(a)) is pinned too, 
 output mixer's x, the indexer's selected token sets per QSA layer and position, and PLE's row ids, all from HF's
 one-shot forward under D2's tie rule, and the MTP head's output by the judge's pooled reference over the pack's
 tensors (`mtp_x`) and over HF's own (`mtp_hf`); a rewrite keeps every key it had bitwise. Importing this module needs
-no transformers with `qwen4_exp`; building does (the golden venv).
+no transformers with `qwen4_exp`; building does (the golden venv). `random_gguf` does not: it writes the merged file's
+layout in-process, random weights at a 1,024-token vocabulary, for tests comparing the engine with itself (they need
+no host file, so they never skip).
 
     python -m holon_testing.qwen4exp_files --out <dir> --llama <llama.cpp 27c7a76> --strata <Strata 296b59d> \
         [--fixtures]
@@ -31,6 +33,8 @@ import pathlib
 import subprocess
 import sys
 
+import gguf
+import numpy as np
 import torch
 from safetensors.torch import save_file
 
@@ -231,6 +235,136 @@ def fixtures(model: torch.nn.Module, pack: pathlib.Path | None = None
 
 def load_fixtures() -> tuple[dict[str, torch.Tensor], dict[str, str]]:
     return gguf_files.load_fixtures(FIXTURES)
+
+
+# `random_gguf`: the merged tiny file (`MERGED_GGUF_SHA256`) as the engine sees it, built in-process at a small
+# vocabulary: no transformers, converter or hub cache, so the tests that compare the engine with itself run everywhere.
+VOCAB = 1024
+ENDOFTEXT, IM_END, IMAGE = VOCAB - 3, VOCAB - 2, VOCAB - 1      # (248044: PLE's EOS, BOS, pad; 248046: EOS; 248056)
+_V = gguf.GGUFValueType
+
+
+def _bpe() -> tuple[list[str], list[str]]:
+    """A tiny byte-level BPE: GPT-2's 256-symbol byte alphabet (Qwen's first tokens, in its order), pairs of its first
+    28 symbols merged, then the three specials (CONTROL): any text encodes, and `source.tokenizer()` builds."""
+    keep = [*range(ord("!"), ord("~") + 1), *range(ord("¡"), ord("¬") + 1), *range(ord("®"), ord("ÿ") + 1)]
+    alphabet = [chr(b) for b in keep] + [chr(256 + n) for n in range(256 - len(keep))]
+    pairs = [(a, b) for a in alphabet[:28] for b in alphabet[:28]][:ENDOFTEXT - 256]
+    return alphabet + [a + b for a, b in pairs] + ["<|endoftext|>", "<|im_end|>", "<|image_pad|>"], [
+        f"{a} {b}" for a, b in pairs]
+
+
+_TOKENS, _MERGES = _bpe()
+_KEYS = (                               # db7654fe6's keys of the tiny file, in its order (`.`: `qwen4exp.`)
+    ("general.type", _V.STRING, "model"), ("general.name", _V.STRING, NAME),
+    ("general.size_label", _V.STRING, "8x33M"), (".block_count", _V.UINT32, 9),
+    (".context_length", _V.UINT32, 32768), (".embedding_length", _V.UINT32, 64),
+    (".attention.head_count", _V.UINT32, 4), (".attention.head_count_kv", _V.UINT32, 2),
+    (".rope.dimension_sections", _V.INT32, [3, 3, 2, 0]), (".rope.freq_base", _V.FLOAT32, 1e7),
+    (".attention.layer_norm_rms_epsilon", _V.FLOAT32, 1e-6), (".expert_count", _V.UINT32, 8),
+    (".expert_used_count", _V.UINT32, 2), (".attention.key_length", _V.UINT32, 64),
+    (".attention.value_length", _V.UINT32, 64), ("general.file_type", _V.UINT32, 0),
+    (".expert_feed_forward_length", _V.UINT32, 64), (".expert_shared_feed_forward_length", _V.UINT32, 64),
+    (".nextn_predict_layers", _V.UINT32, 1), (".ssm.conv_kernel", _V.UINT32, 4), (".ssm.state_size", _V.UINT32, 32),
+    (".ssm.group_count", _V.UINT32, 2), (".ssm.time_step_rank", _V.UINT32, 6), (".ssm.inner_size", _V.UINT32, 192),
+    (".attention.recurrent_layers", _V.BOOL, [True, True, True, False, True, True, True, False, False]),
+    (".full_attention_interval", _V.UINT32, 4), (".rope.dimension_count", _V.UINT32, 16),
+    (".hyper_connection.count", _V.UINT32, 4), (".hyper_connection.low_rank", _V.UINT32, 16),
+    (".attention.indexer.head_count", _V.UINT32, 2), (".attention.indexer.key_length", _V.UINT32, 32),
+    (".attention.indexer.top_k", _V.UINT32, 16), (".attention.compress_ratios", _V.INT32, [0, 0, 0, 4, 0, 0, 0, 4, 4]),
+    (".ple.layers", _V.INT32, [1]), (".ple.ngram_size", _V.UINT32, 3), (".ple.heads_per_ngram", _V.UINT32, 2),
+    (".ple.conv_kernel", _V.UINT32, 4), (".ple.eos_token_id", _V.UINT32, ENDOFTEXT),
+    (".ple.image_token_id", _V.UINT32, IMAGE), (".embedding_length_per_layer_input", _V.UINT32, 16),
+    (".ple.layer_multipliers", _V.UINT64, [23703573157769, 20109073645365, 8052911324071]),
+    (".ple.head_offsets", _V.UINT64, [0, 1009, 2022, 3041]),
+    (".ple.head_vocab_sizes", _V.UINT64, [1009, 1013, 1019, 1021]), ("general.quantization_version", _V.UINT32, 2),
+    ("tokenizer.ggml.model", _V.STRING, "gpt2"), ("tokenizer.ggml.pre", _V.STRING, "qwen35"),
+    ("tokenizer.ggml.tokens", _V.STRING, _TOKENS),
+    ("tokenizer.ggml.token_type", _V.INT32, [1] * ENDOFTEXT + [3] * (VOCAB - ENDOFTEXT)),
+    ("tokenizer.ggml.merges", _V.STRING, _MERGES), ("tokenizer.ggml.eos_token_id", _V.UINT32, IM_END),
+    ("tokenizer.ggml.padding_token_id", _V.UINT32, ENDOFTEXT), ("tokenizer.ggml.bos_token_id", _V.UINT32, ENDOFTEXT),
+    ("tokenizer.ggml.add_bos_token", _V.BOOL, False), ("tokenizer.ggml.add_eos_token", _V.BOOL, False),
+    ("tokenizer.chat_template", _V.STRING, "{% for m in messages %}{{ m['content'] }}{% endfor %}"),
+    ("tokenizer.ggml.normalizer.nfc", _V.BOOL, True), ("tokenizer.ggml.clean_spaces", _V.BOOL, False))
+
+
+def _layout() -> list[tuple[str, tuple[int, ...]]]:
+    """The tiny file's tensors in db7654fe6's order with their GGUF dims (ne0 first; all f32): GDN's and the HC's
+    projections merged, PLE at layer 1 (the table between its tensors), QSA at 3 and 7, the MTP block as `blk.8.*`."""
+    h, wide = 64, 256                                                    # the hidden size; four streams of it
+    hc = lambda half: [(f"hc_{half}_norm.weight", (wide,)), (f"hc_{half}_down_inject.weight", (wide, 20)),  # noqa: E731
+                       (f"hc_{half}_up.weight", (16, wide))]
+    gdn = [("ssm_a", (6,)), ("ssm_conv1d.weight", (4, 320)), ("ssm_dt.bias", (6,)),
+           ("ssm_beta_alpha.weight", (h, 12)), ("attn_qkv_gate.weight", (h, 512)), ("ssm_norm.weight", (32,)),
+           ("ssm_out.weight", (192, h))]
+    ffn = [*((f"ffn_{g}_exps.weight", (h, h, 8)) for g in ("down", "gate", "up")), ("ffn_gate_inp.weight", (h, 8)),
+           *((f"ffn_{g}_shexp.weight", (h, h)) for g in ("down", "gate", "up")), ("ffn_gate_inp_shexp.weight", (h, 1))]
+    qsa = [("indexer.q_proj.weight", (h, 64)), ("indexer.k_proj.weight", (h, 32)), ("indexer.k_norm.weight", (32,)),
+           ("indexer.q_norm.weight", (32,)), ("attn_k_norm.weight", (64,)), ("attn_k.weight", (h, 128)),
+           ("attn_output.weight", (256, h)), ("attn_q_norm.weight", (64,)), ("attn_q.weight", (h, 512)),
+           ("attn_v.weight", (h, 128))]
+    ple = [("ple_conv1d.weight", (4, wide)), ("ple_key.weight", (h, wide)), *(
+        (f"ple_norm_{g}.weight", (wide,)) for g in ("conv", "key", "query"))]
+    out = [("output.weight", (h, VOCAB)), ("token_embd.weight", (h, VOCAB)), ("output_hc_norm.weight", (wide,)),
+           ("output_hc_down.weight", (wide, 16)), ("output_hc_up.weight", (16, wide))]
+    for i in range(8):
+        full = i % 4 == 3
+        out += [(f"blk.{i}.{n}", d) for n, d in hc("attn") + ([] if full else gdn) + ffn + hc("ffn") +
+                (qsa if full else []) + (ple if i == 1 else [])]
+        if i == 1:
+            out += [("per_layer_token_embd.weight", (16, 4096)), ("blk.1.ple_value.weight", (h, h))]
+    head = [("nextn.eh_proj.weight", (2 * h, h)), ("nextn.hc_head_norm.weight", (wide,)),
+            ("nextn.hc_head_down.weight", (wide, 16)), ("nextn.hc_head_up.weight", (16, wide))]
+    return out + [(f"blk.8.{n}", d) for n, d in head + hc("attn") + ffn + hc("ffn") + qsa + [
+        ("nextn.enorm.weight", (h,)), ("nextn.hnorm.weight", (wide,))]]
+
+
+def _random(rng, name: str, dims: tuple[int, ...]):
+    """A tensor's values, distributed as the real tiny file's: N(0, 0.02) (the MTP block's 0.05), every
+    zero-centred norm stored as 1 + N(0, 0.5) (0.05), GDN's gated norm, `dt_bias` and PLE's conv N(0, 0.5), and
+    `ssm_a = −exp(N(0, 0.5))`."""
+    x = rng.standard_normal(dims[::-1], dtype="float32")
+    mtp = name.startswith("blk.8.")
+    if name.endswith("ssm_a"):
+        return -np.exp(0.5 * x)
+    if any(k in name for k in ("ssm_norm", "ssm_dt", "ple_conv1d")):
+        return 0.5 * x
+    if "norm" in name:
+        return 1 + (0.05 if mtp else 0.5) * x
+    return (0.05 if mtp else 0.02) * x
+
+
+def random_gguf(path: pathlib.Path, seed: int = 0) -> pathlib.Path:
+    """The merged tiny file's layout (`MERGED_GGUF_SHA256`: its keys, tensor names, shapes and f32) with random values
+    (`seed`, `_random`) and a `VOCAB`-token byte-level BPE (`_bpe`; the specials at `ENDOFTEXT`, `IM_END`, `IMAGE`,
+    PLE's EOS at `ENDOFTEXT`) at `path` (7.7 MB), for tests comparing the engine with itself (no HF reference).
+
+    So that the MTP head's drafts are accepted some of the time, not never as with random weights, the model is close
+    to a bigram both the trunk and the head read: the embedding at 10 times the real file's scale (it dominates the
+    residual), `output.weight`'s row π(i) the embedding's row i (π a random permutation: the trunk mostly predicts
+    π(token)), and the head's input projection the identity, times 2, on the embedding's half (it predicts π of the
+    token it is given). The blocks' share of the residual makes the trunk stray from π now and then: rows accepting
+    0, 1, 2 and 3 of 3 drafts all occur."""
+    rng = np.random.default_rng(seed)
+    w = gguf.GGUFWriter(path, "qwen4exp")
+    for key, kind, value in _KEYS:
+        key = f"qwen4exp{key}" if key.startswith(".") else key
+        if isinstance(value, list):
+            w.add_key_value(key, value, _V.ARRAY, sub_type=kind)
+        else:
+            w.add_key_value(key, value, kind)
+    tensors = {name: _random(rng, name, dims) for name, dims in _layout()}
+    emb = tensors["token_embd.weight"]
+    emb *= 10
+    tensors["output.weight"][rng.permutation(VOCAB)] = emb
+    tensors["blk.8.nextn.eh_proj.weight"][:, :64] = 2 * np.eye(64, dtype=np.float32)
+    for name, x in tensors.items():
+        w.add_tensor(name, x)
+    w.write_header_to_file()
+    w.write_kv_data_to_file()
+    w.write_tensors_to_file()
+    w.close()
+    return path
 
 
 def main() -> None:

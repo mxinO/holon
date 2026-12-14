@@ -92,19 +92,21 @@ def test_a_gpu_is_shared_by_a_display_or_a_process_outside_holon(monkeypatch, ca
     assert platform.gpu_shared(torch.device("cuda")) == want
 
 
-@pytest.mark.parametrize("case", ["no fill pool", "fill at its preference", "fill short, headless",
-                                  "fill short, shared"])
-def test_the_slack_is_measured_only_where_a_cache_is_short(monkeypatch, case):
+@pytest.mark.parametrize(("case", "loaded"), [("no fill pool", 0), ("fill at its preference", 0)] + [
+    (case, loaded) for case in ("fill short, headless", "fill short, shared") for loaded in (0, 96 << 20, 200 << 20)])
+def test_the_slack_is_measured_only_where_a_cache_is_short(monkeypatch, case, loaded):
     """D2: 10% of the free memory (today's 0.9) unless a fill pool would stay below its preference there; then the
-    reserve (1 GiB on a shared card, 256 MiB headless), at most those 10%."""
+    reserve: 256 MiB less the warm-up's kernel modules (out of the free read already), at least 128 MiB, plus 768 MiB
+    on a shared card, at most those 10%."""
     ledger = Ledger(torch.device("cpu"))
     ledger.request("state.kv", unit_bytes=GiB // 8, min_units=1, tokens_per_unit=16)
     if case != "no fill pool":
         ledger.plugin_pool("cache", unit_bytes=GiB // 4, pref_units=64 if "short" in case else 4, fill=True)
     monkeypatch.setattr(platform, "gpu_shared", lambda device: "drives a display" if "shared" in case else "")
     executor = types.SimpleNamespace(device=torch.device("cpu"))
-    slack = Executor.slack(executor, ledger, free=10 * GiB, peak=GiB)
-    want = {"fill short, headless": 256 << 20, "fill short, shared": GiB}       # (the 10%: 1 GiB)
+    slack = Executor.slack(executor, ledger, free=10 * GiB, peak=GiB, loaded=loaded)
+    reserve = max(128 << 20, (256 << 20) - loaded)
+    want = {"fill short, headless": reserve, "fill short, shared": (768 << 20) + reserve}     # (the 10%: 1 GiB)
     assert slack == want.get(case, GiB) and executor.memory_note and "allocator" not in executor.memory_note
 
 

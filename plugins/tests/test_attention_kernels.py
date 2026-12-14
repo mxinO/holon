@@ -44,11 +44,12 @@ def _case(rows: list[tuple[int, int]], heads: int, kv_heads: int, head_dim: int,
 
 
 def _kernel(op: str, provider: str, heads: int, kv_heads: int, head_dim: int, dtype: str = "bfloat16",
-            layout: str = "kv.hnd", **masks):
-    """The kernel `provider` offers for `op`; `masks`: verify's `causal` / `window` facts, given when not default."""
+            layout: str = "kv.hnd", **more):
+    """The kernel `provider` offers for `op`; `more`: other facts — verify's `causal` / `window`, given when not
+    default, `device_table` — or another `page`."""
     ctx = BuildContext(PluginSet(discover()), torch.device("cuda"), options={"kernels": {op: provider}})
     facts = {"heads": heads, "kv_heads": kv_heads, "head_dim": head_dim, "page": PAGE, "q_dtype": dtype,
-             "kv_dtype": kv_dtype(layout, dtype), "layout": layout, "max_seqs": MAX_SEQS} | masks
+             "kv_dtype": kv_dtype(layout, dtype), "layout": layout, "max_seqs": MAX_SEQS} | more
     return ctx.select_kernel(f"{op}@1", site="test", **facts).impl(ctx, **facts)
 
 
@@ -140,7 +141,8 @@ def test_selection_prefers_fast_kernels_and_never_falls_back_to_a_reference():
 @pytest.mark.parametrize("layout", ["kv.hnd", "kv.hnd.q8_0"])
 def test_masks_select_only_kernels_that_implement_them(layout):
     # A sliding-window or non-causal site never runs on a kernel that would ignore its facts: no prefill implements
-    # them on the GPU yet (the build fails), Triton's decode and verify do.
+    # them on the GPU yet (the build fails), Triton's decode and verify do. FlashInfer plans from the host table, so it
+    # refuses a `device_table` site (docs/dev/v1-long-context.md D7).
     facts = {"heads": 32, "kv_heads": 8, "head_dim": 128, "page": PAGE, "q_dtype": "bfloat16",
              "kv_dtype": kv_dtype(layout, "bfloat16"), "layout": layout, "max_seqs": MAX_SEQS}
     ctx = BuildContext(PluginSet(discover()), torch.device("cuda"))
@@ -149,6 +151,9 @@ def test_masks_select_only_kernels_that_implement_them(layout):
             ctx.select_kernel("attention.paged_prefill@1", site="t", **facts, **masks)
         for op in ("attention.paged_decode@1", "attention.paged_verify@1"):
             assert ctx.select_kernel(op, site="t", **facts, **masks).provider == "kernels.triton_attn"
+    for op in ("attention.paged_prefill@1", "attention.paged_decode@1"):
+        assert "kernels.flashinfer" in {s.provider for s in ctx.candidates(op, facts)} or layout != "kv.hnd"
+        assert "kernels.flashinfer" not in {s.provider for s in ctx.candidates(op, facts | {"device_table": True})}
 
 
 @pytest.mark.parametrize("geometry", [(32, 1, 128), (24, 1, 256)])

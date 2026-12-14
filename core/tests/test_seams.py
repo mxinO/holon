@@ -25,6 +25,7 @@ from holon.core.engine import Engine, EngineConfig
 from holon.core.memory import Copies, Ledger, OutOfUnits, run_mem_ops
 from holon.core.plugins import PluginError, PluginSet, discover
 from holon_testing.ref_kernels.kernels import RMSNorm
+from torch.multiprocessing.reductions import StorageWeakRef
 
 UNIT = 64                              # bytes per unit of the toy's pools
 CUDA = pytest.mark.skipif(not torch.cuda.is_available(), reason="needs a GPU")
@@ -72,11 +73,16 @@ class Toy:
         self.events.append("shutdown")
         self.idle_at_shutdown = self.idle()
 
+    def stats(self) -> dict[str, int]:
+        return {"commits": len(self.observed)}
+
 
 class ToyNorm(RMSNorm):
-    def __init__(self, ctx, slow: int = 0, **facts) -> None:
+    def __init__(self, ctx, slow: int = 0, clash: bool = False, **facts) -> None:
         super().__init__(ctx, **facts)
         self.toy, self.slow = ctx.shared("tests.toy", Toy), slow
+        if clash:                                     # a reporter whose names "tests.toy"'s could take
+            ctx.shared("tests", lambda c: types.SimpleNamespace(stats=lambda: {"toy.commits": 0}))
 
     def __call__(self, x, weight):
         toy = self.toy
@@ -88,9 +94,10 @@ class ToyNorm(RMSNorm):
         return super().__call__(x, weight)
 
 
-def _plugins(slow: int = 0) -> PluginSet:
+def _plugins(slow: int = 0, clash: bool = False) -> PluginSet:
     plugins = PluginSet(discover())
-    plugins.regs.kernels.add("rmsnorm", KernelSpec("rmsnorm", "tests.toy", functools.partial(ToyNorm, slow=slow),
+    norm = functools.partial(ToyNorm, slow=slow, clash=clash)
+    plugins.regs.kernels.add("rmsnorm", KernelSpec("rmsnorm", "tests.toy", norm,
                                                    Constraint(devices=frozenset({"cpu", "cuda"})),
                                                    props=frozenset({"graph_safe"})))
     return plugins
@@ -118,7 +125,8 @@ def test_shared_objects_live_with_the_engine_and_edit_at_launch_c_plus_2(tiny, d
     each (the GPU's startup profile materializes twice); a step's device writes and its MemOp landing ahead of its
     forward, the telemetry each step leaves read at its commit — at depth 0, at depth 1 and from CUDA graphs; a failing
     commit stops the engine, the step launched before it still tracked; shut down once the device is idle, and
-    released; the loop pinned to `loop_core`; no new shared object once the hooks have run."""
+    released; the loop pinned to `loop_core`; no new shared object once the hooks have run; its counters in the
+    engine's stats."""
     core = max(os.sched_getaffinity(0))
     affinity = os.sched_getaffinity(0)
     dtype = torch.float32 if device == "cpu" else torch.bfloat16
@@ -150,6 +158,10 @@ def test_shared_objects_live_with_the_engine_and_edit_at_launch_c_plus_2(tiny, d
     assert {c: toy.observed[c][:2] for c in steps} == want
     decode = {toy.observed[c][2] for c in steps[-4:]}
     assert len(decode) == 1 and decode.pop() > 0                  # zeroed every step: no step counts another's
+    assert engine.stats()["tests.toy.commits"] == len(steps)          # a shared object's counters (`Reports`) …
+    if device == "cpu" and not overlap:                               # … whose names another's could take: refused
+        with pytest.raises(PluginError, match=r"\('tests', 'tests.toy'\)"):
+            Engine(dataclasses.replace(cfg, loop_core=None), _plugins(clash=True))
     if device == "cuda":
         assert engine.stats()["graphs"] > 0
     with pytest.raises(PluginError, match="its hooks would not run"):
@@ -236,7 +248,8 @@ def test_fill_pools_grow_by_priority_past_the_paged_floor(budget, sizes):
 def test_units_demoted_to_host_and_back_are_bitwise_and_a_late_copy_stalls_its_step(device):
     """S2: MemOps between device and host pools (two segments a unit) on the copy stream — after a step's work,
     without blocking the host, landing by a later step's launch, which waits for a late copy rather than reading what
-    was there; the mapped host pool's device alias is its memory; it is released with its last user."""
+    was there; the mapped host pool's device alias is its memory; it is released with its last user; a pool's device
+    views, made once a buffer, keep none past a free."""
     device = torch.device(device)
     cuda = device.type == "cuda"
     ledger = Ledger(device, host_memory=1 << 20)
@@ -275,7 +288,16 @@ def test_units_demoted_to_host_and_back_are_bitwise_and_a_late_copy_stalls_its_s
         copies.add([host_to_host], 3)
     with pytest.raises(ValueError, match="two host pools"):
         run_mem_ops([dataclasses.replace(host_to_host, after=None)], ledger.pools, "pre_forward")
-    del ledger, host, dev, units, copies                    # dropped, not closed
+    del units                     # a pool's device views: made once a buffer, none keeping one it no longer has
+    assert dev.device_view(torch.uint8, (2, 4, 2048)) is dev.device_view(torch.uint8, (2, 4, 2048))
+    old = StorageWeakRef(dev.buffer.untyped_storage()), StorageWeakRef(host.buffer.untyped_storage())
+    ledger.free()                                           # as after the profile: the device pools' buffers go
+    gc.collect()
+    assert old[0].expired() and not old[1].expired()
+    ledger.free(host=True)                                  # as at close: the host pools' too
+    gc.collect()
+    assert old[1].expired()
+    del ledger, host, dev, copies                           # dropped, not closed
     gc.collect()
     platform.host_memory(2 * 4096, device, mapped=True)     # registers, mostly at the same pages: unregistered first
 
@@ -380,3 +402,29 @@ print(platform.peak_memory(device, fragmenting))
 """
     out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True)
     assert int(out.stdout.split()[-1]) >= 104 << 20
+
+
+@CUDA
+def test_the_allocator_setting_is_checked_past_a_callers_earlier_segments():
+    """A Python-API caller's CUDA memory from before the engine (a block held in a non-expandable segment, its hole
+    free) does not refuse the start, where a small pool taking that hole once did; a setting that does not take is
+    still refused. In a process of its own: the allocator's segments and setting are the process's."""
+    import subprocess
+
+    code = """
+import sys, torch
+from holon.core import platform
+device = torch.device("cuda")
+held = torch.empty(3 << 20, dtype=torch.uint8, device=device)     # a 20 MiB segment, 17 MiB of it a free hole
+if sys.argv[1] == "inert":
+    torch._C._accelerator_setAllocatorSettings = lambda settings: None
+try:
+    platform.configure_allocator(device)
+    print("ok")
+except RuntimeError:
+    print("refused")
+"""
+    outs = [subprocess.run([sys.executable, "-c", code, arg], capture_output=True, text=True, check=True,
+                           env={k: v for k, v in os.environ.items() if k != "PYTORCH_CUDA_ALLOC_CONF"}).stdout.split()
+            for arg in ("set", "inert")]
+    assert outs == [["ok"], ["refused"]], outs

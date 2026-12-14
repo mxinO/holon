@@ -151,3 +151,44 @@ def test_lock_overrides_rebuild_settings_and_prefer_each_op():
 
 def test_uncovered_sites_lack_determinism():
     assert locks.uncovered(_plan()) == ("std.ops.rmsnorm[dim=64]/rmsnorm@1",)
+
+
+def test_source_records_the_revision_once(tmp_path, monkeypatch):
+    """`source.toml` (`locks.record_source`): from the hub-cache path a lock was measured on (a file in a snapshot's
+    subdirectory included), the commit and its date (UTC); written once, never edited; not written offline, nor for
+    another build (naming both) or another repository (a mirror); nothing for a local path."""
+    import datetime
+
+    import huggingface_hub
+    from huggingface_hub import constants
+
+    commits = []
+    plus2 = datetime.timezone(datetime.timedelta(hours=2))
+
+    def listed(api, repo, revision):
+        commits.append((repo, revision))
+        return [type("Commit", (), {"created_at": datetime.datetime(2025, 7, 1, 14, 30, 5, 7, plus2)})()]
+    monkeypatch.setattr(huggingface_hub.HfApi, "list_repo_commits", listed)
+    model_id, rev = "org/repo/M-Q4_K_M@0123456789abcdef", "a" * 40
+    snapshot = tmp_path / "hub" / "models--org--repo" / "snapshots" / rev
+    gguf, path = snapshot / "Q4" / "M-Q4_K_M.gguf", tmp_path / "plans" / model_id / "source.toml"
+    plans_dir = tmp_path / "plans"
+    assert locks.record_source(plans_dir, model_id, tmp_path / "M.gguf", model_id) == ""
+    assert f"is org/repo/M-Q4_K_M@fedcba9876543210, not the lock's {model_id}" in locks.record_source(
+        plans_dir, model_id, gguf, "org/repo/M-Q4_K_M@fedcba9876543210")
+    mirror = "org/mirror/M-Q4_K_M@0123456789abcdef"
+    assert f"org/repo is not {mirror}'s repository" in locks.record_source(plans_dir, mirror, gguf, model_id)
+    monkeypatch.setattr(constants, "HF_HUB_OFFLINE", True)                 # offline: nothing written, no hub call
+    assert "revision not recorded (offline)" in locks.record_source(plans_dir, model_id, gguf, model_id)
+    assert not path.exists() and commits == []
+    monkeypatch.setattr(constants, "HF_HUB_OFFLINE", False)
+    assert "wrote" in locks.record_source(plans_dir, model_id, gguf, model_id) and commits == [("org/repo", rev)]
+    text = path.read_text()
+    assert text.startswith("# Written by the holon tools; never edit by hand\n")
+    assert plans.source(plans_dir, model_id) == {"revision": rev, "date": datetime.datetime(2025, 7, 1, 12, 30, 5,
+                                                                                            tzinfo=datetime.UTC)}
+    other = tmp_path / "hub" / "models--org--repo" / "snapshots" / ("b" * 40) / "M-Q4_K_M.gguf"
+    assert "this lock's revision is bbbb" in locks.record_source(plans_dir, model_id, other, model_id)
+    assert "kept" in locks.record_source(plans_dir, model_id, gguf, model_id) and path.read_text() == text
+    hf = tmp_path / "hub" / "models--org--hf" / "snapshots" / rev                    # a safetensors directory
+    assert "wrote" in locks.record_source(plans_dir, "org/hf@0123456789abcdef", hf, "org/hf@0123456789abcdef")

@@ -6,7 +6,8 @@ through the build context.
 - `qsa_select@1` with head weights: exactly the oracle where its float32 scores have no near-ties (pooled keys from a
   few vectors, one of them zero: large ties the lower-block rule decides, at 0.0 and among negative scores); with
   continuous keys a valid top-k of the oracle's float64 scores within a recorded ε (near-tie swaps at the top-k edge
-  only); a query's scores the same bits alone and in a 128-row call.
+  only) and a748c69c's selection bit for bit (docs/dev/v1-long-context.md D8); a query's scores the same bits alone
+  and in a 128-row call.
 - `dsa_index@1`: prefill in two chunks per sequence (the second starting inside a block), padding tokens; raw keys
   and gates bitwise, pooled keys within `l0.check(f32, ratio)`; units laid out as the unit views its pool (raw keys,
   gates, pooled keys per unit).
@@ -28,6 +29,8 @@ from holon_judge import l0
 from holon_plugins.kernels.qsa_triton import kernel as qsa_kernel
 from holon_std.mixers.qsa import kernels as qsa_kernels
 from holon_std.mixers.qsa import reference as ref
+
+from .fixtures import qsa_select_a748c69c as frozen
 
 pytestmark = [pytest.mark.l0, pytest.mark.skipif(not torch.cuda.is_available(), reason="needs a GPU")]
 
@@ -122,7 +125,8 @@ def test_select_weights_ties(shape, zero):
 
 @pytest.mark.parametrize("shape", [GLM, TINY], ids=["glm", "tiny"])
 def test_select_weights_continuous(shape):
-    ours, oracle, (q, w, pooled, table), _ = _select(shape, palette=None, seed=1)
+    ours, oracle, (q, w, pooled, table), args = _select(shape, palette=None, seed=1)
+    assert torch.equal(frozen.qsa_select(*args[:5], RATIO, BUDGET, 512, args[5]).cpu(), ours)   # a748c69c's bits
     seq, pos = _addresses(SELECT_ROWS)
     top, worst, swaps = BUDGET // RATIO, 0.0, 0
     for t in range(len(seq)):

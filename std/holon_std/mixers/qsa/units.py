@@ -11,7 +11,8 @@ bits depend on whether a long one shares its step (D6; the snapshot fixes the sc
 over each whole sequence the same way, its pages made for the call. The indexer's q and k projections are two
 linears as llama.cpp's converter splits them, or with `fused_index_qk` one (`index_qk_proj`, q's rows then k's), as
 transformers stores them; split linears that can share one matmul are merged into `index_qk_proj` once loaded (one
-launch less per call)."""
+launch less per call). With `qsa.kv` streaming (`stream.py`, docs/dev/v1-long-context.md) the KV and raw index keys
+live in host RAM, read through a block cache or a staging region."""
 from __future__ import annotations
 
 import dataclasses
@@ -21,7 +22,7 @@ import torch
 from holon.api import Paged, Ref, StateSpec
 from torch import nn
 
-from . import kernels
+from . import kernels, stream
 from .reference import all_blocks, cos_sin
 
 GQA = "std.mixers.gqa@1"
@@ -38,6 +39,35 @@ def _call_pages(query_start: torch.Tensor, positions: torch.Tensor, page: int):
     seq = torch.repeat_interleave(torch.arange(rows, device=positions.device), lens).to(torch.int32)
     return rows * pages, table, seq, table[seq.long(), positions // page].long(), positions % page
 
+def _narrow(table: torch.Tensor, meta) -> torch.Tensor:
+    """The idx table cut to the step's columns (a view): `qsa_select@1`'s work follows the table's width, never its
+    bits (docs/dev/v1-long-context.md D8, rev 8)."""
+    return table if meta.cols is None else table[:, :meta.cols]
+
+
+class _SelectErrors:
+    """`qsa_select@1`'s optional `error` counters (rows past their table, D8 rev 8), each distinct one once (a provider
+    may share one across sites), copied to the host with each step's tokens (no sync of their own): a nonzero count
+    stops the engine at that step's commit."""
+
+    def __init__(self) -> None:
+        self.telemetry: dict[str, torch.Tensor] = {}
+
+    def after_commit(self, step, telemetry) -> None:
+        if bad := {site: int(n.sum()) for site, n in telemetry.items() if int(n.sum())}:
+            raise RuntimeError(f"qsa_select: rows past the idx table's width (a planner bug), by the counter's first "
+                               f"site: {bad}")
+
+
+def _watched(ctx, select, site: str):
+    """`select`, its `error` counter (where its provider keeps one) watched at every commit, under its first site."""
+    if (error := getattr(select, "error", None)) is not None:
+        telemetry = ctx.shared("std.mixers.qsa.select_errors", lambda root: _SelectErrors()).telemetry
+        if all(v is not error for v in telemetry.values()):
+            telemetry[site] = error
+    return select
+
+
 @dataclasses.dataclass(eq=False)
 class IndexMeta:
     """One step's indexer metadata for every QSA layer: the idx pages, whether the step attends densely, and (from
@@ -47,22 +77,24 @@ class IndexMeta:
     dense: bool
     tokens: int
     graph_key: Any
+    cols: int | None = None          # the idx table's columns the rows reach (key-less steps, which are never
+    #                                  captured, executor.py:388-390; None: the full table, as a graph's)
     seq: torch.Tensor | None = None
 
 
 class IndexPlanner:
-    mixes_row_kinds = True
+    mixes_row_kinds = True                               # (streamed: not, D5)
 
     def __init__(self, limit: int) -> None:
         self.limit = limit
 
     def plan_bounds(self, batch, pages) -> IndexMeta:
-        plan = batch.plan
-        lens = plan.n_query.tolist()
-        dense = bool(((plan.start_upper + plan.n_query) <= self.limit).all())
-        uniform = bool(lens) and not plan.n_decode and len(set(lens)) == 1 and (
-            lens[0] == 1 or bool((plan.n_logits == plan.n_query).all()))          # decode, or verify of one width
-        return IndexMeta(pages, dense, int(sum(lens)), ("qsa", len(lens), lens[0], dense) if uniform else None)
+        dense, key = stream.step_kind(batch.plan, self.limit)             # a key: decode, or verify of one width
+        cols = None
+        if key is None:   # the rows' reach (start_upper bounds each start), in 16 columns: 64 blocks, whole score tiles
+            reach = int((batch.plan.start_upper + batch.plan.n_query).max(initial=0))
+            cols = min(pages.table.shape[1], -(-reach // (16 * pages.page)) * 16)
+        return IndexMeta(pages, dense, int(batch.plan.n_query.sum()), None if key is None else ("qsa", *key), cols)
 
     def prepare_device(self, meta: IndexMeta, ctx) -> None:
         dev = ctx.batch.dev
@@ -71,9 +103,9 @@ class IndexPlanner:
         meta.seq = dev.slots[rows].to(torch.int32)
 
 
-def _gqa(params: dict) -> Ref:
+def _gqa(params: dict, mirror: bool = False) -> Ref:
     keys = ("heads", "kv_heads", "head_dim", "rope", "qk_norm", "output_gate", "causal", "window")
-    return Ref(GQA, **{k: params[k] for k in keys if k in params})
+    return Ref(GQA, **{k: params[k] for k in keys if k in params}, **({"mirror": True} if mirror else {}))
 
 
 class QSA(nn.Module):
@@ -83,16 +115,25 @@ class QSA(nn.Module):
         page, ratio, dk = ctx.options.get("page_size", 16), params["ratio"], params["index_head_dim"]
         if page % ratio:
             raise ValueError(f"std.mixers.qsa: page_size {page} must be a multiple of the ratio {ratio}")
+        kv = ctx.unit_class(attn).state_specs(dict(attn.params), layers, ctx)
+        if stream.streamed(ctx):
+            return stream.state_specs(kv[0], layers, ratio, dk, page, ctx.dtype)
         per_layer = page * dk * ctx.dtype.itemsize + page // ratio * dk * 4             # raw keys, pooled f32
-        return [*ctx.unit_class(attn).state_specs(dict(attn.params), layers, ctx),
-                StateSpec("idx", "paged@1", Paged(per_layer * len(layers), page), layers, "qsa.idx",
-                          segments=len(layers))]
+        return [*kv, StateSpec("idx", "paged@1", Paged(per_layer * len(layers), page), layers, "qsa.idx",
+                               segments=len(layers))]
 
     @classmethod
     def planner(cls, params: dict, specs: list[StateSpec], ctx) -> Any:
-        if specs[0].layout == "qsa.idx":                 # (an aux model's spec names are namespaced)
-            return IndexPlanner(kernels.dense_limit(params["budget"], params["ratio"]))
+        layout, limit = specs[0].layout, kernels.dense_limit(params["budget"], params["ratio"])
+        if layout in ("qsa.idx", "qsa.idx.pooled"):     # (an aux model's spec names are namespaced)
+            planner = IndexPlanner(limit)
+            planner.mixes_row_kinds = layout == "qsa.idx"
+            return planner
+        if layout == "qsa.idx_raw":
+            return stream.RawPlanner(specs[0], ctx, limit)
         attn = _gqa(params)
+        if specs[0].host:                                # the streamed `kv`
+            return stream.StreamPlanner(params, specs, ctx, attn)
         return ctx.unit_class(attn).planner(dict(attn.params), specs, ctx)
 
     def __init__(self, ctx, *, layer: int, hidden: int, heads: int, kv_heads: int, head_dim: int, rope: Ref,
@@ -101,7 +142,11 @@ class QSA(nn.Module):
                  fused_index_qk: bool = False) -> None:
         super().__init__()
         params = {k: v for k, v in locals().items() if k not in ("self", "ctx", "layer", "hidden", "__class__")}
-        self.attn = ctx.unit(_gqa(params), layer=layer, hidden=hidden)
+        kv, idx, raw = ctx.state("kv", layer), ctx.state("idx", layer), ctx.state("idx_raw", layer)
+        self.streamed = raw is not None                   # (stream.py)
+        if not self.streamed and stream.device_hint(ctx):
+            ctx.shared("std.mixers.qsa.device_hint", stream.device_hint_line)
+        self.attn = ctx.unit(_gqa(params, mirror=self.streamed), layer=layer, hidden=hidden)
         self.hi, self.dk, self.ratio, self.budget = index_heads, index_head_dim, ratio, budget
         self.limit = kernels.dense_limit(budget, ratio)
         if fused_index_qk:
@@ -115,22 +160,25 @@ class QSA(nn.Module):
         self.index_rope = ctx.unit(rope, head_dim=index_head_dim)
         rotary, theta = rope.param("rotary_dim") or index_head_dim, rope.param("theta")
         positions = ctx.options.get("max_model_len", 8192)
-        self.cos_sin = ctx.static(f"std.mixers.qsa.cos_sin[{rotary},{theta}]", (positions, rotary), torch.float32)
+        self.cos_sin = ctx.static(f"std.mixers.qsa.cos_sin[{rotary},{theta},{positions}]", (positions, rotary),
+                                  torch.float32, shared=True)          # the MTP head's too: the same bytes
         with torch.device("cpu"):                                     # (a build runs under the meta device)
             self.cos_sin.copy_(cos_sin(positions, rotary, theta))     # the pooled keys' rotation (rope@1's table)
         dtype, site = str(ctx.dtype).removeprefix("torch."), f"std.mixers.qsa[layer={layer}]"
-        kv, idx = ctx.state("kv", layer), ctx.state("idx", layer)
-        page = kv[0].shape.tokens_per_unit if kv is not None else 16
+        page = idx[0].shape.tokens_per_unit if idx is not None else 16
         layout = kv[0].layout if kv is not None else "kv.hnd"
         self._idx = None if idx is None else (idx[1], idx[0].layers.index(layer), len(idx[0].layers), page)
+        self._raw = None if raw is None else raw[1]
         facts = {"head_dim": index_head_dim, "ratio": ratio, "page": page, "rotary_dim": rotary,
                  "max_positions": positions, "eps": eps, "dtype": dtype}
-        self._index = ctx.select_kernel(kernels.INDEX, site=site, **facts).impl(ctx, **facts)
+        index = kernels.INDEX2 if self.streamed else kernels.INDEX
+        self._index = ctx.select_kernel(index, site=site, **facts).impl(ctx, **facts)
         facts = {"heads": index_heads, "head_dim": index_head_dim, "ratio": ratio, "budget": budget, "page": page}
-        self._select = ctx.select_kernel(kernels.SELECT, site=site, **facts).impl(ctx, **facts)
+        self._select = _watched(ctx, ctx.select_kernel(kernels.SELECT, site=site, **facts).impl(ctx, **facts), site)
         kv_dtype = {"kv.hnd.q8_0": "q8_0", "kv.hnd.fp8": "float8_e4m3fn"}.get(layout, dtype)
-        facts = {"heads": heads, "kv_heads": kv_heads, "head_dim": head_dim, "ratio": ratio,
-                 "width": kernels.width(budget, ratio), "page": page, "layout": layout, "q_dtype": dtype,
+        self.width = kernels.width(budget, ratio)
+        facts = {"heads": heads, "kv_heads": kv_heads, "head_dim": head_dim, "ratio": ratio, "width": self.width,
+                 "page": kv[0].shape.tokens_per_unit if kv is not None else page, "layout": layout, "q_dtype": dtype,
                  "kv_dtype": kv_dtype}
         self._attend = ctx.select_kernel(kernels.ATTEND, site=site, **facts).impl(ctx, **facts)
         self.page = page
@@ -142,12 +190,38 @@ class QSA(nn.Module):
                 self.index_qk_proj = merged
 
     def _idx_layer(self) -> tuple[torch.Tensor, torch.Tensor]:
-        """This layer's raw [units, page, Dk] (model dtype) and pooled [units, page / ratio, Dk] (f32) keys."""
+        """This layer's raw [units, page, Dk] (model dtype) and pooled [units, page / ratio, Dk] (f32) keys (streamed:
+        the raw keys in their own host pool, its device view)."""
         pool, index, n, page = self._idx
         units = pool.view(torch.uint8, (n, pool.capacity, pool.unit_bytes // n))[index]
         raw_bytes = page * self.dk * self.index_k_norm.element_size()
+        if self._raw is not None:
+            raw = self._raw.device_view(torch.uint8, (n, self._raw.capacity, raw_bytes))[index]
+            return raw.view(self.index_k_norm.dtype).view(-1, page, self.dk), units.view(torch.float32).view(
+                -1, page // self.ratio, self.dk)
         return (units[:, :raw_bytes].view(self.index_k_norm.dtype).view(-1, page, self.dk),
                 units[:, raw_bytes:].view(torch.float32).view(-1, page // self.ratio, self.dk))
+
+    def _write_index(self, ik: torch.Tensor, ctx) -> torch.Tensor:
+        """The step's index keys stored and pooled (`qsa_index@1`, streamed `@2`); the pooled keys returned. A staged
+        streamed step's (`RawStaged`) raw keys go into the scratch (the rows' pages begun before the step gathered
+        first, so a block they complete pools as from the host), then to the host by DMA, whole pages."""
+        dev, meta = ctx.batch.dev, ctx.meta("idx")
+        raw, pooled = self._idx_layer()
+        extra, staged = (), None
+        if self.streamed:
+            raw_meta = ctx.meta("idx_raw")
+            extra, staged = (raw_meta.pages.table,), raw_meta.staged
+        if staged is not None:
+            host = raw.view(len(raw), -1).view(torch.uint8)
+            if staged.gathered:
+                staged.scratch[staged.dst] = host[staged.src]
+            raw, extra = staged.scratch.view(raw.dtype).view(-1, *raw.shape[1:]), (staged.table,)
+        self._index(ik, raw, pooled, meta.pages.table, meta.seq, dev.positions, self.index_k_norm, self.cos_sin,
+                    *extra)
+        if staged is not None:
+            stream.copy_runs(host, staged.scratch, staged.runs)
+        return pooled
 
     def _indexer(self, x: torch.Tensor, positions: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
         """The indexer's queries [T, Hi, Dk] (normed and rotated at their positions) and raw keys [T, Dk] (fused: a
@@ -168,25 +242,73 @@ class QSA(nn.Module):
             return self._whole_sequences(x, ctx)
         dev, meta = ctx.batch.dev, ctx.meta("idx")
         iq, ik = self._indexer(x, dev.positions)
-        raw, pooled = self._idx_layer()
+        pooled = self._write_index(ik, ctx)
         table = meta.pages.table
-        self._index(ik, raw, pooled, table, meta.seq, dev.positions, self.index_k_norm, self.cos_sin)
+        if self.streamed:
+            return self._streamed(x, ctx, iq, pooled)
         if meta.dense:
             return self.attn(x, ctx)
         kv = self.attn.kv_layer()
         q, gate = self.attn.project_and_write(x, ctx, kv)
-        blocks = self._select(iq, pooled, table, meta.seq, dev.positions)
+        blocks = self._select(iq, pooled, _narrow(table, meta), meta.seq, dev.positions)
         o = self._attend(q, kv, blocks, ctx.meta("kv").pages.table, meta.seq, dev.positions, gate)
         return self.attn.o_proj(o.reshape(x.shape[0], -1))
 
     def write_kv(self, x: torch.Tensor, ctx) -> None:
         """The step's index keys and its attention's keys and values written at its positions, without attending
         (gqa's `write_kv`): what a later step of this layer reads of these tokens."""
-        dev, meta = ctx.batch.dev, ctx.meta("idx")
-        _, ik = self._indexer(x, dev.positions)
-        raw, pooled = self._idx_layer()
-        self._index(ik, raw, pooled, meta.pages.table, meta.seq, dev.positions, self.index_k_norm, self.cos_sin)
-        self.attn.write_kv(x, ctx)
+        _, ik = self._indexer(x, ctx.batch.dev.positions)
+        self._write_index(ik, ctx)
+        if not self.streamed:
+            return self.attn.write_kv(x, ctx)
+        kv, layer = ctx.meta("kv"), self._idx[1]          # into the cache on both paths (D11): a staged step's
+        if not kv.prepared:                               # group runs its `prepare` here, once
+            kv.cache.prepare(kv, ctx.batch.dev.positions)
+        mirror, staged = (self.attn.kv_view(kv.state.cache[layer]), kv.units[layer]), kv.staged
+        if staged is None or staged.runs is None:
+            return self.attn.write_kv(x, ctx, mirror)
+        kv.cache.kernel.stage(kv.state, layer, staged.buffer, *staged.part)     # the blocks begun before it writes
+        self.attn.write_kv(x, ctx, mirror, kv=self.attn.kv_view(staged.buffer), unit=staged.unit2)   # into, then DMA
+        stream.copy_runs(kv.state.host[layer], staged.buffer, staged.runs)
+
+    def _streamed(self, x: torch.Tensor, ctx, iq: torch.Tensor, pooled: torch.Tensor) -> torch.Tensor:
+        """The streamed attention (stream.py, D5–D7): the cache path or the staging path, as the step's planner says."""
+        dev, meta, kv = ctx.batch.dev, ctx.meta("idx"), ctx.meta("kv")
+        layer, state, staged = self._idx[1], kv.state, kv.staged
+        host = self.attn.kv_layer()
+        if staged is None:                                 # the cache path: resolve into the cache, read through
+            cache = self.attn.kv_view(state.cache[layer])  # the layer's map
+            q, gate = self.attn.project_and_write(x, ctx, host, (cache, kv.units[layer]))
+            blocks = kv.blocks if kv.dense else self._select(iq, pooled, _narrow(meta.pages.table, meta), meta.seq,
+                                                             dev.positions)
+            kv.cache.kernel.resolve(state, layer, blocks, kv.seq, dense=kv.cache.att() if kv.dense else None)
+            if kv.dense:
+                return self._gated(x, kv.kernel.run(q, cache, kv.handle), gate)
+            o = self._attend(q, cache, blocks, state.maps[layer], kv.seq, dev.positions, gate)
+            return self.attn.o_proj(o.reshape(x.shape[0], -1))
+        kv.cache.kernel.stage(state, layer, staged.buffer, staged.seq, staged.blocks, staged.dst)
+        region = self.attn.kv_view(staged.buffer)
+        if staged.runs is None:
+            q, gate = self.attn.project_and_write(x, ctx, host, (region, staged.unit2))
+        else:                                              # into staging alone (the blocks' earlier tokens staged),
+            q, gate = self.attn.project_and_write(x, ctx, region, unit=staged.unit2)
+            stream.copy_runs(state.host[layer], staged.buffer, staged.runs)              # then to the host by DMA
+        if kv.dense:
+            out = self._gated(x, kv.kernel.run(q, region, kv.handle), gate)
+        else:
+            blocks = self._select(iq, pooled, _narrow(meta.pages.table, meta), meta.seq, dev.positions)
+            o = self._attend(q, region, blocks, staged.table, kv.seq, dev.positions, gate)
+            out = self.attn.o_proj(o.reshape(x.shape[0], -1))
+        kv.cache.kernel.seed(state, layer, staged.buffer, staged.table, staged.rows, staged.written, staged.staged,
+                             staged.prompt)
+        return out
+
+    def _gated(self, x: torch.Tensor, o: torch.Tensor, gate: torch.Tensor | None) -> torch.Tensor:
+        """gqa's dense tail: the output gate, then `o_proj`."""
+        o = o.reshape(x.shape[0], self.attn.heads, self.attn.head_dim)
+        if gate is not None:
+            o = o * torch.sigmoid(gate)
+        return self.attn.o_proj(o.reshape(x.shape[0], -1))
 
     def _whole_sequences(self, x: torch.Tensor, ctx) -> torch.Tensor:
         """A model-only build: dense through gqa when every sequence fits `dense_limit`, else sparse over pages made
@@ -297,7 +419,7 @@ class DSAMLA(nn.Module):
         self._index = ctx.select_kernel(kernels.DSA_INDEX, site=site, **facts).impl(ctx, **facts)
         facts = {"heads": index_heads, "head_dim": index_head_dim, "ratio": ratio, "budget": budget, "page": page,
                  "head_weights": True}
-        self._select = ctx.select_kernel(kernels.SELECT, site=site, **facts).impl(ctx, **facts)
+        self._select = _watched(ctx, ctx.select_kernel(kernels.SELECT, site=site, **facts).impl(ctx, **facts), site)
         facts = {"heads": heads, "latent": kv_lora, "ratio": ratio, "width": self.width, "page": page,
                  "scale": self.scale, "q_dtype": "float32", "kv_dtype": dtype}       # (q̃ f32, D5)
         self._attend = ctx.select_kernel(kernels.MLA_ATTEND, site=site, **facts).impl(ctx, **facts)
@@ -363,7 +485,7 @@ class DSAMLA(nn.Module):
         raw, gates, pooled = self._idx_layer()
         self._index(k, gate, raw, gates, pooled, self.ape, meta.pages.table, meta.seq, dev.positions)
         blocks = (all_blocks(dev.positions, self.ratio, self.width) if meta.dense else
-                  self._select(iq, pooled, meta.pages.table, meta.seq, dev.positions, w))
+                  self._select(iq, pooled, _narrow(meta.pages.table, meta), meta.seq, dev.positions, w))
         table, step = latent_meta.pages.table, self.rows or len(x)
         if step >= len(x):
             return self._attention(q_r, kv, blocks, table, meta.seq, dev.positions)

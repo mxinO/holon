@@ -179,7 +179,8 @@ size-checked. Anything else keeps today's VRAM check (`cli.py:214`).
 budget(0.9) = int(free × 0.9) − peak                                  # today's
 if a fill pool would stay below its preferred size at budget(0.9):    # C-N3
     budget = free − peak − min(free / 10, overshoot + reserve)
-reserve = 1 GiB if the card drives a display or a process outside Holon holds memory on it, else 256 MiB
+reserve = max(128 MiB, 256 MiB − loaded)  # loaded: the warm-up's kernel modules, out of free already
+reserve += 768 MiB if the card drives a display or a process outside Holon holds memory on it
 ```
 
 - **Only where it buys something.** The ledger's own sizing (`Ledger._sizes`) decides whether a fill pool would get
@@ -190,6 +191,12 @@ reserve = 1 GiB if the card drives a display or a process outside Holon holds me
   - Resident and tier locks keep 0.9.
 - **Overshoot.** The allocator's reserved growth less the live peak, measured after `empty_cache()` on the step whose
   peak is reserved (the small step under `lend_activations`, `executor.py:217-220`), and clamped at 0.
+- **`loaded` and the floor (A-m10).** What the warm-up's kernel modules take is measured across it
+  (`platform.loaded_memory`: the free drop less the allocator's growth) and kept in the JIT cache's marker; a cached
+  start holds back what of it serving has not loaded yet. On the RTX A5000 serving the RTX 3090's lock at 262K with host
+  KV: `loaded` 16 MiB, so a 240 MiB reserve. The soak (§9.6: a request of more than 131K reach, logprobs, grammar,
+  preemptions, tier loads) then grew device use by 4 MiB after an empty-cache start and by 12 MiB after a cached one
+  (inside the 16 MiB held back), and NVML's least free was 285 MiB. The 128 MiB floor stands.
 - **"Shared" (C-N1, A-R2).** It comes from NVML (`nvidia-ml-py`, a new core dependency, already in `uv.lock`):
   - display active; or
   - a compute or graphics process with memory on the device that is visible in this PID namespace (`/proc/<pid>`
@@ -453,7 +460,7 @@ from 195 to 136 s.
 | A-m7 `__post_init__` on None; `float \| None` flags | **Fixed:** counted in §4 |
 | A-m8 the core change outdates every lock | **Fixed:** propagation plan in §5 |
 | A-m9 XDG moves the digest cache | **Moot:** no XDG |
-| A-m10 kernel stack growth from the slack | **Kept:** the soak (§9.6) covers it; D2's 256 MiB only applies headless with fill pools |
+| A-m10 kernel stack growth from the slack | **Kept:** the soak (§9.6) covers it: 4 MiB grown after an empty-cache start, 12 MiB after a cached one (RTX A5000; D2's `loaded`), under the 128 MiB floor; D2's reserve only applies with fill pools |
 | B-M1 XDG breaks Docker persistence | **Fixed:** `~/.cache/holon` only; Dockerfile `HOME` and a volume (D3) |
 | B-M2 spill as a history entry | **Adopted** (D1) |
 | B-M3 budget once at start | **Adopted**, and carried across restarts |

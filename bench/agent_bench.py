@@ -13,6 +13,12 @@ by its conversations, so no phase reuses another's prefix:
 - `side`: the main conversation alternates with short side requests (a title, a summary) that share none of its
   prefix, as agent clients send between turns.
 
+`trace --long` writes another trace, its one phase `long` (docs/dev/v1-long-context.md D13b): a main agent reads this
+repository's Python files at a pinned public commit (`git show`, as `edit_trace.py`: build it in a clone that has the
+commit), 4-8K tokens of `read_file` output a turn, until its prompt reaches 180K tokens; two side requests every 10
+turns; once its prompt passes 150K, one subagent (the phase's system prompt, other files) runs to about 30K and the main
+conversation reads its report. Replies are capped at 128-256 tokens, so the phase is bound by prefill and prefix reuse.
+
 Every turn appends a tool result or report (a span of natural text from the judge's prompt sets) and asks for a long
 answer; it generates at most its `max_tokens` (100-500), greedy with a fixed seed. The history carries the trace's own
 assistant replies (natural text of the turn's length), not the engine's, so every engine reads the same prompts and a
@@ -20,13 +26,14 @@ prompt cache can reuse a conversation up to its previous prompt's end, never the
 (`chat_template_kwargs.enable_thinking = false`) on every engine. Each request streams; the client stamps its first
 and last content chunk and reads `usage` (`prompt_tokens`, `completion_tokens`, `prompt_tokens_details.cached_tokens`).
 
-    python bench/agent_bench.py trace --tokenizer <tokenizer.json> --out trace.json [--seed 0]
+    python bench/agent_bench.py trace --tokenizer <tokenizer.json> --out trace.json [--seed 0] [--long]
     python bench/agent_bench.py run --trace trace.json --arms arms.json --out <dir> [--rounds 3] [--gpu 0]
     python bench/agent_bench.py report <dir> [--json summary.json]
 
 arms.json: [{"name": "h1", "cmd": "python -m holon serve <model> --host 127.0.0.1 --port {port}", "cwd": ".",
              "env": {...}}, ...]; `{port}` is filled in per start. The `trace` step needs `tokenizers`; `run` and
-`report` are stdlib-only.
+`report` are stdlib-only. `report` gives per phase the TTFT sum and decode by round, and the prefix hit: Σ cached over
+Σ the previous prompt of the same conversation (what a prompt cache can serve), over every request after a first.
 """
 from __future__ import annotations
 
@@ -49,6 +56,7 @@ import time
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 SETS = ("v1-long.jsonl", "v1.jsonl")                  # judge/prompts: wiki articles, news, chat, code, agent files
+COMMIT = "a748c69c9836bb57e66734e631b6e50ee61aa569"   # public main: the long phase's source (Apache-2.0)
 MARKUP = re.compile(r"<\|im_(start|end)\|>(system|user|assistant)?|<think>|</think>|</?tool_(call|response)>")
 
 # ---- the trace ----
@@ -160,6 +168,37 @@ class Text:
         return len(self.tok.encode(text, add_special_tokens=False).ids)
 
 
+class Source:
+    """This repository's Python files at `commit` in a seeded order, read as `read_file` results of whole numbered lines
+    (a large file in pages); no line is read twice in a trace."""
+
+    def __init__(self, text: Text, rng: random.Random, commit: str):
+        self.text, self.commit = text, commit
+        self.files = sorted(f for f in self.git("ls-tree", "-r", "--name-only", commit).split() if f.endswith(".py"))
+        rng.shuffle(self.files)
+        self.path, self.lines, self.at = "", [], 0
+
+    @staticmethod
+    def git(*args: str) -> str:
+        return subprocess.run(["git", *args], cwd=ROOT, check=True, capture_output=True, text=True).stdout
+
+    def take(self, n: int) -> str:
+        """`read_file` results of about `n` tokens: the next lines of the current file, then of the next files."""
+        parts, have = [], 0
+        while have < n:
+            if self.at == len(self.lines):
+                self.path, self.at = self.files.pop(), 0
+                self.lines = self.git("show", f"{self.commit}:{self.path}").splitlines()
+                continue
+            body, start = [], self.at
+            while self.at < len(self.lines) and have < n:
+                body.append(f"{self.at + 1:6}\t{self.lines[self.at]}")
+                have += self.text.count(body[-1]) + 1
+                self.at += 1
+            parts.append(f"read_file(path={self.path!r}, offset={start + 1}):\n" + "\n".join(body))
+        return "Result of " + "\n\nResult of ".join(parts)
+
+
 def conversation(text: Text, task: str, task_tokens: int, turns: int, append: tuple[int, int], kind: str,
                  rng: random.Random, notes: set[int], report: bool = False) -> dict:
     """A conversation's turns: turn 0's user message is the task; each later one a tool result (or, `report`, the
@@ -181,10 +220,15 @@ def conversation(text: Text, task: str, task_tokens: int, turns: int, append: tu
     return {"kind": kind, "turns": out}
 
 
-def phase(text: Text, rng: random.Random, name: str, system_tokens: int) -> dict:
+def system_prompt(text: Text, system_tokens: int) -> tuple[str, set[int]]:
+    """A phase's system prompt (instructions, tools, project notes) and the paragraphs its notes read."""
     head = INSTRUCTIONS + "\n\n" + tool_text() + "\n\n# Project notes\n\n"
     notes: set[int] = set()
-    system = head + text.take(system_tokens - text.count(head), notes)
+    return head + text.take(system_tokens - text.count(head), notes), notes
+
+
+def phase(text: Text, rng: random.Random, name: str, system_tokens: int) -> dict:
+    system, notes = system_prompt(text, system_tokens)
     convs: dict[str, dict] = {}
     if name == "warmup":                                   # untimed: a long prompt, its follow-up (a hit), two at once
         convs["w"] = conversation(text, "Read this first.", 2000, 2, (1000, 1500), "main", rng, notes)
@@ -220,12 +264,56 @@ def phase(text: Text, rng: random.Random, name: str, system_tokens: int) -> dict
     return {"name": name, "system": system, "conversations": convs, "stages": stages}
 
 
+def long_phase(text: Text, rng: random.Random, system_tokens: int, src: Source, main_tokens: int = 180_000,
+               sub_at: int = 150_000, sub_tokens: int = 30_000) -> dict:
+    """D13b's long agent: main turns of 4-8K tokens of source until its prompt reaches `main_tokens` (estimated from
+    its messages' tokens; the template adds a few a message), two side requests after every 10th main turn, and one
+    subagent after the first main turn past `sub_at`, run until its prompt reaches `sub_tokens`; the main conversation's
+    next turn reads its report."""
+    system, notes = system_prompt(text, system_tokens)
+    convs = {c: {"kind": c, "turns": []} for c in ("main", "sub")}
+    size, used, order = dict.fromkeys(convs, text.count(system)), {c: set(notes) for c in convs}, []
+
+    def turn(cid: str, body: str) -> int:
+        """Append a turn of `cid` (`body` and an ask); its prompt's size."""
+        turns, n = convs[cid]["turns"], rng.randint(128, 256)
+        user = f"{body}\n\n{rng.choice(ASKS)}"
+        size[cid] += text.count(user) + (turns[-1]["max_tokens"] if turns else 0)
+        turns.append({"user": user, "max_tokens": n, "reply": text.take(n, used[cid]),
+                      "gap": round(rng.uniform(0.1, 0.5), 3) if turns else 0.0})
+        order.append((cid, len(turns) - 1))
+        return size[cid]
+
+    body = ("Work through this repository's source below: read each file, say what it does and how it connects to what "
+            "you read before.\n\n" + src.take(rng.randint(4000, 8000)))
+    while turn("main", body) < main_tokens:
+        if len(convs["main"]["turns"]) % 10 == 0:
+            for k, (sys_, ask, n) in enumerate(SIDES):
+                cid = f"side{len(convs['main']['turns'])}_{k}"
+                convs[cid] = {"kind": "side", "system": sys_, "turns": [
+                    {"user": f"{ask}\n\n{text.take(rng.randint(600, 1500), set())}", "max_tokens": n, "reply": "",
+                     "gap": 0.0}]}
+                order.append((cid, 0))
+        if size["main"] >= sub_at and not convs["sub"]["turns"]:
+            sub = ("Subagent task: read the files below and report what each one does, how they fit together and what "
+                   "looks risky.\n\n" + src.take(rng.randint(4000, 8000)))
+            while turn("sub", sub) < sub_tokens:
+                sub = src.take(rng.randint(4000, 8000))
+            body = "The subagent's report:\n\n" + text.take(rng.randint(4000, 8000), used["main"])
+        else:
+            body = src.take(rng.randint(4000, 8000))
+    return {"name": "long", "system": system, "conversations": convs, "stages": [[order]]}
+
+
 def build(a: argparse.Namespace) -> None:
     rng = random.Random(a.seed)
     text = Text(a.tokenizer, rng)
     trace = {"seed": a.seed, "sets": list(SETS), "tokenizer_sha256": hashlib.sha256(
         pathlib.Path(a.tokenizer).read_bytes()).hexdigest(),
-        "phases": [phase(text, rng, name, a.system_tokens) for name in ("alternate", "concurrent", "side")]}
+        "phases": [long_phase(text, rng, a.system_tokens, Source(text, rng, a.commit))] if a.long else
+        [phase(text, rng, name, a.system_tokens) for name in ("alternate", "concurrent", "side")]}
+    if a.long:
+        trace["commit"] = a.commit
     trace["warmup"] = phase(text, rng, "warmup", a.system_tokens)
     blob = json.dumps(trace, ensure_ascii=False, separators=(",", ":"))
     pathlib.Path(a.out).write_text(blob)
@@ -237,7 +325,8 @@ def build(a: argparse.Namespace) -> None:
             sizes[cid] = sum(text.count(m["content"]) for m in msgs) + c["turns"][-1]["max_tokens"]
         n = sum(len(lane) for stage in p["stages"] for lane in stage)
         print(f"{p['name']}: {n} requests, system {text.count(p['system'])} tokens, final contexts (est.) "
-              + ", ".join(f"{k} {v}" for k, v in sizes.items() if not k.startswith("side")))
+              + ", ".join(f"{k} {v} ({len(p['conversations'][k]['turns'])} turns)" for k, v in sizes.items()
+                          if not k.startswith("side")))
 
 
 def messages(p: dict, cid: str, turn: int, own: dict | None = None) -> list[dict]:
@@ -545,16 +634,21 @@ def text_checks(row: dict, prompt: str) -> dict:
 
 def cell(rows: list[dict]) -> dict:
     """TTFT percentiles; decode as Σ (tokens − 1) / Σ (last − first chunk) over replies of 64 tokens or more (short
-    ones are a chunk or two); prompt, re-read and completion tokens; errors."""
+    ones are a chunk or two); prompt, re-read and completion tokens; the prefix hit (Σ cached / Σ `prefix`, the
+    previous prompt of the request's conversation); errors."""
     ok = [r for r in rows if "error" not in r]
     ttft = [r["ttft"] for r in ok]
     long = [r for r in ok if r["completion"] >= 64 and r["decode_s"] > 0]
+    pre = [r for r in ok if r.get("prefix")]
     return {"requests": len(rows), "errors": len(rows) - len(ok), "ttft_p50": pct(ttft, 0.5),
             "ttft_p90": pct(ttft, 0.9), "ttft_sum": round(sum(ttft), 2),
             "decode_tps": round(sum(r["completion"] - 1 for r in long) / sum(r["decode_s"] for r in long), 1)
             if long else None,
             "prompt_tokens": sum(r["prompt"] for r in ok), "reread_tokens": sum(r["prompt"] - r["cached"] for r in ok),
             "completion_tokens": sum(r["completion"] for r in ok),
+            "max_prompt": max((r["prompt"] for r in ok), default=0),
+            "prefix_tokens": sum(r["prefix"] for r in pre), "prefix_hit": round(sum(
+                min(r["cached"], r["prefix"]) for r in pre) / sum(r["prefix"] for r in pre), 4) if pre else None,
             "copy8_mean": round(statistics.mean(r["copy8"] for r in ok), 4) if ok and "copy8" in ok[0] else None,
             "loops": sum(1 for r in ok if r.get("distinct4", 1.0) < 0.5)}
 
@@ -592,7 +686,9 @@ def summarize(runs: list[dict], trace: dict | None) -> dict:
         mine = [r for r in runs if r["arm"] == arm]
         good = [r for r in mine if "rows" in r]
         for r in good:
+            prompts = {(x["phase"], x["conv"], x["turn"]): x["prompt"] for x in r["rows"] if "error" not in x}
             for x in r["rows"]:
+                x["prefix"] = prompts.get((x["phase"], x["conv"], x["turn"] - 1), 0)
                 if x["phase"] in phases and "error" not in x and not r.get("own_replies"):
                     prompt = "\n".join(m["content"] for m in messages(phases[x["phase"]], x["conv"], x["turn"]))
                     x |= text_checks(x, prompt)
@@ -629,6 +725,14 @@ def report(a: argparse.Namespace) -> None:
               + f" | {statistics.median(walls) if walls else None} | " + ", ".join(str(c["decode_tps"]) for c in ph)
               + f" | {x['all']['reread_tokens'] // n} | {x['all']['errors']} | {x['peak_vram_mib']} | "
               f"{x['host_drop_mib']} |")
+    print("\n| arm | phase | requests | errors | TTFT sum s by round | decode tok/s by round | prefix hit (of "
+          "tokens) | largest prompt |\n|---|---|---|---|---|---|---|---|")
+    for arm, x in s.items():
+        for p, c in x["phase"].items():
+            by = [b["phase"][p] for b in x["by_round"] if p in b["phase"]]
+            print(f"| {arm} | {p} | {c['requests']} | {c['errors']} | " + ", ".join(str(b["ttft_sum"]) for b in by)
+                  + " | " + ", ".join(str(b["decode_tps"]) for b in by)
+                  + f" | {c['prefix_hit']} ({c['prefix_tokens']}) | {c['max_prompt']} |")
     if a.ref:
         g = agreement(runs, a.ref)
         print(f"\n| arm | vs {a.ref}, cold: n, prefix words p10 / p50, identical | warm: n, prefix words p10 / p50, "
@@ -649,6 +753,8 @@ def main() -> None:
     t.add_argument("--out", required=True)
     t.add_argument("--seed", type=int, default=0)
     t.add_argument("--system-tokens", type=int, default=6000)
+    t.add_argument("--long", action="store_true", help="write the long trace (its one phase `long`) instead")
+    t.add_argument("--commit", default=COMMIT, help="the commit the long phase's source is read at")
     r = sub.add_parser("run")
     r.add_argument("--trace", required=True)
     r.add_argument("--arms", required=True)

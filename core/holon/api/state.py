@@ -46,6 +46,9 @@ class StateSpec:
     page_group: str | None = None  # specs sharing page ids, one page table and one unit count
     in_step: int = 0             # the grid (tokens) on which the spec's forward fills a payload inside a step
                                  # (`BatchPlan.publishes`); 0: payloads only where a step ends
+    host: bool = False           # Paged only (ABI 1.12): its units are a mapped host pool (`Pool.device_view`),
+                                 # sized at every materialize to what the device's paged pools, the context and the
+                                 # host budget hold (design §6.1)
 
     @property
     def group(self) -> str:
@@ -66,6 +69,8 @@ class Pages:
     host_table: np.ndarray       # host mirror of `table`
     lens: torch.Tensor           # [B] tokens held per batch row after this step
     write_index: torch.Tensor    # [T] flat slot (unit * page + offset) where each new token's state is written
+    epoch: torch.Tensor | None = None   # [max_seqs + 1] int32, persistent, one for every group (ABI 1.12): a row's
+                                 # epoch, bumped wherever what its columns address may change under it (design §6.2)
 
 
 @dataclasses.dataclass(frozen=True, eq=False)

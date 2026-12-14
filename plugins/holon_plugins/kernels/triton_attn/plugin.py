@@ -1,6 +1,9 @@
 """Our Triton paged attention as `attention.paged_decode@1` and `attention.paged_verify@1` kernels, a paged prefill
-for q8_0 KV, `kv_write@1` for every KV layout, and `attention.qk_rope_kv@1` (q/k norm, rotation and the KV write in
-one launch, docs/dev/m07-perf.md D3) for the model-dtype and q8_0 layouts (op contracts: std.mixers.gqa)."""
+for q8_0 KV (the other layouts only with the `device_table` fact, which FlashInfer refuses), `kv_write@2` for every
+KV layout, and `attention.qk_rope_kv@2` (q/k norm, rotation and the KV write in one launch, docs/dev/m07-perf.md D3)
+for the model-dtype and q8_0 layouts, the writes at `@1` too (no mirror; op contracts: std.mixers.gqa). The
+attention kernels plan from the table's shape only and read its contents on the device, so they support the
+`device_table` fact."""
 from __future__ import annotations
 
 import dataclasses
@@ -49,7 +52,7 @@ class Decode:
     `[engine]`. A width not declared (a drafter's block) is fitted by the same function when it first runs."""
 
     def __init__(self, ctx, *, heads: int, kv_heads: int, head_dim: int, page: int, q_dtype: str, kv_dtype: str,
-                 layout: str, max_seqs: int, causal: bool = True, window: int = 0) -> None:
+                 layout: str, max_seqs: int, causal: bool = True, window: int = 0, device_table: bool = False) -> None:
         fp = ctx.fingerprint
         self.kv_heads, self.num_sms = kv_heads, fp.num_sms
         self.causal, self.window = causal, window          # the mask facts (one decode row sees all n either way)
@@ -130,51 +133,58 @@ KV_DTYPE = {"kv.hnd": None, "kv.hnd.fp8": "float8_e4m3fn", "kv.hnd.q8_0": "q8_0"
 FORMAT = {"kv.hnd": MODEL.value, "kv.hnd.fp8": FP8.value, "kv.hnd.q8_0": Q8_0.value}
 
 
-def _supports(layout: str, masks: bool = True):
-    """`masks`: the kernel implements the `causal` / `window` facts (decode and verify; the prefill does not)."""
+def _supports(layout: str, masks: bool = True, device_only: bool = False):
+    """`masks`: the kernel implements the `causal` / `window` facts (decode and verify; the prefill does not);
+    `device_only`: offered only with the `device_table` fact."""
     def supports(f: dict) -> bool:
-        return (f["layout"] == layout and f["kv_dtype"] == (KV_DTYPE[layout] or f["q_dtype"])
+        return ((not device_only or f.get("device_table", False))
+                and f["layout"] == layout and f["kv_dtype"] == (KV_DTYPE[layout] or f["q_dtype"])
                 and f["q_dtype"] in ("bfloat16", "float16") and f["head_dim"] in (64, 128, 256)
                 and f["heads"] % f["kv_heads"] == 0 and (masks or not {"causal", "window"} & f.keys()))
     return supports
 
 
 class KvWrite:
-    """`kv_write@1` for the model-dtype layout (`kv.hnd`): this step's k/v copied into their pages, one Triton launch
-    for both (docs/dev/m07-perf.md D3; it was two index_put kernels)."""
+    """`kv_write@2` (`@1`: no mirror) for the model-dtype layout (`kv.hnd`): this step's k/v copied into their pages
+    and the mirror's, one Triton launch for both (docs/dev/m07-perf.md D3; it was two index_put kernels)."""
 
     def __init__(self, ctx, **facts) -> None:
         pass
 
-    def __call__(self, k, v, kv, unit, off) -> None:
-        write_model(k, v, kv, unit, off)
+    def __call__(self, k, v, kv, unit, off, mirror=None) -> None:
+        write_model(k, v, kv, unit, off, mirror)
 
 
 class KvWriteFp8(KvWrite):
-    """`kv.hnd.fp8`: e4m3 with saturation (out-of-range values clamp to ±448; a plain cast would give NaN)."""
+    """`kv.hnd.fp8`: e4m3 with saturation (out-of-range values clamp to ±448; a plain cast would give NaN), then its
+    bytes copied as the model-dtype write copies (Triton rejects e4m3 on sm_86)."""
 
-    def __call__(self, k, v, kv, unit, off) -> None:
-        kv[unit, :, :, off] = torch.stack((k, v), 1).clamp_(-448.0, 448.0).to(kv.dtype)   # [T, 2, Hkv, D]
+    def __call__(self, k, v, kv, unit, off, mirror=None) -> None:
+        x = torch.stack((k, v)).clamp_(-448.0, 448.0).to(kv.dtype).view(torch.uint8)      # [2, T, Hkv, D]
+        mirror = None if mirror is None else (mirror[0].view(torch.uint8), mirror[1])
+        write_model(x[0], x[1], kv.view(torch.uint8), unit, off, mirror)
 
 
 class KvWriteQ8(KvWrite):
     """`kv.hnd.q8_0`: GGUF q8_0 per 32 values, one Triton launch for k and v."""
 
-    def __call__(self, k, v, kv, unit, off) -> None:
-        write_q8_0(k, v, kv, unit, off)
+    def __call__(self, k, v, kv, unit, off, mirror=None) -> None:
+        write_q8_0(k, v, kv, unit, off, mirror)
 
 
 class QkRopeKv:
-    """`attention.qk_rope_kv@1`: the rope kernel's cos|sin table (its static buffer, by name) and the norm's eps and
-    offset; one launch per call."""
+    """`attention.qk_rope_kv@2` (`@1`: no mirror): the rope kernel's cos|sin table (its static buffer, by name) and
+    the norm's eps and offset; one launch per call."""
 
     def __init__(self, ctx, *, rotary_dim: int, max_positions: int, cos_sin: str, eps: float, offset: float,
                  **facts) -> None:
-        self.table = ctx.static(cos_sin, (max_positions, rotary_dim), torch.float32)
+        self.table = ctx.static(cos_sin, (max_positions, rotary_dim), torch.float32, shared=True)
+        if float(self.table[0, 0]) != 1.0:     # cos 0: the rope unit (built first) filled it, not an unshared asker
+            raise ValueError(f"attention.qk_rope_kv: the table {cos_sin!r} is not filled (rope@1: asked for shared)")
         self.args = {"eps": eps, "offset": offset, "rotary_dim": rotary_dim}
 
-    def __call__(self, q, k, v, positions, q_weight, k_weight, kv, unit, off) -> torch.Tensor:
-        return qk_rope_kv(q, k, v, positions, q_weight, k_weight, self.table, kv, unit, off, **self.args)
+    def __call__(self, q, k, v, positions, q_weight, k_weight, kv, unit, off, mirror=None) -> torch.Tensor:
+        return qk_rope_kv(q, k, v, positions, q_weight, k_weight, self.table, kv, unit, off, mirror, **self.args)
 
 
 def _write_supports(layout: str):
@@ -218,9 +228,14 @@ class Plugin:
                 ("attention.paged_verify", Verify, "kv.hnd", anywhere),
                 ("attention.paged_verify", Verify, "kv.hnd.q8_0", anywhere),
                 ("attention.paged_verify", Verify, "kv.hnd.fp8", fp8_sms),
-                ("attention.paged_prefill", Prefill, "kv.hnd.q8_0", anywhere)):
+                ("attention.paged_prefill", Prefill, "kv.hnd.q8_0", anywhere),
+                # the model dtype and fp8 only where FlashInfer cannot read the table (`device_table`: written on the
+                # device in the step), so no current selection moves
+                ("attention.paged_prefill", Prefill, "kv.hnd", anywhere),
+                ("attention.paged_prefill", Prefill, "kv.hnd.fp8", fp8_sms)):
             regs.kernels.add(op, KernelSpec(
                 op=op, provider="kernels.triton_attn", impl=impl, requires=requires,
-                supports=_supports(layout, impl is not Prefill),
+                supports=_supports(layout, masks=impl is not Prefill,
+                                   device_only=impl is Prefill and layout != "kv.hnd.q8_0"),
                 props=props if impl is not Prefill else frozenset({"deterministic"}),
                 priority=10))

@@ -1,0 +1,734 @@
+{
+ "task": "long-context final round at fb03def4: `holon_tools propagate` (snapshot x3, no --approve; online, so the source.toml sidecars are recorded) of every lock of each class, Qwen4 pinned to 85a51187 (@1de1def5050b865f) at serve's auto host budget; on the 4090 the Qwen4 lock re-tuned at its rung (131072, qsa.kv=host, qsa.cache_tokens=24576) with `holon_tools tune`, the standalone L2 in the reference form before --approve",
+ "date": "2026-12-13",
+ "head": "fb03def47cdbe8bd8736c1ab058553e7b84e1cd8 (clean detached checkout per card)",
+ "propagate_command": "python -m holon_tools propagate <model> <judge args> --prompts <set> --snapshot-runs 3 <the lock's [engine] as flags>",
+ "classes": {
+  "NVIDIA GeForce RTX 3090": {
+   "locks": {
+    "27b-ud-q4_k_m": {
+     "before": "plans/unsloth/Qwen3.8-27B-GGUF/Qwen3.8-27B-UD-Q4_K_M@322e194ff79741c7/rtx-3090/cu130-torch2.11/25.lock",
+     "after": "plans/unsloth/Qwen3.8-27B-GGUF/Qwen3.8-27B-UD-Q4_K_M@322e194ff79741c7/rtx-3090/cu130-torch2.11/26.lock",
+     "verdict": "advance",
+     "snapshot_trace_byte_identical": true,
+     "source_toml": {
+      "action": "wrote",
+      "revision": "4ca720788d1e01f1bff70c033e0d0028fd02e502",
+      "date": "2026-08-20T12:04:25+00:00"
+     },
+     "lock_sha256": "919522fad6fa3f68b87884e4e3a8fb11b79c1bcb640538ed732e00798cadb6c2"
+    },
+    "30b-q4_k_m": {
+     "before": "plans/unsloth/Qwen3-30B-A3B-GGUF/Qwen3-30B-A3B-Q4_K_M@9f1a24700a339b09/rtx-3090/cu130-torch2.11/24.lock",
+     "after": "plans/unsloth/Qwen3-30B-A3B-GGUF/Qwen3-30B-A3B-Q4_K_M@9f1a24700a339b09/rtx-3090/cu130-torch2.11/25.lock",
+     "verdict": "advance",
+     "snapshot_trace_byte_identical": true,
+     "source_toml": {
+      "action": "wrote",
+      "revision": "d5b1d57bd0b504ac62ae6c725904e96ef228dc74",
+      "date": "2025-06-08T08:10:02+00:00"
+     },
+     "lock_sha256": "f6962563930e613f9d1b8fa92b1cdc2a4640ecc5996f86880795222746d7d165"
+    },
+    "8b-bf16": {
+     "before": "plans/Qwen/Qwen3-8B@f1add50ee1c6e469/rtx-3090/cu130-torch2.11/22.lock",
+     "after": "plans/Qwen/Qwen3-8B@f1add50ee1c6e469/rtx-3090/cu130-torch2.11/23.lock",
+     "verdict": "advance",
+     "snapshot_trace_byte_identical": true,
+     "source_toml": {
+      "action": "wrote",
+      "revision": "b968826d9c46dd6066d109eabc6255188de91218",
+      "date": "2025-07-26T03:49:13+00:00"
+     },
+     "lock_sha256": "4ce626abfc281d45dd815b0dde1ec5e3806305488ce3ed855490cf61850e6c86"
+    },
+    "8b-q4_k_m": {
+     "before": "plans/unsloth/Qwen3-8B-GGUF/Qwen3-8B-Q4_K_M@120307ba529eb243/rtx-3090/cu130-torch2.11/23.lock",
+     "after": "plans/unsloth/Qwen3-8B-GGUF/Qwen3-8B-Q4_K_M@120307ba529eb243/rtx-3090/cu130-torch2.11/24.lock",
+     "verdict": "advance",
+     "snapshot_trace_byte_identical": true,
+     "source_toml": {
+      "action": "wrote",
+      "revision": "a6adef130ffb23ddaf1a62fec9dced968c9bc482",
+      "date": "2025-06-08T08:09:00+00:00"
+     },
+     "lock_sha256": "fc57e1327ae8a16d48cf23a0238065b5879a030ee0480571a73752bd5e0ebaff"
+    },
+    "qwen4-35b": {
+     "before": "plans/unsloth/Qwen4-35B-A3B-GGUF/Qwen4-35B-A3B-UD-Q4_K_XL@1de1def5050b865f/rtx-3090/cu130-torch2.11/10.lock",
+     "after": "plans/unsloth/Qwen4-35B-A3B-GGUF/Qwen4-35B-A3B-UD-Q4_K_XL@1de1def5050b865f/rtx-3090/cu130-torch2.11/11.lock",
+     "verdict": "advance",
+     "snapshot_trace_byte_identical": true,
+     "source_toml": {
+      "action": "wrote",
+      "revision": "85a51187d937d87d799be9a10fa30732ee31432c",
+      "date": "2026-12-04T05:25:36+00:00"
+     },
+     "lock_sha256": "586292ceaae1e25ce16f4c66a6a9e0f209fd4b04b8720dfcbe6ef64eeb05be8b"
+    }
+   },
+   "check_locks_release_outdated_of_this_class": []
+  },
+  "NVIDIA GeForce RTX 5080": {
+   "locks": {
+    "27b-ud-iq3_s-tier": {
+     "before": "plans/unsloth/Qwen3.8-27B-GGUF/Qwen3.8-27B-UD-IQ3_S@d847e2c1e4aa276e/rtx-5080/cu130-torch2.11/30.lock",
+     "after": "plans/unsloth/Qwen3.8-27B-GGUF/Qwen3.8-27B-UD-IQ3_S@d847e2c1e4aa276e/rtx-5080/cu130-torch2.11/31.lock",
+     "verdict": "advance",
+     "snapshot_trace_byte_identical": true,
+     "source_toml": {
+      "action": "wrote",
+      "revision": "4ca720788d1e01f1bff70c033e0d0028fd02e502",
+      "date": "2026-08-20T12:04:25+00:00"
+     },
+     "lock_sha256": "87d35e533ccaea834f26d9bacaddb27bf1beb596ebd914dbbd49443fa80be418"
+    },
+    "30b-q4_k_m-offload": {
+     "before": "plans/unsloth/Qwen3-30B-A3B-GGUF/Qwen3-30B-A3B-Q4_K_M@9f1a24700a339b09/rtx-5080/cu130-torch2.11/23.lock",
+     "after": "plans/unsloth/Qwen3-30B-A3B-GGUF/Qwen3-30B-A3B-Q4_K_M@9f1a24700a339b09/rtx-5080/cu130-torch2.11/24.lock",
+     "verdict": "advance",
+     "snapshot_trace_byte_identical": true,
+     "source_toml": {
+      "action": "wrote",
+      "revision": "d5b1d57bd0b504ac62ae6c725904e96ef228dc74",
+      "date": "2025-06-08T08:10:02+00:00"
+     },
+     "lock_sha256": "c3b2c2b10785f7e65592f04093b6b750ff5197834a62033047992fa09971d0ae"
+    },
+    "30b-ud-iq3_xxs": {
+     "before": "plans/unsloth/Qwen3-30B-A3B-GGUF/Qwen3-30B-A3B-UD-IQ3_XXS@dbe47df66091cac6/rtx-5080/cu130-torch2.11/30.lock",
+     "after": "plans/unsloth/Qwen3-30B-A3B-GGUF/Qwen3-30B-A3B-UD-IQ3_XXS@dbe47df66091cac6/rtx-5080/cu130-torch2.11/31.lock",
+     "verdict": "advance",
+     "snapshot_trace_byte_identical": true,
+     "source_toml": {
+      "action": "wrote",
+      "revision": "d5b1d57bd0b504ac62ae6c725904e96ef228dc74",
+      "date": "2025-06-08T08:10:02+00:00"
+     },
+     "lock_sha256": "5b6ba6cc85ba15492e565957d7109cb3be45fd262111fc3cebe2c3dfebe5eca2"
+    },
+    "8b-fp8": {
+     "before": "plans/Qwen/Qwen3-8B-FP8@b50e1cc92cc71ad4/rtx-5080/cu130-torch2.11/23.lock",
+     "after": "plans/Qwen/Qwen3-8B-FP8@b50e1cc92cc71ad4/rtx-5080/cu130-torch2.11/24.lock",
+     "verdict": "advance",
+     "snapshot_trace_byte_identical": true,
+     "source_toml": {
+      "action": "wrote",
+      "revision": "220b46e3b2180893580a4454f21f22d3ebb187d3",
+      "date": "2025-07-26T03:46:05+00:00"
+     },
+     "lock_sha256": "3324398c10a4c1f580d1221371bc71d7a1dfff45c9e8c9bba501081a53e080c6"
+    },
+    "8b-nvfp4": {
+     "before": "plans/nvidia/Qwen3-8B-NVFP4@70613544a162fdd3/rtx-5080/cu130-torch2.11/26.lock",
+     "after": "plans/nvidia/Qwen3-8B-NVFP4@70613544a162fdd3/rtx-5080/cu130-torch2.11/27.lock",
+     "verdict": "advance",
+     "snapshot_trace_byte_identical": true,
+     "source_toml": {
+      "action": "wrote",
+      "revision": "ccd10a893cbca613259517c3efe08e151ddf2b8e",
+      "date": "2025-09-09T21:15:18+00:00"
+     },
+     "lock_sha256": "b42e29dcd5eb66120a8be5f9c5d3c9da611b2f44758dcaf9e814146f14a73a8f"
+    },
+    "8b-q4_k_m": {
+     "before": "plans/unsloth/Qwen3-8B-GGUF/Qwen3-8B-Q4_K_M@120307ba529eb243/rtx-5080/cu130-torch2.11/31.lock",
+     "after": "plans/unsloth/Qwen3-8B-GGUF/Qwen3-8B-Q4_K_M@120307ba529eb243/rtx-5080/cu130-torch2.11/32.lock",
+     "verdict": "advance",
+     "snapshot_trace_byte_identical": true,
+     "source_toml": {
+      "action": "wrote",
+      "revision": "a6adef130ffb23ddaf1a62fec9dced968c9bc482",
+      "date": "2025-06-08T08:09:00+00:00"
+     },
+     "lock_sha256": "557f161f87cc8013ac2157284594e863030cefe8d59a28c6a9671bf999be5be8"
+    },
+    "8b-ud-iq3_xxs": {
+     "before": "plans/unsloth/Qwen3-8B-GGUF/Qwen3-8B-UD-IQ3_XXS@495e28b50d2373d0/rtx-5080/cu130-torch2.11/31.lock",
+     "after": "plans/unsloth/Qwen3-8B-GGUF/Qwen3-8B-UD-IQ3_XXS@495e28b50d2373d0/rtx-5080/cu130-torch2.11/32.lock",
+     "verdict": "advance",
+     "snapshot_trace_byte_identical": true,
+     "source_toml": {
+      "action": "wrote",
+      "revision": "a6adef130ffb23ddaf1a62fec9dced968c9bc482",
+      "date": "2025-06-08T08:09:00+00:00"
+     },
+     "lock_sha256": "a6ae0574accf39069c77e0d7ae3dc13e81372af7655604fddac4052b5eaf144e"
+    },
+    "fn-IQ2_XS": {
+     "before": "plans/ISTA-DASLab/Qwen3.8-Flash-Next-GSQ-RCO-GGUF/Qwen3.8-Flash-Next-GSQ-RCO-IQ2_XS@7dd8036e721e953b/rtx-5080/cu130-torch2.11/20.lock",
+     "after": "plans/ISTA-DASLab/Qwen3.8-Flash-Next-GSQ-RCO-GGUF/Qwen3.8-Flash-Next-GSQ-RCO-IQ2_XS@7dd8036e721e953b/rtx-5080/cu130-torch2.11/21.lock",
+     "verdict": "advance",
+     "snapshot_trace_byte_identical": true,
+     "source_toml": {
+      "action": "wrote",
+      "revision": "ed59f92082b1e93c0e96d60a8b11aab089b52f09",
+      "date": "2026-09-29T10:28:23+00:00"
+     },
+     "lock_sha256": "a6dee27d8c6942c13188ada280e19c3e9d67c2c79ed473d17b715bc07cf75b1d"
+    },
+    "glm": {
+     "before": "plans/peasantsmith/GLM-5.3-Flash-Maya-GGUF/GLM-5.3-Flash-Maya-S-v2-IQ2_XXS@771c37e77b593850/rtx-5080/cu130-torch2.11/16.lock",
+     "after": "plans/peasantsmith/GLM-5.3-Flash-Maya-GGUF/GLM-5.3-Flash-Maya-S-v2-IQ2_XXS@771c37e77b593850/rtx-5080/cu130-torch2.11/17.lock",
+     "verdict": "advance",
+     "snapshot_trace_byte_identical": true,
+     "source_toml": {
+      "action": "wrote",
+      "revision": "f16ee4ba50d8fd2bb726ea1862ca6ca14ba188da",
+      "date": "2026-10-09T22:52:28+00:00"
+     },
+     "lock_sha256": "07e85bb213a7e7bbea195dac81fbe56fcea4195f043252e64c511f448557b642"
+    },
+    "qwen4-35b": {
+     "before": "plans/unsloth/Qwen4-35B-A3B-GGUF/Qwen4-35B-A3B-UD-Q4_K_XL@1de1def5050b865f/rtx-5080/cu130-torch2.11/10.lock",
+     "after": "plans/unsloth/Qwen4-35B-A3B-GGUF/Qwen4-35B-A3B-UD-Q4_K_XL@1de1def5050b865f/rtx-5080/cu130-torch2.11/11.lock",
+     "verdict": "advance",
+     "snapshot_trace_byte_identical": true,
+     "source_toml": {
+      "action": "wrote",
+      "revision": "85a51187d937d87d799be9a10fa30732ee31432c",
+      "date": "2026-12-04T05:25:36+00:00"
+     },
+     "lock_sha256": "340cf8e6c93c56cc5507503f9b157532dc434434dc93307b0f06d7369c1852e9"
+    }
+   },
+   "check_locks_release_outdated_of_this_class": [],
+   "qwen4_tune_131072": {
+    "from": "11.lock",
+    "rung": "max_model_len 131072, qsa.kv=host (no 131h ladder configuration on this card; the rest the tune's)",
+    "tune_command": "python -m holon_tools tune <gguf> [--approve] --reference <v1-qwen3_5-reference> <v1-long-reference> --prompts judge/prompts/v1-qwen3_5.jsonl --snapshot-runs 3 <11.lock [engine] as flags> --max-model-len 131072 --plugin-options ... qsa.kv=host --memory-fraction 0 --host-memory <serve's auto budget>",
+    "verdict_run": {
+     "verdict": "approve",
+     "snapshot": "trace byte-identical over 3 runs, but not only code changed: 'engine:max_model_len', 'site:mtp.std.mixers.gqa[layer=0",
+     "trace_covered": "step widths 1-2, 4, prefix tokens saved 2048"
+    },
+    "l2_command": "python -m holon_judge score --model <gguf> --prompts judge/prompts/<set>.jsonl --engine-args \"<the same flags> --host-memory <auto>\" --reference judge/goldens/qwen4-35b-a3b-ud-q4_k_xl/<set>-reference.safetensors",
+    "standalone_l2": {
+     "v1-qwen3_5": {
+      "passed": true,
+      "failures": [],
+      "overall": {
+       "n": 33372,
+       "top1": 0.9129210116265133,
+       "top1_confident": 0.9264296754250386,
+       "kl_mean": 0.09365755724589366,
+       "kl_p50": 0.003585245696291009,
+       "kl_p99": 1.7642260458403063,
+       "kl_max": 12.895483565703612,
+       "dppl": -0.005864978396229661,
+       "dppl_se": 0.0031345536431376334,
+       "missing": 0.12950077909624835
+      },
+      "budgets": {
+       "top1_min": 0.8768382728779215,
+       "kl_p50_max": 0.010445680811450038,
+       "kl_p99_max": 2.957551398988291,
+       "dppl_max": 0.021151737731848717
+      },
+      "category_top1": {
+       "chat": 0.9718378841679931,
+       "code": 0.9556295659647615,
+       "recall": 0.874067375084784,
+       "agent": 0.8370443908665437
+      },
+      "note": "dppl is checked one-sided on the point estimate (the lead); the standard error recorded as is"
+     },
+     "v1-long": {
+      "passed": true,
+      "failures": [],
+      "overall": {
+       "n": 122907,
+       "top1": 0.8642225422473903,
+       "top1_confident": 0.8800384605652691,
+       "kl_mean": 0.14735972404425343,
+       "kl_p50": 0.018828117301823644,
+       "kl_p99": 2.614752062530853,
+       "kl_max": 17.16482658616694,
+       "dppl": -7.090195816621174e-05,
+       "dppl_se": 0.0031444816958986726,
+       "missing": 0.1843662281237033
+      },
+      "budgets": {
+       "top1_min": 0.7747130621629917,
+       "kl_p50_max": 0.04318096016687895,
+       "kl_p99_max": 5.148192213655728,
+       "dppl_max": 0.029106285599315034
+      },
+      "category_top1": {
+       "recall": 0.8538572830226332,
+       "chat": 0.9342070285501621,
+       "agent": 0.784345682938464
+      },
+      "note": "dppl is checked one-sided on the point estimate (the lead); the standard error recorded as is"
+     }
+    },
+    "approve_run": {
+     "verdict": "approve",
+     "wrote": "plans/unsloth/Qwen4-35B-A3B-GGUF/Qwen4-35B-A3B-UD-Q4_K_XL@1de1def5050b865f/rtx-5080/cu130-torch2.11/12.lock",
+     "lock_sha256": "b42c32c6ead87ce37663f7aa37c8ea7306cd0af3d60fa3b17973d5ad24eb91b6",
+     "source_toml": "kept (85a51187d937d87d799be9a10fa30732ee31432c)"
+    },
+    "checkpoint_blob": "every start log's shard-1 blob is 85a51187's",
+    "note": "the coordinator's ruling: the 196h off 1K prefill FAIL (ladder_fb03def4 fb03_claimed); the 5080 drops to 131072 host. The L2 base lock is 11.lock (BASE override; 10.lock and 11.lock are untracked in the fb03 tree, 9.lock the newest committed; with the overrides 9.lock and 11.lock give identical flags)"
+   }
+  },
+  "NVIDIA GeForce RTX 4090": {
+   "locks": {
+    "27b-ud-q4_k_m": {
+     "before": "plans/unsloth/Qwen3.8-27B-GGUF/Qwen3.8-27B-UD-Q4_K_M@322e194ff79741c7/rtx-4090/cu130-torch2.11/27.lock",
+     "after": "plans/unsloth/Qwen3.8-27B-GGUF/Qwen3.8-27B-UD-Q4_K_M@322e194ff79741c7/rtx-4090/cu130-torch2.11/28.lock",
+     "verdict": "advance",
+     "snapshot_trace_byte_identical": true,
+     "source_toml": {
+      "action": "wrote",
+      "revision": "4ca720788d1e01f1bff70c033e0d0028fd02e502",
+      "date": "2026-08-20T12:04:25+00:00"
+     },
+     "lock_sha256": "fd7be36b8d2f1d4fa0b5a2b844cfd40c5de7611d242adf75cc76e051154ae44b"
+    },
+    "30b-mxfp4_moe": {
+     "before": "plans/Face314/Qwen3-30B-A3B-Instruct-2507-MXFP4_MOE/Qwen3-30B-A3B-Instruct-2507-MXFP4_MOE@84e3f62a338c23dd/rtx-4090/cu130-torch2.11/24.lock",
+     "after": "plans/Face314/Qwen3-30B-A3B-Instruct-2507-MXFP4_MOE/Qwen3-30B-A3B-Instruct-2507-MXFP4_MOE@84e3f62a338c23dd/rtx-4090/cu130-torch2.11/25.lock",
+     "verdict": "advance",
+     "snapshot_trace_byte_identical": true,
+     "source_toml": {
+      "action": "wrote",
+      "revision": "68d644f2fca07bf497d396b030d2a231ccc90cf7",
+      "date": "2025-08-10T03:30:29+00:00"
+     },
+     "lock_sha256": "26a560ffbc239b03183bac5e846356fc218830903648939c8aa26dcf450ecfa6"
+    },
+    "30b-nvfp4": {
+     "before": "plans/nvidia/Qwen3-30B-A3B-NVFP4@18a0f0f7a93c6f99/rtx-4090/cu130-torch2.11/25.lock",
+     "after": "plans/nvidia/Qwen3-30B-A3B-NVFP4@18a0f0f7a93c6f99/rtx-4090/cu130-torch2.11/26.lock",
+     "verdict": "advance",
+     "snapshot_trace_byte_identical": true,
+     "source_toml": {
+      "action": "wrote",
+      "revision": "2538ded2a4edb247b4d2b4a8ba24e44bd4c017c3",
+      "date": "2025-09-10T17:25:24+00:00"
+     },
+     "lock_sha256": "6c826d15d054edd974955aafee26bf04bd2ce68d49142130051ae21c88a3c5c3"
+    },
+    "30b-q4_k_m": {
+     "before": "plans/unsloth/Qwen3-30B-A3B-GGUF/Qwen3-30B-A3B-Q4_K_M@9f1a24700a339b09/rtx-4090/cu130-torch2.11/29.lock",
+     "after": "plans/unsloth/Qwen3-30B-A3B-GGUF/Qwen3-30B-A3B-Q4_K_M@9f1a24700a339b09/rtx-4090/cu130-torch2.11/30.lock",
+     "verdict": "advance",
+     "snapshot_trace_byte_identical": true,
+     "source_toml": {
+      "action": "wrote",
+      "revision": "d5b1d57bd0b504ac62ae6c725904e96ef228dc74",
+      "date": "2025-06-08T08:10:02+00:00"
+     },
+     "lock_sha256": "3f4e4a2db7dc14ab3b2e95e21a6228707ea007e52cff69281514e92e46f83673"
+    },
+    "8b-bf16": {
+     "before": "plans/Qwen/Qwen3-8B@f1add50ee1c6e469/rtx-4090/cu130-torch2.11/32.lock",
+     "after": "plans/Qwen/Qwen3-8B@f1add50ee1c6e469/rtx-4090/cu130-torch2.11/33.lock",
+     "verdict": "advance",
+     "snapshot_trace_byte_identical": true,
+     "source_toml": {
+      "action": "wrote",
+      "revision": "b968826d9c46dd6066d109eabc6255188de91218",
+      "date": "2025-07-26T03:49:13+00:00"
+     },
+     "lock_sha256": "1a77a0cce66c5f94ff0ddb1251c86a3254bceef78a1bcc17cf09e8835f09f2ae"
+    },
+    "8b-fp8": {
+     "before": "plans/Qwen/Qwen3-8B-FP8@b50e1cc92cc71ad4/rtx-4090/cu130-torch2.11/21.lock",
+     "after": "plans/Qwen/Qwen3-8B-FP8@b50e1cc92cc71ad4/rtx-4090/cu130-torch2.11/22.lock",
+     "verdict": "advance",
+     "snapshot_trace_byte_identical": true,
+     "source_toml": {
+      "action": "wrote",
+      "revision": "220b46e3b2180893580a4454f21f22d3ebb187d3",
+      "date": "2025-07-26T03:46:05+00:00"
+     },
+     "lock_sha256": "1282574a0265bb16ba9a3cc7832e19a3cef531e6ceb205a447fdb41fc6298ffc"
+    },
+    "8b-nvfp4": {
+     "before": "plans/nvidia/Qwen3-8B-NVFP4@70613544a162fdd3/rtx-4090/cu130-torch2.11/24.lock",
+     "after": "plans/nvidia/Qwen3-8B-NVFP4@70613544a162fdd3/rtx-4090/cu130-torch2.11/25.lock",
+     "verdict": "advance",
+     "snapshot_trace_byte_identical": true,
+     "source_toml": {
+      "action": "wrote",
+      "revision": "ccd10a893cbca613259517c3efe08e151ddf2b8e",
+      "date": "2025-09-09T21:15:18+00:00"
+     },
+     "lock_sha256": "8a58c7dc2b7b6714bddfda7465f80c47f5bc9a045e2b7b3eb5f2612bb949cf49"
+    },
+    "8b-q4_k_m": {
+     "before": "plans/unsloth/Qwen3-8B-GGUF/Qwen3-8B-Q4_K_M@120307ba529eb243/rtx-4090/cu130-torch2.11/21.lock",
+     "after": "plans/unsloth/Qwen3-8B-GGUF/Qwen3-8B-Q4_K_M@120307ba529eb243/rtx-4090/cu130-torch2.11/22.lock",
+     "verdict": "advance",
+     "snapshot_trace_byte_identical": true,
+     "source_toml": {
+      "action": "wrote",
+      "revision": "a6adef130ffb23ddaf1a62fec9dced968c9bc482",
+      "date": "2025-06-08T08:09:00+00:00"
+     },
+     "lock_sha256": "9e4e16f6eb48f98fda023906fb0c1385725499fdcd9535d44a89987f0dcc83e0"
+    }
+   },
+   "check_locks_release_outdated_of_this_class": [],
+   "qwen4_tune": {
+    "from": "7.lock",
+    "rung": "max_model_len 131072, qsa.kv=host, qsa.cache_tokens=24576",
+    "tune_command": "python -m holon_tools tune <gguf> [--approve] --reference <v1-qwen3_5-reference> <v1-long-reference> --prompts judge/prompts/v1-qwen3_5.jsonl --snapshot-runs 3 <7.lock [engine] as flags> --max-model-len 131072 --plugin-options ... qsa.kv=host qsa.cache_tokens=24576 --memory-fraction 0 --host-memory <serve's auto budget>",
+    "verdict_run": {
+     "verdict": "approve",
+     "snapshot": "trace byte-identical over 3 runs, but not only code changed: 'engine:max_model_len', 'engine:plugin_options', 'site:kv/attention.paged_decode@1', 'site:kv/attention.paged_prefill@1', 'site:kv/attention.paged_verify@1', 'site:mtp.mtp.kv/attention.paged_decode@1', 'site:mtp.mtp.kv/attention.paged_prefill@1', 'site:mtp.mtp.kv/attention.paged_verify@1', 'site:mtp.std.mixers.gqa[layer=0",
+     "trace_covered": "step widths 1-2, 4, prefix tokens saved 2048"
+    },
+    "l2_command": "python -m holon_judge score --model <gguf> --prompts judge/prompts/<set>.jsonl --engine-args \"<the same flags> --host-memory <auto>\" --reference judge/goldens/qwen4-35b-a3b-ud-q4_k_xl/<set>-reference.safetensors",
+    "standalone_l2": {
+     "v1-qwen3_5": {
+      "passed": true,
+      "failures": [],
+      "overall": {
+       "n": 33372,
+       "top1": 0.9164269447440968,
+       "top1_confident": 0.9299536321483771,
+       "kl_mean": 0.09312262562391325,
+       "kl_p50": 0.0035674274701806234,
+       "kl_p99": 1.7372765633924752,
+       "kl_max": 14.234218769108939,
+       "dppl": -0.0029804887489150874,
+       "dppl_se": 0.005974450278939763,
+       "missing": 0.12979893323744457
+      },
+      "budgets": {
+       "top1_min": 0.8768382728779215,
+       "kl_p50_max": 0.010445680811450038,
+       "kl_p99_max": 2.957551398988291,
+       "dppl_max": 0.021151737731848717
+      },
+      "category_top1": {
+       "chat": 0.9709807762948451,
+       "code": 0.9602492479587451,
+       "recall": 0.8775717838571105,
+       "agent": 0.8441355836051624
+      },
+      "note": "dppl is checked one-sided on the point estimate (the lead); the standard error recorded as is"
+     },
+     "v1-long": {
+      "passed": true,
+      "failures": [],
+      "overall": {
+       "n": 122907,
+       "top1": 0.8659636961279666,
+       "top1_confident": 0.8815735094422374,
+       "kl_mean": 0.146257877415688,
+       "kl_p50": 0.01889152681137689,
+       "kl_p99": 2.523716500019752,
+       "kl_max": 17.078599365145326,
+       "dppl": 0.01609408373562551,
+       "dppl_se": 0.020866852964521492,
+       "missing": 0.18540441146557968
+      },
+      "budgets": {
+       "top1_min": 0.7747130621629917,
+       "kl_p50_max": 0.04318096016687895,
+       "kl_p99_max": 5.148192213655728,
+       "dppl_max": 0.029106285599315034
+      },
+      "category_top1": {
+       "recall": 0.8560357873380673,
+       "chat": 0.935722260619916,
+       "agent": 0.7853792335824455
+      },
+      "note": "dppl is checked one-sided on the point estimate (the lead); the standard error recorded as is"
+     }
+    },
+    "approve_run": {
+     "verdict": "approve",
+     "wrote": "plans/unsloth/Qwen4-35B-A3B-GGUF/Qwen4-35B-A3B-UD-Q4_K_XL@1de1def5050b865f/rtx-4090/cu130-torch2.11/8.lock",
+     "lock_sha256": "b20cf05038d950d684dca209bcc95d04805e98c2b2d3375316daf7c0dfe4d0cd",
+     "source_toml": "wrote 85a51187d937d87d799be9a10fa30732ee31432c of 2026-12-04T05:25:36+00:00"
+    },
+    "checkpoint_blob": "every start log's shard-1 blob is 85a51187's"
+   },
+   "sm89_no_jit_probe": {
+    "gpu": "NVIDIA GeForce RTX 4090",
+    "lock": "8.lock as written (131072, qsa.kv=host, qsa.cache_tokens=24576, MTP k=2)",
+    "command": "the first-use-jit xarch probe (run.sh, probe.py) on the fb03def4 checkout: one fresh process per run, its own Triton cache (empty, or an earlier run's)",
+    "runs": {
+     "empty": {
+      "what": "an empty Triton cache, every leg",
+      "start_s": {
+       "warm_up_s": 143.25,
+       "state_memory_s": 383.74,
+       "capture_graphs_s": 0.92,
+       "engine_init_s": 443.48,
+       "to_run_s": 472.55
+      },
+      "entries_at_start": 190,
+      "legs": [
+       {
+        "leg": "bits",
+        "requests": 13,
+        "seconds": 5.84,
+        "new_total": 0,
+        "compiles": 0,
+        "graph_misses": 0,
+        "error": null
+       },
+       {
+        "leg": "first1000",
+        "requests": 16,
+        "seconds": 4.7,
+        "new_total": 0,
+        "compiles": 0,
+        "graph_misses": 0,
+        "error": null
+       },
+       {
+        "leg": "long32k",
+        "requests": 3,
+        "seconds": 9.12,
+        "new_total": 0,
+        "compiles": 0,
+        "graph_misses": 0,
+        "error": null
+       },
+       {
+        "leg": "conc",
+        "requests": 28,
+        "seconds": 5.74,
+        "new_total": 0,
+        "compiles": 0,
+        "graph_misses": 0,
+        "error": null
+       },
+       {
+        "leg": "lp",
+        "requests": 14,
+        "seconds": 3.11,
+        "new_total": 0,
+        "compiles": 0,
+        "graph_misses": 0,
+        "error": null
+       },
+       {
+        "leg": "prefix",
+        "requests": 12,
+        "seconds": 1.94,
+        "new_total": 0,
+        "compiles": 0,
+        "graph_misses": 0,
+        "error": null
+       },
+       {
+        "leg": "cold64",
+        "requests": 2,
+        "seconds": 3.29,
+        "new_total": 0,
+        "compiles": 0,
+        "graph_misses": 0,
+        "error": null
+       },
+       {
+        "leg": "sweep",
+        "requests": 4200,
+        "seconds": 1169.86,
+        "new_total": 0,
+        "compiles": 0,
+        "graph_misses": 0,
+        "error": null
+       }
+      ],
+      "new_total": 0
+     },
+     "warm": {
+      "what": "the empty run's cache (no marker: it compiled), the bits leg",
+      "start_s": {
+       "warm_up_s": 23.12,
+       "state_memory_s": 27.98,
+       "capture_graphs_s": 0.89,
+       "engine_init_s": 63.98,
+       "to_run_s": 83.04
+      },
+      "entries_at_start": 190,
+      "legs": [
+       {
+        "leg": "bits",
+        "requests": 13,
+        "seconds": 5.81,
+        "new_total": 0,
+        "compiles": 0,
+        "graph_misses": 0,
+        "error": null
+       }
+      ],
+      "new_total": 0
+     },
+     "marker": {
+      "what": "the warm run's cache with the marker it wrote, the bits leg",
+      "start_s": {
+       "warm_up_s": 0.58,
+       "state_memory_s": 9.19,
+       "capture_graphs_s": 0.89,
+       "engine_init_s": 61.5,
+       "to_run_s": 87.47
+      },
+      "entries_at_start": 125,
+      "legs": [
+       {
+        "leg": "bits",
+        "requests": 13,
+        "seconds": 6.85,
+        "graph_misses": 0,
+        "error": null,
+        "loads_from_disk_cache": 23,
+        "compiles_new_cache_entries": 0,
+        "in_process_jit_entries": 23
+       }
+      ],
+      "result": "23 loads from the disk cache, 0 compiles (0 new cache entries); the bits leg 6.85 s against the warm start's 5.81 s",
+      "in_process_jit_entries": 23,
+      "loads_from_disk_cache_by_kernel": {
+       "_merge": 1,
+       "_mm3": 3,
+       "_up_mix_x3": 2,
+       "_mix_rows": 5,
+       "_down_x3": 2,
+       "_mix_out": 1,
+       "_paged_prefill": 1,
+       "_act": 1,
+       "_conv": 3,
+       "chunk_gated_delta_rule_fwd_kernel_h_blockdim64": 1,
+       "_prep": 1,
+       "_attend": 2
+      },
+      "note": "the documented cached start (docs/dev/v1-first-use-jit.md): one warm step per reach regime, the rest of its kernels loaded from the cache when serving first takes them, none compiled: the cache gained no entry (263 = 262 + the marker). Harness workaround: the first marker run crashed in the probe harness (its warm_shapes wrapper a generator, the cached path slices it); rerun with a copy whose wrapper slices, nothing else changed"
+     }
+    },
+    "verdict": "pass (the lead): no compile while serving in any run (0 new cache entries); empty and warm starts 0 JIT entries after the start on every leg; the marker start 23 loads from the disk cache, 0 compiles",
+    "select_kernels_cuobjdump": {
+     "note": "cuobjdump -res-usage of every _topk/_select/_score cubin in the empty run's cache; _select is a device function inlined into _topk (no cubin of its own)",
+     "cubins": [
+      {
+       "kernel": "_score",
+       "num_warps": 1,
+       "num_stages": 3,
+       "shared": 0,
+       "reg": 88,
+       "stack": 0,
+       "local": 0
+      },
+      {
+       "kernel": "_score",
+       "num_warps": 1,
+       "num_stages": 3,
+       "shared": 0,
+       "reg": 80,
+       "stack": 0,
+       "local": 0
+      },
+      {
+       "kernel": "_score",
+       "num_warps": 1,
+       "num_stages": 3,
+       "shared": 0,
+       "reg": 80,
+       "stack": 0,
+       "local": 0
+      },
+      {
+       "kernel": "_topk",
+       "num_warps": 16,
+       "num_stages": 3,
+       "shared": 16384,
+       "reg": 64,
+       "stack": 0,
+       "local": 0
+      },
+      {
+       "kernel": "_score",
+       "num_warps": 1,
+       "num_stages": 3,
+       "shared": 256,
+       "reg": 168,
+       "stack": 8,
+       "local": 0
+      },
+      {
+       "kernel": "_topk",
+       "num_warps": 8,
+       "num_stages": 3,
+       "shared": 16384,
+       "reg": 80,
+       "stack": 0,
+       "local": 0
+      },
+      {
+       "kernel": "_topk",
+       "num_warps": 8,
+       "num_stages": 3,
+       "shared": 16384,
+       "reg": 80,
+       "stack": 0,
+       "local": 0
+      },
+      {
+       "kernel": "_topk",
+       "num_warps": 8,
+       "num_stages": 3,
+       "shared": 16384,
+       "reg": 79,
+       "stack": 0,
+       "local": 0
+      },
+      {
+       "kernel": "_topk",
+       "num_warps": 8,
+       "num_stages": 3,
+       "shared": 16384,
+       "reg": 80,
+       "stack": 0,
+       "local": 0
+      },
+      {
+       "kernel": "_topk",
+       "num_warps": 16,
+       "num_stages": 3,
+       "shared": 16384,
+       "reg": 63,
+       "stack": 0,
+       "local": 0
+      },
+      {
+       "kernel": "_topk",
+       "num_warps": 16,
+       "num_stages": 3,
+       "shared": 16384,
+       "reg": 54,
+       "stack": 0,
+       "local": 0
+      },
+      {
+       "kernel": "_topk",
+       "num_warps": 16,
+       "num_stages": 3,
+       "shared": 16384,
+       "reg": 63,
+       "stack": 0,
+       "local": 0
+      },
+      {
+       "kernel": "_score",
+       "num_warps": 1,
+       "num_stages": 3,
+       "shared": 0,
+       "reg": 86,
+       "stack": 0,
+       "local": 0
+      }
+     ],
+     "summary": "every _topk/_score variant LOCAL 0; one _score variant STACK 8 (REG 168), the rest STACK 0"
+    }
+   }
+  }
+ }
+}

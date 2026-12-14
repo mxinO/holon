@@ -1,0 +1,327 @@
+{
+ "what": "RAM-short starts before the fixes (serve_memory records) and the pin-time composition probes (96G cap, rtx-3090 9.lock borrowed, 262K host, RTX A5000)",
+ "records": {
+  "clamp41.json": {
+   "requested_len": 262144,
+   "host": {
+    "derived": true,
+    "mem_at_budget": {
+     "vm_swap": 0,
+     "anon": 364130304,
+     "swap_current": 0
+    }
+   },
+   "host_pins": 33750921216,
+   "tier_pins": 2601735488,
+   "h": 57472,
+   "h_fit": 234368,
+   "h_cap": 262144,
+   "h_ok": false,
+   "clamped": true,
+   "max_model_len": 57472,
+   "mem_before_build": {
+    "vm_swap": 0,
+    "anon": 640839680,
+    "swap_current": 0
+   },
+   "mem_after_start": {
+    "vm_swap": 0,
+    "anon": 40198193152,
+    "swap_current": 0
+   }
+  },
+  "clamp44.json": {
+   "requested_len": 262144,
+   "host": {
+    "derived": true,
+    "mem_at_budget": {
+     "vm_swap": 0,
+     "anon": 362319872,
+     "swap_current": 0
+    }
+   },
+   "host_pins": 33750921216,
+   "tier_pins": 2764962640,
+   "h": 262144,
+   "h_fit": 452416,
+   "h_cap": 262144,
+   "h_ok": true,
+   "clamped": false,
+   "max_model_len": 262144,
+   "mem_before_build": {
+    "vm_swap": 0,
+    "anon": 641261568,
+    "swap_current": 0
+   },
+   "mem_after_start": {
+    "vm_swap": 0,
+    "anon": 43397226496,
+    "swap_current": 0
+   }
+  },
+  "host131k.json": {
+   "requested_len": 131072,
+   "host": {
+    "derived": true,
+    "mem_at_budget": {
+     "vm_swap": 0,
+     "anon": 361885696,
+     "swap_current": 0
+    }
+   },
+   "host_pins": 33750921216,
+   "tier_pins": 8564090656,
+   "h": 131072,
+   "h_fit": 4229120,
+   "h_ok": false,
+   "clamped": false,
+   "max_model_len": 131072,
+   "mem_before_build": {
+    "vm_swap": 0,
+    "anon": 641355776,
+    "swap_current": 0
+   },
+   "mem_after_start": {
+    "vm_swap": 0,
+    "anon": 47264722944,
+    "swap_current": 0
+   }
+  }
+ },
+ "probes": {
+  "probe96.json": [
+   {
+    "before_trim": {
+     "RssAnon": 34870509568,
+     "VmRSS": 35390595072,
+     "VmLck": 0,
+     "VmPin": 0,
+     "pinned_pools": 33750921216,
+     "left": 60751482880,
+     "profile": true
+    },
+    "after_trim": {
+     "RssAnon": 34676850688,
+     "VmRSS": 35196936192,
+     "VmLck": 0,
+     "VmPin": 0,
+     "pinned_pools": 33750921216,
+     "left": 60945059840,
+     "trim_s": 0.02174997329711914
+    }
+   },
+   {
+    "before_trim": {
+     "RssAnon": 35707002880,
+     "VmRSS": 36359135232,
+     "VmLck": 0,
+     "VmPin": 0,
+     "pinned_pools": 33811569408,
+     "left": 59912097792,
+     "profile": false
+    },
+    "after_trim": {
+     "RssAnon": 35688546304,
+     "VmRSS": 36340678656,
+     "VmLck": 0,
+     "VmPin": 0,
+     "pinned_pools": 33811569408,
+     "left": 59930554368,
+     "trim_s": 0.002879619598388672
+    }
+   }
+  ],
+  "probe96b.json": [
+   {
+    "before_trim": {
+     "RssAnon": 34869633024,
+     "VmRSS": 35389591552,
+     "VmLck": 0,
+     "VmPin": 0,
+     "pinned_pools": 33750921216,
+     "left": 60752093184,
+     "profile": true
+    },
+    "after_trim": {
+     "RssAnon": 34676985856,
+     "VmRSS": 35196944384,
+     "VmLck": 0,
+     "VmPin": 0,
+     "pinned_pools": 33750921216,
+     "left": 60944777216,
+     "trim_s": 0.019562244415283203,
+     "mem_stat": {
+      "anon": 35559161856,
+      "file": 125980672,
+      "kernel_stack": 1933312,
+      "pagetables": 76177408,
+      "slab": 2160432,
+      "sock": 0,
+      "shmem": 49287168,
+      "percpu": 0
+     },
+     "mem_current": 35768713216,
+     "regions_top": [
+      [
+       "[anon]",
+       34142334976
+      ],
+      [
+       "[heap]",
+       511471616
+      ],
+      [
+       "<the venv>/lib/python3.12/site-packages/nvidia/cu13/lib/libcublasLt.so.13",
+       5033984
+      ],
+      [
+       "<the venv>/lib/python3.12/site-packages/nvidia_cutlass_dsl/dsl_packages/cutlass/_mlir/_mlir_libs/_cutlass_ir.cu13.cpython-312-x86_64-linux-gnu.so",
+       4141056
+      ],
+      [
+       "<the venv>/lib/python3.12/site-packages/nvidia/cu13/lib/libnvrtc.so.13",
+       3526656
+      ],
+      [
+       "<the venv>/lib/python3.12/site-packages/torch/lib/libtorch_cpu.so",
+       3280896
+      ],
+      [
+       "<the venv>/lib/python3.12/site-packages/nvidia/cu13/lib/libnvJitLink.so.13",
+       2678784
+      ],
+      [
+       "<the venv>/lib/python3.12/site-packages/triton/_C/libtriton.so",
+       1437696
+      ],
+      [
+       "<the venv>/cpython-3.12.12-linux-x86_64-gnu/bin/python3.12",
+       1302528
+      ],
+      [
+       "/usr/lib/x86_64-linux-gnu/libcuda.so.580.65.06",
+       1290240
+      ],
+      [
+       "<the venv>/lib/python3.12/site-packages/nvidia/cusparselt/lib/libcusparseLt.so.0",
+       1007616
+      ],
+      [
+       "<the venv>/lib/python3.12/site-packages/torch/lib/libtorch_python.so",
+       593920
+      ]
+     ],
+     "procs_rss_anon": [
+      [
+       "engine",
+       34676985856
+      ],
+      [
+       "holon_plugins.grammar.xgrammar.",
+       438562816
+      ],
+      [
+       "holon_plugins.grammar.xgrammar.",
+       438558720
+      ]
+     ]
+    }
+   },
+   {
+    "before_trim": {
+     "RssAnon": 35706552320,
+     "VmRSS": 36358955008,
+     "VmLck": 0,
+     "VmPin": 0,
+     "pinned_pools": 33811569408,
+     "left": 59913056256,
+     "profile": false
+    },
+    "after_trim": {
+     "RssAnon": 35688079360,
+     "VmRSS": 36340613120,
+     "VmLck": 0,
+     "VmPin": 0,
+     "pinned_pools": 33811569408,
+     "left": 59931529216,
+     "trim_s": 0.0027887821197509766,
+     "mem_stat": {
+      "anon": 36570247168,
+      "file": 126013440,
+      "kernel_stack": 1933312,
+      "pagetables": 78753792,
+      "slab": 2234648,
+      "sock": 0,
+      "shmem": 49287168,
+      "percpu": 0
+     },
+     "mem_current": 36781879296,
+     "regions_top": [
+      [
+       "[anon]",
+       34242396160
+      ],
+      [
+       "[heap]",
+       1419075584
+      ],
+      [
+       "<the venv>/lib/python3.12/site-packages/nvidia_cutlass_dsl/dsl_packages/cutlass/_mlir/_mlir_libs/_cutlass_ir.cu13.cpython-312-x86_64-linux-gnu.so",
+       6479872
+      ],
+      [
+       "<the venv>/lib/python3.12/site-packages/nvidia/cu13/lib/libcublasLt.so.13",
+       5054464
+      ],
+      [
+       "<the venv>/lib/python3.12/site-packages/nvidia/cu13/lib/libnvrtc.so.13",
+       3526656
+      ],
+      [
+       "<the venv>/lib/python3.12/site-packages/torch/lib/libtorch_cpu.so",
+       3280896
+      ],
+      [
+       "<the venv>/lib/python3.12/site-packages/nvidia/cu13/lib/libnvJitLink.so.13",
+       2678784
+      ],
+      [
+       "<the venv>/lib/python3.12/site-packages/triton/_C/libtriton.so",
+       1437696
+      ],
+      [
+       "<the venv>/cpython-3.12.12-linux-x86_64-gnu/bin/python3.12",
+       1302528
+      ],
+      [
+       "/usr/lib/x86_64-linux-gnu/libcuda.so.580.65.06",
+       1290240
+      ],
+      [
+       "<the venv>/lib/python3.12/site-packages/nvidia/cusparselt/lib/libcusparseLt.so.0",
+       1007616
+      ],
+      [
+       "<the venv>/lib/python3.12/site-packages/nvidia_cutlass_dsl/cu13/lib/libcute_dsl_runtime.so",
+       606208
+      ]
+     ],
+     "procs_rss_anon": [
+      [
+       "engine",
+       35688079360
+      ],
+      [
+       "holon_plugins.grammar.xgrammar.",
+       438562816
+      ],
+      [
+       "holon_plugins.grammar.xgrammar.",
+       438558720
+      ]
+     ]
+    }
+   }
+  ]
+ }
+}

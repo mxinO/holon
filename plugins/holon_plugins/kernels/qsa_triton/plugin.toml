@@ -7,9 +7,10 @@ license = "Apache-2.0"
 core_abi = ">=1.9,<2.0"   # holon.api.HostError (docs/dev/v1-pip.md D-H)
 
 [resources]
-provides = ["kernel.qsa_index@1", "kernel.qsa_select@1", "kernel.qsa_attend@1", "kernel.dsa_index@1",
-            "kernel.mla_attend@1"]
-requires = ["op.qsa_index@1", "op.qsa_select@1", "op.qsa_attend@1", "op.dsa_index@1", "op.mla_attend@1"]
+provides = ["kernel.qsa_index@1", "kernel.qsa_index@2", "kernel.qsa_select@1",
+            "kernel.qsa_attend@1", "kernel.dsa_index@1", "kernel.mla_attend@1", "kernel.qsa_cache@1"]
+requires = ["op.qsa_index@2", "op.qsa_select@1", "op.qsa_attend@1", "op.dsa_index@1", "op.mla_attend@1",
+            "op.qsa_cache@1"]
 
 [properties]
 numerics = "bounded"
@@ -21,7 +22,7 @@ python = ["triton"]
 platforms = ["cuda"]
 
 [options]
-"qsa.topk_tail" = { help = "qsa_select's top-k for a row past 8,192 blocks (32K tokens): off re-reads the row's scores every round; on holds its last blocks, up to 8,192 more (the table's capacity), in registers as a second tile. The same blocks either way", default = "off" }
+"qsa.topk_tail" = { help = "no effect (kept for the locks that set it): qsa_select's top-k reads a row of up to 8,192 blocks in one program and splits a longer one over programs (docs/dev/v1-long-context.md D8); it once held a row's blocks past 8,192 in registers. The same blocks either way", default = "off" }
 
 [provenance]
 source = "https://github.com/FlashML-org/FreeToken"

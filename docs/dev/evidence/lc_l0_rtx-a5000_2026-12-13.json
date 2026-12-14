@@ -1,0 +1,80 @@
+{
+ "task": "long-context 1(c) on sm_86: L0 (pytest -m l0) of the QSA cache/select, state_copy, state_tier and quantized-KV attention kernels, plus compute-sanitizer memcheck on the qsa_cache and qsa_select L0 cases (the same selection as the RTX 4090 and RTX 5080 runs at bedf9553)",
+ "date": "2026-12-13",
+ "gpu": "NVIDIA RTX A5000",
+ "sm": "8.6",
+ "commit": "5816cd45465ff443c97d311ff66fe94b73dce4ad",
+ "clean_checkout": {
+  "rev_parse": "5816cd45465ff443c97d311ff66fe94b73dce4ad",
+  "porcelain": ""
+ },
+ "at_end": {
+  "rev_parse": "5816cd45465ff443c97d311ff66fe94b73dce4ad",
+  "porcelain": ""
+ },
+ "compute_sanitizer": "Version 2025.3.0.0 (build 36260728) (public-release)",
+ "commands": {
+  "prebuild": "holon prebuild --sm 86 (prebuild exit 0)",
+  "l0": "python -m pytest -p no:cacheprovider -m l0 plugins/tests/test_qsa_cache.py plugins/tests/test_qsa_kernels.py plugins/tests/test_state_copy.py plugins/tests/test_state_tier.py plugins/tests/test_attention_kv_quant.py -q -rs",
+  "memcheck_qsa_cache": "PYTORCH_NO_CUDA_MEMORY_CACHING=1 compute-sanitizer --tool memcheck --error-exitcode 99 python -m pytest -p no:cacheprovider -m l0 plugins/tests/test_qsa_cache.py -q -rs",
+  "memcheck_qsa_select": "PYTORCH_NO_CUDA_MEMORY_CACHING=1 compute-sanitizer --tool memcheck --error-exitcode 99 python -m pytest -p no:cacheprovider -m l0 plugins/tests/test_qsa_kernels.py -k select -q -rs",
+  "note": "cwd the clean 5816cd45 checkout, its own environment, an empty Triton cache; wrapper <run dir>/run.sh"
+ },
+ "l0": {
+  "exit": 0,
+  "summary": "132 passed, 43 skipped, 25 deselected, 11 warnings in 611.51s (0:10:11)",
+  "tests": 175,
+  "failures": 0,
+  "errors": 0,
+  "skipped": 43,
+  "per_file": {
+   "test_qsa_cache": {
+    "passed": 9,
+    "failed": 0,
+    "skipped": 0,
+    "error": 0
+   },
+   "test_qsa_kernels": {
+    "passed": 23,
+    "failed": 0,
+    "skipped": 1,
+    "error": 0
+   },
+   "test_state_copy": {
+    "passed": 24,
+    "failed": 0,
+    "skipped": 0,
+    "error": 0
+   },
+   "test_state_tier": {
+    "passed": 1,
+    "failed": 0,
+    "skipped": 0,
+    "error": 0
+   },
+   "test_attention_kv_quant": {
+    "passed": 75,
+    "failed": 0,
+    "skipped": 42,
+    "error": 0
+   }
+  },
+  "skips": {
+   "test_qsa_kernels: fp8 KV kernels are selected from sm_89 on": 1,
+   "test_attention_kv_quant: fp8 KV kernels are selected from sm_89 on": 42
+  }
+ },
+ "memcheck": {
+  "qsa_cache": {
+   "error_summary": 0,
+   "pytest": "9 passed, 12 deselected in 15.78s",
+   "exit": 0
+  },
+  "qsa_select": {
+   "error_summary": 0,
+   "pytest": "13 passed, 11 deselected in 6.85s",
+   "exit": 0
+  }
+ },
+ "against_bedf9553": "the RTX 4090 and RTX 5080 at bedf9553 selected 173 L0 tests (qsa_cache 8, qsa_kernels 23, state_copy 24, state_tier 1, attention_kv_quant 117), memcheck qsa_cache 8 and qsa_select 12 cases; 5816cd45 adds the cases since (see per_file)"
+}

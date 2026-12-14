@@ -42,6 +42,21 @@ there voids the arm's round.
 Each output is checked for copying and loops (`report --trace`): the share of its word 8-grams found in its prompt, and
 its distinct word 4-grams (a loop below 0.5), so a speed is never read off copied or degenerate text.
 
+**The long trace** (added for `docs/dev/v1-long-context.md` D13b; opt-in, the trace above unchanged byte for byte):
+`trace --long` writes a separate trace whose one phase, `long`, is a main agent reading this repository's Python files
+at the public commit a748c69c (`--commit`; `git show` in a clone that has it) as line-numbered `read_file` results,
+4–8K tokens a turn, until its prompt passes 180K tokens; two side requests (title, summary) after every 10th main turn;
+once its prompt passes 150K, one subagent on the phase's system prompt reads other files to ≈ 30K and the main
+conversation's next turn reads its report. Replies are capped at 128–256 tokens, so the phase is prefill- and
+prefix-bound. Seed 0, Qwen4's tokenizer: 37 requests, main 28 turns to 186,213 prompt tokens (rendered), subagent 5
+turns to 35,575, four side requests of 1.1–1.4K. `run` and `report` take it as they take the trace above. `report`
+gives per phase the TTFT sum and decode by round and the **prefix hit**: Σ cached / Σ the previous prompt of each
+request's conversation (what a prompt cache can serve), over every request after a conversation's first.
+
+    python bench/agent_bench.py trace --long --tokenizer <tokenizer.json> --out long.json
+    python bench/agent_bench.py run --trace long.json --arms arms.json --out <dir> --rounds 3 --gpu 0
+    python bench/agent_bench.py report <dir> --trace long.json --json summary.json
+
 ## 2. Arms
 
 | Arm | Engine | Settings |

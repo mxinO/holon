@@ -1,0 +1,60 @@
+{
+ "what": "acceptance 6(c) at max_seqs 4: the host RAM the live KV pins, a qsa.kv=host start against a qsa.kv=device start at the same small context, Qwen4-35B-A3B on the RTX 5090 (its shipped lock is max_seqs 4; the RTX A5000 with the RTX 3090's lock refuses a max_seqs 4 override, pre-existing on main)",
+ "gpu": "NVIDIA GeForce RTX 5090",
+ "head": "5816cd45465ff443c97d311ff66fe94b73dce4ad",
+ "checkout": "clean (empty porcelain at start and end of each start)",
+ "lock": "unsloth/Qwen4-35B-A3B-GGUF/Qwen4-35B-A3B-UD-Q4_K_XL@1de1def5050b865f rtx-5090/cu130-torch2.11/12.lock (sha256 9b7ad5fc620fab57\u2026; max_seqs 4), this card's lock through the bare id; revision 85a51187 and the lock in both start logs; shard-1 blob 8d4b175f\u2026",
+ "bar": "the host RAM the live KV pins, measured as the difference of memory.current \u2212 active_file \u2212 inactive_file between a start with qsa.kv=host and one with qsa.kv=device at the same small context, equals \u00a77's figure within 5%",
+ "formula": "the start's memory accounting: its current usage less its active and inactive file pages, read once the engine is ready and idle for 30 s",
+ "flags": "holon serve unsloth/Qwen4-35B-A3B-GGUF --max-model-len 32768 --plugin-options qsa.kv=host|device (nothing else)",
+ "accounting": "each start in its own fresh memory accounting (a few MiB before the start), its limit as large as the RAM, no swap",
+ "max_seqs_4": {
+  "context_lines": {
+   "host": "context: the state pools hold 131072 tokens: 4 of max_seqs 4 sequences at max_model_len 32768 at once",
+   "device": "context: the state pools hold 319200 tokens: 4 of max_seqs 4 sequences at max_model_len 32768 at once"
+  },
+  "host_memory_line": "host memory: H = 131072 tokens: used since the budget read 3.58 GiB, tier reserve 0.30 GiB",
+  "H": 131072,
+  "predicted_bytes": 1937861376,
+  "predicted_per_token_part": 1937768448,
+  "live_kv_pools": {
+   "state.kv": 1426106880,
+   "state.idx_raw": 335585280,
+   "state.mtp.kv": 142610688,
+   "state.mtp.idx_raw": 33558528
+  },
+  "measured_bytes": {
+   "host": 26627002368,
+   "device": 24549818368,
+   "difference": 2077184000
+  },
+  "ratio": 1.0719,
+  "ledger_comparison": {
+   "ledger_host_total_difference_bytes": 1937909248,
+   "predicted_live_kv_bytes": 1937861376,
+   "note": "1,937,909,248 B against 1,937,861,376 B: 47,872 B apart, the tier's unit rounding; the ledger is exact"
+  },
+  "pools": {
+   "state_tier_total": {
+    "host": 8564090656,
+    "device": 8564042784
+   },
+   "note": "host-side pools differ only in the live KV (state.kv, state.idx_raw, state.mtp.kv, state.mtp.idx_raw on the host) and the tier's idx split into idx + idx_raw (same total to unit rounding); checkpoint pools identical; the other differences are device pools (device KV capacity 319,200 tokens on the device start; the qsa cache and staging on the host start)"
+  },
+  "stat_differences_bytes": {
+   "anon": 1963479040,
+   "file_mapped": 479621120,
+   "slab": 102749880,
+   "shmem": 6291456,
+   "pagetables": 3805184,
+   "file_dirty": 0,
+   "file_writeback": 0
+  },
+  "swap": {
+   "host": 0,
+   "device": 0
+  },
+  "verdict": "FAIL (+7.2% against 5%): 139,322,624 B beyond the ledger's live KV; anon differs by 1,963,479,040 B (the ledger's 1,937,909,248 B plus \u2248 25.6 MB), slab by \u2248 102.7 MB"
+ },
+ "verdict": "FAIL at max_seqs 4 on the RTX 5090 (1.072); to the lead, no rerun"
+}

@@ -10,13 +10,27 @@ from __future__ import annotations
 import contextlib
 import dataclasses
 import functools
+import itertools
 import sys
 from typing import Any
 
 import numpy as np
 import torch
 
-from holon.api import Batch, BatchPlan, DeviceBatch, Logprobs, MaskRow, Pages, SamplingParams, SeqTable, TokenSrc
+from holon.api import (
+    Batch,
+    BatchPlan,
+    DeviceBatch,
+    InStepPublish,
+    Logprobs,
+    MaskRow,
+    Pages,
+    Payload,
+    SamplingParams,
+    SeqTable,
+    Slot,
+    TokenSrc,
+)
 
 from . import platform
 from .batching import host_plan, padded
@@ -133,6 +147,38 @@ def _write_indices(pages: Any, positions: torch.Tensor, slot_of_token: torch.Ten
         torch.add(remainder, p.table[slot_of_token, quotient], alpha=p.page, out=p.write_index)
 
 
+def warm_counts(limit: int) -> list[int]:
+    """Counts up to `limit` that take every class Triton and launchers tell sizes apart by: every count to 16; then in
+    each power-of-two range (p, 2p] its first count p + 1 — odd, and one past a multiple of every power of two to p, so
+    a loop in power-of-two passes ends in a one-row pass — and its last, 2p (in the last range `limit` and its last
+    multiple of 16); and 18, 20 and 24 (2, 4 and 8 modulo 16). Triton specializes an int argument on == 1 and on
+    divisibility by 16 (a multiple of the count too: 2·T, 4·T, …); launchers pick tiles and paths by size, at powers
+    of two."""
+    counts, p = {*range(1, 17), 18, 20, 24, limit, limit // 16 * 16}, 16
+    while p < limit:
+        counts |= {p + 1, 2 * p}
+        p *= 2
+    return sorted(c for c in counts if 0 < c <= limit)
+
+
+def warm_shapes(tokens: int, seqs: int, longest: int) -> list[list[int]]:
+    """The start's warm-up steps (`Executor.warm_up`), each as its rows' token counts: every count `warm_counts` gives
+    up to `tokens` in one row, in two and in sixteen (a row count of each class), the extra rows a token each and a row
+    past `longest` tokens split as `profile_rows` does, where `seqs` rows hold it; and every row count up to `seqs` of a
+    token each."""
+    def split(t: int) -> list[int]:
+        return [longest] * (t // longest) + [t % longest] * bool(t % longest)
+    shapes = [[1] * (r - 1) + split(t - r + 1) for t in warm_counts(tokens) for r in (1, 2, 16) if r <= t]
+    return [s for s in shapes if len(s) <= seqs] + [[1] * r for r in range(3, seqs + 1) if r != 16]
+
+
+def _meta_keys(ctx: StepContext) -> tuple[list, list]:
+    """The graph keys of a step's planners and of its sub-steps' (None: a planner offers none)."""
+    return ([getattr(meta, "graph_key", None) for meta in ctx.metas.values()],
+            [getattr(meta, "graph_key", None) for sub in (ctx.substeps.subs if ctx.substeps else [])
+             for meta in sub.metas.values()])
+
+
 def profile_rows(cfg: Any, tokens: int = 0) -> list[int]:
     """The rows of the worst-case step `state_memory` profiles: `tokens` (default `max_step_tokens`) prompt tokens in
     rows of at most `max_model_len`, at most `max_seqs` of them."""
@@ -220,6 +266,7 @@ class Executor:
         self._before = [o.before_launch for o in shared if hasattr(o, "before_launch")]
         self._lenders = [o for o in shared if hasattr(o, "lend_activations")]
         self.memory_note = ""                    # how `slack` derived the state pools' budget (logged)
+        self.loaded = 0                          # bytes a full warm-up's kernels hold loaded (`Engine`'s marker)
         self._observers = [o for o in shared if hasattr(o, "after_commit")]
         self._telemetry: list[dict[str, tuple[torch.Tensor, list[torch.Tensor]]]] | None = None   # at first launch
 
@@ -240,43 +287,58 @@ class Executor:
         return out
 
     # -- startup --------------------------------------------------------------------------------------------------
-    def state_memory(self, ledger: Ledger, fraction: float) -> int:
+    def state_memory(self, ledger: Ledger, fraction: float, cached: bool | None = None, given: int | None = None
+                     ) -> int:
         """Bytes for the state pools: `fraction` of the free memory, minus the activation peak of a worst-case step
-        (`max_step_tokens` prompt tokens in rows of at most `max_model_len`, each sampled) run on minimum-size pools,
-        and minus what the start's graphs hold (their pool and execs). Where a shared object lends the steps from some
-        size their activations (`lend_activations`, told the worst step's peak), the worst step below that size (at
-        least an eager step of every slot's decode or verify rows) is the one reserved. `fraction` 0: `slack`'s rule."""
+        and what the start's graphs hold (`_peak`), measured on minimum-size pools. `fraction` 0: `slack`'s rule. The
+        warm-up (`warm(cached)`, its return held back too; None: none) runs here too, on the minimum pools: its steps
+        need no loan, and run beside no pool larger than they are. A `given` budget: the warm-up alone, then that
+        budget (the pools freed and the allocator's cache emptied first, so they materialize into the space); with
+        `given`, the warm-up's held-back bytes are the caller's to budget."""
         ledger.materialize(None)
         self.state.reset_padding()
-        with torch.no_grad():
-            peak = platform.peak_memory(self.device, lambda: self._worst_step(self._profile_plan()))
-            lends = min((t for o in self._lenders if (t := o.lend_activations(peak))), default=0)
-            small = max(lends - 1, self.verify_tokens)                    # (eager decode rows too)
-            if lends and small < self.cfg.max_step_tokens:
-                peak = platform.peak_memory(self.device, lambda: self._worst_step(self._profile_plan(small)))
-            if self.graphs is not None:        # every graph the start captures, priced at what dropping them gives back
-                peak += platform.held_memory(self.device, self._profile_graphs)
+        peak = self._peak() if given is None else 0
+        if cached is not None:
+            peak += self.warm(cached)
         ledger.free()
-        free = platform.free_memory(self.device)
+        free = platform.free_memory(self.device)                         # (the allocator's cache emptied too)
+        if given is not None:
+            return given                                                 # (held back: the caller's budget holds it)
         if fraction:
             return int(free * fraction) - peak
-        return free - peak - self.slack(ledger, free, peak)
+        return free - peak - self.slack(ledger, free, peak, self.loaded if cached is not None else 0)
 
-    def slack(self, ledger: Ledger, free: int, peak: int) -> int:
+    @torch.no_grad()
+    def _peak(self) -> int:
+        """The activation peak of a worst-case step (`max_step_tokens` prompt tokens in rows of at most
+        `max_model_len`, each sampled), and what the start's graphs hold (their pool and execs). Where a shared object
+        lends the steps from some size their activations (`lend_activations`, told the worst step's peak), the worst
+        step below that size (at least an eager step of every slot's decode or verify rows) is the one reserved."""
+        peak = platform.peak_memory(self.device, lambda: self._worst_step(self._profile_plan()))
+        lends = min((t for o in self._lenders if (t := o.lend_activations(peak))), default=0)
+        small = max(lends - 1, self.verify_tokens)                    # (eager decode rows too)
+        if lends and small < self.cfg.max_step_tokens:
+            peak = platform.peak_memory(self.device, lambda: self._worst_step(self._profile_plan(small)))
+        if self.graphs is not None:            # every graph the start captures, priced at what dropping them gives back
+            peak += platform.held_memory(self.device, self._profile_graphs)
+        return peak
+
+    def slack(self, ledger: Ledger, free: int, peak: int, loaded: int) -> int:
         """`memory_fraction` 0 (docs/dev/v1-auto-config.md D2): today's 10% of the free memory, unless a fill pool
-        would stay short of its preference there; then a reserve for clients that grow later (1 GiB on a card a display
-        or another process shares, 256 MiB on one it does not or where NVML cannot tell), at most those 10% (the
-        allocator's own rounding is in the peak: `platform.peak_memory`)."""
+        would stay short of its preference there; then a reserve for clients that grow later: 256 MiB less `loaded`
+        (the warm-up's kernel modules, out of `free` already: by its own free read or, on a cached start, held back in
+        the peak), at least 128 MiB, plus 768 MiB on a card a display or another process shares (NVML; not where it
+        cannot tell), at most those 10% (the allocator's own rounding is in the peak: `platform.peak_memory`)."""
         pools = [p for p in ledger.pools.values() if not p.host]
         sizes = ledger.sizes(pools, max(0, int(free * 0.9) - peak))
         short = [p for p in pools if p.fill and sizes[p.name] < p.pref_units]
         shared = platform.gpu_shared(self.device) if short else ""
-        reserve = (1 << 30 if shared else 256 << 20) if short else free
+        reserve = (768 << 20 if shared else 0) + max(128 << 20, (256 << 20) - loaded) if short else free
         slack = min(free - int(free * 0.9), reserve)
         card = shared or ("headless" if shared == "" else "unknown without NVML; --memory-fraction F sets a share")
         self.memory_note = (f"free {free / 2**30:.2f} − peak {peak / 2**30:.2f} − slack {slack / 2**30:.2f} GiB ("
-                            + (f"reserve {reserve / 2**30:.2f}, {card})" if short
-                               else "10%: no cache short of its preference)"))
+                            + (f"reserve {reserve / 2**30:.2f} after kernels {loaded / 2**30:.2f}, {card})"
+                               if short else "10%: no cache short of its preference)"))
         return slack
 
     def _profile_plan(self, tokens: int = 0) -> BatchPlan:
@@ -341,6 +403,79 @@ class Executor:
             self.processor.apply(torch.zeros(r, self.vocab, device=self.device), self.uploader.dev["mask"].view(r, -1),
                                  torch.arange(r, device=self.device))
 
+    @torch.no_grad()
+    def warm(self, cached: bool) -> int:
+        """`warm_up(cached)`, measured: a full one records what its kernels' modules took (`loaded`: `Engine`'s marker
+        keeps it); a cached one, whose skipped steps' modules load as serving first takes them, returns what of that
+        it did not load yet — bytes for the budget to hold back."""
+        took = platform.loaded_memory(self.device, lambda: self.warm_up(cached))
+        if not cached:
+            self.loaded = took
+        return max(0, self.loaded - took) if cached else 0
+
+    def warm_up(self, cached: bool = False) -> None:
+        """Run at start the eager steps whose kernels serving would otherwise compile on first use (design §7.4), on
+        the padding slot: the steps `warm_shapes` names, each like a step that ends prompts — its rows sampled,
+        drafting after themselves at the widest k, masked where a logits processor is selected, its last row filling a
+        payload in-step for every Slot spec with an `in_step` grid where the row's last grid point falls inside it, as
+        a checkpoint at a prompt's end does (into the padding slot's own units, a sink: `holon.api.Slot`), with mixed
+        steps also with its leading rows decoding where its last row is a chunk such steps take —; the head alone on
+        the row counts prompt logprobs' chunks take; then decode and verify steps of each width at every row count
+        (eager ones — with logprobs — take any). Each step runs in every reach regime it fits (`_regimes`), planned
+        from a page-aligned start there and run from 0, as graph padding runs. `cached` (the JIT cache holds every
+        kernel these steps take: `Engine`'s marker): only the first step, in every reach regime, so a plugin's own
+        first-call warm still runs on each regime's path."""
+        pad, cfg = self.state.padding_slot, self.cfg
+        k = max(self.widths) - 1 if self.drafter is not None else 0
+        mixing = cfg.chunk_with_decode and self.drafter is None
+        grids = [(b.spec.name, b.spec.in_step, b.pool.name, pad * (1 + b.spec.shape.draft_slots))
+                 for b in self.state.bound if b.spec.in_step and isinstance(b.spec.shape, Slot)]
+        self.sampler.admit(pad, _VARIANTS[0])           # (a key `_regimes` plans reads a variant)
+        regimes = self._regimes()
+        shapes = warm_shapes(cfg.max_step_tokens, cfg.max_seqs, cfg.max_model_len)
+        for i, rows in enumerate(shapes[:1] if cached else shapes):
+            n, last = np.array(rows, dtype=np.int32), rows[-1]
+            publish = [InStepPublish(len(n) - 1, spec, (last - 1) // grid * grid, Payload((unit,), pool))
+                       for spec, grid, pool, unit in grids if last > grid]
+            mixed = {0, len(n) - 1 if mixing and n[:-1].max(initial=1) == 1 and last <= cfg.chunk_with_decode else 0}
+            for start, publishes, n_decode in itertools.product(self._starts(regimes, max(rows)),
+                                                                 {(), tuple(publish)}, mixed):
+                plan = host_plan(0, np.full(len(n), pad, dtype=np.int32), np.full_like(n, start), n, np.ones_like(n),
+                                 np.zeros(int(n.sum()), dtype=np.int64))
+                plan.draft_k, plan.n_decode, plan.publishes = k, n_decode, list(publishes)
+                self.sampler.admit(pad, _VARIANTS[i % len(_VARIANTS)])
+                ctx = self._context(plan, masks=([], np.zeros(0, dtype=np.int64)) if self.processor is not None
+                                    else None, run_from=0)
+                self._prepare(ctx)
+                h = self.model.trunk(ctx)
+                self._tail(ctx, h, self._head(ctx, h))
+        if cached:
+            self.sampler.admit(pad, _VARIANTS[0])
+            return
+        for n in warm_counts(min(PROMPT_LOGPROB_CHUNK, cfg.max_step_tokens)):   # prompt logprobs' head chunks
+            self.model.head(h.new_zeros(n, *h.shape[1:]))
+        for width in self.widths:
+            for rows in range(1, min(cfg.max_seqs, self.verify_tokens // width) + 1):
+                for start in self._starts(regimes, width):
+                    self._decode(self._graph_plan(rows, width, start))
+        self.sampler.admit(pad, _VARIANTS[0])
+
+    def _regimes(self) -> list[int]:
+        """Where the planners' paths change with a row's reach: the first reach of each regime (0 first), where some
+        planner's or sub-step planner's graph key changes over a row of some width (`_bisect`)."""
+        out = {0}
+        for width in self.widths:
+            keys = self._bisect(width, lambda start, w=width: _meta_keys(self._graph_plan(1, w, start)))
+            starts = sorted(keys)
+            out |= {b + width for a, b in itertools.pairwise(starts) if keys[a] != keys[b]}
+        return sorted(out)
+
+    def _starts(self, regimes: list[int], far: int) -> list[int]:
+        """A page-aligned start in every reach regime that rows reaching `far` tokens past it fit."""
+        page, ends = self.cfg.page_size, regimes[1:] + [self.cfg.max_model_len + 1]
+        starts = [-(-max(0, lo - far) // page) * page for lo in regimes]
+        return [s for s, end in zip(starts, ends, strict=True) if s + far < end]
+
     def fit_k(self, n: int, k: int) -> int:
         """The k a step of `n` rows verifies when the policy asks `k`: k where its rows of 1 + k tokens (as captured:
         a bucket) fit `verify_tokens`, else the widest declared k that does (0: plain decoding)."""
@@ -384,24 +519,29 @@ class Executor:
 
     def _reach(self, rows: int, width: int) -> dict[tuple, list[int]] | None:
         """Each forward key a bucket's rows of `width` may take, with a start for each of its tail keys (None: some
-        kernel cannot be captured at start 0; further out, those steps run eagerly): bisecting from the context's start
-        to its end wherever two starts' keys differ finds them all, as no key part returns to an earlier value as the
+        kernel cannot be captured at start 0; further out, those steps run eagerly)."""
+        keys = self._bisect(width, lambda start: self._graph_key(self._graph_plan(rows, width, start), width))
+        reach: dict[tuple, dict[tuple, int]] = {}
+        for start in sorted(s for s, k in keys.items() if k is not None):
+            reach.setdefault(keys[start][0], {}).setdefault(keys[start][1], start)
+        return None if keys[0] is None else {forward: list(tails.values()) for forward, tails in reach.items()}
+
+    def _bisect(self, width: int, key: Any) -> dict[int, Any]:
+        """`key(start)` of rows of `width` from the context's start to its end, at every start where it changes:
+        bisecting wherever two starts' keys differ finds them all, as no key part returns to an earlier value as the
         rows reach further (`GraphKeyed`)."""
-        keys: dict[int, tuple | None] = {}
+        keys: dict[int, Any] = {}
 
         def split(lo: int, hi: int) -> None:
             for start in (lo, hi):
                 if start not in keys:
-                    keys[start] = self._graph_key(self._graph_plan(rows, width, start), width)
+                    keys[start] = key(start)
             if hi - lo > 1 and keys[lo] != keys[hi]:
                 split(lo, (lo + hi) // 2)
                 split((lo + hi) // 2, hi)
 
         split(0, self.cfg.max_model_len - width)
-        reach: dict[tuple, dict[tuple, int]] = {}
-        for start in sorted(s for s, k in keys.items() if k is not None):
-            reach.setdefault(keys[start][0], {}).setdefault(keys[start][1], start)
-        return None if keys[0] is None else {forward: list(tails.values()) for forward, tails in reach.items()}
+        return keys
 
     @torch.no_grad()
     def _forward_and_tails(self, rows: int, width: int, forward: tuple, starts: list[int]) -> None:
@@ -437,9 +577,7 @@ class Executor:
     def _graph_key(self, ctx: StepContext, width: int) -> tuple[tuple, tuple] | None:
         """The graphs a step replays: its forward (size, width, every planner's key) and its tail (the forward's key,
         the sampler's variant, every sub-step's key); None: some kernel cannot be captured."""
-        keys = [getattr(meta, "graph_key", None) for meta in ctx.metas.values()]
-        subs = [getattr(meta, "graph_key", None) for sub in (ctx.substeps.subs if ctx.substeps else [])
-                for meta in sub.metas.values()]
+        keys, subs = _meta_keys(ctx)
         if None in keys or None in subs:
             return None
         forward = (len(ctx.batch.plan.slots), width, *keys)
@@ -694,7 +832,7 @@ class Executor:
             logits_rows=up.put(f + "rows", np.repeat(np.arange(rows), q))))
         lens = up.dev[f + "lens"][:rows]
         sub_pages = {g: Pages(pages[g].page, pages[g].table, pages[g].host_table, lens,
-                              up.dev[f"{f}{g}.write"][:tokens]) for g in self.sub_planners}
+                              up.dev[f"{f}{g}.write"][:tokens], pages[g].epoch) for g in self.sub_planners}
         prep = _SubPrep(up.put(f + "offset", np.tile(np.arange(q), rows)),
                         up.put(f + "slot_of_token", np.repeat(slots.astype(np.int64), q)), lens)
         return StepContext(batch, {}, seq_table=self.seq_table, pages=sub_pages, prep=prep, pools=self.pools,

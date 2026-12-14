@@ -1,0 +1,78 @@
+{
+ "task": "long-context 1(c) on sm_120 at the final code: L0 (pytest -m l0) of the QSA cache/select, state_copy, state_tier and quantized-KV attention kernels, plus compute-sanitizer memcheck on the qsa_cache and qsa_select L0 cases (the RTX A5000 record's commands); one run, no reruns",
+ "date": "2026-12-13",
+ "gpu": "NVIDIA GeForce RTX 5080",
+ "sm": "12.0",
+ "commit": "f4ff8cdb399984375f229db801c44507cc9eb4f8 (the long-context branch; code-identical to the head, the commits since are docs only; carries b424c486's memcheck helper fix)",
+ "clean_checkout": {
+  "rev_parse": "f4ff8cdb399984375f229db801c44507cc9eb4f8",
+  "porcelain": ""
+ },
+ "at_end": {
+  "rev_parse": "f4ff8cdb399984375f229db801c44507cc9eb4f8",
+  "porcelain": ""
+ },
+ "commands": {
+  "prebuild": "holon prebuild --sm 120 (prebuild exit 0)",
+  "l0": "python -m pytest -p no:cacheprovider -m l0 plugins/tests/test_qsa_cache.py plugins/tests/test_qsa_kernels.py plugins/tests/test_state_copy.py plugins/tests/test_state_tier.py plugins/tests/test_attention_kv_quant.py -q -rs",
+  "memcheck_qsa_cache": "PYTORCH_NO_CUDA_MEMORY_CACHING=1 compute-sanitizer --tool memcheck --error-exitcode 99 python -m pytest -p no:cacheprovider -m l0 plugins/tests/test_qsa_cache.py -q -rs",
+  "memcheck_qsa_select": "PYTORCH_NO_CUDA_MEMORY_CACHING=1 compute-sanitizer --tool memcheck --error-exitcode 99 python -m pytest -p no:cacheprovider -m l0 plugins/tests/test_qsa_kernels.py -k select -q -rs",
+  "note": "cwd a clean f4ff8cdb checkout, its own environment, fresh build caches, an empty Triton cache; a memory limit on the run",
+  "per_file_from": "the same pytest selection with --collect-only -q (no test executed): -q prints no file names; every collected test passed"
+ },
+ "l0": {
+  "exit": 0,
+  "summary": "175 passed, 25 deselected, 11 warnings in 581.89s (0:09:41)",
+  "tests": 175,
+  "failures": 0,
+  "errors": 0,
+  "skipped": 0,
+  "per_file": {
+   "test_qsa_cache": {
+    "passed": 9,
+    "failed": 0,
+    "skipped": 0,
+    "error": 0
+   },
+   "test_qsa_kernels": {
+    "passed": 24,
+    "failed": 0,
+    "skipped": 0,
+    "error": 0
+   },
+   "test_state_copy": {
+    "passed": 24,
+    "failed": 0,
+    "skipped": 0,
+    "error": 0
+   },
+   "test_state_tier": {
+    "passed": 1,
+    "failed": 0,
+    "skipped": 0,
+    "error": 0
+   },
+   "test_attention_kv_quant": {
+    "passed": 117,
+    "failed": 0,
+    "skipped": 0,
+    "error": 0
+   }
+  },
+  "skips": {}
+ },
+ "memcheck": {
+  "qsa_cache": {
+   "error_summary": 0,
+   "pytest": "9 passed, 12 deselected in 9.43s",
+   "exit": 0
+  },
+  "qsa_select": {
+   "error_summary": 0,
+   "pytest": "13 passed, 11 deselected in 7.11s",
+   "exit": 0
+  }
+ },
+ "against_a5000": "the RTX A5000 (sm_86) at 5816cd45 ran 132 passed, 43 skipped (the fp8 KV kernels selected from sm_89 on); sm_120 runs the fp8 kernels, so its counts differ",
+ "verdict": "pass"
+}

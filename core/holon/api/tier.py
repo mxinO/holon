@@ -87,10 +87,10 @@ class TierCtx(Protocol):
     def stream(self) -> Stream: ...
 
     def host_left(self) -> int | None:
-        """Bytes of `EngineConfig.host_memory` the host pools do not hold yet, when the deployment fits itself to
-        this machine (`EngineConfig.clamp_context`, `holon serve`): a host level may then take less than its option
-        asks. None otherwise: take what the option asks or fail. `BuildCtx.host_left` differs: ungated (a placement,
-        not what is served) and the lesser of this and the live RAM less the headroom."""
+        """`BuildCtx.host_left` — the lesser of the bytes of `EngineConfig.host_memory` the host pools do not hold
+        yet and the RAM available now less the headroom — when the deployment fits itself to this machine
+        (`EngineConfig.clamp_context`, `holon serve`), at least the `host_floor` host-placed paged state left it: a
+        host level may then take less than its option asks. None otherwise: take what the option asks or fail."""
 
 
 class StateTier(Protocol):

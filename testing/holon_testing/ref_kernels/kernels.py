@@ -50,7 +50,8 @@ class SiluMul:
 
 
 class PagedAttention:
-    """`attention.paged_prefill/decode/verify@1` (any dtype; the `causal` and `window` facts too)."""
+    """`attention.paged_prefill/decode/verify@1` (any dtype; the `causal`, `window` and `device_table` facts too: the
+    table is read in `run`)."""
 
     def __init__(self, ctx, *, causal: bool = True, window: int = 0, **facts) -> None:
         self.causal, self.window = causal, window
@@ -63,11 +64,13 @@ class PagedAttention:
 
 
 class KvWrite:
+    """`kv_write@2` (and `@1`: no mirror)."""
+
     def __init__(self, ctx, **facts) -> None:
         pass
 
-    def __call__(self, k, v, kv, unit, off) -> None:
-        gqa.kv_write(k, v, kv, unit, off)
+    def __call__(self, k, v, kv, unit, off, mirror=None) -> None:
+        gqa.kv_write(k, v, kv, unit, off, mirror)
 
 
 class CausalAttention:
@@ -463,8 +466,8 @@ class QsaIndex:
                  eps: float, dtype: str) -> None:
         self.ratio, self.eps = ratio, eps
 
-    def __call__(self, k, raw, pooled, table, seq, positions, weight, cos_sin):
-        qsa.qsa_index(k, raw, pooled, table, seq, positions, weight, cos_sin, self.ratio, self.eps)
+    def __call__(self, k, raw, pooled, table, seq, positions, weight, cos_sin, raw_table=None):   # @2 (@1: none)
+        qsa.qsa_index(k, raw, pooled, table, seq, positions, weight, cos_sin, self.ratio, self.eps, raw_table)
 
 
 class QsaSelect:
@@ -473,6 +476,8 @@ class QsaSelect:
         self.ratio, self.budget = ratio, budget
 
     def __call__(self, q, pooled, table, seq, positions, w=None):
+        real = seq >= 0                                     # `table` covers every row's positions (padding aside)
+        assert (positions[real] < table.shape[1] * pooled.shape[1] * self.ratio).all(), "a row past the table"
         return qsa.qsa_select(q, pooled, table, seq, positions, self.ratio, self.budget, w)
 
 
@@ -500,6 +505,26 @@ class QsaAttend:
 
     def __call__(self, q, kv, blocks, table, seq, positions, gate=None):
         return qsa.qsa_attend(q, kv, blocks, table, seq, positions, gate, self.ratio)
+
+
+class QsaCache(qsa.QsaCache):
+    """`qsa_cache@1`: the oracle, asserting the map invariant after every call (docs/dev/v1-long-context.md D5)."""
+
+    def prepare(self, state, *args, **kw) -> None:
+        super().prepare(state, *args, **kw)
+        qsa.check_map_invariant(state)
+
+    def resolve(self, state, *args, **kw) -> None:
+        super().resolve(state, *args, **kw)
+        qsa.check_map_invariant(state)
+
+    def seed(self, state, *args) -> None:
+        super().seed(state, *args)
+        qsa.check_map_invariant(state)
+
+    def stage(self, state, *args) -> None:
+        super().stage(state, *args)
+        qsa.check_map_invariant(state)
 
 
 class PleRows:
@@ -531,5 +556,6 @@ BY_OP = {"rmsnorm": RMSNorm, "add_rmsnorm": AddRMSNorm, "rope": Rope, "silu_mul"
          "gdn_rewind": GDNRewind, "kv_write": KvWrite, "hc_gr_mix": HcMix, "hc_gr_combine": HcCombine,
          "hc_mhc_mix": HcMhcMix, "hc_mhc_writeback": HcMhcWriteback,
          "qsa_index": QsaIndex, "qsa_select": QsaSelect,
-         "dsa_index": DsaIndex, "mla_attend": MlaAttend, "qsa_attend": QsaAttend, "qwen4_exp.ple_rows": PleRows,
+         "dsa_index": DsaIndex, "mla_attend": MlaAttend, "qsa_attend": QsaAttend, "qsa_cache": QsaCache,
+         "qwen4_exp.ple_rows": PleRows,
          "qwen4_exp.ple_block": PleBlock}

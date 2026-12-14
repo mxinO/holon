@@ -67,23 +67,56 @@ def _cuda(device: torch.device, what: str) -> None:
 
 def configure_allocator(device: torch.device) -> None:
     """Expandable segments: freed memory is reused across allocation sizes, so long-running mixes of large prefill
-    activations and graph pools do not fragment the budget the ledger computed. Launchers should set it before CUDA
-    starts (PYTORCH_CUDA_ALLOC_CONF); this is the in-process fallback, checked by `check_expandable`."""
-    if device.type == "cuda":
-        torch._C._accelerator_setAllocatorSettings("expandable_segments:True")
-
-
-def check_expandable(t: torch.Tensor) -> None:
-    """Fail loudly unless `t` (allocated after `configure_allocator`) lives in an expandable segment — torch offers no
-    getter for the setting, and its API for it is private, so the effect is checked instead."""
-    if t.device.type != "cuda":
+    activations and graph pools do not fragment the budget the ledger computed. Set in process (a launcher's
+    PYTORCH_CUDA_ALLOC_CONF works too) and checked here, as torch offers no getter and its API for it is private: a
+    probe larger than any hole of the process's earlier segments must land in an expandable one. Memory a caller
+    allocated before the engine keeps its segments, and a small pool may take a hole in one: memory the ledger
+    counted as used, so no fragmentation of its budget."""
+    if device.type != "cuda":
         return
-    address = t.data_ptr()
-    segment = next(s for s in torch.cuda.memory_snapshot() if s["address"] <= address < s["address"] + s["total_size"])
-    if not segment.get("is_expandable"):
+    torch._C._accelerator_setAllocatorSettings("expandable_segments:True")
+    index = device.index if device.index is not None else torch.cuda.current_device()
+    hole = 0                    # a run of blocks not held: free, or pending a free the probe's malloc completes
+    for s in torch.cuda.memory_snapshot():
+        if s["device"] == index and not s.get("is_expandable"):
+            run = 0
+            for b in s["blocks"]:                          # (in address order)
+                run = 0 if b["state"] == "active_allocated" else run + b["size"]
+                hole = max(hole, run)
+    try:
+        probe = torch.empty(hole + (2 << 20), dtype=torch.uint8, device=device)
+    except torch.OutOfMemoryError as e:
+        raise RuntimeError(f"checking the CUDA allocator setting needs {(hole >> 20) + 2} MiB past the largest hole "
+                           "in CUDA memory allocated before the engine; free that memory (torch.cuda.empty_cache() "
+                           "after releasing its tensors) or set PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True "
+                           "before it is allocated") from e
+    address = probe.data_ptr()
+    expandable = next(s for s in torch.cuda.memory_snapshot()
+                      if s["address"] <= address < s["address"] + s["total_size"]).get("is_expandable")
+    del probe
+    if not expandable:
         raise RuntimeError("could not enable expandable CUDA allocator segments, which the engine requires (the "
-                           "ledger's budget assumes no fragmentation); set PYTORCH_CUDA_ALLOC_CONF="
-                           "expandable_segments:True before starting, on a platform with CUDA virtual memory support")
+                           "ledger's budget assumes no fragmentation): this platform has no CUDA virtual memory "
+                           "support")
+
+
+def jit_cache() -> tuple[pathlib.Path, str] | None:
+    """The directory the kernels' JIT compiler (Triton) keeps compiled kernels in, by its own setting, and what besides
+    a kernel's source its cache keys hold (its build's hash and the environment variables that invalidate it); None
+    where it is not installed."""
+    try:
+        import triton
+        from triton._C.libtriton import get_cache_invalidating_env_vars
+        from triton.runtime.cache import triton_key
+        env = sorted(get_cache_invalidating_env_vars().items())
+        return pathlib.Path(triton.knobs.cache.dir), f"{triton_key()} {env}"
+    except (ImportError, AttributeError):                # (another Triton: no marker, every start warms up)
+        return None
+
+
+def jit_entries(path: pathlib.Path) -> set[str]:
+    """What a JIT cache directory holds: a compile adds an entry."""
+    return set(os.listdir(path)) if path.is_dir() else set()
 
 
 def free_memory(device: torch.device) -> int:
@@ -201,6 +234,15 @@ def held_memory(device: torch.device, fn: Callable[[], object]) -> int:
     torch.cuda.empty_cache()
     pool = reserved - torch.cuda.memory_reserved(device)
     return pool + max(torch.cuda.mem_get_info(device)[0] - free - pool, 0)
+
+
+def loaded_memory(device: torch.device, fn: Callable[[], object]) -> int:
+    """Bytes `fn()` leaves taken on `device` outside the caching allocator: the free-memory drop across it less what
+    the allocator grew by (tensors it keeps) — the code of the kernel modules it loaded and the driver's memory. Both
+    reads follow `free_memory`'s return of cached, unused blocks."""
+    free, reserved = free_memory(device), torch.cuda.memory_reserved(device)
+    fn()
+    return max(0, free - free_memory(device) - (torch.cuda.memory_reserved(device) - reserved))
 
 
 def release_cache(device: torch.device) -> None:

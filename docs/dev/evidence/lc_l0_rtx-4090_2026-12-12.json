@@ -1,0 +1,70 @@
+{
+ "task": "long-context 1(c): L0 (pytest -m l0) of the QSA cache/select, state_copy, state_tier and quantized-KV attention kernels, plus compute-sanitizer memcheck on the qsa_cache and qsa_select L0 cases",
+ "date": "2026-12-12",
+ "gpu": "NVIDIA GeForce RTX 4090",
+ "commit": "bedf95534db9cb2afd370ed3a441d5de51a7e541",
+ "clean_checkout": {
+  "rev_parse": "bedf95534db9cb2afd370ed3a441d5de51a7e541",
+  "porcelain": ""
+ },
+ "porcelain_after_runs": "[]",
+ "commands": {
+  "l0": "python -m pytest -p no:cacheprovider -m l0 plugins/tests/test_qsa_cache.py plugins/tests/test_qsa_kernels.py plugins/tests/test_state_copy.py plugins/tests/test_state_tier.py plugins/tests/test_attention_kv_quant.py -q -rs",
+  "memcheck_qsa_cache": "PYTORCH_NO_CUDA_MEMORY_CACHING=1 compute-sanitizer --tool memcheck --error-exitcode 99 python -m pytest -p no:cacheprovider -m l0 plugins/tests/test_qsa_cache.py -q -rs",
+  "memcheck_qsa_select": "PYTORCH_NO_CUDA_MEMORY_CACHING=1 compute-sanitizer --tool memcheck --error-exitcode 99 python -m pytest -p no:cacheprovider -m l0 plugins/tests/test_qsa_kernels.py -k select -q -rs",
+  "note": "cwd the clean bedf9553 checkout; wrapper <run dir>/run_bedf.sh"
+ },
+ "l0": {
+  "exit": 0,
+  "summary": "173 passed, 24 deselected, 9 warnings in 1039.25s (0:17:19)",
+  "tests": 173,
+  "failures": 0,
+  "errors": 0,
+  "skipped": 0,
+  "per_file": {
+   "test_qsa_cache": {
+    "passed": 8,
+    "failed": 0,
+    "skipped": 0,
+    "error": 0
+   },
+   "test_qsa_kernels": {
+    "passed": 23,
+    "failed": 0,
+    "skipped": 0,
+    "error": 0
+   },
+   "test_state_copy": {
+    "passed": 24,
+    "failed": 0,
+    "skipped": 0,
+    "error": 0
+   },
+   "test_state_tier": {
+    "passed": 1,
+    "failed": 0,
+    "skipped": 0,
+    "error": 0
+   },
+   "test_attention_kv_quant": {
+    "passed": 117,
+    "failed": 0,
+    "skipped": 0,
+    "error": 0
+   }
+  },
+  "skips": []
+ },
+ "memcheck": {
+  "qsa_cache": {
+   "error_summary": 0,
+   "pytest": "8 passed, 11 deselected in 14.85s",
+   "exit": 0
+  },
+  "qsa_select": {
+   "error_summary": 0,
+   "pytest": "12 passed, 11 deselected in 5.80s",
+   "exit": 0
+  }
+ }
+}

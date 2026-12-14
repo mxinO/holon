@@ -1,6 +1,6 @@
 """L0 for quantized KV (docs/dev/m03-qwen38.md D6): `kv_write@1` bitwise against the reference write (the model-dtype
-layout's Triton copy too, docs/dev/m07-perf.md D3), `attention.qk_rope_kv@1` against the judge's composition of the
-units'
+layout's Triton copy too, docs/dev/m07-perf.md D3), `@2`'s mirror a second write (docs/dev/v1-long-context.md D5),
+`attention.qk_rope_kv@1` against the judge's composition of the units'
 references (D3: partial rotary, the gated q layout, 1-token rows; its q8_0 write bitwise the reference's write of
 its own model-dtype k), the GQA unit's decode row against its last prefill row (bitwise KV), and every kernel
 that reads q8_0 or fp8 against `reference.paged_attention` reading the same stored cache — the reference dequantizes
@@ -12,6 +12,8 @@ Caches are laid out as std.mixers.gqa lays out one layer (q8_0: each unit's valu
 segment). K and V have per-head magnitudes (×½, ×1, ×2), so a scale from another head is far outside the budget, and
 K an outlier channel per 32 values, as real keys do.
 """
+import dataclasses
+
 import numpy as np
 import pytest
 import torch
@@ -118,10 +120,10 @@ def dequantized(cache) -> torch.Tensor:
     return gqa.dequantize_q8_0(*cache) if isinstance(cache, tuple) else cache.float()
 
 
-def writer(layout: str, kv_heads: int, head_dim: int, dtype: str = "bfloat16"):
+def writer(layout: str, kv_heads: int, head_dim: int, dtype: str = "bfloat16", op: str = gqa_kernels.KV_WRITE):
     ctx = BuildContext(PluginSet(discover()), torch.device("cuda"))
     facts = {"layout": layout, "kv_heads": kv_heads, "head_dim": head_dim, "page": PAGE, "dtype": dtype}
-    spec = ctx.select_kernel(gqa_kernels.KV_WRITE, site="test", **facts)
+    spec = ctx.select_kernel(op, site="test", **facts)
     assert spec.provider == TRITON
     return spec.impl(ctx, **facts)
 
@@ -133,6 +135,27 @@ def raw_bytes(cache) -> torch.Tensor:
         return torch.as_strided(values.view(torch.uint8), (values.shape[0], values.stride(0)),
                                 (values.stride(0), 1)).cpu()
     return cache.view(torch.uint8).cpu()
+
+
+def garbage(cache):
+    """`cache` with every byte 0x5A (unwritten bytes stay so)."""
+    for x in cache if isinstance(cache, tuple) else (cache,):
+        x.view(torch.uint8).fill_(0x5A)
+    return cache
+
+
+def mirror_pool(units: int, kv_heads: int, head_dim: int, layout: str, dtype: torch.dtype = torch.bfloat16):
+    """A mirror's pages (`kv_write@2`): `layout`'s, every other unit of a cache of garbage (another pool: another
+    unit stride)."""
+    cache = garbage(empty_cache(2 * units, kv_heads, head_dim, layout, dtype))
+    return tuple(x[::2] for x in cache) if isinstance(cache, tuple) else cache[::2]
+
+
+def mirrored_units(unit: torch.Tensor, units: int, seed: int) -> torch.Tensor:
+    """Each token's unit in a mirror of `units` units: its page's, remapped, a third of the pages skipped (-1)."""
+    remap = torch.randperm(units, generator=torch.Generator().manual_seed(seed))
+    remap[remap % 3 == 0] = -1
+    return remap.to(unit.device)[unit]
 
 
 def on_cpu(cache):
@@ -172,9 +195,18 @@ def test_kv_write_is_the_reference_bitwise(layout, head_dim, dtype):
     for x in ours if isinstance(ours, tuple) else (ours,):
         x.view(torch.uint8).fill_(0x5A)                                           # garbage: unwritten bytes stay
     want = on_cpu(ours)
-    writer(layout, kv_heads, head_dim, str(dtype).removeprefix("torch."))(k, v, ours, unit, off)
+    name = str(dtype).removeprefix("torch.")
+    writer(layout, kv_heads, head_dim, name)(k, v, ours, unit, off)
     gqa.kv_write(k.cpu(), v.cpu(), want, unit.cpu(), off.cpu())
     assert torch.equal(raw_bytes(ours), raw_bytes(want))
+    # `kv_write@2` (D5): the same write, and a second of the tokens whose mirror unit is >= 0 into the mirror's pages
+    main = garbage(empty_cache(units, kv_heads, head_dim, layout, dtype))
+    mirror, unit2 = mirror_pool(units, kv_heads, head_dim, layout, dtype), mirrored_units(unit, units, head_dim)
+    want2, keep = on_cpu(mirror), (unit2 >= 0).cpu()
+    writer(layout, kv_heads, head_dim, name, gqa_kernels.KV_WRITE2)(k, v, main, unit, off, (mirror, unit2))
+    gqa.kv_write(k.cpu()[keep], v.cpu()[keep], want2, unit2.cpu()[keep], off.cpu()[keep])
+    assert 0 < keep.sum() < t and torch.equal(raw_bytes(main), raw_bytes(ours))
+    assert torch.equal(raw_bytes(mirror), raw_bytes(want2))
 
 
 @pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float16])
@@ -184,7 +216,8 @@ def test_qk_rope_kv_is_the_composition(heads, kv_heads, head_dim, rotary_dim, ga
     """D3: the fused kernel, selected for the facts the units answer (the table: FlashInfer's rope instance's),
     against the judge's composition on the same inputs — q' and the model-dtype cache within the L0 budget of a
     norm over head_dim, v copied exactly, no other byte touched; its q8_0 write is the reference write of its own
-    model-dtype k, bitwise. T = 1 (a decode row), 300 rows across pages in any order, and 0."""
+    model-dtype k, bitwise. T = 1 (a decode row), 300 rows across pages in any order, and 0. `@2` with a mirror is
+    two `@1` calls, the second over the tokens the mirror keeps (docs/dev/v1-long-context.md D5)."""
     ctx = BuildContext(PluginSet(discover()), torch.device("cuda"), dtype, options={"max_model_len": 4096})
     name = str(dtype).removeprefix("torch.")
     rope = ctx.select_kernel("rope@1", site="t", head_dim=head_dim, rotary_dim=rotary_dim, theta=1e6,
@@ -214,7 +247,17 @@ def test_qk_rope_kv_is_the_composition(heads, kv_heads, head_dim, rotary_dim, ga
             caches[layout] = ours = empty_cache(units, kv_heads, head_dim, layout, dtype)
             for c in ours if isinstance(ours, tuple) else (ours,):
                 c.view(torch.uint8).fill_(0x5A)                           # garbage: unwritten bytes stay
-            q_out = spec.impl(ctx, **facts)(q, k, v, positions, *weights, ours, unit, off)
+            kernel = spec.impl(ctx, **facts)
+            q_out = kernel(q, k, v, positions, *weights, ours, unit, off)
+            # `@2` (D5): @1's q' and write, and @1's write of the tokens whose mirror unit is >= 0 into the mirror's
+            main = garbage(empty_cache(units, kv_heads, head_dim, layout, dtype))
+            mirror, want2 = (mirror_pool(units, kv_heads, head_dim, layout, dtype) for _ in "ab")
+            unit2 = mirrored_units(unit, units, t)
+            keep = unit2 >= 0
+            fused2 = ctx.select_kernel(gqa_kernels.QK_ROPE_KV2, site="t", **facts).impl(ctx, **facts)
+            assert torch.equal(fused2(q, k, v, positions, *weights, main, unit, off, (mirror, unit2)), q_out)
+            kernel(q[keep], k[keep], v[keep], positions[keep], *weights, want2, unit2[keep], off[keep])
+            assert torch.equal(raw_bytes(main), raw_bytes(ours)) and torch.equal(raw_bytes(mirror), raw_bytes(want2))
             if layout == MODEL:
                 want = empty_cache(units, kv_heads, head_dim, layout, dtype).view(torch.uint8).fill_(0x5A).view(dtype)
                 ref = fused.qk_rope_kv(q, k, v, positions, *weights, want, unit, off, eps=1e-6,
@@ -383,6 +426,48 @@ def test_kernel_is_run_to_run_identical(layout, op, provider, rows):
     q, _, cache, batch, pages = quant_case(rows, *GEOMETRIES[2], layout)
     kernel = _kernel(op, provider, *GEOMETRIES[2], layout=layout)
     assert torch.equal(_run(kernel, q, cache, batch, pages), _run(kernel, q, cache, batch, pages))
+
+
+def residency(cache, batch, pages, page: int = 4):
+    """`cache` (one layer at PAGE) re-paged at `page` into a pool of its own, its units shuffled among as many spare
+    ones of NaN, and `pages`' table as a residency map into it (docs/dev/v1-long-context.md D7): -1 past each batch
+    row's blocks, no host table."""
+    split = PAGE // page
+    parts = cache if isinstance(cache, tuple) else (cache,)
+    n = len(parts[0]) * split
+    where = torch.randperm(2 * n, generator=torch.Generator().manual_seed(page))[:n].cuda()
+    pool = []
+    for x in parts:
+        sub = x.unflatten(3, (split, page)).movedim(3, 1).flatten(0, 1)       # [units · split, 2, Hkv, page, ...]
+        pool.append(torch.empty((2 * n, *sub.shape[1:]), dtype=x.dtype, device="cuda"))
+        pool[-1].view(torch.uint8).fill_(0xFF)                                 # NaN (q8_0: values −1, NaN scales)
+        pool[-1][where] = sub
+    held = where.view(-1, split)[pages.table.long()].flatten(1)              # [slots, max_pages · split]
+    table = torch.full_like(held, -1)
+    for slot, length in zip(batch.plan.slots.tolist(), pages.lens.tolist(), strict=True):
+        table[slot, :-(-length // page)] = held[slot, :-(-length // page)]
+    kv = tuple(pool) if isinstance(cache, tuple) else pool[0]
+    return kv, dataclasses.replace(pages, page=page, table=table.int(), host_table=None)
+
+
+@pytest.mark.parametrize(("layout", "op"), [(MODEL, PREFILL), (MODEL, DECODE), (MODEL, VERIFY), (Q8, PREFILL),
+                                             (Q8, DECODE), (Q8, VERIFY), (FP8, PREFILL)])
+def test_triton_attn_reads_a_residency_map_at_any_page(layout, op):
+    """D7: Triton's attention with the `device_table` fact at page 4, through a residency map into a pool of its own
+    (spare units NaN, -1 past each row), gives page 16's bits over the same KV, within the oracle's budget (the
+    model-dtype and fp8 prefills are offered only with that fact)."""
+    if layout == FP8 and not fp8_device():
+        pytest.skip("fp8 KV kernels are selected from sm_89 on")
+    geometry = GEOMETRIES[2]
+    if layout == MODEL:
+        q, cache, batch, pages = _case(ROWS[op], *geometry)
+    else:
+        q, _, cache, batch, pages = quant_case(ROWS[op], *geometry, layout)
+    want = _run(_kernel(op, TRITON, *geometry, layout=layout, device_table=True), q, cache, batch, pages)
+    assert usage(want, _run(PagedAttention(None), q, cache, batch, pages)) <= 1
+    kv, mapped = residency(cache, batch, pages)
+    got = _run(_kernel(op, TRITON, *geometry, layout=layout, page=4, device_table=True), q, kv, batch, mapped)
+    assert torch.isfinite(want).all() and torch.equal(got, want)
 
 
 def test_q8_0_decode_step_replays_from_a_graph():

@@ -105,8 +105,9 @@ class BuildContext:
             raise PluginError(f"{op}: providers {[s.provider for s in top]} tie at priority {best}")
         return top[0]
 
-    def static(self, name: str, shape: tuple[int, ...], dtype: torch.dtype) -> torch.Tensor:
-        """A named buffer allocated once and reused (a stable address for graph capture)."""
+    def static(self, name: str, shape: tuple[int, ...], dtype: torch.dtype, *, shared: bool = False) -> torch.Tensor:
+        """A named buffer allocated once and reused (a stable address for graph capture); `shared`: the same one for
+        every namespace."""
         buf = self._buffers.get(name)
         if buf is None:
             buf = self._buffers[name] = torch.zeros(shape, dtype=dtype, device=self.device)
@@ -123,9 +124,7 @@ class BuildContext:
         return self.ledger.plugin_pool(name, **sizes)
 
     def host_left(self) -> int | None:
-        if self.ledger is not None and self.ledger.host_memory:          # (None: no host budget)
-            available, total, _ = platform.host_ram()
-            return min(self.ledger.host_memory - self.ledger.host_bytes(), available - platform.host_headroom(total))
+        return self.ledger.host_left() if self.ledger is not None else None
 
     def host_total(self) -> int:
         return platform.host_ram()[1]
@@ -197,8 +196,8 @@ class ChildContext:
     def bind_state(self, spec: Any, pool: Any) -> None:
         self.parent.bind_state(spec, pool)            # specs arrive already under the namespace
 
-    def static(self, name: str, shape: tuple[int, ...], dtype: torch.dtype) -> torch.Tensor:
-        return self.parent.static(f"{self.namespace}.{name}", shape, dtype)
+    def static(self, name: str, shape: tuple[int, ...], dtype: torch.dtype, *, shared: bool = False) -> torch.Tensor:
+        return self.parent.static(name if shared else f"{self.namespace}.{name}", shape, dtype, shared=shared)
 
     def workspace(self, name: str, nbytes: int) -> torch.Tensor:
         return self.parent.workspace(name, nbytes)

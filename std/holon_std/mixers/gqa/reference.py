@@ -88,8 +88,9 @@ def to_fp8(x: torch.Tensor) -> torch.Tensor:
     return x.float().clamp(-FP8_MAX, FP8_MAX).to(FP8)
 
 
-def kv_write(k: torch.Tensor, v: torch.Tensor, kv, unit: torch.Tensor, off: torch.Tensor) -> None:
-    """The `kv_write@1` oracle: this step's k/v [T, Hkv, D] into the cache at (unit, off) per token, in its format."""
+def kv_write(k: torch.Tensor, v: torch.Tensor, kv, unit: torch.Tensor, off: torch.Tensor, mirror=None) -> None:
+    """The `kv_write@2` oracle (`@1` without `mirror`): this step's k/v [T, Hkv, D] into the cache at (unit, off) per
+    token, in its format; `mirror` (kv2, unit2 [T]): also into kv2 at (unit2, off), where unit2 >= 0."""
     if isinstance(kv, tuple):
         values, scales = kv
         for i, x in enumerate((k, v)):
@@ -99,4 +100,8 @@ def kv_write(k: torch.Tensor, v: torch.Tensor, kv, unit: torch.Tensor, off: torc
         kv[unit, 0, :, off], kv[unit, 1, :, off] = to_fp8(k), to_fp8(v)
     else:
         kv[unit, 0, :, off], kv[unit, 1, :, off] = k, v
+    if mirror is not None:
+        kv2, unit2 = mirror
+        keep = unit2 >= 0
+        kv_write(k[keep], v[keep], kv2, unit2[keep], off[keep])
 

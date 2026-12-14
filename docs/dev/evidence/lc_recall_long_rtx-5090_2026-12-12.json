@@ -1,0 +1,232 @@
+{
+ "task": "long-context acceptance 2(c) (reported): the hard set's recall items at 65,536 / 131,072 / 250,000 tokens (judge/tasks/build.py --recall-lengths, 4 each), Holon streamed at 262K against Strata S-long",
+ "date": "2026-12-12",
+ "gpu": "NVIDIA GeForce RTX 5090",
+ "git_commit": "a694807e48af7c859a2d15c2e43c9a25bc40d12d",
+ "head_check": {
+  "start": {
+   "rev_parse": "a694807e48af7c859a2d15c2e43c9a25bc40d12d",
+   "porcelain": ""
+  },
+  "end": {
+   "rev_parse": "a694807e48af7c859a2d15c2e43c9a25bc40d12d",
+   "porcelain": ""
+  }
+ },
+ "delta_from_a0c99aac": "bench- and judge-only commits; no engine or kernel change",
+ "arms": {
+  "holon": "judge/tasks/run.py generate --engine holon --lock <rtx-5090 10.lock> --holon-flags '--plugin-options qsa.kv=host' --max-len 262144 (in process; no clamp)",
+  "strata": "judge/tasks/run.py generate --engine strata (Strata 209be8e61 --serve, sm_120 build) --ref-flags '--pack <pack> --expert-profile <profile> --expert-cache auto --prefill 4096 --vram-reserve-mib 512 --kv int8 --kv-resident 32768 --mtp <setup rt> --spec 3 --spec-min-p 0.5' --max-len 262144 (S-long, setup's MTP)"
+ },
+ "tasks_built": "judge/tasks/build.py --tokenizer <shard 1> --recall-lengths 65536,131072,250000 (84 items; 12 long recall items)",
+ "result": {
+  "totals": {
+   "holon": {
+    "correct": 12,
+    "of": 12,
+    "degenerate": 0,
+    "tokens": 967,
+    "run_wall_s": 502.5,
+    "recall-131072": 4,
+    "recall-250000": 4,
+    "recall-65536": 4
+   },
+   "strata": {
+    "correct": 12,
+    "of": 12,
+    "degenerate": 0,
+    "tokens": 964,
+    "run_wall_s": 198.8,
+    "recall-131072": 4,
+    "recall-250000": 4,
+    "recall-65536": 4
+   }
+  },
+  "items": {
+   "holon": {
+    "recall-65536-00": {
+     "correct": true,
+     "value": "170115",
+     "degenerate": false,
+     "tokens": 77,
+     "finish": "stop"
+    },
+    "recall-65536-01": {
+     "correct": true,
+     "value": "854",
+     "degenerate": false,
+     "tokens": 80,
+     "finish": "stop"
+    },
+    "recall-65536-02": {
+     "correct": true,
+     "value": "684",
+     "degenerate": false,
+     "tokens": 78,
+     "finish": "stop"
+    },
+    "recall-65536-03": {
+     "correct": true,
+     "value": "482564",
+     "degenerate": false,
+     "tokens": 66,
+     "finish": "stop"
+    },
+    "recall-131072-00": {
+     "correct": true,
+     "value": "572410",
+     "degenerate": false,
+     "tokens": 74,
+     "finish": "stop"
+    },
+    "recall-131072-01": {
+     "correct": true,
+     "value": "818",
+     "degenerate": false,
+     "tokens": 94,
+     "finish": "stop"
+    },
+    "recall-131072-02": {
+     "correct": true,
+     "value": "493",
+     "degenerate": false,
+     "tokens": 86,
+     "finish": "stop"
+    },
+    "recall-131072-03": {
+     "correct": true,
+     "value": "385920",
+     "degenerate": false,
+     "tokens": 104,
+     "finish": "stop"
+    },
+    "recall-250000-00": {
+     "correct": true,
+     "value": "300099",
+     "degenerate": false,
+     "tokens": 77,
+     "finish": "stop"
+    },
+    "recall-250000-01": {
+     "correct": true,
+     "value": "261",
+     "degenerate": false,
+     "tokens": 68,
+     "finish": "stop"
+    },
+    "recall-250000-02": {
+     "correct": true,
+     "value": "588",
+     "degenerate": false,
+     "tokens": 78,
+     "finish": "stop"
+    },
+    "recall-250000-03": {
+     "correct": true,
+     "value": "810526",
+     "degenerate": false,
+     "tokens": 85,
+     "finish": "stop"
+    }
+   },
+   "strata": {
+    "recall-65536-00": {
+     "correct": true,
+     "value": "170115",
+     "degenerate": false,
+     "tokens": 77,
+     "finish": "stop"
+    },
+    "recall-65536-01": {
+     "correct": true,
+     "value": "854",
+     "degenerate": false,
+     "tokens": 80,
+     "finish": "stop"
+    },
+    "recall-65536-02": {
+     "correct": true,
+     "value": "684",
+     "degenerate": false,
+     "tokens": 75,
+     "finish": "stop"
+    },
+    "recall-65536-03": {
+     "correct": true,
+     "value": "482564",
+     "degenerate": false,
+     "tokens": 79,
+     "finish": "stop"
+    },
+    "recall-131072-00": {
+     "correct": true,
+     "value": "572410",
+     "degenerate": false,
+     "tokens": 104,
+     "finish": "stop"
+    },
+    "recall-131072-01": {
+     "correct": true,
+     "value": "818",
+     "degenerate": false,
+     "tokens": 75,
+     "finish": "stop"
+    },
+    "recall-131072-02": {
+     "correct": true,
+     "value": "493",
+     "degenerate": false,
+     "tokens": 72,
+     "finish": "stop"
+    },
+    "recall-131072-03": {
+     "correct": true,
+     "value": "385920",
+     "degenerate": false,
+     "tokens": 104,
+     "finish": "stop"
+    },
+    "recall-250000-00": {
+     "correct": true,
+     "value": "300099",
+     "degenerate": false,
+     "tokens": 74,
+     "finish": "stop"
+    },
+    "recall-250000-01": {
+     "correct": true,
+     "value": "261",
+     "degenerate": false,
+     "tokens": 61,
+     "finish": "stop"
+    },
+    "recall-250000-02": {
+     "correct": true,
+     "value": "588",
+     "degenerate": false,
+     "tokens": 78,
+     "finish": "stop"
+    },
+    "recall-250000-03": {
+     "correct": true,
+     "value": "810526",
+     "degenerate": false,
+     "tokens": 85,
+     "finish": "stop"
+    }
+   }
+  },
+  "bar": {
+   "reference": "strata",
+   "tolerance_items": 5,
+   "difference": 0,
+   "degenerate": "items",
+   "degenerate_rates": [
+    0.0,
+    0.0
+   ],
+   "holon_only_degenerate": [],
+   "pass": true
+  }
+ }
+}

@@ -1,0 +1,74 @@
+{
+ "what": "least-free analysis: per-step device memory while serving, Qwen4-35B-A3B on the RTX 5090",
+ "head": "fb03def47cdbe8bd8736c1ab058553e7b84e1cd8",
+ "gpu": "NVIDIA GeForce RTX 5090",
+ "lock": "unsloth/Qwen4-35B-A3B-GGUF/Qwen4-35B-A3B-UD-Q4_K_XL@1de1def5050b865f rtx-5090/cu130-torch2.11/12.lock (revision 85a51187)",
+ "setup": "bench/serve_memory.py, holon serve's configuration for the bare id (device, MTP on), each serving launch bracketed by device syncs (measurement only); five greedy 131,072-id requests back to back, 1,024 decoded each",
+ "mib": {
+  "slack": 760.4,
+  "profile_free": 7603.8,
+  "profile_peak": 1342.0,
+  "graphs_priced": 168.0,
+  "profile_activation_peak": 1174.0,
+  "pools": 5501.2,
+  "free_at_start": 1939.8
+ },
+ "serving_base_mib": {
+  "free": 1939.8,
+  "reserved": 29388.0,
+  "allocated": 29042.1,
+  "outside_torch": 843.2
+ },
+ "least_free_per_request_bytes": [
+  792526848,
+  792526848,
+  792526848,
+  792526848,
+  792526848
+ ],
+ "margin_bytes": -4790682,
+ "leak": "none: least free identical on all five requests",
+ "first_step": {
+  "i": 0,
+  "rows": 1,
+  "tokens": 8192,
+  "width": 8192,
+  "n_decode": 0,
+  "draft_k": 0,
+  "graphed": false,
+  "free": 757.8,
+  "reserved": 30570.0,
+  "allocated": 29042.1,
+  "peak_reserved": 30570.0,
+  "peak_allocated": 30076.0,
+  "outside_torch": 843.2
+ },
+ "low_step": {
+  "i": 15,
+  "rows": 1,
+  "tokens": 8192,
+  "width": 8192,
+  "n_decode": 0,
+  "draft_k": 2,
+  "graphed": false,
+  "free": 755.8,
+  "reserved": 30572.0,
+  "allocated": 29042.1,
+  "peak_reserved": 30572.0,
+  "peak_allocated": 30076.0,
+  "outside_torch": 843.2
+ },
+ "steps": 2077,
+ "outside_torch_distinct_mib": [
+  843.2
+ ],
+ "overshoot_mib": {
+  "served_draw_from_profile_base": 1346.8,
+  "reserved_growth_serving": 1184.0,
+  "over_profile_activation_peak": 10.0,
+  "start_under_budget": 5.2
+ },
+ "where": "inside torch's reserved: outside-reserved memory is 843.2 MiB at the serving base and on every serving step; reserved grows 1,184.0 MiB over the base for a peak allocation growth of 1,033.9 MiB (segment rounding and holes), 10.0 MiB above the profile's activation peak, 5.2 MiB of which the start left free; the low is first reached on the last full 8,192-token eager prefill chunk (draft_k 2, +2.0 MiB reserved), the first eager chunk already 2.6 MiB under slack; verify steps graphed, no change",
+ "cause": "the prefill working set's caching-allocator segments beyond the start profile's peak (profiled from an emptied cache on minimum pools); no other cause seen",
+ "verdict": "reported; the 5090 memory rows' verdict rests with the coordinator"
+}

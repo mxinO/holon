@@ -1,4 +1,4 @@
-abi 1.11
+abi 1.12
 
 ## The version rule (scripts/ci/check_abi.py): a removal or change, a member added to a required Protocol
 ## plugins implement, or a dataclass field without a default is major; any other addition minor — a
@@ -44,9 +44,9 @@ protocol BuildCtx() required, implemented by core
   select_kernel(self, op: 'str', *, site: 'str', **facts: 'Any') -> 'KernelSpec'
   candidates(self, op: 'str', facts: 'dict[str, Any]') -> 'list[KernelSpec]'
   state(self, spec_name: 'str', layer: 'int') -> 'tuple[StateSpec, Pool] | None'
-  static(self, name: 'str', shape: 'tuple[int, ...]', dtype: 'torch.dtype') -> 'torch.Tensor'
+  static(self, name: 'str', shape: 'tuple[int, ...]', dtype: 'torch.dtype', *, shared: 'bool' = False) -> 'torch.Tensor'
   workspace(self, name: 'str', nbytes: 'int') -> 'torch.Tensor'
-  pool(self, name: 'str', *, unit_bytes: 'int', segments: 'int' = 1, min_units: 'int' = 0, pref_units: 'int' = 0, device: "Literal['device', 'host']" = 'device', mapped: 'bool' = False, fill: 'bool' = False, priority: 'int' = 0) -> 'Pool'
+  pool(self, name: 'str', *, unit_bytes: 'int', segments: 'int' = 1, min_units: 'int' = 0, pref_units: 'int' = 0, device: "Literal['device', 'host']" = 'device', mapped: 'bool' = False, fill: 'bool' = False, priority: 'int' = 0, tokens_per_unit: 'int | None' = None) -> 'Pool'
   host_left(self) -> 'int | None'
   host_total(self) -> 'int'
   shared(self, key: 'str', factory: 'Callable[[BuildCtx], Any]') -> 'Any'
@@ -241,6 +241,7 @@ dataclass Pages
   #2 host_table: np.ndarray
   #3 lens: torch.Tensor
   #4 write_index: torch.Tensor
+  #5 epoch: torch.Tensor | None = None
 const ParseEvent = holon.api.frontend.Text | holon.api.frontend.Reasoning | holon.api.frontend.ToolCallStart | holon.api.frontend.ToolArgsDelta | holon.api.frontend.ToolCallEnd
 dataclass Payload frozen
   #0 units: tuple[int, ...]
@@ -270,6 +271,8 @@ protocol Pool() required, implemented by core
   segments: int
   capacity: int
   num_free: int
+  host: bool
+  tokens_per_unit: int | None
 protocol PrefixView() required, implemented by core
   payload(self, block: 'int') -> 'Payload | None'
   blocks(self, upto: 'int') -> 'int'
@@ -415,6 +418,7 @@ dataclass StateSpec frozen
   #6 alignment: int = 1
   #7 page_group: str | None = None
   #8 in_step: int = 0
+  #9 host: bool = False
 protocol StateTier() required, implemented by plugins
   attach(self, ctx: 'TierCtx') -> 'list[BlockRecord]'
   clock(self) -> 'float'
@@ -552,6 +556,8 @@ protocol EvictionPolicyPlugin() optional, implemented by plugins
   build(self, ctx: 'BuildCtx') -> 'EvictionPolicy'
 protocol FinalizesWeights() optional, implemented by plugins
   finalize_weights(self, ctx: 'BuildCtx') -> 'None'
+protocol FloorsTierHost() optional, implemented by plugins
+  host_floor(self, ctx: 'TierCtx') -> 'int'
 protocol GraphKeyed() optional, implemented by plugins
   graph_key: Any
 protocol HintsSources() optional, implemented by plugins
@@ -638,6 +644,7 @@ max_verify_tokens
 page_size
 planner.device_lens
 plugins
+prefix_cache
 slots
 
 # manifest sections and keys

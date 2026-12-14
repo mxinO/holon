@@ -44,6 +44,10 @@ def test_static_buffers_are_stable_and_checked(plugins):
     assert ctx.static("x", (4,), torch.int32).data_ptr() == a.data_ptr()
     with pytest.raises(PluginError, match="two different"):
         ctx.static("x", (8,), torch.int32)
+    child = ctx.child("aux")                     # an auxiliary model's: its own buffers, a shared one the root's
+    assert child.static("x", (4,), torch.int32).data_ptr() != a.data_ptr()
+    assert child.static("x", (4,), torch.int32, shared=True).data_ptr() == ctx.static("x", (4,), torch.int32,
+                                                                                       shared=True).data_ptr()
 
 
 def test_map_name_rules_root_and_skip():
@@ -182,6 +186,7 @@ GPU = Fingerprint("rtx-4090", 89, 24, "cu130-torch2.11")
     ("a/big", None, None, "/fetched/a"),                   # --no-size-check
     ("a/big", None, Fingerprint("cpu", 0, 0, "cu130-torch2.11"), "/fetched/a"),    # a CPU device: no check
     ("a/big+host", None, GPU, "/fetched/a"),               # --host-memory > 0: the build's per-pool report judges
+    ("a/big+pin", None, GPU, "/fetched/a"),                # a lock's revision: the lock decides what fits
     ("x/m", None, GPU, "no weight source resolves it\n  a: a cannot serve x/m\n  b: b cannot serve x/m"),
     ("both/m", None, GPU, "several weight sources resolve it"),
     ("both/m", "b", GPU, "/fetched/b"),                    # --source b asks only b
@@ -195,9 +200,9 @@ def test_model_references_resolve_through_one_weight_source(tmp_path, monkeypatc
     monkeypatch.syspath_prepend(str(tmp_path))
     plugins = PluginSet({name: _package(tmp_path, name, f'[resources]\nprovides=["weight_source.{name}@1"]\n',
                                         "weight_source", plugin=RESOLVES.replace("{name}", name)) for name in "ab"})
-    ref, host = ref.replace("<path>", str(tmp_path)).removesuffix("+host"), int(ref.endswith("+host")) << 30
+    ref, host, pin = ref.replace("<path>", str(tmp_path)).split("+")[0], int(ref.endswith("+host")) << 30, "+pin" in ref
     if want.startswith("/") or want == "<path>":
-        assert cli.local_model(ref, plugins, kind, [], fp, host) == want.replace("<path>", str(tmp_path))
+        assert cli.local_model(ref, plugins, kind, [], fp, host, pin) == want.replace("<path>", str(tmp_path))
     else:
         with pytest.raises((SystemExit, PluginError), match=want):
             cli.local_model(ref, plugins, kind, [], fp, host)

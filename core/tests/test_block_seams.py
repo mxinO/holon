@@ -134,6 +134,8 @@ def _run(tiny, device: str, monkeypatch, fallback: int = 2) -> tuple[Engine, lis
                                  page_size=16, max_seqs=3, max_step_tokens=100, max_model_len=320,
                                  state_memory=None if gpu else 1 << 22,
                                  plugin_options={"spec.k": "3", "spec.fallback": fallback}, **SPEC))
+    plans.clear()                                             # (the start's warm-up steps: not the requests')
+    publishes.clear()
     accepted = []
     observe = engine.policy.observe
     engine.policy.observe = lambda seq, k, n, a: (accepted.append(a), observe(seq, k, n, a))
@@ -204,6 +206,59 @@ def test_block_state_through_a_state_tier(tiny, streams):
             cached = d.cached_tokens if d.rid == rid and d.cached_tokens is not None else cached
     assert cached == 192 and engine.tier.counts["loaded_blocks"] > 0
     assert out + [tokens] == _reference(engine, [a, b], "cpu")
+    engine.close()
+
+
+def _cls(n: int) -> tuple[int, int]:
+    """A count as a Triton launch tells it apart: == 1, a multiple of 16 or neither, and (as launchers pick tiles) the
+    count itself to 16, its power-of-two range past it."""
+    return (1 if n == 1 else 16 if n % 16 == 0 else 0), (n if n <= 16 else (n - 1).bit_length())
+
+
+@pytest.mark.parametrize("kw", [SPEC | {"plugin_options": {"spec.k": "3"}}, {"chunk_with_decode": 24}],
+                         ids=["drafting", "mixed"])
+def test_the_start_warms_every_step_shape_serving_takes(tiny, streams, monkeypatch, kw):
+    """Nothing compiles while serving (design §7.4): the block's running sum stands for a JIT kernel, keyed as Triton
+    specializes it — by its step's token count and row count (`_cls`), whether it is mixed, whether a row reaches past
+    64 and past 128 tokens (the planner's graph keys say so, as QSA's dense or sparse path past its limit) and whether
+    it fills a checkpoint in-step. Every key prompts of each length to past two step budgets take — one at a time, three
+    at once, a prefix hit leaving one token, rows reaching past 128, verify or mixed steps — was taken at start."""
+    plan_bounds, forward = toy.SumPlanner.plan_bounds, toy.RunningSum.forward
+    keys = []
+
+    def reach(self, batch, pages):
+        meta = plan_bounds(self, batch, pages)
+        if meta.graph_key is not None:
+            far = int((batch.plan.start_upper + batch.plan.n_query).max())
+            meta.graph_key = (*meta.graph_key, far > 64, far > 128)
+        return meta
+
+    def keyed(self, x, ctx):
+        plan, meta = ctx.batch.plan, ctx.meta(self.spec)
+        far = int((plan.start_upper + plan.n_query).max())
+        keys.append((_cls(len(x)), _cls(len(plan.n_query))[0], plan.n_decode > 0, far > 64, far > 128,
+                     meta.publish is not None))
+        return forward(self, x, ctx)
+    monkeypatch.setattr(toy.SumPlanner, "plan_bounds", reach)
+    monkeypatch.setattr(toy.RunningSum, "forward", keyed)
+    engine = Engine(EngineConfig(str(tiny), device="cpu", dtype=torch.float32, page_size=16, max_seqs=3,
+                                 max_step_tokens=100, max_model_len=320, state_memory=1 << 22, **kw))
+    engine.executor.warm_up(cached=True)               # (a start runs it on a GPU only: CPU kernels never compile)
+    assert {k[3:5] for k in keys} == {(False, False), (True, False), (True, True)}   # a cached start: every regime
+    engine.executor.warm_up()
+    warmed, serving = set(keys), len(keys)
+    g = torch.Generator().manual_seed(3)
+    ids = lambda n: torch.randint(1, 128, (n,), generator=g).tolist()          # noqa: E731
+    once = dataclasses.replace(GREEDY, max_tokens=3)
+    for n in range(1, 231):
+        engine.generate([ids(n)], once)
+    for n in (1, 17, 40, 99, 150):
+        engine.generate([ids(n), ids(n + 1), ids(2 * n)], once)
+    p = ids(192)
+    engine.generate([p], once)
+    engine.generate([p + ids(1), p + ids(2)], dataclasses.replace(GREEDY, max_tokens=8, logprobs=1))
+    assert engine.stats()["prefix_tokens_saved"] > 0
+    assert set(keys[serving:]) <= warmed, sorted(set(keys[serving:]) - warmed)
     engine.close()
 
 
@@ -284,3 +339,15 @@ def test_streams_and_block_state_from_cuda_graphs(tiny, streams, monkeypatch):
     streams.width = 3                                         # declared 3H, the trunk returns 2H: the profile says so
     with pytest.raises(ValueError, match=r"not the \[T, 192\] torch.float32 the model declares"):
         Engine(EngineConfig(str(tiny), device="cuda", max_model_len=128))
+
+
+@CUDA
+def test_an_explicit_budget_warms_up_on_the_minimum_pools(tiny, monkeypatch):
+    """A start given its `state_memory` warms up as a measured start does: on minimum-size pools, before the budget
+    is materialized (beside full pools, an uncached warm-up's steps ran out of memory at a fixed fraction)."""
+    pools, warm = [], Executor.warm
+    monkeypatch.setattr(Executor, "warm", lambda self, cached: pools.append(sum(
+        p.capacity * p.unit_bytes for p in self.pools.values() if not p.host)) or warm(self, cached))
+    engine = Engine(EngineConfig(str(tiny), device="cuda", max_seqs=2, max_model_len=128, state_memory=64 << 20))
+    assert len(pools) == 1 and 0 < pools[0] < engine.ledger.device_bytes() // 8, (pools, engine.ledger.device_bytes())
+    engine.close()

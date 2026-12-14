@@ -40,7 +40,7 @@ class Rope:
     def __init__(self, ctx, *, head_dim: int, rotary_dim: int, theta: float, max_positions: int, dtype: str) -> None:
         aot.bind(ctx.device)
         self.head_dim, self.cos_sin = head_dim, f"rope.cos_sin[{theta},{rotary_dim},{max_positions}]"
-        self.cache = ctx.static(self.cos_sin, (max_positions, rotary_dim), torch.float32)
+        self.cache = ctx.static(self.cos_sin, (max_positions, rotary_dim), torch.float32, shared=True)
         dims = torch.arange(0, rotary_dim, 2, device=ctx.device, dtype=torch.float32)
         inv_freq = 1.0 / (theta ** (dims / rotary_dim))
         angles = torch.arange(max_positions, device=ctx.device, dtype=torch.float32)[:, None] * inv_freq[None, :]

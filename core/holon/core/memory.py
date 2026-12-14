@@ -4,7 +4,8 @@ Pools are requested while the model is built and allocated by `materialize` once
 activation peak has been profiled. Fixed pools (`pref_units`, e.g. per-request slots) get their preferred size, or
 their minimum when memory is short. Plugin fill pools (`fill`) grow by priority towards their preferred size, past a
 floor of paged state. Paged pools (`tokens_per_unit`, e.g. paged KV) share the remainder so that every paged pool
-holds the same number of tokens. Host pools are allocated once, as they are requested, within their own budget.
+holds the same number of tokens. Host pools are allocated once, as they are requested, within their own budget;
+host-placed paged state (`StateSpec.host`) is pinned again at every materialize, after them and before a tier's.
 
 A pool's buffer is `[segments, capacity, unit_bytes / segments]`: a unit is one chunk in each segment (e.g. one
 KV page in every layer, laid out layer-major). The core can therefore copy units generically without knowing what
@@ -40,6 +41,7 @@ class Pool:
         self._set(0)
 
     def _set(self, capacity: int) -> None:
+        self._views: dict[tuple, torch.Tensor] = {}       # `device_view`'s, gone with the buffer they view
         self.capacity = capacity
         nbytes = capacity * self.unit_bytes
         self.buffer = (None if not nbytes else platform.host_memory(nbytes, self.device, self.mapped) if self.host
@@ -77,10 +79,15 @@ class Pool:
         return self.buffer.view(dtype).view(shape)
 
     def device_view(self, dtype: torch.dtype, shape: tuple[int, ...]) -> torch.Tensor:
-        """`view` on the device: a mapped host pool's alias of its buffer, a device pool's buffer."""
-        if self.host and not self.mapped:
-            raise ValueError(f"pool {self.name!r} is a host pool the device cannot address (mapped=False)")
-        return (self._alias if self.host else self.buffer).view(dtype).view(shape)
+        """`view` on the device: a mapped host pool's alias of its buffer, a device pool's buffer. Made once a buffer
+        and (dtype, shape), so a per-step caller pays a lookup; a new or released buffer drops them, so no view
+        outlives it. Callers share the tensor: none changes its metadata in place (`set_`, `resize_`, `as_strided_`,
+        `.data =`)."""
+        if (view := self._views.get((dtype, shape))) is None:
+            if self.host and not self.mapped:
+                raise ValueError(f"pool {self.name!r} is a host pool the device cannot address (mapped=False)")
+            view = self._views[dtype, shape] = (self._alias if self.host else self.buffer).view(dtype).view(shape)
+        return view
 
     def alloc(self, n: int) -> np.ndarray:
         if n > len(self._free):
@@ -222,17 +229,31 @@ class Ledger:
     paged_min_tokens: int = 0             # tokens every paged pool keeps before fill pools grow
     after_materialize: list[Callable[[], None]] = dataclasses.field(default_factory=list)
     materialized: bool = False            # host pools can no longer be requested
+    rows: tuple[int, ...] = ()            # one request's tokens (or the profiled step's rows): a paged pool's minimum
+    max_tokens: int = 0                   # max_seqs × max_model_len: the most host-placed paged state holds
+    block: int = 1                        # host-placed paged state holds a multiple of this many tokens (the prefix's)
+    host_reserve: int = 0                 # bytes host-placed paged state leaves for host pools pinned after it
+    host_fit: dict[str, int] = dataclasses.field(default_factory=dict)   # the terms sizing it (the final pin's)
+
+    def paged_units(self, tokens_per_unit: int) -> int:
+        """The least units a paged pool holds: `rows`, each in whole units."""
+        return sum(-(-r // tokens_per_unit) for r in self.rows)
 
     def plugin_pool(self, name: str, *, unit_bytes: int, segments: int = 1, min_units: int = 0, pref_units: int = 0,
                     device: str = "device", mapped: bool = False, fill: bool = False, priority: int = 0,
-                    late: bool = False) -> Pool:
+                    tokens_per_unit: int | None = None, late: bool = False) -> Pool:
         """A plugin's pool (`BuildCtx.pool`), namespaced so it cannot collide with the core's. `late`: a host pool
         after the device's pools (a state tier's, `TierCtx.host_pool`)."""
         name, pref_units = f"plugin.{name}", max(pref_units, min_units)
         if device not in ("device", "host") or (mapped and device != "host") or (fill and device == "host") or (
-                priority and not fill):
-            raise ValueError(f"pool {name!r}: a device pool (fill, with a priority, or not) or a host pool (mapped or "
-                             f"not), not device={device!r}, mapped={mapped}, fill={fill}, priority={priority}")
+                priority and not fill) or tokens_per_unit and (device != "device" or fill or pref_units):
+            raise ValueError(f"pool {name!r}: a device pool (fill, with a priority, or not; or per token, sized by the "
+                             f"core) or a host pool (mapped or not), not device={device!r}, mapped={mapped}, "
+                             f"fill={fill}, priority={priority}, tokens_per_unit={tokens_per_unit}, "
+                             f"min_units={min_units}, pref_units={pref_units}")
+        if tokens_per_unit:                       # sized as paged state is, from one request's tokens up
+            return self.request(name, unit_bytes=unit_bytes, segments=segments, tokens_per_unit=tokens_per_unit,
+                                min_units=self.paged_units(tokens_per_unit))
         if device == "device":
             return self.request(name, unit_bytes=unit_bytes, segments=segments, min_units=min_units,
                                 pref_units=pref_units, priority=priority, fill=fill)
@@ -241,26 +262,46 @@ class Ledger:
                              "`before_materialize` at the latest)")
         pool = self.request(name, unit_bytes=unit_bytes, segments=segments, min_units=min_units, pref_units=pref_units,
                             host=True, mapped=mapped)
-        held = [p for p in self.pools.values() if p.host and p.capacity]
-        left = self.host_memory - sum(p.capacity * p.unit_bytes for p in held)
+        left = self.host_memory - self.host_bytes()
         units = max(min_units, min(pref_units, left // unit_bytes))    # as many as the budget allows
-        if units * unit_bytes > left:
-            del self.pools[name]
-            short = min_units * unit_bytes - left
-            raise OutOfUnits(f"host memory {self.host_memory / 2**30:.3f} GiB too small: {name} needs {min_units} "
-                             f"units ({min_units * unit_bytes / 2**30:.3f} GiB), {left / 2**30:.3f} GiB left"
-                             + "".join(f"; {p.name} holds {p.capacity} units "
-                                       f"({p.capacity * p.unit_bytes / 2**30:.3f} GiB)" for p in held)
-                             + f". Short by {short / 2**30:.1f} GiB at least: free that much RAM, or --host-memory "
-                             f"{self.host_memory + short} or more starts anyway (pinning past what is free may swap)")
         try:
-            pool._set(units)              # allocated once, now, for the engine's lifetime
-        except BaseException as e:
+            if units * unit_bytes > left:
+                raise self._short(f"{name} needs {min_units} units", min_units * unit_bytes, left)
+            self._pin(pool, units)        # allocated once, now, for the engine's lifetime
+        except BaseException:
             del self.pools[name]
-            if isinstance(e, (OSError, RuntimeError)):          # the OS refused the map or the pin: memory (A m4)
-                raise OutOfUnits(f"host memory: pinning {name} ({units * unit_bytes >> 20} MiB) failed: {e}") from e
             raise
         return pool
+
+    def _short(self, what: str, need: int, left: int) -> OutOfUnits:
+        """The host budget's per-pool report: `what` needs `need` bytes, `left` are left."""
+        short = need - left
+        return OutOfUnits(f"host memory {self.host_memory / 2**30:.3f} GiB too small: {what} ({need / 2**30:.3f} GiB), "
+                          f"{left / 2**30:.3f} GiB left" + "".join(
+                              f"; {p.name} holds {p.capacity} units ({p.capacity * p.unit_bytes / 2**30:.3f} GiB)"
+                              for p in self.pools.values() if p.host and p.capacity)
+                          + f". Short by {short / 2**30:.1f} GiB at least: free that much RAM, or --host-memory "
+                          f"{self.host_memory + short} or more starts anyway (pinning past what is free may swap)")
+
+    @staticmethod
+    def _pin(pool: Pool, units: int) -> None:
+        try:
+            pool._set(units)
+        except (OSError, RuntimeError) as e:                    # the OS refused the map or the pin: memory (A m4)
+            raise OutOfUnits(f"host memory: pinning {pool.name} ({units * pool.unit_bytes >> 20} MiB) failed: {e}"
+                             ) from e
+
+    def host_left(self) -> int | None:
+        """`BuildCtx.host_left`: the host budget less the host pools, and the RAM available now less the headroom;
+        None without a budget."""
+        return min(room) if (room := self._host_room()) else None
+
+    def _host_room(self) -> tuple[int, int] | None:
+        """(the host budget less the host pools, the RAM available now less the headroom); None without a budget."""
+        if not self.host_memory:
+            return None
+        available, total, _ = platform.host_ram()
+        return self.host_memory - self.host_bytes(), available - platform.host_headroom(total)
 
     def request(self, name: str, *, unit_bytes: int, min_units: int, pref_units: int | None = None,
                 tokens_per_unit: int | None = None, segments: int = 1, priority: int = 0, resize: str = "fixed",
@@ -303,8 +344,44 @@ class Ledger:
             raise OutOfUnits(f"memory budget {budget_bytes / 2**30:.3f} GiB too small: {', '.join(short)}")
         for p in pools:
             p._set(sizes[p.name])
+        self._pin_paged(budget_bytes is None)
         for fn in self.after_materialize:
             fn()
+
+    def _pin_paged(self, profile: bool) -> None:
+        """Host-placed paged pools (`StateSpec.host`), freed and pinned again: at their minimum for the profile, else
+        H tokens each — the least of the device's paged pools' tokens (`max_tokens` without one), `max_tokens` and
+        what `host_left()` less `host_reserve` holds at their bytes a token — (the first two rounded up to `block`, the
+        host's down), plus the null unit. `host_fit` keeps the terms (docs/dev/v1-long-context.md acceptance 6(b))."""
+        if not (pools := [p for p in self.pools.values() if p.host and p.tokens_per_unit]):
+            return
+        for p in pools:
+            p._set(0)                             # their own bytes are not what is left
+        room = self._host_room()
+        units, left = {p.name: p.min_units for p in pools}, min(room) - self.host_reserve if room else None
+        if not profile:
+            tokens = min([(p.capacity - p.has_null) * p.tokens_per_unit for p in self.pools.values()
+                          if p.tokens_per_unit and not p.host] + [self.max_tokens])
+            tokens = -(-tokens // self.block) * self.block           # up: a requested context is never shrunk
+            if left is not None:
+                lcm = math.lcm(*(p.tokens_per_unit for p in pools))
+                held = max(0, left - sum(p.unit_bytes for p in pools))                   # (the null units)
+                held = held * lcm // sum(p.unit_bytes * (lcm // p.tokens_per_unit) for p in pools)
+                tokens = min(tokens, held // self.block * self.block)                    # down: what the host holds
+            units = {p.name: tokens // p.tokens_per_unit + p.has_null for p in pools}
+        need = sum(p.min_units * p.unit_bytes for p in pools)
+        if any(units[p.name] < p.min_units for p in pools) or left is not None and need > left:
+            what = ", ".join(f"{p.name} needs {p.min_units} units" for p in pools) + (
+                f" ({self.host_reserve / 2**30:.3f} GiB kept for the host pools pinned after them)"
+                if self.host_reserve else "")
+            raise self._short(what, need, left) if left is not None else OutOfUnits(
+                f"{what}: what the device's paged pools hold")
+        for p in pools:
+            self._pin(p, units[p.name])
+        if room:              # the budget's bytes left, of them used since the budget read (not free now), the reserve
+            self.host_fit = {"budget_left": room[0], "ram_short": max(0, room[0] - room[1]),
+                             "reserve": self.host_reserve,
+                             "tokens": min((units[p.name] - p.has_null) * p.tokens_per_unit for p in pools)}
 
     def sizes(self, pools: list[Pool], budget: int) -> dict[str, int]:
         fixed = [p for p in pools if p.pref_units is not None and not p.fill]
@@ -316,18 +393,20 @@ class Ledger:
         sizes = {p.name: p.pref_units if pref_bytes <= budget else p.min_units for p in fixed}
         sizes |= {p.name: p.min_units for p in fills}
         left = budget - sum(sizes[p.name] * p.unit_bytes for p in fixed + fills)
-        # Fill pools grow by priority up to `pref_units` once paged state has its floor; paged state takes the rest.
-        spare = left - sum(max(p.min_units, -(-self.paged_min_tokens // p.tokens_per_unit) + p.has_null)
-                           * p.unit_bytes for p in paged)
+        # Fill pools grow by priority up to `pref_units` once paged state has its floor (in whole units of every paged
+        # pool: tokens a multiple of their lcm); paged state takes the rest.
+        lcm = math.lcm(*(p.tokens_per_unit for p in paged)) if paged else 1
+        floor = -(-self.paged_min_tokens // lcm) * lcm
+        spare = left - sum(max(p.min_units, floor // p.tokens_per_unit + p.has_null) * p.unit_bytes for p in paged)
         for p in fills:
             grow = max(0, min(p.pref_units - p.min_units, spare // p.unit_bytes))
             sizes[p.name] += grow
             spare -= grow * p.unit_bytes
             left -= grow * p.unit_bytes
-        if paged:  # equal tokens in every paged pool, a whole number of units each
-            lcm = math.lcm(*(p.tokens_per_unit for p in paged))
+        if paged:  # equal usable tokens in every paged pool, a whole number of units each, null units on top
+            left -= sum(p.unit_bytes for p in paged if p.has_null)
             tokens = left * lcm // sum(p.unit_bytes * (lcm // p.tokens_per_unit) for p in paged)
-            sizes |= {p.name: tokens // p.tokens_per_unit for p in paged}
+            sizes |= {p.name: tokens // p.tokens_per_unit + p.has_null for p in paged}
         return sizes
 
     def free(self, host: bool = False) -> None:

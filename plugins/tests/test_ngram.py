@@ -2,7 +2,6 @@
 speculation with it (and `std.spec.fixed_k`'s fallback) on a tiny Qwen3, on CPU."""
 import contextlib
 import dataclasses
-import importlib
 import pathlib
 import types
 
@@ -15,11 +14,18 @@ from holon_plugins.drafters.ngram.plugin import NGramDrafter
 from .test_engine import GREEDY, tiny_case, tiny_checkpoint  # noqa: F401 — fixtures
 
 
-def _drafter(k=3, n_max=3, n_min=2, length=32):
+def _drafter(k=3, n_max=3, n_min=2, length=32, device="cpu"):
     ctx = types.SimpleNamespace(options={"max_draft_tokens": k, "max_model_len": length, "max_seqs": 3},
-                                static=lambda name, shape, dtype: torch.zeros(shape, dtype=dtype),
-                                device=torch.device("cpu"))
+                                static=lambda name, shape, dtype: torch.zeros(shape, dtype=dtype, device=device),
+                                device=torch.device(device))
     return NGramDrafter(ctx, n_max, n_min)
+
+
+def _lookup(d, hist, length, slots=None):
+    """`d`'s lookup over the history rows `hist` [R, L] (at `slots`, default 0 … R − 1)."""
+    slots = torch.arange(len(hist)) if slots is None else slots
+    d.history[slots.to(d.history.device)] = hist.to(d.history.device)
+    return d._lookup(slots.to(d.history.device), length.to(d.history.device))
 
 
 def test_lookup_takes_the_latest_longest_match():
@@ -32,7 +38,7 @@ def test_lookup_takes_the_latest_longest_match():
     for r, toks in enumerate(rows):
         hist[r, : len(toks)] = torch.tensor(toks)
     length = torch.tensor([len(t) for t in rows])
-    drafts, n, match = d._lookup(hist, length)
+    drafts, n, match = _lookup(d, hist, length)
     assert n.tolist() == [3, 3, 0, 3] and match.tolist() == [3, 2, 0, 2]     # (5 6 7); (3 4); -; (7 8)
     assert drafts[0].tolist() == [1, 2, 5] and drafts[1].tolist() == [9, 9, 3] and drafts[3].tolist() == [9, 7, 8]
 
@@ -43,26 +49,28 @@ def test_lookup_stops_at_the_current_length():
     hist[0, :6] = torch.tensor([3, 4, 5, 6, 3, 4])                 # (3 4) at 0, then 5 6 3 4: only 4 known tokens
     hist[0, 6:9] = torch.tensor([7, 7, 7])                         # stale tokens past the length: never drafted
     hist[1, :14] = torch.tensor([2, 3, 4, 5, 9, 7, 3, 4, 5, 8, 2, 3, 4, 5])   # (2 3 4 5) at 0 beats a later (3 4 5)
-    drafts, n, match = d._lookup(hist, torch.tensor([6, 14]))
+    drafts, n, match = _lookup(d, hist, torch.tensor([6, 14]))
     assert n.tolist() == [4, 4] and drafts[0].tolist() == [5, 6, 3, 4] and drafts[1].tolist() == [9, 7, 3, 4]
     assert match.tolist() == [2, 4]
 
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="needs a GPU")
 def test_search_kernel_is_the_torch_ops():
-    """The lookup's CUDA search (kernel.py) gives the torch path's drafts, counts and agreements: a copy longer than
-    n_max, rows of 0, 1 and 2 tokens, a length inside the copy, a block boundary."""
+    """The lookup's CUDA search (kernel.py), reading the history rows in place by slot, gives the torch path's drafts,
+    counts and agreements: a copy longer than n_max, rows of 0, 1 and 2 tokens, a length inside the copy, a block
+    boundary; slots out of order, the copy in one row only."""
     g = torch.Generator().manual_seed(0)
     hist = torch.randint(0, 20, (4, 3000), generator=g)
-    hist[:, 2100:2300] = hist[:, 900:1100]
-    lengths = torch.tensor([2200, 0, 1, 2], device="cuda")
+    hist[2, 2100:2300] = hist[2, 900:1100]
+    slots, lengths = torch.tensor([2, 0, 3, 1]), torch.tensor([2200, 0, 1, 2])
     for n_max in (3, 16):
-        torch_ops, cuda = _drafter(k=7, n_max=n_max, length=3000), _drafter(k=7, n_max=n_max, length=3000)
-        cuda.kernel = importlib.import_module("holon_plugins.drafters.ngram.kernel")
+        torch_ops, cuda = _drafter(k=7, n_max=n_max, length=3000), _drafter(k=7, n_max=n_max, length=3000,
+                                                                              device="cuda")
+        assert cuda.kernel is not None
         for ln in (lengths, torch.full((4,), 1024), torch.full((4,), 2049)):
-            want, got = torch_ops._lookup(hist, ln.cpu()), cuda._lookup(hist.cuda(), ln.cuda())
+            want, got = _lookup(torch_ops, hist[slots], ln), _lookup(cuda, hist[slots], ln, slots)
             assert all(torch.equal(w, x.cpu()) for w, x in zip(want, got, strict=True))
-        assert torch_ops._lookup(hist, lengths.cpu())[2][0] == n_max          # (the copy agrees past n_max)
+        assert _lookup(torch_ops, hist[slots], lengths)[2][0] == n_max          # (the copy agrees past n_max)
 
 
 def test_ngram_speculation_is_plain_greedy(tiny_checkpoint, tiny_case):  # noqa: F811

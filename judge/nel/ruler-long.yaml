@@ -1,0 +1,72 @@
+# NeMo Evaluator Launcher (0.2.6) config: RULER at 32K, 64K, 128K and 256K tokens (the `ruler` harness's chat tasks, its
+# 13 subtasks) against an OpenAI-compatible endpoint already serving (deployment: none), thinking off, the harness's
+# greedy settings (docs/dev/v1-long-context.md acceptance 2(a), D13(c)). One file for every engine compared: run it
+# through judge/nel/run_ruler.py, which fills the per-run values (the endpoint through its recording proxy, the output
+# directory, the mounts), turns telemetry off and stops the run at the first refused or truncated sample.
+#
+#   python judge/nel/run_ruler.py --endpoint http://127.0.0.1:<port> --tokenizer <dir> --nltk <dir> --out <dir>
+#
+# Data, all public: the harness's bundled essays, SQuAD and HotpotQA (the nvidia-long-context-eval wheel); the model's
+# tokenizer (a directory with tokenizer.json, mounted at /data/tokenizer); NLTK's punkt and punkt_tab staged offline
+# (mounted at /data/nltk). The container reaches nothing but the endpoint: its proxy variables point at a closed port.
+defaults:
+  - execution: local
+  - deployment: none
+  - _self_
+execution:
+  output_dir: ???
+  extra_docker_args: ???
+target:
+  api_endpoint:
+    model_id: model-under-test
+    url: ???
+    api_key_name: DUMMY_API_KEY
+evaluation:
+  env_vars:
+    DUMMY_API_KEY: lit:dummy
+    NLTK_DATA: lit:/data/nltk
+    HF_HUB_OFFLINE: lit:1
+    TRANSFORMERS_OFFLINE: lit:1
+    HTTP_PROXY: lit:http://127.0.0.1:9
+    HTTPS_PROXY: lit:http://127.0.0.1:9
+    http_proxy: lit:http://127.0.0.1:9
+    https_proxy: lit:http://127.0.0.1:9
+    NO_PROXY: lit:127.0.0.1,localhost
+    no_proxy: lit:127.0.0.1,localhost
+  nemo_evaluator_config:
+    config:
+      params:
+        parallelism: 1
+        request_timeout: 3600
+        extra:
+          tokenizer: /data/tokenizer
+    target:
+      api_endpoint:
+        adapter_config:
+          use_request_logging: false       # prompts of up to 256K tokens
+          use_response_logging: true
+          max_logged_responses: 2
+          params_to_add:
+            chat_template_kwargs:
+              enable_thinking: false
+  tasks:
+    - name: ruler-32k-chat
+      nemo_evaluator_config:
+        config:
+          params:
+            limit_samples: 25
+    - name: ruler-64k-chat
+      nemo_evaluator_config:
+        config:
+          params:
+            limit_samples: 25
+    - name: ruler-128k-chat
+      nemo_evaluator_config:
+        config:
+          params:
+            limit_samples: 30
+    - name: ruler-256k-chat
+      nemo_evaluator_config:
+        config:
+          params:
+            limit_samples: 20

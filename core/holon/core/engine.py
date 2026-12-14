@@ -12,10 +12,14 @@ minimum pools → capture the decode graphs.
 from __future__ import annotations
 
 import collections
+import contextlib
 import dataclasses
 import functools
 import gc
+import hashlib
 import itertools
+import json
+import pathlib
 import secrets
 import sys
 import time
@@ -42,7 +46,7 @@ from holon.api import (
 from . import platform
 from .assembly import AuxModels, bind_state, prefix_index, resolve_model
 from .build import BuildContext, build_model, load_weights
-from .executor import Executor, Launched, PromptRows
+from .executor import Executor, Launched, PromptRows, profile_rows
 from .memory import Ledger
 from .plugins import PluginError, PluginSet, discover
 from .sched import Scheduler
@@ -151,7 +155,9 @@ class Engine:
         self.eos = source.eos_token_ids
 
         floor = cfg.max_model_len if cfg.paged_min_tokens is None else cfg.paged_min_tokens
-        self.ledger = Ledger(self.device, host_memory=cfg.host_memory, paged_min_tokens=floor)
+        rows = profile_rows(cfg) if cfg.clamp_context else [cfg.max_model_len]   # a paged pool's least: one request
+        self.ledger = Ledger(self.device, host_memory=cfg.host_memory, paged_min_tokens=floor, rows=tuple(rows),
+                             max_tokens=cfg.max_seqs * cfg.max_model_len)
         # Speculative decoding (design §7.6) needs drafts enabled and a draft policy installed: then a drafter is built.
         # Units see `max_draft_tokens` 0 without one, and `chunk_with_decode` 0 with one (steps then alternate and never
         # mix), so they and the scheduler share this one predicate.
@@ -162,7 +168,7 @@ class Engine:
                              f"chunk ({cfg.max_seqs} + {mixing}), not {cfg.max_step_tokens}")
         options = {"page_size": cfg.page_size, "max_seqs": cfg.max_seqs, "max_model_len": cfg.max_model_len,
                    "max_step_tokens": cfg.max_step_tokens, "max_draft_tokens": cfg.max_draft_tokens if drafting else 0,
-                   "chunk_with_decode": mixing, "slots": cfg.slots,
+                   "chunk_with_decode": mixing, "slots": cfg.slots, "prefix_cache": cfg.prefix_cache,
                    "kernels": cfg.kernels, "kernel_preferences": cfg.kernel_preferences, "plugins": cfg.plugin_options}
         self.ctx = BuildContext(p, self.device, cfg.dtype, options, ledger=self.ledger)
         # Speculative decoding (design §7.6): a draft policy picks k per step, one drafter proposes, the verifier
@@ -210,8 +216,14 @@ class Engine:
             self.processor = p.load(p.single("logits_processor", cfg.slots["logits_processor"])).build(
                 self.ctx, VocabView(self.spec.vocab, self.eos, source.tokenizer))
         # A state tier below the device and the device's eviction policy (docs/dev/v1-kv-tiers.md; opt-in, single).
-        self.tier, victims = (p.load(p.single(slot, cfg.slots[slot])).build(self.ctx) if slot in cfg.slots else None
-                               for slot in ("tier", "eviction_policy"))
+        # Both act on the prefix cache: with it off (`--no-prefix-cache` over a lock that names them) they are
+        # dropped, said once, rather than refused.
+        if not cfg.prefix_cache and (off := [slot for slot in ("tier", "eviction_policy") if slot in cfg.slots]):
+            print(f"holon: prefix cache off: slots {', '.join(off)} dropped (they act on the prefix cache)",
+                  file=sys.stderr, flush=True)
+        self.tier, victims = (p.load(p.single(slot, cfg.slots[slot])).build(self.ctx)
+                              if slot in cfg.slots and cfg.prefix_cache else None
+                              for slot in ("tier", "eviction_policy"))
 
         # Shared objects (`BuildCtx.shared`): their last pool requests, then a reset after every materialize. They are
         # all built by now: the hooks run for these.
@@ -235,9 +247,10 @@ class Engine:
         self.state = StateManager(bound, cfg.max_seqs, cfg.max_model_len, self.device, on_admit=admit,
                                   index=prefix_index(self.spec, bound, cfg.prefix_cache, self.ledger.pools),
                                   overflow=self._overflow(drafter))
+        self.ledger.block = self.state.index.block if self.state.index is not None else 1
         host_lens = any(getattr(planner, "needs_host_lens", False) for planner in planners.values())
-        if self.state.index is None and (self.tier, victims) != (None, None) or self.tier is None and any(
-                getattr(b.kind, "keep_tentative", 0) for b in bound):
+        if self.state.index is None and (self.tier, victims) != (None, None) or self.tier is None and (
+                self.state.index is not None and any(getattr(b.kind, "keep_tentative", 0) for b in bound)):
             raise PluginError("slots tier and eviction_policy act on the prefix cache (off here), and a state kind "
                               "keeping tentative payloads needs a tier (docs/dev/v1-kv-tiers.md D8)")
         if self.state.index is not None:
@@ -254,6 +267,15 @@ class Engine:
         self._reporters = [(p.single(slot, cfg.slots.get(slot)), o) for slot, o in (
             ("sampler", sampler), ("verifier", verifier), ("drafter", drafter), ("draft_policy", self.policy),
             ("logits_processor", self.processor), ("tier", self.tier)) if callable(getattr(o, "stats", None))]
+        # Shared objects' counters too, under their keys (sealed above): a prefix that another's names could take
+        # (equal, or it followed by ".") is refused now rather than clashing at a later stats() (a counter appears
+        # once it counts, and stats() answers the supervisor's health ping).
+        prefixes = [n for n, _ in self._reporters] + [k for k, o in self.ctx.shared_objects.items()
+                                                      if callable(getattr(o, "stats", None))]
+        if clash := sorted({tuple(sorted((a, b))) for i, a in enumerate(prefixes) for b in prefixes[i + 1:]
+                            if a == b or a.startswith(b + ".") or b.startswith(a + ".")}):
+            raise PluginError(f"stats: reporters {clash} would report the same names (a shared object's key and a "
+                              "slot plugin's name may not be equal, or one the other followed by '.')")
         rewinders = [functools.partial(rewind_modules, model), *(o.rewind for o in slot_objects)]
         self.executor = Executor(cfg, self.device, model, self.spec.vocab, sampler, self.state, planners,
                                  verifier, drafter, pools=self.ledger.pools, rewinders=rewinders,
@@ -262,20 +284,36 @@ class Engine:
                                  widths=self._widths(), verify_tokens=self.verify_tokens,
                                  processor=self.processor,
                                  shared=self.shared + [self.tier] * (self.tier is not None))   # its step hooks
-        self.ledger.materialize(cfg.state_memory if cfg.state_memory is not None
-                                else self.executor.state_memory(self.ledger, cfg.memory_fraction))
+        if cfg.clamp_context and hasattr(self.tier, "host_floor"):   # live context first, then the tier's floor
+            self.ledger.host_reserve = self.tier.host_floor(self._tier_ctx(attach=False))
+        # Nothing compiles while serving (design §7.4): the start runs every eager step shape first (`warm_up`), or,
+        # where a marker says an earlier start of this plan compiled nothing, one step (its plugins' first-call warms).
+        marker, cached = self._jit_marker() if self.device.type == "cuda" else (None, None)
+        if cached is not None:
+            print("holon: kernels warm (cached)" if cached else "holon: warming up kernels (compiling for this GPU "
+                  "on a first start only; cached afterwards)", file=sys.stderr, flush=True)
+        known = platform.jit_entries(marker.parent) if marker is not None and not cached else None
+        # The pools' budget, given or measured (measured; or, on a GPU, warmed on the minimum pools first)
+        self.ledger.materialize(self.executor.state_memory(self.ledger, cfg.memory_fraction, cached, cfg.state_memory)
+                                if cached is not None or cfg.state_memory is None else cfg.state_memory)
         if note := self.executor.memory_note:
             print(f"holon: GPU memory: state pools {self.ledger.device_bytes() / 2**30:.2f} GiB = {note}",
                   file=sys.stderr, flush=True)
+        if fit := self.ledger.host_fit:          # (`ram_short`: the budget left used since the budget read, if derived)
+            print(f"holon: host memory: H = {fit['tokens']} tokens: budget left {fit['budget_left'] / 2**30:.2f} GiB, "
+                  f"used since the budget read {fit['ram_short'] / 2**30:.2f} GiB, "
+                  f"tier reserve {fit['reserve'] / 2**30:.2f} GiB", file=sys.stderr, flush=True)
         if cfg.clamp_context:
             self._clamp()
         self.state.reset_padding()
         if self.tier is not None:                        # after the final materialize, before graph capture
             self.state.index.restore(self.tier.attach(self._tier_ctx()))
             self.state.index.tier = self.tier
-        for pool in self.ledger.pools.values():          # fresh segments, so they show the allocator setting
-            if pool.buffer is not None and not pool.host:   # (a plugin pool may get no units)
-                platform.check_expandable(pool.buffer)
+        if known is not None and platform.jit_entries(marker.parent) == known:
+            with contextlib.suppress(OSError):           # (a read-only cache: every start warms up)
+                marker.parent.mkdir(parents=True, exist_ok=True)
+                marker.write_text(f"{self.executor.loaded} bytes of kernels loaded; a start of this plan compiled "
+                                  "nothing\n")
         self.executor.capture_graphs()
         if cfg.loop_core is not None:
             platform.pin_loop(cfg.loop_core)
@@ -290,32 +328,72 @@ class Engine:
         # What a request's `SamplingParams.ext` may name: the resources of the plugins this engine runs.
         self._served = {str(r) for name in p.loaded for r in p.installed[name].manifest.provides}
 
+    def _jit_marker(self) -> tuple[pathlib.Path | None, bool]:
+        """The file a start that compiled nothing leaves in the kernels' JIT cache (so clearing the cache clears it),
+        named by what its kernels depend on — this engine's plan (the kernels bound at its sites, the settings that
+        shape steps), the bytes of the code that runs (by each file's size and time: the plan's code hash leaves out
+        comments and lines, which a JIT kernel's key keeps), the GPU, the toolchain and the compiler's own key — and
+        whether it is there; (None, False) where there is no JIT cache or no plan."""
+        from . import plans  # it imports the engine
+        jit = platform.jit_cache()
+        if jit is None:
+            return None, False
+        try:
+            plan = plans.plan_of(self)
+        except Exception as e:  # noqa: BLE001 — then every start warms up
+            print(f"holon: no kernel-cache marker (no plan: {type(e).__name__}: {e}): every start warms up",
+                  file=sys.stderr, flush=True)
+            return None, False
+        dirs = plans.unit_dirs(self.plugins.installed)
+        files = [(str(f), (st := f.stat()).st_size, st.st_mtime_ns) for unit in sorted(plan.units)
+                 for f in sorted(dirs[unit].rglob("*.py"))]
+        key = json.dumps([plan.plan_id, files, dataclasses.astuple(platform.fingerprint(self.device)),
+                          torch.__version__, jit[1]])
+        marker = jit[0] / f"holon-warm2-{hashlib.sha256(key.encode()).hexdigest()[:32]}"
+        try:                                             # (it keeps what the warm-up's kernels took: `Executor.warm`)
+            self.executor.loaded = int(marker.read_text().split()[0])
+        except (OSError, LookupError, ValueError):       # (an empty marker: no figure)
+            return marker, False
+        return marker, True
+
     def _clamp(self) -> None:
         """Serve at most what the paged pools hold for one request (`clamp_context`; release design D2): after they
         are sized, before graphs are captured (they bake in the length limit). What was built for the requested
-        length (static buffers, block tables, the profile) keeps it."""
-        fits = min(((p.capacity - p.has_null) * p.tokens_per_unit for p in self.ledger.pools.values()
-                    if p.tokens_per_unit), default=self.cfg.max_model_len)
-        if fits < self.cfg.max_model_len:
+        length (static buffers, block tables, the profile) keeps it. Logs what the pools hold: the tokens and the
+        sequences at full length at once."""
+        paged = [p for p in self.ledger.pools.values() if p.tokens_per_unit]
+        fits = min(((p.capacity - p.has_null) * p.tokens_per_unit for p in paged), default=None)
+        if fits is not None and fits < self.cfg.max_model_len:
             print(f"holon: max_model_len {self.cfg.max_model_len} clamped to {fits}, what the state pools hold",
                   file=sys.stderr, flush=True)
             self.cfg.max_model_len = self.sched.max_model_len = fits
             self.state.limit(fits)
+        if fits is not None:
+            full = min(self.cfg.max_seqs, *((p.capacity - p.has_null) // -(-self.cfg.max_model_len // p.tokens_per_unit)
+                                            for p in paged))          # a sequence takes whole units of each pool
+            print(f"holon: context: the state pools hold {fits} tokens: {full} of max_seqs {self.cfg.max_seqs} "
+                  f"sequences at max_model_len {self.cfg.max_model_len} at once", file=sys.stderr, flush=True)
 
-    def _tier_ctx(self) -> types.SimpleNamespace:
-        """What the state tier's `attach` gets (`holon.api.TierCtx`)."""
+    def _tier_ctx(self, attach: bool = True) -> types.SimpleNamespace:
+        """What the state tier's `attach` gets (`holon.api.TierCtx`); its `host_floor` (before the final materialize)
+        the pools, sizes and options only. A fitted tier's `host_left` is the ledger's, at least the reserve the
+        host-placed paged state left it."""
         from . import plans  # it imports the engine
 
-        index, cfg = self.state.index, self.cfg
-        return types.SimpleNamespace(
+        index, cfg, ledger = self.state.index, self.cfg, self.ledger
+        ctx = types.SimpleNamespace(
             pools=index.pools | {b.kind.payload_pool: index.payload_pools[b.kind.payload_pool]
                                  for b in self.state.bound if hasattr(b.kind, "payload_pool")},
-            identity=plans.state_identity(self), max_seqs=cfg.max_seqs, max_model_len=cfg.max_model_len,
-            block=index.block, options=cfg.plugin_options, stream=lambda: platform.Stream(self.device),
-            host_pool=lambda name, *, unit_bytes, segments, units, mapped=False: self.ledger.plugin_pool(
+            max_seqs=cfg.max_seqs, max_model_len=cfg.max_model_len, block=index.block, options=cfg.plugin_options)
+        if attach:
+            left = ledger.host_left
+            ctx.identity, ctx.stream = plans.state_identity(self), lambda: platform.Stream(self.device)
+            ctx.host_pool = lambda name, *, unit_bytes, segments, units, mapped=False: ledger.plugin_pool(
                 name, unit_bytes=unit_bytes, segments=segments, min_units=units, pref_units=units, device="host",
-                mapped=mapped, late=True),
-            host_left=lambda: cfg.host_memory - self.ledger.host_bytes() if cfg.clamp_context else None)
+                mapped=mapped, late=True)
+            ctx.host_left = lambda: None if not cfg.clamp_context or (n := left()) is None else max(
+                n, ledger.host_fit.get("reserve", 0))
+        return ctx
 
     def _widths(self) -> tuple[int, ...]:
         """The row widths to capture: 1 + each k the policy declares (`ks()`: 0 where it may answer 0), else every k
@@ -484,6 +562,9 @@ class Engine:
                     for key, n in self.spec_counts.items()}
         for plugin, o in self._reporters:
             out |= {f"{plugin}.{key}": n for key, n in o.stats().items()}
+        for name, o in self.ctx.shared_objects.items():       # shared objects with counters (`Reports`)
+            if callable(getattr(o, "stats", None)):
+                out |= {f"{name}.{key}": n for key, n in o.stats().items()}
         return out
 
     def generate(self, prompts: list[list[int]], params: SamplingParams | None = None) -> list[list[int]]:

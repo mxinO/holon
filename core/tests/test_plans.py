@@ -142,6 +142,60 @@ def test_serve_starts_from_the_lock_of_its_build(tmp_path, capsys, monkeypatch, 
         (4, {"rope": "x"}, {"a": "1", "c": "3"}) if case == "flags" else (8, {}, {"a": "1", "b": "2"}))
 
 
+def test_serve_pins_the_revision_its_newest_lock_was_tuned_at(tmp_path, capsys, monkeypatch):
+    """`holon serve <ref>` with no `@<revision>` of its own resolves `<ref>@<revision>` of its newest lock here (the
+    tools' `source.toml`): this card's over borrowed, then by commit date; a locked model id is its build's; the tag
+    and file forms take only their own file's locks; with none recorded (or no usable lock, each said distinctly) the
+    hub's latest. `repo_ref` keeps a revision. A pinned start resolving the lock's file as another build fails; one
+    resolving another file (a tag's, where the lock's name ends in the tag too) or the lock's build under another name
+    serves on; the size check passes it (a lock decides what fits)."""
+    q4, iq3, ud = "org/repo/M-Q4_K_M", "org/repo/M-IQ3_XXS", "org/repo/M-UD-Q4_K_M"
+    card, borrowed = (None, False, None), (None, True, None)
+    rows = [(f"{q4}@{'1' * 16}", card), (f"{q4}@{'2' * 16}", borrowed), (f"{q4}@{'3' * 16}", card),
+            (f"{iq3}@{'4' * 16}", card), (f"org/hf@{'5' * 16}", card), (f"org/hf@{'6' * 16}", borrowed),
+            (f"org/old@{'7' * 16}", None), (f"org/repo/M-Q8_0@{'8' * 16}", None), (f"{ud}@{'a' * 16}", card)]
+    for build, year in (("1", 2025), ("2", 2027), ("3", 2026), ("4", 2028), ("6", 2028), ("a", 2029)):
+        model_id = next(m for m, _ in rows if m.endswith("@" + build * 16))
+        (tmp_path / model_id / "cls" / "tc").mkdir(parents=True)
+        (tmp_path / model_id / "cls" / "tc" / "1.lock").touch()
+        (tmp_path / model_id / "source.toml").write_text(f'revision = "{build * 40}"\ndate = {year}-01-01T00:00:00Z\n')
+    three = f"{q4}@{'3' * 16}"
+    for ref, want in ((q4, (f"{q4}@{'3' * 40}", three)),               # this card's two: the 2026 commit's
+                      ("org/repo:q4_k_m", (f"org/repo:q4_k_m@{'3' * 40}", three)),   # the tag: Q4_K_M's, not the
+                      ("org/repo:UD-Q4_K_M", (f"org/repo:UD-Q4_K_M@{'a' * 40}", f"{ud}@{'a' * 16}")),  # newer UD
+                      (f"{q4}.gguf", (f"{q4}.gguf@{'3' * 40}", three)),
+                      ("org/repo", (f"org/repo@{'a' * 40}", f"{ud}@{'a' * 16}")),       # the repository: its newest
+                      (f"{q4}@{'1' * 16}", (f"{q4}@{'1' * 40}", f"{q4}@{'1' * 16}")),  # a model id: its build's
+                      (f"{q4}@v2", (f"{q4}@v2", None)),                               # the user's revision: as given
+                      ("org/hf", ("org/hf", None)),                                   # this card's records none
+                      ("org/repo:Q8_0", ("org/repo:Q8_0", None)), ("org/repo:BF16", ("org/repo:BF16", None)),
+                      ("org/old", ("org/old", None)), ("org/new", ("org/new", None))):
+        assert cli.pinned(ref, rows, tmp_path) == (want[0], want[0].partition("@")[2] if want[1] else "", want[1])
+    err = capsys.readouterr().err
+    assert f"{q4}: revision {'3' * 40} (2026-01-01 00:00:00+00:00), {three}'s lock\n" in err
+    for ref, why in (("org/hf", f"org/hf@{'5' * 16}'s lock records none"), ("org/old", "its locks pin other code"),
+                     ("org/repo:Q8_0", "its locks pin other code"), ("org/repo:BF16", "no lock records one"),
+                     ("org/new", "no lock records one")):
+        assert f"{ref}: the hub's latest revision ({why})" in err
+    assert cli.repo_ref(f"org/repo@{'4' * 40}", [rows[3]]) == f"{iq3}@{'4' * 40}"
+
+    fetched = []
+    monkeypatch.setattr(cli, "locked_models", lambda *a: rows)
+    monkeypatch.setattr(cli, "local_model", lambda ref, *a: fetched.append((ref, a[-1])) or "/m")
+    monkeypatch.setattr(cli, "find_lock", lambda *a: None)                  # (its files match no lock here)
+    monkeypatch.setattr(cli, "fit_lock", lambda *a: pytest.fail("served"))
+    for ref, ident, error in ((q4, f"{q4}@{'9' * 16}", f"are {q4}@{'9' * 16}, not {three}'s, whose lock pinned"),
+                              ("org/repo:q4_k_m", f"org/repo/M-UD-Q4_K_M@{'9' * 16}", "served"),
+                              (q4, f"elsewhere/M-Q4_K_M@{'3' * 16}", "served")):
+        source = types.SimpleNamespace(identity=ident.format)
+        monkeypatch.setattr(cli, "resolve_model", lambda plugins, cfg, source=source: (source, None))
+        with pytest.raises((SystemExit, pytest.fail.Exception), match=error):
+            cli.main(["serve", ref, "--device", "cpu", "--plans", str(tmp_path)])
+    assert [pin for _, pin in fetched] == [True] * 3
+    assert f"{three}'s revision; org/repo:q4_k_m picks org/repo/M-UD-Q4_K_M@{'9' * 16}, which has no current lock" \
+        in capsys.readouterr().err
+
+
 @pytest.fixture(scope="module")
 def tiny(tmp_path_factory):
     from transformers import Qwen3Config, Qwen3ForCausalLM

@@ -4,7 +4,7 @@ version = "1.0.0"
 entry = "plugin:Plugin"
 slot = "kernel"
 license = "Apache-2.0"
-core_abi = ">=1.9,<2.0"   # holon.api.HostError (docs/dev/v1-pip.md D-H)
+core_abi = ">=1.12,<2.0"  # shared statics (docs/dev/v1-long-context.md); holon.api.HostError (v1-pip.md D-H)
 
 [resources]
 provides = ["kernel.attention.paged_prefill@1", "kernel.attention.paged_decode@1", "kernel.rmsnorm@1",

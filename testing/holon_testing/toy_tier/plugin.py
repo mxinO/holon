@@ -73,10 +73,17 @@ class ToyTier:
         self.loads: list[ToyLoad] = []                                         # every load it made
 
     # -- attach, persistence -----------------------------------------------------------------------------------------
+    def host_floor(self, ctx: Any) -> int:
+        """A unit of each pool it copies."""
+        return sum(p.unit_bytes for p in ctx.pools.values())
+
     def attach(self, ctx: Any) -> list[BlockRecord]:
         self.ctx, self.dev, self.d2h, self.h2d = ctx, dict(ctx.pools), ctx.stream(), ctx.stream()   # as a GPU tier
-        self.host = {k: ctx.host_pool(f"toy_tier.{k}", unit_bytes=p.unit_bytes, segments=p.segments,
-                                      units=self.scale * p.capacity) for k, p in self.dev.items()}
+        units = {k: self.scale * p.capacity for k, p in self.dev.items()}
+        if (left := getattr(ctx, "host_left", lambda: None)()) is not None:     # fitted: as many units each as fit
+            units = {k: min(n, max(left, self.host_floor(ctx)) // self.host_floor(ctx)) for k, n in units.items()}
+        self.host = {k: ctx.host_pool(f"toy_tier.{k}", unit_bytes=p.unit_bytes, segments=p.segments, units=units[k])
+                     for k, p in self.dev.items()}
         self.free = {k: list(range(p.capacity - 1, -1, -1)) for k, p in self.host.items()}
         if not self.path or not os.path.exists(self.path):
             return []

@@ -120,20 +120,27 @@ class BuildCtx(Protocol):
         """The spec and pool holding state `spec_name` for `layer` (e.g. its KV pages); None in a model-only build,
         where units run without state (attention over each whole sequence)."""
 
-    def static(self, name: str, shape: tuple[int, ...], dtype: torch.dtype) -> torch.Tensor:
+    def static(self, name: str, shape: tuple[int, ...], dtype: torch.dtype, *, shared: bool = False) -> torch.Tensor:
         """A static device buffer, stable across graph replays (design §7.4). Allocate it while building, never while
         running (a step may be a graph capture); a per-token buffer holds a step's most tokens, max(max_step_tokens,
         max_verify_tokens) (options; max_verify_tokens: a verify step's most, at most max_seqs · (1 +
-        max_draft_tokens), `hooks.DeclaresVerifyTokens`)."""
+        max_draft_tokens), `hooks.DeclaresVerifyTokens`). `shared` (ABI 1.12): one buffer for the engine, whichever
+        model's namespace asks (otherwise each auxiliary model gets its own), for a table such that: its name, shape
+        and dtype determine its bytes (its parameters in its name, e.g. a rotary table's); every asker fills exactly
+        those bytes or only reads them after a filler has run; nothing writes it after the build."""
 
     def workspace(self, name: str, nbytes: int) -> torch.Tensor:
         """Kernel scratch memory, accounted by the ledger (design §5.6 rule 1)."""
 
     def pool(self, name: str, *, unit_bytes: int, segments: int = 1, min_units: int = 0,
              pref_units: int = 0, device: Literal["device", "host"] = "device", mapped: bool = False,
-             fill: bool = False, priority: int = 0) -> Pool:
+             fill: bool = False, priority: int = 0, tokens_per_unit: int | None = None) -> Pool:
         """A plugin's own pool of units, sized by the ledger with the fixed pools (design §6.1): `pref_units` when
         the budget allows, else `min_units`.
+
+        `tokens_per_unit` (ABI 1.12): a device pool sized per token as the paged state is — the paged floor, then the
+        paged pools' equal tokens, within the context's clamp —, at least one request's tokens (the core sets
+        `min_units`; give `unit_bytes` only).
 
         `fill`: sized after a floor of paged state (`EngineConfig.paged_min_tokens`) instead, higher `priority` first,
         up to `pref_units`; paged state takes the rest. `device="host"`: page-locked host memory of exactly its bytes,
@@ -159,7 +166,7 @@ class BuildCtx(Protocol):
         """One object per engine for `key` (by convention the provider's resource name, e.g. "cpu_task.worker"): the
         first call builds it with `factory(ctx)`, where `ctx` is the engine's own context even when an auxiliary
         model's units ask (so its pools are not namespaced); every later call returns it. The core calls the hooks it
-        defines: `RequestsPools`, `ResetsState`, `EditsBeforeLaunch`, `ObservesCommits`, `ShutsDown`
+        defines: `RequestsPools`, `ResetsState`, `EditsBeforeLaunch`, `ObservesCommits`, `ShutsDown`, `Reports`
         (`holon.api.hooks`). One a drafter's units reach runs in the step's tail graph too (the tail rule,
         `holon.api.decoding`)."""
 

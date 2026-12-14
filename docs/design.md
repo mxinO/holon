@@ -811,7 +811,8 @@ class Ledger:                     # the core's (holon.core.memory); plugins requ
                 resize: Literal["fixed", "recapture", "vmm"], device: DeviceId) -> Pool
     def rebalance(self, targets: dict[str, int]) -> Ticket        # applied between steps (v1)
 
-class Pool:                       # plugins see name, unit_bytes, segments, capacity, num_free, view(), alloc() (holon.api)
+class Pool:                       # plugins see name, unit_bytes, segments, capacity, num_free, host, view(),
+                                  # device_view(), alloc() (holon.api)
     # planned VMM members (each a minor ABI addition when it lands):
     base: int                     # stable device address for the pool's lifetime
     capacity_dev: Tensor          # device scalar; in-graph resolvers will read it
@@ -837,6 +838,21 @@ class Pool:                       # plugins see name, unit_bytes, segments, capa
   (no power-of-two rounding), before the first materialize and outside the device profile, against
   `EngineConfig.host_memory` — or, for a state tier (§6.4), at its `attach` after the final one (`TierCtx.host_pool`),
   from what the others left.
+- **Host-placed paged state and pools per token (ABI 1.12, `docs/dev/v1-long-context.md` D3).** A paged spec with
+  `StateSpec.host` gets a mapped host pool (`Pool.host`; kernels reach it through `Pool.device_view`), bound like any
+  paged spec (its own table, prefix sharing, publish, evict, tier) but freed and pinned again at every materialize:
+  at its minimum for the profile, then at H tokens — the least of the device's paged pools' tokens (`max_seqs ×
+  max_model_len` without one), `max_seqs × max_model_len`, and what `host_left()` holds at the host-placed specs'
+  bytes a token, their own bytes excluded —, rounded down to the prefix block, plus its null unit. It is pinned after
+  every build-time host pool and before a tier's, leaving a fitted tier's floor (the optional `host_floor`, asked
+  under `clamp_context`); the tier then takes `host_left()` (`TierCtx.host_left`: the same RAM-side bound, at least
+  that floor), so live context comes before tier capacity. The ledger keeps the terms (`Ledger.host_fit`: the budget left, what the RAM
+  free above the headroom lacks of it — what the start took since the budget read —, the reserve, H), logged at the
+  start. A host short of one request is clamped like the device's paged pools (`clamp_context`), or refused with the
+  per-pool report. Device paged pools are not capped by it. A plugin
+  pool with `tokens_per_unit` (`BuildCtx.pool`) is a device pool sized as paged state is — the paged floor, then
+  the paged pools' equal tokens, within the clamp —, its minimum one request's tokens (set by the core); no spec, no
+  table, no null unit.
 - v0 implements `fixed`; a pool's buffer is stable for its lifetime. The VMM contract (stable base address, device
   capacity scalar, declared resize mode, shrink callbacks) is planned with `vmm` (cuMem-backed live resize,
   Strata-style) in v1, each member a minor ABI addition; plugins using today's `Pool` members need no change.
@@ -859,6 +875,8 @@ class StateSpec:
                                     # offset, but resume is bitwise equal to recomputing only at chunk boundaries
     page_group: str | None = None   # specs sharing page ids, one page table and one unit count, allocated and
                                     # evicted jointly (DSA indexer ↔ MLA KV; drafter KV ↔ target KV)
+    in_step: int = 0                # the grid on which the spec's forward fills a payload inside a step (M0.3)
+    host: bool = False              # Paged only: its units live in a mapped host pool (§6.1; ABI 1.12)
 # Slot(unit_bytes, draft_slots=0): draft_slots = extra slots for verify intermediates
 
 class StateKind(Rewindable, Protocol):   # e.g. paged_kv, ssm_checkpoint (plugins); bound by the core to ONE spec
@@ -873,6 +891,16 @@ class StateKind(Rewindable, Protocol):   # e.g. paged_kv, ssm_checkpoint (plugin
     # Page tables and slot indices are filled into DeviceBatch by the core (it owns allocation); mixer planners
     # read them. publish/adopt return MemOps (§6.3). Callbacks are per request; the core vectorises them.
 ```
+
+**Page tables and row epochs (ABI 1.12).** A page group's `Pages` carry its persistent table (one row per slot),
+the table's host mirror and `epoch`: one persistent `[max_seqs + 1]` int32 tensor shared by every group (drafter
+sub-steps' too). The core loads bytes only into free units or into the loading row's own units, never under another
+running row, and bumps a row's epoch wherever what its columns address may change — its slot's next request, a
+publish that re-points its columns to a cached block's, a promote into place (§6.3), every materialize — so a kernel
+caching what a row addresses, tagged with the row's epoch, never reads a stale copy. A bump is staged with the next
+step's inputs and copied into the persistent tensor, as table entries are: each step uploads only the entries written
+since the last upload (appends, re-points, the padding row and overflow columns), as flat indices and values
+scattered by one `index_copy_` per table.
 
 Ring buffers = `Slot` sized to the window, or `Paged` + a planned `reclaimable`. A new mixer with a novel state shape
 reduces to `Paged(tokens_per_unit=…)` or `Slot` + its own `StateKind`; global shared state uses a plugin-owned
@@ -921,9 +949,9 @@ while True:
   non-resident subtree if refused; the tier reports its own drops (`dropped()`). Admission promotes a hit's
   non-resident tail into free units and units that pure evictions free — never a preemption; a short tail is trimmed
   and the fixed point re-run —, and the tier loads it (§6.4); a request publishing a block only the tier holds is
-  promoted into place (its own units take the cached bytes). Pages are stored at insert (write-through; the tier may
-  refuse), payloads at registration (mandatory; the staging unit is freed then, so a kind's pool only stages, and a
-  request keeps its last `keep_tentative` tentative payloads). Every decision is logical; a unit freed while a copy
+  promoted into place (its own units take the cached bytes; its row's epoch is bumped, §6.2). Pages are stored at
+  insert (write-through; the tier may refuse), payloads at registration (mandatory; the staging unit is freed then,
+  so a kind's pool only stages, and a request keeps its last `keep_tentative` tentative payloads). Every decision is logical; a unit freed while a copy
   still reads or writes it is reused only after the next launch waits for that copy. `SeqView.branch_at` tells a
   checkpoint policy where a request leaves a cached chain, and `SeqView.matched` where its matched prefix ends before a
   kind trims the hit to a payload (both the first admission's, kept when a preempted request is admitted again).
@@ -1133,6 +1161,17 @@ device inputs (`DEVICE_LAST`) are already consistent.
   gives back (`platform.held_memory`: the pool and the device memory outside it; what the driver keeps for the next
   captures stays in the free read), on the start's capture stream, warm-ups included, so a library's per-stream
   workspace is made outside the graph pools.
+- **As built (v1 first-use JIT, `docs/dev/v1-first-use-jit.md`):** nothing compiles while serving. Before the
+  captures, the start runs the eager steps serving can take (`Executor.warm_up`, on a GPU, on the padding slot): each
+  token count of Triton's classes and the power-of-two ranges, in one, two and sixteen rows, as a prompt's end does
+  (sampled, drafting, masked, publishing in-step; mixed or not), in each reach regime the planners' graph keys show;
+  every row count of one-token rows; the head on prompt logprobs' chunks; eager decode and verify steps at every row
+  count. It runs in the memory profile, on the minimum pools, so its steps need no activation loan. A start whose
+  warm-up compiled nothing leaves a marker in the JIT cache, keyed by the plan, its code's files, the GPU, torch and
+  the compiler; a start that finds it runs one warm step per reach regime instead (`holon: kernels warm (cached)`) and
+  holds back from its budget the modules the skipped steps would have loaded (the marker keeps their size). A plugin may
+  warm variants it enumerates itself, on a first eager call inside that window (QSA's `warm_select` on the long-context
+  branch).
 - **CPU work inside a FULL graph** (CPU expert compute, Strata/FreeToken style) uses a one-word handshake per
   layer with a persistent native CPU worker (spike S6): the graph signals REQ, the worker computes on pinned
   memory and answers DONE, the graph waits. **As built (v1 offload):** the handshake is a kernel plugin,
@@ -1313,9 +1352,10 @@ optionally to exporters (Prometheus/OTel plugins, an `exporter` slot):
 ```
 
 Slot objects (sampler, verifier, drafter, draft policy, logits processor) may count what they do: an optional
-`stats()` whose counters `Engine.stats()` reports as `<plugin name>.<key>` beside the core's (M0.5).
+`stats()` whose counters `Engine.stats()` reports as `<plugin name>.<key>` beside the core's (M0.5); a shared object
+(`BuildCtx.shared`) with the same `stats()`, as `<its key>.<key>`.
 
-In v0, `/metrics` reports the engine's and the slot objects' counters. Phase timings, when measured by the core
+In v0, `/metrics` reports the engine's, the slot objects' and the shared objects' counters. Phase timings, when measured by the core
 with CUDA events, serve **diagnosis and agent guidance**. Verdicts and canaries
 never rely on them, because candidate code may share the engine process: the judge measures performance
 client-side and checks outputs by teacher-forced re-scoring out of process (§10.3, §10.4).

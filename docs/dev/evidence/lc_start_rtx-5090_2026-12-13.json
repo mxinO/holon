@@ -1,0 +1,128 @@
+{
+ "what": "start times per lock on the RTX 5090: empty Triton cache, warm (cached kernels, the warm-up runs), marker (the warm-up skipped)",
+ "gpu": "NVIDIA GeForce RTX 5090",
+ "head": "fb03def47cdbe8bd8736c1ab058553e7b84e1cd8",
+ "baseline_head": "a748c69c9836bb57e66734e631b6e50ee61aa569",
+ "checkouts": "clean at start and end",
+ "locks": {
+  "C": "fb03def4's 12.lock (262144, device), through the bare id (revision 85a51187)",
+  "A": "a748c69c's 9.lock (33792), through the 85a51187 file (a748 has no revision pin, no warm-up marker and no warm_up method: its 'marker' start is a third warm start)"
+ },
+ "method": "holon serve timed from launch to 'engine ready', three starts in a row on one fresh Triton cache per lock; the phase rerun adds a timing hook (Engine.__init__ and the Executor's warm_up / warm / state_memory / capture_graphs, each bracketed by device syncs); at fb03 warm_up runs inside state_memory",
+ "first_run_wall_to_ready_s": {
+  "C_empty": 211.4,
+  "C_warm": 66.2,
+  "C_marker": 48.3,
+  "A_empty": 142.9,
+  "A_warm": 54.4,
+  "A_marker": 40.3
+ },
+ "phase_rerun": {
+  "C_empty": {
+   "wall_to_ready_s": 358.0,
+   "warm_up_s": 38.504,
+   "warm_s": 38.511,
+   "state_memory_s": 169.629,
+   "capture_graphs_s": 1.04,
+   "engine_init_s": 319.914,
+   "engine_init_end_since_interpreter_s": 322.196
+  },
+  "C_warm": {
+   "wall_to_ready_s": 80.0,
+   "warm_up_s": 17.172,
+   "warm_s": 17.178,
+   "state_memory_s": 23.291,
+   "capture_graphs_s": 1.023,
+   "engine_init_s": 54.68,
+   "engine_init_end_since_interpreter_s": 56.406
+  },
+  "C_marker": {
+   "wall_to_ready_s": 54.6,
+   "warm_up_s": 0.269,
+   "warm_s": 0.269,
+   "state_memory_s": 5.773,
+   "capture_graphs_s": 1.022,
+   "engine_init_s": 30.026,
+   "engine_init_end_since_interpreter_s": 32.131
+  },
+  "A_empty": {
+   "wall_to_ready_s": 160.8,
+   "state_memory_s": 70.815,
+   "capture_graphs_s": 7.57,
+   "engine_init_s": 121.219,
+   "engine_init_end_since_interpreter_s": 123.778
+  },
+  "A_warm": {
+   "wall_to_ready_s": 61.7,
+   "state_memory_s": 5.091,
+   "capture_graphs_s": 1.665,
+   "engine_init_s": 36.624,
+   "engine_init_end_since_interpreter_s": 38.438
+  },
+  "A_marker": {
+   "wall_to_ready_s": 51.6,
+   "state_memory_s": 4.497,
+   "capture_graphs_s": 1.608,
+   "engine_init_s": 35.15,
+   "engine_init_end_since_interpreter_s": 36.936
+  }
+ },
+ "xarch_probe_C": {
+  "empty": {
+   "warm_up_s": 38.96,
+   "state_memory_s": 168.83,
+   "capture_graphs_s": 1.04,
+   "engine_init_s": 308.45,
+   "to_run_s": 333.65
+  },
+  "warm": {
+   "warm_up_s": 16.89,
+   "state_memory_s": 22.35,
+   "capture_graphs_s": 1.02,
+   "engine_init_s": 43.17,
+   "to_run_s": 62.52
+  },
+  "marker": {
+   "warm_up_s": 0.3,
+   "state_memory_s": 6.06,
+   "capture_graphs_s": 1.01,
+   "engine_init_s": 26.91,
+   "to_run_s": 45.31
+  }
+ },
+ "note": "the C empty wall ranges 211.4-363.3 s over three tries (the first, without the phase hook, the outlier; the probe's C empty to_run 333.6 s agrees with the later two); in the pair the model files were cold in the page cache before C (0.000) and the first shard warm before A (0.988); the cause of the first run's faster C empty start is not identified",
+ "pair_third_try": {
+  "how": "C empty then A empty back to back, each on its own fresh Triton dir, with the phase hook; before each: GPU clocks, the model shards' page-cache residency (mincore)",
+  "runs": {
+   "C_empty": {
+    "gpu_before": "180 MHz, 405 MHz, 3090 MHz, 14001 MHz, 33.04, 13.88 W, 2 MiB",
+    "model_page_cache_before": 0.0,
+    "wall_to_ready_s": 363.3,
+    "warm_up_s": 37.969,
+    "warm_s": 37.977,
+    "state_memory_s": 189.578,
+    "capture_graphs_s": 1.036,
+    "engine_init_s": 327.691,
+    "engine_init_end_since_interpreter_s": 329.882
+   },
+   "A_empty": {
+    "gpu_before": "2400 MHz, 14001 MHz, 3090 MHz, 14001 MHz, 47.30, 86.65 W, 2 MiB",
+    "model_page_cache_before": 0.674,
+    "wall_to_ready_s": 151.9,
+    "state_memory_s": 68.12,
+    "capture_graphs_s": 7.379,
+    "engine_init_s": 116.305,
+    "engine_init_end_since_interpreter_s": 118.484
+   }
+  }
+ },
+ "c_over_a_empty_wall": {
+  "first_run": 1.48,
+  "phase_rerun": 2.23,
+  "pair": 2.39
+ },
+ "c_empty_wall_range_s": [
+  211.4,
+  363.3
+ ]
+}

@@ -20,7 +20,7 @@ if TYPE_CHECKING:
     from .model import AuxSpec, BuildCtx, Resolved
     from .quant import QTensor
     from .state import HitLen, MemOp, Payload, PrefixView, SeqView, StateSpec
-    from .tier import EvictionPolicy, StateTier
+    from .tier import EvictionPolicy, StateTier, TierCtx
 
 
 # -- units (built modules) ------------------------------------------------------------------------------------------
@@ -179,6 +179,15 @@ class StateTierPlugin(Protocol):
         `attach`). Required for that slot."""
 
 
+class FloorsTierHost(Protocol):
+    def host_floor(self, ctx: TierCtx) -> int:
+        """On a state tier: the host memory its `attach` cannot run without, asked before the final materialize when a
+        deployment fits itself to this machine (`EngineConfig.clamp_context`). Of `ctx` only the pools' names, unit
+        bytes and tokens a unit, `block`, `max_seqs` and `options` are final (`max_model_len` is not clamped yet; no
+        capacities, identity, streams, host pools or `host_left`). Host-placed paged state, pinned first, leaves that
+        much, and the tier's `host_left` is then at least it (ABI 1.12; docs/dev/v1-long-context.md acceptance 6(b))."""
+
+
 class EvictionPolicyPlugin(Protocol):
     def build(self, ctx: BuildCtx) -> EvictionPolicy:
         """On the `eviction_policy` slot's plugin: the engine's policy, configured by the deployment's options.
@@ -187,7 +196,9 @@ class EvictionPolicyPlugin(Protocol):
 
 class Reports(Protocol):
     def stats(self) -> dict[str, int]:
-        """A slot object's counters, reported in the engine's stats as `<plugin name>.<key>`."""
+        """A slot object's counters, reported in the engine's stats as `<plugin name>.<key>`; a shared object's
+        (`BuildCtx.shared`, ABI 1.12), as `<its key>.<key>` (a key whose names another reporter's could take is
+        refused at start)."""
 
 
 class ShutsDown(Protocol):
@@ -283,4 +294,6 @@ class ResolvesRefs(Protocol):
         """On a weight-source plugin: `ref` names a checkpoint that is not a local path (e.g. a hub id). None if this
         plugin does not fetch it. Claiming may look the reference up (a listing, a small index) but never downloads
         weights; a ValueError explains a reference recognised but not servable (`holon serve` shows it when no plugin
-        claims the reference)."""
+        claims the reference). A reference may end in `@<revision>` (a commit, branch or tag; `holon serve` pins the
+        revision a lock was tuned at this way): a plugin strips it before its own syntax and fetches exactly that
+        revision, or raises a ValueError naming it; it never ignores it."""

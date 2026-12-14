@@ -12,7 +12,14 @@ every engine and round, so an expert cache sees real routing and no prefix cache
   `--contexts`) has the candidate starts (k * (N // 6) + c * (N // 18)) mod N, k = 0..5, a start inside the warm-up
   span (the corpus's last 2,048 tokens) moved past it, and `--spans` picks the candidates timed (default the first 3);
   the warm-up is that span and its first 1,024 tokens again, so its reply copies on (a lookup drafter's wide verify
-  steps past Qwen4's 2,051-token dense attention limit are captured as graphs before the timing, as narrow ones are).
+  steps past Qwen4's 2,051-token dense attention limit are captured as graphs before the timing, as narrow ones are);
+- `--corpus qwen4-long` (docs/dev/v1-long-context.md acceptance 3: contexts to 256K, which wrap the 189,707-token
+  `qwen4` corpus): English prose in the public domain, PG-19's test books (Project Gutenberg texts; the dataset,
+  Apache-2.0, fetched by `PG19`'s pinned revision into the Hugging Face cache and checked by its sha256), in the
+  file's order, each tokenized with Qwen4's tokenizer, concatenated and cut at 2^21 tokens; its spans are laid end
+  to end from token 0 (each context's `--spans` candidates in turn; with `--shared-prefix`, each prefix with its
+  prime's tokens and tails), so no span wraps or overlaps another (the plan stops if they do not fit before the
+  warm-up span, which is the `qwen4` corpus's: the last 2,048 tokens and their first 1,024 again).
 The orchestrator writes the warm-up and the timed requests' ids to `requests.json`; workers read only that file (a
 plan from `--requests` may give a request its own token count, `output`: e.g. `edit_trace.py`'s, each reply's length).
 
@@ -20,12 +27,15 @@ Engines: `llama` = llama-server (`--server`; its own `timings`: prompt_ms, and p
 first); `freetoken` = FreeToken's offline `LLM` in its own venv (`--python`), timed in process as each token reaches the
 frontend; `strata` = Strata's engine (`--strata`) in its `--serve` mode with raw token ids on stdin, timed in this
 client as each verify window's tokens reach stdout (`--eos-ids 999999`, an id outside the vocabulary, so a request ends
-only at its length; `--prompt-cache 0`; every request must report 0 reused tokens; `--strata-native` a trunk view read
-in place of the model, e.g. Qwen4's `trunk40.gguf`, and `--strata-ple` the PLE table's file when it is not the model's
-second shard); `maya` = Project Maya's engine (`--maya`, GLM-5.3-Flash) in its `--serve` mode, the same raw-id protocol
-as Strata's (`--eos-ids 2147483647`, an id no request produces; `DONE`'s `reused` must be 0); `holon` = Holon's `Engine`
-in process (`--holon-python`), stamped as each token reaches the host, prefix cache off, at `--seqs` sequences
-(default 1; a lock's own `max_seqs` keeps its verify envelope, hence its expert cache), its stamps recorded: `compare`
+only at its length; as served: its prompt cache at the engine's serve default, so a cold request's 0 reused tokens is
+checked, not forced; `--strata-native` a trunk view read in place of the model, e.g. Qwen4's `trunk40.gguf`, and
+`--strata-ple` the PLE table's file when it is not the model's second shard); `maya` = Project Maya's engine
+(`--maya`, GLM-5.3-Flash) in its `--serve` mode, the same raw-id protocol as Strata's (`--eos-ids 2147483647`, an id
+no request produces; `DONE`'s `reused` must be 0); `holon` = Holon's `Engine`
+in process (`--holon-python`), stamped as each token reaches the host, configured as served (the prefix cache as its
+lock or `holon serve` sets it: on; no request may reuse another's tokens, checked, not forced; off only for a prefill
+pass, `--prompt-repeats`, whose repeats would reuse themselves), at `--seqs` sequences (default 1; a lock's own
+`max_seqs` keeps its verify envelope, hence its expert cache), its stamps recorded: `compare`
 pairs two Holon arms over the tokens both emitted alike (greedy outputs of two drafters may part where a verify
 width's last bits move an argmax). An arm's flags are the engine's
 own command-line flags (FreeToken's parsed by its `parse_args`, so its CLI defaults apply; Holon's by `holon serve`'s,
@@ -33,18 +43,35 @@ with `--auto` the values `holon serve` derives where no flag gives them: the hos
 to the RAM, though no pin lock; without it the engine's own defaults), an arm's `env` its environment, its `python` the
 interpreter its worker runs in (e.g. a Holon arm on another checkout's venv, for an A/B against `main`), and its `wrap`
 a command prefix for the server (Holon's: the worker). Arms are interleaved: every round runs each arm once, in reverse
-order on odd rounds, each after checking that the GPU is idle; peak VRAM is sampled with nvidia-smi.
+order on odd rounds, each after checking that the GPU is idle; peak VRAM is sampled with nvidia-smi. An arm's
+`ctx` and `seqs` override `--ctx` and `--seqs` for it (one session may hold two locks at two contexts); a Holon arm's
+`lock` starts it from that lock's engine table (its drafters' heads from `holon serve`'s cache), its flags over it, as
+judge's `bounded --lock` does (`--auto` still adds what `holon serve` derives). Every row records the context the engine
+serves (`max_model_len`); below the one asked for (a `--auto` arm's start clamps it to what fits) the arm fails
+unless it sets `allow_clamp`.
+
+`--shared-prefix` (docs/dev/v1-long-context.md acceptance 3's decode; Holon and Strata only): per context C, one
+untimed request primes the C-token prefix (C + 2 tokens, 16 generated: Strata pins a prefix only inside a longer
+prompt, and Holon's `prompt_end` checkpoint of a recurrent state lands on the prefix's end), then `--tails` timed
+requests, each the prefix and a distinct 1,024-token tail (the corpus after the prime's tokens, end to end), 256
+tokens. Prefix caches
+are on: Holon's prefix cache, Strata's `--prompt-cache 6` with `pin=C` on each request (the pinned checkpoint at C
+is never evicted and no branch is parked). Every timed request must reuse its prefix, rounded down to the engine's
+block (Holon's prefix index block; Strata's pin is exact), as its own count says (`reused`: Holon's first token's
+`cached_tokens`, Strata's `DONE`), else the arm fails. Without it, no request may reuse a token.
 
     python bench/offload_ctx.py run --name <name> --gpu 0 --model <file.gguf> --arms arms.json --rounds 3 \\
         [--contexts 1024 4096 32768] [--ctx 33792] [--corpus v1|fn|glm|qwen4] [--spans 0 1 2] \\
-        [--server <llama-server>] [--python <freetoken venv python>] [--strata <strata engine>] \\
-        [--strata-native <trunk view>] [--strata-ple <PLE shard>] [--holon-python <python>] [--seqs <max_seqs>]
+        [--shared-prefix [--tails 8]] [--server <llama-server>] [--python <freetoken venv python>] \\
+        [--strata <strata engine>] [--strata-native <trunk view>] [--strata-ple <PLE shard>] \\
+        [--holon-python <python>] [--seqs <max_seqs>]
     python bench/offload_ctx.py compare --raw bench/.out/<name>/raw.jsonl --base <arm> --arm <arm>
     python bench/offload_ctx.py worker --engine llama --server <llama-server> --model <file.gguf> --flags '-cmoe' \\
         --requests <requests.json>
 
 arms.json: [{"name": "cache47", "engine": "llama", "flags": "-cmoe --moe-cache-mib 7900"},
-            {"name": "strata", "engine": "strata", "flags": "--pack <dir> --kv fp16", "env": {"STRATA_X": "0"}}, ...]
+            {"name": "strata", "engine": "strata", "flags": "--pack <dir> --kv fp16", "env": {"STRATA_X": "0"}},
+            {"name": "new", "engine": "holon", "lock": "<n.lock>", "flags": "--auto", "ctx": 131072, "seqs": 4}, ...]
 """
 from __future__ import annotations
 
@@ -83,9 +110,17 @@ TOKENIZERS = {"fn": FN_TOKENIZER,
               "glm": ("zai-org/GLM-5.3-Flash", "46a050bec13002ad29ee795c16e61cf4fa3c4a9c", "tokenizer.json"),
               "qwen4": ("Qwen/Qwen4-35B-A3B", "849378c8db0d4537b7c6731738147378729d8920",
                         "tokenizer-compat/tokenizer.json")}
+# PG-19's test books: (dataset, revision, file, sha256)
+PG19 = ("emozilla/pg19", "d2f3c93e25bc848bd62bec2aa27a6bec14f4faf4",
+        "data/test-00000-of-00001-29a571947c0b5ccc.parquet",
+        "9aae5ddf035760257458cff08d2575d78a15f84eff867af7a87eff0681b01bfc")
+LONG = {"qwen4-long": "qwen4"}                          # a long corpus: its tokenizer
+LONG_TOKENS = 1 << 21
 FN_WARMUP = 2048                                        # the warm-up span: the corpus's last 2,048 tokens
 STRATA_NO_EOS = 999999                                  # an id outside the vocabulary: Strata's ignore-EOS
 MAYA_NO_EOS = 2147483647                                # Maya accepts any id in [0, 2^31 - 1] (generate.cpp:524-543)
+TAIL = 1024                                             # --shared-prefix: a timed request's tokens after its prefix
+PRIME = (2, 16)                                         # its prime: tokens after the prefix, output tokens
 # log lines kept in the record: what each engine resolved (placement, cache size, strategy, hit rates)
 KEEP = re.compile(r"(?i)moe.cache|moe strateg|auto-selected|offloaded \d+/\d+ layers|fit|n_cpu_moe|model buffer size|"
                   r"kv.?cache size|slots|hit rate|load_mode|expert|glm stat|glm fast|cpu lane|ram tier|^layout")
@@ -100,17 +135,48 @@ def span(corpus: list[int], start: int, n: int) -> list[int]:
     return [corpus[(start + i) % len(corpus)] for i in range(n)]
 
 
-def fn_corpus(name: str = "fn") -> list[int]:
-    """D11's corpus: the prompt sets' text concatenated and tokenized with the model's tokenizer (special tokens kept
-    as the template wrote them)."""
+def tokenizer(name: str):
     from tokenizers import Tokenizer
     repo, rev, file = TOKENIZERS[name]
     hub = pathlib.Path(os.environ.get("HF_HUB_CACHE") or pathlib.Path(os.environ.get("HF_HOME") or
                                                                        "~/.cache/huggingface").expanduser() / "hub")
-    tok = Tokenizer.from_file(str(hub / f"models--{repo.replace('/', '--')}" / "snapshots" / rev / file))
+    return Tokenizer.from_file(str(hub / f"models--{repo.replace('/', '--')}" / "snapshots" / rev / file))
+
+
+def fn_corpus(name: str = "fn") -> list[int]:
+    """D11's corpus: the prompt sets' text concatenated and tokenized with the model's tokenizer (special tokens kept
+    as the template wrote them)."""
     text = "".join(json.loads(line)["text"] for name in FN_SETS
                    for line in (ROOT / "judge" / "prompts" / name).read_text().splitlines() if line)
-    return tok.encode(text, add_special_tokens=False).ids
+    return tokenizer(name).encode(text, add_special_tokens=False).ids
+
+
+def long_corpus(name: str) -> list[int]:
+    """PG-19's test books in the file's order, each tokenized, concatenated, the first LONG_TOKENS."""
+    import pyarrow.parquet as pq
+    from huggingface_hub import hf_hub_download
+
+    repo, rev, file, digest = PG19
+    path = hf_hub_download(repo, file, repo_type="dataset", revision=rev)
+    if hashlib.sha256(pathlib.Path(path).read_bytes()).hexdigest() != digest:
+        raise SystemExit(f"{path}: not the pinned file (sha256 {digest})")
+    tok, ids = tokenizer(LONG[name]), []
+    for text in pq.read_table(path, columns=["text"]).column("text").to_pylist():
+        ids += tok.encode(text, add_special_tokens=False).ids
+        if len(ids) >= LONG_TOKENS:
+            return ids[:LONG_TOKENS]
+    raise SystemExit(f"PG-19's test books hold {len(ids)} tokens, under {LONG_TOKENS}")
+
+
+def packed(contexts: list[int], count: int, length, room: int) -> dict[int, list[int]]:
+    """Each context's `count` starts, spans of `length(C)` tokens laid end to end from token 0, all before `room`."""
+    out, at = {}, 0
+    for c in contexts:
+        out[c] = [at + k * length(c) for k in range(count)]
+        at += count * length(c)
+    if at > room:
+        raise SystemExit(f"the spans take {at} tokens, the corpus holds {room} before its warm-up span")
+    return out
 
 
 def fn_starts(n: int, contexts: list[int], count: int = 6) -> dict[int, list[int]]:
@@ -131,13 +197,28 @@ def plan(a: argparse.Namespace) -> dict:
         warm = {"ids": span(corpus, off, p), "output": n}
         reqs = [{"key": str(c), "context": c, "start": OFFSETS.get(c, 0), "ids": prompt(corpus, c)}
                 for c in a.contexts]
+        starts = {c: [OFFSETS.get(c, 0)] for c in a.contexts}
     else:
-        corpus = fn_corpus(a.corpus)
+        corpus = long_corpus(a.corpus) if a.corpus in LONG else fn_corpus(a.corpus)
         tail = corpus[-FN_WARMUP:]
         warm = {"ids": tail + tail[:1024], "output": 64}     # its first half again: the reply copies on
-        starts = fn_starts(len(corpus), a.contexts, max(6, max(a.spans) + 1))
+        if a.corpus in LONG:                 # spans end to end: none wraps or overlaps another
+            starts = packed(a.contexts, 1 if a.shared_prefix else max(a.spans) + 1,
+                            (lambda c: c + PRIME[0] + a.tails * TAIL) if a.shared_prefix else (lambda c: c),
+                            len(corpus) - FN_WARMUP)
+        else:
+            starts = fn_starts(len(corpus), a.contexts, max(6, max(a.spans) + 1))
         reqs = [{"key": f"{c}/{k}", "context": c, "start": starts[c][k], "ids": span(corpus, starts[c][k], c)}
-                for c in a.contexts for k in a.spans]
+                for c in a.contexts for k in ([] if a.shared_prefix else a.spans)]
+    if a.shared_prefix:                     # the context's first start: its prefix, primed, then the tails after it
+        reqs = []
+        for c in a.contexts:
+            s = starts[c][0]
+            head = {"context": c, "start": s, "prefix": c}
+            reqs += [head | {"key": f"{c}/prime", "prime": True, "output": PRIME[1],
+                             "ids": span(corpus, s, c + PRIME[0])}]
+            reqs += [head | {"key": f"{c}/{k}", "ids": span(corpus, s, c) + span(corpus, s + c + PRIME[0] + k * TAIL,
+                                                                                    TAIL)} for k in range(a.tails)]
     digest = hashlib.sha256(json.dumps(corpus).encode()).hexdigest()
     return {"corpus": a.corpus, "corpus_tokens": len(corpus), "corpus_sha256": digest, "warmup": warm,
             "requests": reqs}
@@ -151,6 +232,28 @@ def requests(a: argparse.Namespace, corpus: list[int] | None = None) -> tuple[di
     off, p, n = WARMUP
     return ({"ids": span(corpus, off, p), "output": n},
             [{"key": str(c), "ids": prompt(corpus, c)} for c in a.contexts])
+
+
+def timed(reqs: list[dict], request, block: int = 1) -> dict:
+    """Each request's result (floats rounded), in order: a shared prefix's prime untimed, each timed request after it
+    having reused its prefix down to the engine's `block` (else the arm stops here); without one, none reused."""
+    out = {}
+    for r in reqs:
+        res = {k: round(v, 4) if isinstance(v, float) else v for k, v in request(r).items()}
+        need = r.get("prefix", 0) // block * block
+        if not r.get("prime") and (res["reused"] < need if "prefix" in r else res["reused"]):
+            raise RuntimeError(f"request {r['key']}: {res['reused']} tokens reused, " + (
+                f"under its prefix's {need}: the prefix cache missed" if "prefix" in r else "a cold request's"))
+        if not r.get("prime"):
+            out[r["key"]] = res
+    return out
+
+
+def fitted(ctx: int, a: argparse.Namespace) -> int:
+    """The context the engine serves: below the one asked for, the arm stops unless it allows the clamp."""
+    if ctx < a.ctx and not a.allow_clamp:
+        raise SystemExit(f"max_model_len {a.ctx} clamped to {ctx} (an arm's allow_clamp accepts it)")
+    return ctx
 
 
 # ---- workers: one arm, one process; print one JSON line ----
@@ -258,8 +361,12 @@ def strata_worker(a: argparse.Namespace, corpus: list[int] | None) -> dict:
     native = a.strata_native or a.model
     ple = a.strata_ple or a.model.replace("-00001-of-00002.gguf", "-00002-of-00002.gguf")
     dense = ["--native-dense-gguf", native] if native != a.model else []
+    warm, reqs = requests(a, corpus)
+    # As served: the prompt cache at the serve default (6, St generate.cpp:632) on a cold plan; a shared-prefix plan
+    # names 6, as pin=N needs 3 or more (St generate.cpp:22231)
+    cache = ["--prompt-cache", "6"] if any("prefix" in r for r in reqs) else []
     cmd = [*shlex.split(a.wrap), a.server, "--serve", "--native", native, *dense, "--ple-gguf", ple, "--max-context",
-           str(a.ctx), "--eos-ids", str(STRATA_NO_EOS), "--prompt-cache", "0", *shlex.split(a.flags)]
+           str(a.ctx), "--eos-ids", str(STRATA_NO_EOS), *cache, *shlex.split(a.flags)]
     log = open(a.log, "w") if a.log else subprocess.DEVNULL
     engine = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=log, text=True, bufsize=1)
     info = {}
@@ -271,18 +378,17 @@ def strata_worker(a: argparse.Namespace, corpus: list[int] | None) -> dict:
                 break
         else:
             raise RuntimeError(f"strata exited with {engine.wait()} before READY")
+        ctx = fitted(int(info.get("context", a.ctx)), a)
 
-        def request(ids: list[int], n: int) -> dict:
+        def request(ids: list[int], n: int, pin: int = 0) -> dict:
             t0 = time.perf_counter()
-            engine.stdin.write(f"GEN {n} {','.join(map(str, ids))}\n")
+            engine.stdin.write(f"GEN {n} {f'pin={pin} ' if pin else ''}{','.join(map(str, ids))}\n")
             engine.stdin.flush()
-            stamps, resume = [], None
+            stamps = []
             for line in engine.stdout:
                 now = time.perf_counter()
                 if line.startswith("T "):
                     stamps.append(now)
-                elif line.startswith("RESUME "):
-                    resume = int(line.split()[1])
                 elif line.startswith("ERR"):
                     raise RuntimeError(line.strip())
                 elif line.startswith("DONE "):
@@ -294,7 +400,7 @@ def strata_worker(a: argparse.Namespace, corpus: list[int] | None) -> dict:
             offloaded = int(f[15]) if len(f) > 15 else 0
             assert len(stamps) == gen == n and f[5] == "length", (len(stamps), f[:6])
             return {"prefill_tps": len(ids) / (stamps[0] - t0), "decode_tps": (n - 1) / (stamps[-1] - stamps[0]),
-                    "reused": int(f[8]) + (resume or 0), "hit_rate": int(f[9]) / max(int(f[10]), 1),
+                    "reused": int(f[8]), "hit_rate": int(f[9]) / max(int(f[10]), 1),
                     # Strata's own rate leaves out the misses the GPU read over PCIe (`offloaded`, St #588); over
                     # every routed expert, as Holon counts: hits / (lookups + offloaded)
                     "hit_rate_all": int(f[9]) / max(int(f[10]) + offloaded, 1),
@@ -302,10 +408,8 @@ def strata_worker(a: argparse.Namespace, corpus: list[int] | None) -> dict:
                     "drafts_accepted": acc, "drafts_offered": off, "tokens_per_pass": gen / max(gen - acc, 1),
                     "engine_prompt_ms": float(f[3]), "engine_decode_ms": float(f[4])}
 
-        warm, reqs = requests(a, corpus)
         request(warm["ids"], warm["output"])
-        results = {r["key"]: {k: round(v, 4) if isinstance(v, float) else v
-                              for k, v in request(r["ids"], r.get("output", OUTPUT)).items()} for r in reqs}
+        results = timed(reqs, lambda r: request(r["ids"], r.get("output", OUTPUT), r.get("prefix", 0)))
     finally:
         try:
             engine.stdin.write("QUIT\n")
@@ -316,9 +420,8 @@ def strata_worker(a: argparse.Namespace, corpus: list[int] | None) -> dict:
             engine.wait()
         if a.log:
             log.close()
-    return {"results": results, "info": {k: info[k] for k in ("context", "expert_slots", "expert_cache_mib", "spec",
-                                                              "mtp_max", "pcie_frac", "spec_min_p", "engine")
-                                         if k in info}}
+    keep = ("context", "expert_slots", "expert_cache_mib", "spec", "mtp_max", "pcie_frac", "spec_min_p", "engine")
+    return {"results": results, "max_model_len": ctx, "info": {k: info[k] for k in keep if k in info}}
 
 
 def maya_worker(a: argparse.Namespace, corpus: list[int] | None) -> dict:
@@ -405,8 +508,10 @@ def _maya_stat(line: str) -> dict:
 
 
 def holon_worker(a: argparse.Namespace, corpus: list[int] | None) -> dict:
-    """Holon's `Engine` in process (as milestone X's context spike did), a stamp as each token reaches the host; prefix
-    cache off, so no request reuses another's tokens."""
+    """Holon's `Engine` in process (as milestone X's context spike did), a stamp as each token reaches the host; the
+    prefix cache as served (the lock's, else serve's default: on; `timed` checks that no cold request reuses another's
+    tokens), on with `--shared-prefix`'s requests, off for a prefill pass (`--prompt-repeats`: a repeat would reuse
+    itself)."""
     import dataclasses
 
     import torch
@@ -420,14 +525,25 @@ def holon_worker(a: argparse.Namespace, corpus: list[int] | None) -> dict:
     flags = argparse.ArgumentParser()
     engine_flags(flags, given_only=True)
     given = engine_settings(flags.parse_args([w for w in words if w != "--auto"]))
+    if a.lock:                               # the lock's table under the flags, its drafters' heads from serve's cache
+        from holon.core import plans
+        from holon.core.cli import layered, source_file
+
+        lock = plans.read(a.lock)
+        heads = {k: source_file(i, []) for k, i in lock.plan.sources.items()
+                 if k not in given.get("plugin_options", {})} if given.get("max_draft_tokens") != 0 else {}
+        given = layered(layered(plans.lock_overrides(lock), {"plugin_options": heads}), given)
     if "--auto" in words:
         from holon.core.cli import host_budget  # (a tree before auto-config has none)
 
         budget = host_budget(given)
         given = {"clamp_context": True, "memory_fraction": 0.0} | (
             {"host_memory": budget} if budget is not None else {}) | given
+    warm, reqs = requests(a, corpus)
     cfg = EngineConfig(model=a.model, **{k: v for k, v in given.items() if v != "auto"})   # the context: --ctx
-    engine = Engine(dataclasses.replace(cfg, max_seqs=a.seqs, max_model_len=a.ctx, prefix_cache=False))
+    prefix = any("prefix" in r for r in reqs) or cfg.prefix_cache and not a.prompt_repeats
+    engine = Engine(dataclasses.replace(cfg, max_seqs=a.seqs, max_model_len=a.ctx, prefix_cache=prefix))
+    ctx = fitted(engine.cfg.max_model_len, a)
     gc.collect()
     gc.freeze()             # as the served engine's process (`ipc.serve`): no full collection over startup's objects
     store, seen = engine.ctx.shared_objects.get("std.moe.offload"), {"hits": 0, "routed": 0}
@@ -463,7 +579,7 @@ def holon_worker(a: argparse.Namespace, corpus: list[int] | None) -> dict:
         return int(counts[0]) if counts is not None else 0
 
     def request(ids: list[int], n: int) -> dict:
-        stamps, done, out = [], False, []
+        stamps, done, out, reused = [], False, [], None
         torch.cuda.synchronize()
         seen.update(hits=0, routed=0)
         rows0, tokens0, by0 = passes()
@@ -477,6 +593,8 @@ def holon_worker(a: argparse.Namespace, corpus: list[int] | None) -> dict:
             least = min(least, torch.cuda.mem_get_info()[0])    # the device's free memory after each step's launch
             for d in steps:
                 if d.rid == rid:
+                    if reused is None:
+                        reused = d.cached_tokens     # the prefix hit: the first delta's
                     if not stamps:
                         b1 = read()          # the prompt's reads (the decode's from here)
                     stamps += [time.perf_counter()] * len(d.token_ids)
@@ -486,14 +604,15 @@ def holon_worker(a: argparse.Namespace, corpus: list[int] | None) -> dict:
                     done = d.finish_reason is not None
         assert len(stamps) == n, (len(stamps), n)
         rows, tokens, by = passes()
-        res = {"prefill_tps": len(ids) / (stamps[0] - t0), "decode_tps": (n - 1) / (stamps[-1] - stamps[0])}
+        res = {"prefill_tps": len(ids) / (stamps[0] - t0), "decode_tps": (n - 1) / (stamps[-1] - stamps[0]),
+               "reused": reused or 0}
         if rows > rows0:
-            res["tokens_per_pass"] = (tokens - tokens0) / (rows - rows0)
+            res |= {"tokens_per_pass": (tokens - tokens0) / (rows - rows0), "verify_passes": rows - rows0}
             for d in range(1, 1 + max(by, default=0)):   # draft d accepted, given d - 1 were (Strata's spec depth)
                 tested = sum(n - by0[a] for a, n in by.items() if a >= d - 1)
                 res[f"accept_d{d}"] = sum(n - by0[a] for a, n in by.items() if a >= d) / max(tested, 1)
         if seen["routed"]:
-            res["hit_rate_all"] = seen["hits"] / seen["routed"]
+            res |= {"hit_rate_all": seen["hits"] / seen["routed"], "hits": seen["hits"], "routed": seen["routed"]}
         res |= {"least_free_mib": least >> 20,
                 "alloc_retries": torch.cuda.memory_stats()["num_alloc_retries"] - retries}
         if io is not None:                   # SSD bytes: the prompt's, and a decode token's after it
@@ -502,19 +621,17 @@ def holon_worker(a: argparse.Namespace, corpus: list[int] | None) -> dict:
                     "ssd_bytes_per_token_1_32": (b32 - b1) / 32, "parked_in_rows": moves() - moved}
         return res | {"ids": out, "stamps": [round(1e3 * (t - stamps[0]), 2) for t in stamps]}
 
-    warm, reqs = requests(a, corpus)
     request(warm["ids"], warm["output"])
-    results = {r["key"]: {k: round(v, 4) if isinstance(v, float) else v
-                          for k, v in request(r["ids"], r.get("output", OUTPUT)).items()}
-               for r in reqs}
+    index = engine.state.index
+    results = timed(reqs, lambda r: request(r["ids"], r.get("output", OUTPUT)), index.block if index else 1)
     for _ in range(a.prompt_repeats):        # the prefill pass: each prompt alone, one token, in order, repeated
-        for r in reqs:
+        for r in (r for r in reqs if not r.get("prime")):
             torch.cuda.synchronize()
             t0 = time.perf_counter()
             engine.generate([r["ids"]], SamplingParams(temperature=0.0, max_tokens=1, ignore_eos=True))
             results[r["key"]].setdefault("prompt_ms", []).append(round(1e3 * (time.perf_counter() - t0), 2))
     engine.close()
-    return {"results": results}
+    return {"results": results, "max_model_len": ctx}
 
 
 WORKERS = {"llama": llama_worker, "freetoken": freetoken_worker, "strata": strata_worker, "maya": maya_worker,
@@ -523,6 +640,8 @@ WORKERS = {"llama": llama_worker, "freetoken": freetoken_worker, "strata": strat
 
 def worker(a: argparse.Namespace) -> None:
     corpus = None if a.requests else workloads.corpus(CORPUS)
+    if a.engine not in ("holon", "strata") and any("prefix" in r for r in requests(a, corpus)[1]):
+        raise SystemExit(f"--shared-prefix: Holon and Strata only, not {a.engine}")
     print("RESULT " + json.dumps(WORKERS[a.engine](a, corpus)), flush=True)
 
 
@@ -554,9 +673,14 @@ def run_arm(arm: dict, a: argparse.Namespace, log: pathlib.Path) -> dict:
         raise SystemExit(f"GPU {a.gpu} stayed busy: {busy}")
     py = arm.get("python") or {"freetoken": a.python, "holon": a.holon_python}.get(arm["engine"], sys.executable)
     cmd = [py, str(pathlib.Path(__file__)), "worker", "--engine", arm["engine"], "--model", a.model, "--ctx",
-           str(a.ctx), "--seqs", str(a.seqs), "--prompt-repeats", str(a.prompt_repeats),
+           str(arm.get("ctx", a.ctx)), "--seqs", str(arm.get("seqs", a.seqs)), "--prompt-repeats",
+           str(a.prompt_repeats),
            f"--flags={arm['flags']}",      # (the flags: one '-'-led value)
-           "--requests", str(log.parent / "requests.json")]
+           "--requests", str(log.parent / "requests.json"), *(["--allow-clamp"] if arm.get("allow_clamp") else [])]
+    if arm.get("lock"):
+        if arm["engine"] != "holon":
+            raise SystemExit(f"arm {arm['name']}: a lock is a Holon arm's")
+        cmd += ["--lock", arm["lock"]]
     if arm["engine"] in ("llama", "strata", "maya"):
         cmd += ["--server", {"llama": a.server, "strata": a.strata, "maya": a.maya}[arm["engine"]],
                 "--log", str(log.with_suffix(".server.log")), "--wrap", arm.get("wrap", "")]
@@ -663,7 +787,8 @@ def orchestrate(a: argparse.Namespace) -> None:
             if (rnd, arm["name"]) in done:
                 continue
             print(f"round {rnd} {arm['name']}", flush=True)
-            r = {"round": rnd, "arm": arm["name"]} | run_arm(arm, a, outdir / f"r{rnd}_{arm['name']}.log")
+            r = {"round": rnd, "arm": arm["name"], "ctx": arm.get("ctx", a.ctx)} | run_arm(
+                arm, a, outdir / f"r{rnd}_{arm['name']}.log")
             brief = {c: {k: v for k, v in m.items() if k != "ids"} for c, m in r.get("results", {}).items()}
             print("  " + json.dumps({"results": brief} | {k: r[k] for k in ("error", "peak_vram_mib") if k in r}),
                   flush=True)
@@ -678,7 +803,8 @@ def orchestrate(a: argparse.Namespace) -> None:
         "contexts": a.contexts, "ctx": a.ctx, "seqs": a.seqs, "output_tokens": OUTPUT,
         "corpus": {k: p[k] for k in ("corpus", "corpus_tokens", "corpus_sha256")},
         "warmup": {"tokens": len(p["warmup"]["ids"]), "output": p["warmup"]["output"]},
-        "requests": [{k: r[k] for k in ("key", "context", "start") if k in r} for r in p["requests"]],
+        "requests": [{k: r[k] for k in ("key", "context", "start", "prefix", "prime") if k in r}
+                     for r in p["requests"]],
         "arms": [arm | {"flags": run.public_flags(arm["flags"], a.model)} for arm in arms],
         "summary": summary(rows), "rows": rows}
     out = pathlib.Path(a.out or outdir / "record.json")
@@ -714,10 +840,13 @@ def main() -> None:
     pl = sub.add_parser("plan", help="write requests.json")
     pl.add_argument("--out", required=True)
     for p in (o, pl):
-        p.add_argument("--corpus", choices=("v1", *TOKENIZERS), default="v1")
+        p.add_argument("--corpus", choices=("v1", *TOKENIZERS, *LONG), default="v1")
         p.add_argument("--spans", type=int, nargs="+", default=[0, 1, 2],
                        help="fn: the candidate starts timed (0-11; past 5 the midpoints between the six D11 starts)")
         p.add_argument("--contexts", type=int, nargs="+", default=[1024, 4096, 32768])
+        p.add_argument("--shared-prefix", action="store_true", help="per context its prefix primed once, then "
+                       "--tails timed requests of it and a distinct 1,024-token tail; prefix caches on")
+        p.add_argument("--tails", type=int, default=8)
     o.add_argument("--out")
     o.add_argument("--resume", action="store_true", help="keep the rows of bench/.out/<name>/raw.jsonl")
     for p in (w, o):
@@ -729,11 +858,14 @@ def main() -> None:
             p.add_argument("--contexts", type=int, nargs="+", default=[1024, 4096, 32768])
         p.add_argument("--ctx", type=int, default=33792, help="context each engine allocates (KV) for every run")
         p.add_argument("--prompt-repeats", type=int, default=0, help="Holon: after the timed requests, each prompt "
-                       "this many more times alone at one token (`prompt_ms`; `compare` takes their median)")
+                       "this many more times alone at one token (`prompt_ms`; `compare` takes their median); the "
+                       "prefix cache off")
         p.add_argument("--seqs", type=int, default=1, help="Holon: the engine's max_seqs (a lock's own keeps its "
                        "verify envelope, hence its expert cache: docs/dev/v1-qwen4-lookup.md D5)")
         if p is w:
             p.add_argument("--flags", default="")
+            p.add_argument("--lock", help="Holon: start from this lock's engine table, the flags over it")
+            p.add_argument("--allow-clamp", action="store_true", help="serve less than --ctx where it does not fit")
     a = ap.parse_args()
     if a.cmd == "plan":
         pathlib.Path(a.out).write_text(json.dumps(plan(a)))

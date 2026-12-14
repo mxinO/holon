@@ -307,6 +307,12 @@ def model_ids(plans: str | pathlib.Path, build: str | None = None) -> list[str]:
     return sorted(i for i in ids if build is None or i.endswith(f"@{build}"))
 
 
+def source(plans: str | pathlib.Path, model_id: str) -> dict[str, Any]:
+    """What the tools recorded of where the model's locks were measured (`<model_id>/source.toml`: the hub `revision`
+    and its commit `date`); {} if nothing."""
+    return tomllib.loads(p.read_text()) if (p := pathlib.Path(plans, model_id, "source.toml")).is_file() else {}
+
+
 def history_id(plans: str | pathlib.Path, identity: str) -> str:
     """The model id the checkpoint `identity` (`<name>@<build>`) has lock histories under, found by its build alone —
     the same file downloaded elsewhere or renamed finds them —, else `identity` (a model without locks yet)."""
