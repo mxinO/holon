@@ -1,6 +1,6 @@
 # v1 — Arena tables: QSA's context tables inside the expert arena, 262K by default on every card
 
-Status: **design rev 5a** (2026-12-15). The challenge panel has done six rounds. Its three reviewers cover
+Status: **design rev 5b** (2026-12-15). The challenge panel has done six rounds. Its three reviewers cover
 correctness against the code (A), architecture and generality (B), and numerics, performance, memory and
 testability (C).
 
@@ -57,7 +57,7 @@ Out of scope: K3-k3, the larger or per-k draft vocabulary (the next bundle, §9)
 - **Tags apply in every home**, the unit-keyed own pool included.
 - **Short rows** never read pooled keys (`qsa_select@2`), so a short request never holds anything.
 - **Staging** keeps a small fixed slab. Steps that need more borrow just enough of S's first entries, as borrowing
-  steps, with every class's lendable end below R and S.
+  steps, with every class's lendable end below S in those steps only.
 - **QSA's rotary table** is the shared `rope.cos_sin`.
 - **Core** gains the paged-floor bound, per-unit generations and read-only host epochs: 8–12 lines.
 
@@ -375,8 +375,10 @@ mean) and the RTX 4090's 1K rule. Bar 3b's 0.985 follows from the ruling on cros
   slots whose experts the resolve evicts and that are never read again (rev 0's argument).
 - **Return order.** A return applied at L's first resolve follows, on the compute stream, every step that read the
   range. Refills join the compute stream before their step's first `qsa_index` (D4), so a later return follows them.
-- **Keep.** Held entries are on no stack. Every borrowing step's lendable `end` excludes R and S in every class (D6),
-  so no admission, lend, ring piece or prefetch lands in them.
+- **Keep.** A held entry is on no stack and maps no expert (the grant evicted it in every role), so no admission,
+  lend, ring piece or prefetch can reach it: an admission pops a stack, a lend picks a resident, and `_pool` takes
+  lent experts' slots and the hidden stacks' entries. Held entries need no `end` cut. S, which a staging step lends
+  and writes, does (D6).
 - **Bits.** Experts are an inclusive cache over host RAM, and an entry's bits do not depend on its slot
   (`linear_experts_arena@1`). A hold changes only which experts hit: bit-exact under D2's preconditions.
 
@@ -484,20 +486,28 @@ mean) and the RTX 4090's 1K rule. Bar 3b's 0.985 follows from the ruling on cros
     follow `_give_back`'s (call, id) order. A lend before the reset would be wiped and leak.
   - **Held, counted outside R and S** (A-M1, round 6). `begin()` counts each class's held slots with `_held` (the
     empty slots below `end`) in every `Lent`, not only where a tail is lent: today a tail-less `Lent` counts the
-    unfiltered `n_before` (`ring.py:80-83`). Where `end` is uncut the two counts are equal, so short steps are
-    unchanged. Without it, a stage-mode step right after a return counts the returned R entries as held, lends almost
-    nothing, and its stage entries past `_pool` collapse onto the last graphed slot (`ring.py:124`): wrong outputs
-    with no SHORT. §6 checks "held = what `_pool` holds", and a plant covers that step.
+    unfiltered `n_before` (`ring.py:80-83`). Where `end` is uncut the two counts are equal.
+  - **Each round's picks, counted below `end`** (A-M1, round 6 delta). A round adds to `held` only the picks whose
+    slot in each role lies below its class's `end`: `(lent_call == k) & (lent_slots[..., r] < end[cls])`, on the
+    device, no host sync. The policy's `lend` picks the coldest residents anywhere, and above a cut `end` sit S's
+    unlent entries, the alignment gaps and the cache between S and the step's tail; their picks are evicted but
+    never pooled. Without both counts, a staging step counts slots it cannot pool, SHORT passes, and its stage entries
+    past `_pool` collapse onto the last graphed slot (`ring.py:124`): wrong outputs, no error. `ring.py:86-88`'s
+    comment is corrected. §6 checks "held = what `_pool` holds", and the plant `held_unfiltered` covers both the
+    initial count and a round that picks a resident above `end`. Such picks are wasted evictions, bounded by S's
+    unlent residents, and occur only in steps lending S (long rows).
   - **Stacks** (A-m3, round 4). A lend of S's entries lends the experts holding them (`lend_range` and `_unmap`;
     A-n1, round 6), and leaves
     S's empty entries on their stacks: `begin()` hides every stack for the step (`n_before = n_empty; n_empty = 0`,
     `ring.py:72-73`), and `_give_back` restores them with the lent experts' slots. Every borrowing step, mode None's
     included, goes through `begin()` and `_give_back`. Only holds take entries off stacks (D2).
-  - **In every borrowing step**, `Lent.__init__` sets the tail class's lendable `end` to min(R_gu's base, size − n),
-    not R_gu's base less the tail again (B-n1, round 6), and each paired down class's `end` to its R_d's base (A-M1:
-    `Lent.__init__` cuts only the tail's class today, `ring.py:60-65`). `_lent` and
-    `_pool` therefore never hand an R or S slot to the ring or to expert staging. §6's invariant ("no R or S slot in
-    `pool` or `ring`") and a plant check it.
+  - **Only in a step that lends S** (round 6 delta), `Lent.__init__` sets the tail class's lendable `end` to
+    min(S_gu's base, size − n), not S_gu's base less the tail again (B-n1, round 6), and each paired down class's
+    `end` to its S_d's base (A-M1: `Lent.__init__` cuts only the tail's class today, `ring.py:60-65`). `_lent` and
+    `_pool` therefore never hand an S slot to the ring or to expert staging. Every other step, every short prompt's
+    included, keeps today's `end`, so its lending is today's: held R entries are protected by D3's "Keep", and unheld
+    R entries are ordinary cache. §6's invariant ("no S slot in a lending step's `pool` or `ring`") and a plant check
+    it.
   - At the step's end, `_give_back` returns S's lent experts' slots whole to their groups.
   - The store's whole-expert tail (D8w) stays an exclusive-tier mechanism; staging does not use it (rev 5).
 - **Graphed steps** stage nothing.
@@ -646,8 +656,8 @@ parked holds until the next request; if that request is short, its admission ret
 - **Per-step invariants** (a debug hook the tests enable; every step of 5(a) and 5(b)):
   - every page of a selecting row equals its host unit's bytes, and its tag equals (unit, generation);
   - every R and S entry has all its slots in R or S, and no residency entry maps into a held or lent slot;
-  - held bytes = the partitions' holds, no entry in two partitions, and no R or S slot in a borrowing step's `pool` or
-    `ring`;
+  - held bytes = the partitions' holds, no entry in two partitions, no held slot in any step's `pool` or `ring`, and
+    no S slot in an S-lending step's;
   - no held entry is on an empty stack, and every return goes to its own group;
   - every borrowing step's `_give_back` leaves each group's stack as `begin()` found it, plus the lent experts' slots;
   - every `Lent`'s held count per class equals the slots `_pool` holds for it;
@@ -660,10 +670,11 @@ parked holds until the next request; if that request is short, its admission ret
   - `mirror_write_host_only`: write-through skips the mirror;
   - `staging_lend_unborrowed`: a mode-None staging lend without `begin()`'s stack hiding;
   - `staging_over_r`: S overlaps R by one unit;
-  - `staging_down_pooled`: a borrowing step leaves a down class's `end` above S_d;
+  - `staging_down_pooled`: an S-lending step leaves a down class's `end` above S_d's base;
   - `mirror_window_short`: a selecting row's hold one page short;
   - `partition_missing`: a selecting row left without a partition, which must raise D4's assertion (not read);
-  - `held_unfiltered`: a stage-mode step right after a return counts held from the unfiltered `n_before`;
+  - `held_unfiltered`: an S-lending step counts held from the unfiltered `n_before`, or counts a round's pick above
+    `end`;
   - `need_graphed`: a step whose `need` returned a return keeps its graph key (the store's pending-range assertion
     must fire).
 - **Locks.**
@@ -924,6 +935,15 @@ A's major was in rev 3's text, not in a mechanism round 5 added; its fix is one 
 | A-n1 "as `_lent` lends" | A nit | D6 |
 | B-n1 the end subtracted twice | B nit | D6: min(R_gu's base, size − n) in `Lent.__init__` |
 | C-n1 sums after the new staging bounds | C nit | bars 3, 3b, §7 |
+
+**Rev 5a → rev 5b** (panel A's delta review: 1 major). Each lend round still counted every pick, including residents
+above a cut `end`. Rather than cut `end` in every borrowing step and count around it, rev 5b cuts it only where it
+is needed: in a step that lends S. Held R entries need no cut (on no stack, mapping no expert). Every other step,
+short prompts included, lends as today.
+
+| Finding | Panel | Change |
+|---|---|---|
+| A-M1 (delta) each round counts picks above `end` | A major | D6: `end` cut at S's base only in S-lending steps; each round counts its picks below `end`; D3 "Keep" restated; §6; plant `held_unfiltered` extended |
 
 ## 11. Record
 
