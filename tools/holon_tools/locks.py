@@ -88,17 +88,24 @@ def append(plans: str | pathlib.Path, lock: Lock, judged: dict | None = None) ->
 SOURCE = "# Written by the holon tools; never edit by hand\n"
 
 
+def hub_snapshot(checkpoint: str | pathlib.Path) -> tuple[tuple[str, ...], int] | None:
+    """The parts of `checkpoint`'s absolute path and the index of its hub-cache commit among them
+    (`.../models--<org>--<repo>/snapshots/<commit>/...`); None outside a hub cache."""
+    parts = pathlib.Path(checkpoint).absolute().parts
+    at = [i for i, p in enumerate(parts[:-2]) if p.startswith("models--") and parts[i + 1] == "snapshots"]
+    return (parts, at[-1] + 2) if at else None
+
+
 def record_source(plans_dir: str | pathlib.Path, model_id: str, checkpoint: str | pathlib.Path, identity: str) -> str:
     """Record the hub revision a lock of `model_id` was measured on, for `holon serve` to fetch (`source.toml` beside
     its history, `plans.source`: `revision` and the commit's `date`, UTC), from the hub-cache path of the `checkpoint`
     (`.../models--<org>--<repo>/snapshots/<commit>/...`); what was done, as a line ("": not a hub checkpoint). Written
     once, never edited. Not written offline (no date: the next online tune or propagate records it), nor when the
     path's repository is not the model id's (a mirror) or its build (`identity`'s) is not the lock's."""
-    parts = pathlib.Path(checkpoint).absolute().parts
-    at = [i for i, p in enumerate(parts[:-2]) if p.startswith("models--") and parts[i + 1] == "snapshots"]
-    if not at:
+    if (hub := hub_snapshot(checkpoint)) is None:
         return ""
-    repo, rev = parts[at[-1]].removeprefix("models--").replace("--", "/", 1), parts[at[-1] + 2]
+    parts, at = hub
+    repo, rev = parts[at - 2].removeprefix("models--").replace("--", "/", 1), parts[at]
     path, name = pathlib.Path(plans_dir, model_id, "source.toml"), model_id.rpartition("@")[0]
     if identity.rpartition("@")[2] != model_id.rpartition("@")[2]:
         return f"{path}: not written: the checkpoint at {repo}@{rev} is {identity}, not the lock's {model_id}"

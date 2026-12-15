@@ -15,7 +15,7 @@
                                 [--json record] [the flags of propagate]
                                 [--spec-k none|<k>...] [--draft-vocab none|<sha16>]   # D3's draft A/B, as served
                                 [--prefill-ref <lock> [--prefill-ref-python <python>]] [--ab-rounds 3]
-                                [--draft-ab-only | --draft-options spec.k=3 mtp.vocab=<sha16> ...]
+                                [--draft-ab-only | --draft-options spec.k=3 mtp.vocab=<sha16> ...]  # KEY=: unset
     python -m holon_tools same-recordings <dir or recording> <dir or recording>   # tensors equal, meta aside
     python -m holon_tools profile <model> [--prompts judge/prompts/v1.jsonl] [--max-tokens 64]
                                   [--name <stem>.profile.json] [engine flags: --host-memory ...]
@@ -56,6 +56,7 @@ import pathlib
 import statistics
 import subprocess
 import sys
+import tomllib
 
 import torch
 from holon.api import Lock, Plan, parse_versioned
@@ -175,8 +176,12 @@ def _run(a: argparse.Namespace, start: Lock | None, config: EngineConfig, model_
     previous = Snapshot.load(stored) if stored and stored.is_file() else None
     fp = platform.fingerprint(torch.device(config.device))
     # The stored trace's pools, so the new one is recorded on the same (from another process, another day) — on its
-    # own class only: another class's card may not hold them (an RTX 4090's pools on an RTX 5080), so it measures.
+    # own class and drafting only: another class's card may not hold them (an RTX 4090's pools on an RTX 5080), and
+    # another drafting sizes other arenas (k's graphs, a draft vocabulary's head), so it measures.
     same = start is not None and start.plan.fingerprint_class == fp.cls
+    if same and _drafting(start.plan.engine) != _drafting(vars(config)):
+        print("pools measured: the drafting differs from the lock's")
+        same = False
     pools = previous.meta.get("pool_bytes") if previous is not None and same else None
     checks = propagate.EngineChecks(config, trace(prompts), l2, pools, model_id)
     checks = checks if against is None else _Against(checks, against)
@@ -204,6 +209,12 @@ def _run(a: argparse.Namespace, start: Lock | None, config: EngineConfig, model_
         except Exception as e:  # noqa: BLE001 — the lock is written: its run's outcome stands
             print(f"source.toml not written: {type(e).__name__}: {e}")
     return 0 if written else {"unchanged": 0, "approve": 2}.get(outcome.verdict, 1)
+
+
+def _drafting(engine: dict) -> tuple:
+    """An engine table's drafting: its draft tokens and the draft A/B's options."""
+    options = engine.get("plugin_options") or {}
+    return engine.get("max_draft_tokens"), [options.get(k) for k in DRAFT_OPTIONS]
 
 
 def _propagate(a: argparse.Namespace) -> int:
@@ -248,7 +259,8 @@ def _tune(a: argparse.Namespace) -> int:
     else:
         adopted = None
     if adopted:
-        base = dataclasses.replace(base, plugin_options=base.plugin_options | adopted["options"],
+        options = {k: v for k, v in (base.plugin_options | adopted["options"]).items() if v != ""}   # KEY=: unset
+        base = dataclasses.replace(base, plugin_options=options,
                                    max_draft_tokens=adopted.get("max_draft_tokens", base.max_draft_tokens))
     if a.draft_ab_only:
         given = " ".join(f"{k}={v}" for k, v in (adopted or {"options": {}})["options"].items())
@@ -375,6 +387,29 @@ def _tree(python: str | None) -> str | None:
     return locks.commit(pathlib.Path(where))
 
 
+def _ref_checkpoint(lock: pathlib.Path, config: EngineConfig, tuned: str) -> tuple[str | None, str]:
+    """The checkpoint `--prefill-ref`'s arm loads (None: the tuned one, of identity `tuned`, when the reference lock is
+    of its build; else the lock's own build, from the hub cache at the revision its history's `source.toml` records)
+    and its identity, checked to be the lock's build."""
+    want = plans.read(lock).plan.model_id
+    if want.rpartition("@")[2] == tuned.rpartition("@")[2]:
+        return None, tuned
+    found = lock.parents[2] / "source.toml"          # (beside the lock's history, as `plans.source` reads it)
+    rev = tomllib.loads(found.read_text()).get("revision") if found.is_file() else None
+    if rev is None or (hub := locks.hub_snapshot(config.model)) is None:
+        raise SystemExit(f"--prefill-ref {lock}: its build {want} is not the tuned {tuned}, and "
+                         + (f"its history records no hub revision ({found})" if rev is None else
+                            f"the tuned checkpoint is not in a hub cache to find it in ({config.model})"))
+    parts, at = hub
+    path = pathlib.Path(*parts[:at], rev, *parts[at + 1:])
+    identity = path.exists() and resolve_model(PluginSet(discover()), dataclasses.replace(config, model=str(path))
+                                               )[0].identity()
+    if not identity or identity.rpartition("@")[2] != want.rpartition("@")[2]:
+        raise SystemExit(f"--prefill-ref {lock}: its build {want} is not in the hub cache at revision {rev} ({path}"
+                         + (f" is {identity}" if identity else "") + "); fetch it")
+    return str(path), identity
+
+
 def _draft_ab(a: argparse.Namespace, start: Lock, config: EngineConfig) -> tuple[dict, dict] | None:
     """D3's A/B on `config`, the config the tune writes its lock from, as served: k first on a fixed-k card, then the
     draft vocabularies (the shipped files counted on this model with its tokenizer, or `--draft-vocab`'s) at the k
@@ -399,13 +434,15 @@ def _draft_ab(a: argparse.Namespace, start: Lock, config: EngineConfig) -> tuple
     lock = a.from_lock or plans.history(a.plans, start.plan.model_id, start.plan.fingerprint_class)[-1]
     served, given = plans.lock_overrides(plans.read(lock)), set(getattr(a, "given", ()))
     ref = []                                         # the prefill floor's reference: another lock, else `base`
+    record = {"lock": str(lock), "prefill_ref": {"lock": str(a.prefill_ref or "base"),
+                                                 "tree": _tree(a.prefill_ref_python if a.prefill_ref else None)}}
     if a.prefill_ref is not None:
+        model, record["prefill_ref"]["model"] = _ref_checkpoint(a.prefill_ref, config, source.identity())
         ref = [{"name": "ref", "engine": "holon", "lock": str(a.prefill_ref), "flags": "--auto",
                 "ctx": plans.read(a.prefill_ref).plan.engine["max_model_len"]}
+               | ({"model": model} if model else {})
                | ({"python": a.prefill_ref_python} if a.prefill_ref_python else {})]
     out, adopted = pathlib.Path(a.ab_out or ab.LOGS / f"tune-ab-{tag}"), {"options": {}}
-    record = {"lock": str(lock), "prefill_ref": {"lock": str(a.prefill_ref) if ref else "base",
-                                                 "tree": _tree(a.prefill_ref_python if ref else None)}}
 
     def arm(name: str, options: dict[str, str], k: int | None = None) -> dict:
         trial = dataclasses.replace(config, plugin_options=config.plugin_options | adopted["options"] | options,
@@ -568,12 +605,14 @@ def main(argv: list[str] | None = None) -> int:
                                 "tokenizer; none: no subset; a sha16: that file (any model's with this tokenizer)")
             p.add_argument("--prefill-ref", type=pathlib.Path, metavar="LOCK",
                            help="the draft A/B's prefill floor (a candidate's MTP prefill at least "
-                                f"{ab.FLOOR} of this lock's, as served; default: the lock tuned from, as `base` runs)")
+                                f"{ab.FLOOR} of this lock's, as served, on its own build: another build's from the "
+                                "hub cache at its history's revision; default: the lock tuned from, as `base` runs)")
             p.add_argument("--prefill-ref-python", metavar="PYTHON",
                            help="the interpreter --prefill-ref's arm runs in (another tree's venv; its commit is "
                                 "recorded)")
             p.add_argument("--draft-options", nargs="+", metavar="KEY=VALUE",
-                           help=f"the draft A/B's outcome, given instead of measured ({', '.join(DRAFT_OPTIONS)})")
+                           help=f"the draft A/B's outcome, given instead of measured ({', '.join(DRAFT_OPTIONS)}; "
+                                "KEY= deletes the lock's)")
             p.add_argument("--draft-ab-only", action="store_true",
                            help="run the draft A/B and print what it adopts as --draft-options; nothing else")
             p.add_argument("--ab-rounds", type=int, default=ab.ROUNDS, help="the draft A/B's rounds")

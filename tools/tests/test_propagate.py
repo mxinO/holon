@@ -182,7 +182,7 @@ def test_a_lock_records_how_it_was_judged_and_an_advance_inherits_it(tmp_path, c
     assert locks.judged_of(bare) is None and plans.read(bare).plan.units["kern"].src == "cccc"
 
 
-def test_snapshot_engines_share_one_pool_size(monkeypatch):
+def test_snapshot_engines_share_one_pool_size(monkeypatch, capsys):
     # Pool sizes set the schedule a trace records: every snapshot engine gets the first one's pools (a later build would
     # measure less free memory), or those of the lock's stored snapshot (recorded in another process). A host pool has
     # its own budget: it is no device memory to pass on.
@@ -228,6 +228,25 @@ def test_snapshot_engines_share_one_pool_size(monkeypatch):
         checks = propagate.EngineChecks(lent, [], None, pool_bytes=990)
         checks.snapshot(), checks.snapshot()
         assert built[-2:] == [None, None], lend
+    # On a GPU a snapshot records the headroom at the trace's peak; under 0.5 GiB it is logged, and stored pools above
+    # what an engine sizing its own takes are refused (docs/dev/v1-arena-tables.md D11)
+    class OnGpu(Measuring):
+        def __init__(self, config):
+            super().__init__(config)
+            self.ledger.device = torch.device("cuda")
+    free = [2 << 30]
+    monkeypatch.setattr(propagate, "Engine", OnGpu)
+    monkeypatch.setattr(propagate.platform, "free_memory", lambda device: free[0])
+    monkeypatch.setattr(propagate.platform, "peak_memory", lambda device, fn: fn() or 1 << 30)
+    built.clear()
+    assert propagate.EngineChecks(EngineConfig(model="m"), [], None, 2000).snapshot().meta["headroom_gib"] == 1.0
+    free[0], built[:] = 5 << 28, []                                # 0.25 GiB left at the peak
+    assert propagate.EngineChecks(EngineConfig(model="m"), [], None).snapshot().meta["headroom_gib"] == 0.25
+    propagate.EngineChecks(EngineConfig(model="m"), [], None, 970).snapshot()      # its own would take 980
+    out = capsys.readouterr().out
+    assert built == [None, 970, None] and "own sizing or given; recorded" in out and "its own takes 980" in out
+    with pytest.raises(RuntimeError, match=r"stored pools \(1000 bytes\) are above the 960 this engine sizes"):
+        propagate.EngineChecks(EngineConfig(model="m"), [], None, 1000).snapshot()
 
 
 def test_from_refuses_a_planned_setting_and_supersedes_needs_a_new_model(tiny_checkpoint, tmp_path):
@@ -362,6 +381,14 @@ def test_cli_on_cpu(tiny_checkpoint, tiny_prompts, tiny_prompts_file, cpu_flags,
     assert pools[-1] is None                                    # another class's pools may not fit here: measured
     assert run(away, "--approve") == 0
     assert plans.newest(away, lock.plan.model_id, lock.plan.fingerprint_class).snapshot == lock.snapshot
+
+    def stopped(*a):                                            # the pools decided; no engine built
+        pools.append(a[3])
+        raise SystemExit("stopped")
+    monkeypatch.setattr(propagate, "EngineChecks", stopped)
+    with pytest.raises(SystemExit, match="stopped"):
+        run(home, plugin_options="mtp.vocab_min=2")             # the lock's class, another drafting: measured
+    assert pools[-1] is None and "the drafting differs" in capsys.readouterr().out
 
 
 @pytest.mark.slow

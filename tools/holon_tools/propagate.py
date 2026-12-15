@@ -36,7 +36,7 @@ from typing import Any, Protocol
 
 import torch
 from holon.api import Binding, Fingerprint, Lock, Plan, UnitPin, canonical_hash
-from holon.core import plans
+from holon.core import plans, platform
 from holon.core.engine import Engine, EngineConfig
 from holon.core.plugins import Installed, discover
 from holon_judge import reference, snapshot
@@ -50,6 +50,7 @@ from . import locks
 
 PROMPTS = pathlib.Path(__file__).resolve().parents[2] / "judge" / "prompts"
 GOLDENS = PROMPTS.parent / "goldens"
+HEADROOM = 0.5           # GiB free at a snapshot trace's peak below which its pools are checked (D11 F2)
 
 
 @dataclasses.dataclass(frozen=True)
@@ -192,12 +193,17 @@ class EngineChecks:
     Every snapshot engine gets the same state pools — they set admission and preemption, so the schedule the trace
     records: `pool_bytes` (the lock's stored snapshot records the bytes its pools took) or else the bytes the first
     engine's measured pools took. Engines built one after another measure different free memory (a predecessor's
-    cached blocks, the process's own growth, another session's load); an explicit `config.state_memory` wins."""
+    cached blocks, the process's own growth, another session's load); an explicit `config.state_memory` wins.
+
+    On a GPU each snapshot records `headroom_gib` (unhashed meta): the memory free beside its pools less the trace's
+    peak. Under HEADROOM it is logged, and stored pools (`pool_bytes` given) are refused where they are above what an
+    engine sizing its own takes (docs/dev/v1-arena-tables.md D11)."""
 
     def __init__(self, config: EngineConfig, trace: list[Request], l2: L2Inputs | None,
                  pool_bytes: int | None = None, model_id: str | None = None,
                  recordings: pathlib.Path | None = None) -> None:
         self.config, self.trace, self.inputs, self.pool_bytes = config, trace, l2, pool_bytes
+        self.stored = pool_bytes is not None   # carried from a lock's snapshot, not measured here
         self.model_id = model_id           # the build's existing history, if it has one (else the checkpoint identity)
         self.recordings = recordings       # where L2's reference form saves each candidate recording (`--score-only`)
         self._built: Engine | None = None
@@ -210,18 +216,40 @@ class EngineChecks:
     def snapshot(self) -> Snapshot:
         engine, self._built = self._built, None       # the plan's engine runs the first trace: one build fewer
         engine = engine or self._pinned()
-        snap = snapshot.record(engine, self.trace, {"trace": canonical_hash(self.trace), "pool_bytes": self.pool_bytes})
+        meta, device = {"trace": canonical_hash(self.trace), "pool_bytes": self.pool_bytes}, engine.ledger.device
+        if device.type != "cuda":
+            snap = snapshot.record(engine, self.trace, meta)
+        else:
+            free, runs = platform.free_memory(device), []
+            peak = platform.peak_memory(device, lambda: runs.append(snapshot.record(engine, self.trace, meta)))
+            snap = dataclasses.replace(runs[0], meta=runs[0].meta | {"headroom_gib": round((free - peak) / 2**30, 3)})
         _no_overflow(engine)
+        engine = None                                    # (freed for the check below, which builds another)
+        if (headroom := snap.meta.get("headroom_gib", HEADROOM)) < HEADROOM:
+            self._check_pools(headroom)
         return snap
+
+    def _check_pools(self, headroom: float) -> None:
+        """Pools leaving `headroom` GiB at the trace's peak, under HEADROOM: logged; stored ones (not a given
+        `state_memory`, nor a lending deployment's own) refused where an engine sizing its own takes less."""
+        line = f"snapshot: {headroom:.3f} GiB free at the trace's peak (under {HEADROOM}); pools {self.pool_bytes}"
+        if not self.stored or self.config.state_memory or _lends(self.config):
+            print(f"{line}: this engine's own sizing or given; recorded")
+            return
+        own = self._fresh(dataclasses.replace(self.config, state_memory=None)).ledger.device_bytes()
+        print(f"{line}, stored; an engine sizing its own takes {own}")
+        if self.pool_bytes > own:
+            raise RuntimeError(f"the stored pools ({self.pool_bytes} bytes) are above the {own} this engine sizes for "
+                               f"itself and leave {headroom:.3f} GiB at the trace's peak: re-measure them (from a lock "
+                               "of this drafting, or --state-memory); no lock is written")
 
     def _pinned(self) -> Engine:
         """An engine on the pinned pools — unless the deployment lends its steps their activations (`moe.lend_peak`
         on or require): an explicit budget skips the startup profile the loan is measured from (and the
         `activation_loan@1` site a real start selects, so the lock would lack it), so such an engine measures its own
         pools (closed predecessors leave it the same free memory)."""
-        measures = self.config.plugin_options.get("moe.lend_peak") in ("on", "require")
         engine = self._fresh(dataclasses.replace(self.config, state_memory=self.config.state_memory or
-                                                 (None if measures else self.pool_bytes)))
+                                                 (None if _lends(self.config) else self.pool_bytes)))
         if self.pool_bytes is None:
             self.pool_bytes = engine.ledger.device_bytes()
         return engine
@@ -282,6 +310,11 @@ class EngineChecks:
             torch.cuda.empty_cache()
         self._last = Engine(config)
         return self._last
+
+
+def _lends(config: EngineConfig) -> bool:
+    """Whether the deployment lends its steps their activations (`moe.lend_peak`): its engines measure their pools."""
+    return config.plugin_options.get("moe.lend_peak") in ("on", "require")
 
 
 def _no_overflow(engine: Engine) -> None:

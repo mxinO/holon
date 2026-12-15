@@ -84,21 +84,22 @@ def test_draft_vocab_round_trip(qwen4, tmp_path, monkeypatch, capsys):
 
 
 def _rows(speed: dict[str, float], prefill: dict[str, float], rounds: int = 3, slot: dict | None = None) -> list:
-    """Scripted offload_ctx rows: per arm a decode and prefill rate (scaled per round and context), two spans each."""
+    """Scripted offload_ctx rows: per arm a decode and prefill rate (scaled per round and context), on SPANS."""
     out = []
     for rnd in range(rounds):
         for arm, s in speed.items():
             out.append({"round": rnd, "arm": arm, "slots": (slot or {}).get((rnd, arm), 1000),
                         "results": {f"{c}/{k}": {"decode_tps": s(rnd, c) if callable(s) else s * (1 + k / 100),
                                                  "prefill_tps": prefill[arm] * (1 + k / 100)}
-                                    for c in ab.CONTEXTS for k in range(2)}})
+                                    for c in ab.CONTEXTS for k in ab.SPANS}})
     return out
 
 
 def test_the_draft_ab_rules(tmp_path):
     """D3's rules: adopted only on a decode gain in every round at every context and a prefill ≥ 0.97 of the reference
     lock's; the larger gain wins, the larger set within 0.003; a slot-skewed round is found by its difference from the
-    arms' own cost, the slots read from the worker's whole `layout` line (the record cuts it)."""
+    arms' own cost, the slots read from the worker's whole `layout` line (the record cuts it); a context timed on fewer
+    spans than the A/B's decides nothing."""
     speed = {"base": 100.0, "ref": 90.0, "fast": 104.0, "close": 103.8, "thin": 105.0,
              "dip": lambda r, c: 99.0 if (r, c) == (1, 4096) else 106.0}
     pre = {"base": 1000.0, "ref": 1000.0, "fast": 980.0, "close": 990.0, "thin": 960.0, "dip": 1000.0}
@@ -115,6 +116,9 @@ def test_the_draft_ab_rules(tmp_path):
     layout = {f"gate_up.q{i}_k.1024x2048": {"cache": 1000 + i, "ram": 4096} for i in range(6)}     # > 240 characters
     (log := tmp_path / "r0_base.log").write_text(f"holon: …\nlayout {json.dumps(layout)}\nRESULT {{}}\n")
     assert ab._layout(log) == 6015 and ab._layout(tmp_path / "none.log") is None
+    short = rows[0] | {"results": {k: m for k, m in rows[0]["results"].items() if k not in {"1024/3", "1024/7"}}}
+    with pytest.raises(SystemExit, match=r"base's \(round, context, spans\) \[\(0, 1024, 6\)\]: fewer than 8"):
+        ab.verdict([short, *rows[1:]], "fast")                              # round 0's base: 6 spans at 1K
 
 
 def _lock(config: EngineConfig, model_id: str, cls: str = "rtx-a5000/cu130-torch2.11") -> Lock:
@@ -128,7 +132,8 @@ def test_the_draft_ab_candidates_and_rerun(qwen4, tmp_path, monkeypatch, capsys)
     """`tune`'s draft A/B on a fixed-k offload lock: k first (the lock's 2 against the default 2 and 3), then the
     shipped file at vocab_min 1 and at its 99.9% cut over the adopted k; every arm the tune's config over the lock (a
     setting given on the command line kept, one not given left to `--auto`), the candidates its options; a slot-skewed
-    odd round run again in its own order; the reference lock in its own interpreter and tree, else `base`; a table
+    odd round run again in its own order; the reference lock in its own interpreter and tree and on its own build
+    (another build's from the hub cache at its history's revision, identity-checked), else `base`; a table
     `spec.k` skips the k stage; a failed arm, a rerun's too, named; never from a process holding a context, on a card
     of another class (a record's too) or on a corpus of another tokenizer."""
     path, _, source = qwen4
@@ -153,6 +158,7 @@ def test_the_draft_ab_candidates_and_rerun(qwen4, tmp_path, monkeypatch, capsys)
         arms = json.loads(open(cmd[cmd.index("--arms") + 1]).read())
         n = int(cmd[cmd.index("--rounds") + 1])
         runs.append((cmd[cmd.index("--name") + 1], n, [x["name"] for x in arms]))
+        assert cmd[cmd.index("--spans") + 1:cmd.index("--ctx")] == [str(i) for i in range(8)]
         speed = {x["name"]: 110.0 if x["name"] in ("k3", f"vocab-{sha}-1000") else 100.0 for x in arms}
         skew = {(1, "k3"): 800} if len(runs) == 1 else {}                   # k's first session: round 1 skewed
         sessions.append(arms) if n == ab.ROUNDS else None
@@ -180,7 +186,7 @@ def test_the_draft_ab_candidates_and_rerun(qwen4, tmp_path, monkeypatch, capsys)
     record, adopted = _draft_ab(a, lock, config)
     assert adopted == {"options": {"spec.k": "3", "mtp.vocab": sha, "mtp.vocab_min": "1000"}, "max_draft_tokens": 3}
     assert record["k"]["adopted"] == "k3" and record["vocab"]["declined"] == [f"vocab-{sha}-1"]
-    assert record["prefill_ref"] == {"lock": str(ref), "tree": "tree of frozen/python"}
+    assert record["prefill_ref"] == {"lock": str(ref), "tree": "tree of frozen/python", "model": source.identity()}
     tag = f"rtx-a5000-{os.getpid()}"
     assert runs == [(f"tune-k-{tag}", 3, ["base", "ref", "k3"]), (f"tune-k-{tag}-r1-0", 1, ["k3", "ref", "base"]),
                     (f"tune-vocab-{tag}", 3, ["base", "ref", f"vocab-{sha}-1", f"vocab-{sha}-1000"])]
@@ -198,6 +204,26 @@ def test_the_draft_ab_candidates_and_rerun(qwen4, tmp_path, monkeypatch, capsys)
     record, _ = _draft_ab(argparse.Namespace(**vars(a) | {"prefill_ref": None, "spec_k": ["none"]}), lock, config)
     assert [r[2] for r in runs] == [["base", f"vocab-{sha}-1", f"vocab-{sha}-1000"]]
     assert record["prefill_ref"] == {"lock": "base", "tree": "tree of None"} and "k" not in record
+    # A reference lock of another build: its arm loads that build, from the hub cache at its history's revision.
+    hub = tmp_path / "hub" / "models--org--tiny"
+    (hub / "blobs").mkdir(parents=True)
+    for rev, blob in (("new", "a" * 64), ("old", "b" * 64)):                # (a hub file's build: its blob's name)
+        (hub / "blobs" / blob).symlink_to(path)
+        (hub / "snapshots" / rev).mkdir(parents=True)
+        (hub / "snapshots" / rev / path.name).symlink_to(hub / "blobs" / blob)
+    old = locks.append(tmp_path / "old", Lock(dataclasses.replace(lock.plan, model_id=f"{name}@{'b' * 16}")))
+    tuned = dataclasses.replace(config, model=str(hub / "snapshots" / "new" / path.name))
+    other = argparse.Namespace(**vars(a) | {"prefill_ref": old, "spec_k": ["none"]})
+    for revision, refused in ((None, "records no hub revision"), ("gone", "not in the hub cache at revision gone"),
+                              ("new", f"at revision new .* is org/tiny/{path.stem}@{'a' * 16}")):
+        if revision:
+            (old.parents[2] / "source.toml").write_text(f'revision = "{revision}"\n')
+        with pytest.raises(SystemExit, match=refused):
+            _draft_ab(other, lock, tuned)
+    (old.parents[2] / "source.toml").write_text('revision = "old"\n')
+    record, _ = _draft_ab(other, lock, tuned)
+    assert sessions[-1][1]["model"] == str(hub / "snapshots" / "old" / path.name)
+    assert record["prefill_ref"]["model"] == f"org/tiny/{path.stem}@{'b' * 16}"
     # A per-rows spec.k: no k stage by default, refused when asked for.
     table = dataclasses.replace(config, plugin_options=config.plugin_options | {"spec.k": "8:3,64:2"})
     assert cli._spec_ks(argparse.Namespace(spec_k=[]), table) == [] and "per-rows table" in capsys.readouterr().out
@@ -223,7 +249,8 @@ def test_the_draft_ab_candidates_and_rerun(qwen4, tmp_path, monkeypatch, capsys)
 
 def test_tune_runs_the_draft_ab_before_any_engine(qwen4, tmp_path, monkeypatch, capsys):
     """`tune` runs the draft A/B before it builds an engine, then measures (and tunes) on the drafting adopted;
-    `--draft-options` gives that outcome instead (only the A/B's options); `--draft-ab-only` stops after it."""
+    `--draft-options` gives that outcome instead (only the A/B's options; KEY= deletes the lock's); `--draft-ab-only`
+    stops after it."""
     path, _, source = qwen4
     config = EngineConfig(model=str(path), device="cpu", max_draft_tokens=2,
                           slots={"drafter": "drafters.mtp", "draft_policy": "std.spec.fixed_k"},
@@ -249,6 +276,10 @@ def test_tune_runs_the_draft_ab_before_any_engine(qwen4, tmp_path, monkeypatch, 
     with pytest.raises(Built):
         main([*tune, "--draft-options", "spec.k=4"])
     assert calls == [("engine", {"spec.k": "4"}, 4)]
+    calls.clear()
+    with pytest.raises(Built):
+        main([*tune, "--draft-options", "spec.k="])                          # KEY= deletes the lock's
+    assert calls == [("engine", {}, 2)]
     with pytest.raises(SystemExit, match="only the draft A/B's options"):
         main([*tune, "--draft-options", "spec.cost=2"])
     calls.clear()
