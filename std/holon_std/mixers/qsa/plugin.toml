@@ -19,6 +19,8 @@ module = "reference"
 [options]
 "qsa.kv" = { help = "where the QSA layers' KV and raw index keys live: device (VRAM), host (pinned host RAM, read through a VRAM block cache and staging region: docs/dev/v1-long-context.md), or auto: host when max_model_len > 65,536, a host budget is set and row kinds are not mixed", default = "auto" }
 "qsa.cache_tokens" = { help = "streamed QSA's block cache, tokens a layer (C = max(this / 4, the step's worst case)); a lock's VRAM lever, not a user knob", default = "32768" }
+"qsa.mirror" = { help = "streamed QSA's pooled-key mirror (docs/dev/v1-arena-tables.md D1): auto (a host such as the offload store's arena takes it where it can, else its own pool) or pool (its own unit-keyed pool)", default = "auto" }
+"qsa.hold_window" = { help = "streamed QSA's mirror partitions: a decoding row's hold grows once every this many tokens; a test lever, not a user knob", default = "8192" }
 
 [provenance]   # gguf-py's tables and dequantization, vendored in std (std/holon_std/vendor/vendor.sh): the commit is this
                # unit's stamp, so a re-vendor outdates its locks (docs/dev/v1-pip.md D7)

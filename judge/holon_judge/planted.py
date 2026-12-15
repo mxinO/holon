@@ -374,6 +374,63 @@ def qsa_dense_rows_skip() -> Iterator[None]:
 
 
 @contextlib.contextmanager
+def qsa_mirror(name: str) -> Iterator[None]:
+    """Streamed QSA's pooled-key mirror (docs/dev/v1-arena-tables.md D4, §6): `mirror_tag_ignores_generation` (a tag
+    whose unit matches passes whatever its generation: the ABA case, a unit reused, promoted or loaded keeps the
+    mirror's old bytes); `mirror_write_host_only` (`qsa_index@3` writes the host's pooled keys only, so the pages a
+    step begins are tagged but hold what they held); `mirror_window_short` (a grown partition asks its host for one
+    page less than it uses, so its last page is the host's to hand out); `partition_missing` (a selecting row's
+    partition dropped after `need`: D4's assertion must raise rather than read). Reports how often it fired."""
+    from holon_std.mixers.qsa import mirror, units
+
+    fired = collections.Counter()
+    if name == "mirror_tag_ignores_generation":
+        target, method = mirror.Mirror, "_check"
+        check = mirror.Mirror._check
+
+        def planted(self, slot, start, end, table, gens, *a):
+            tags = self.tags
+            now = gens[np.maximum(tags[:, 0], 0)].astype(np.int64)
+            stale = (tags[:, 0] >= 0) & (tags[:, 1] != now)
+            if stale.any():
+                fired["pages"] += int(stale.sum())
+                tags[stale, 1] = now[stale]
+            return check(self, slot, start, end, table, gens, *a)
+    elif name == "mirror_write_host_only":
+        target, method = units.QSA, "_write_index"
+        write = units.QSA._write_index
+
+        def planted(self, ik, ctx):
+            meta = ctx.meta("idx")
+            if not self.streamed:
+                return write(self, ik, ctx)
+            fired[_when()] += 1
+            table, meta.table = meta.table, torch.full_like(meta.table, -1)
+            try:
+                return write(self, ik, ctx)
+            finally:
+                meta.table = table
+    else:
+        target, method = mirror.Mirror, "need"
+        need = mirror.Mirror.need
+
+        def planted(self, plan):
+            out = need(self, plan)
+            grown = [i for i, p in enumerate(self.parts) if p.row is not None and out and i in out["hold"]
+                     and out["hold"][i]]
+            if grown and name == "mirror_window_short":
+                fired["holds"] += len(grown)
+                out["hold"] |= {i: out["hold"][i] - self.unit for i in grown}
+            elif grown:
+                fired["rows"] += 1
+                self.parts[grown[0]].row = None
+            return out
+    with mock.patch.object(target, method, planted):
+        yield
+    print(f"plant {name} fired: {dict(fired)}", file=sys.stderr)
+
+
+@contextlib.contextmanager
 def qsa_pool_rope_last() -> Iterator[None]:
     """QSA (docs/dev/v1-flash-next.md §6.3): every pooled key rotated at its block's last position ratio·b + ratio − 1,
     not
@@ -3740,6 +3797,9 @@ PLANTS: dict[str, Callable[[], contextlib.AbstractContextManager[None]]] = {
     "qsa_meta_off_by_one": qsa_meta_off_by_one, "qsa_dense_rows_skip": qsa_dense_rows_skip,
     **{name: functools.partial(qsa_dma, name) for name in ("dma_last_run_kv", "dma_last_run_raw", "dma_no_part",
                                                          "dma_no_raw_gather")},
+    **{name: functools.partial(qsa_mirror, name) for name in ("mirror_tag_ignores_generation",
+                                                            "mirror_write_host_only", "mirror_window_short",
+                                                            "partition_missing")},
     # Qwen4-35B-A3B's merged layouts (docs/dev/v1-qwen4-35b.md §4): the LCm tiny model's CPU tests
     "gdn_ba_swapped": gdn_ba_swapped, "gdn_z_heads_untiled": gdn_z_heads_untiled,
     "mtp_eh_halves_swapped": mtp_eh_halves_swapped,

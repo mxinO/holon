@@ -7,11 +7,12 @@ sizes the cache: C = max(G + ⌈max_step_tokens / ratio⌉ + 2, cache_tokens / r
 × width. `device` where `auto` would stream logs the opt-in once at build (`device_hint`).
 
 **State** (`state_specs`): the attention's `kv` spec at page `ratio` (a unit is a selection block) placed in host
-memory; `idx` with the pooled keys only (host, unit-major: docs/dev/v1-arena-tables.md D1); `idx_raw` (host, its own
-page group), the raw keys `qsa_index@3` pools from. The `kv` group's planner (`StreamPlanner`) owns, per page group (the target's,
-the MTP head's: `_Cache`), `qsa_cache@1`'s state (maps, tags, stamps, CLOCK hands: statics), the block cache (a
-segmented plugin pool of C units) and the staging region (a per-token plugin pool of one layer's units, shared by the
-groups: they run in turn).
+memory; `idx` with the pooled keys only (host, unit-major, docs/dev/v1-arena-tables.md D1: `qsa_select` reads their
+device mirror, `mirror.py`); `idx_raw` (host, its own page group), the raw keys `qsa_index@3` pools from. The `kv`
+group's planner (`StreamPlanner`) owns, per page group (the target's, the MTP head's: `_Cache`), `qsa_cache@1`'s state
+(maps, tags, stamps, CLOCK hands: statics), the block cache (a segmented plugin pool of C units) and the staging
+region (`Staging`, shared by the groups: they run in turn; a fixed slab, and beyond it a range the tenant registry
+lends a step, or a per-token pool where no host takes it: D6).
 
 **Paths** (D6): a step whose `idx` planner gives a graph key (decode rows, or verify rows of one width) takes the
 **cache path**: `prepare` (once a step, every layer; in the graph) maps each token's block and gives the writes'
@@ -23,11 +24,11 @@ per layer `stage` gathers the rows' earlier blocks, the writes mirror into stagi
 (dense: gqa's prefill op over the staging table), then `seed` refreshes and caches what was staged. A staged step
 that writes at least `DMA_TOKENS` tokens a run of its written units (host-contiguous and staging-contiguous) writes
 its KV into staging alone and copies those units to the host by DMA, whole units, on the compute stream; its raw
-index keys likewise go through a device scratch (`RawPlanner`): SM stores into mapped host memory are slow (7–10×
-a copy-engine copy). A write without attention (`write_kv`: a drafter's head) mirrors into the cache on both paths:
-on a staged step it runs its group's `prepare` first, once (with DMA it stages the blocks it writes into first). A
-drafter sub-step's planner gathers its mirror units from the maps the step's `prepare` pre-claimed (`ahead`: the
-drafter's lookahead).
+index keys likewise go through a device scratch (`RawPlanner`), and its pooled keys (`staged_writes`): SM stores into
+mapped host memory are slow (7–10× a copy-engine copy). A write without attention (`write_kv`: a drafter's head)
+mirrors into the cache on both paths: on a staged step it runs its group's `prepare` first, once (with DMA it stages
+the blocks it writes into first). A drafter sub-step's planner gathers its mirror units from the maps the step's
+`prepare` pre-claimed (`ahead`: the drafter's lookahead).
 """
 from __future__ import annotations
 
@@ -39,6 +40,8 @@ from typing import Any
 import numpy as np
 import torch
 from holon.api import Paged, Pages, StateSpec
+
+from holon_std import tenants
 
 from . import kernels
 
@@ -183,6 +186,29 @@ class RawStaged:
     runs: np.ndarray
 
 
+def staged_writes(plan, pages, page: int, scratch: torch.Tensor, table: torch.Tensor, decide) -> RawStaged | None:
+    """A staged step's writes of a host-placed page group through a device scratch (`RawStaged`): the written pages,
+    one scratch unit a host unit, in host order, in `table`; the rows' first pages written from mid-page, gathered
+    first; the copies `decide(units, local, tokens, fits)` gives (None: mapped stores instead)."""
+    cols = table.shape[1]
+    start, n = plan.start_upper.astype(np.int64), plan.n_query.astype(np.int64)
+    slots = plan.slots.astype(np.int64)
+    first = start // page
+    count = np.where(n > 0, -(-(start + n) // page) - first, 0)
+    offset = np.concatenate([[0], np.cumsum(count)])
+    row = np.repeat(np.arange(len(slots)), count)
+    col = first[row] + np.arange(int(offset[-1])) - offset[row]
+    units, dst = np.unique(pages.host_table[slots[row], col], return_inverse=True)
+    copies = decide(units, np.arange(len(units)), int(n.sum()), len(units) <= len(scratch))
+    if copies is None:
+        return None
+    mid = offset[:-1][(count > 0) & (start % page != 0)]          # each such row's first page
+    parts = [slots[row] * cols + col, dst, units[dst[mid]], dst[mid]]
+    index, value, src, gather = upload(parts, table.device)
+    table.view(-1).index_copy_(0, index.long(), value)
+    return RawStaged(scratch, table, src.long(), gather.long(), len(mid), copies)
+
+
 @dataclasses.dataclass(eq=False)
 class RawMeta:
     pages: Any
@@ -191,7 +217,7 @@ class RawMeta:
 
 
 class RawPlanner:
-    """The `idx_raw` group's: its pages (`qsa_index@2`'s `raw_table`), with a key so steps stay graphed. A staged
+    """The `idx_raw` group's: its pages (`qsa_index@3`'s `raw_table`), with a key so steps stay graphed. A staged
     step (no key, D6) that writes enough tokens a run (`DMA_TOKENS`) writes into a device scratch instead
     (`RawStaged`)."""
 
@@ -218,23 +244,8 @@ class RawPlanner:
         if self.table is None:
             self.table = self.ctx.static(f"std.mixers.qsa.raw_table[{self.name}]", tuple(pages.table.shape),
                                          torch.int32)
-        page, cols = self.page, self.table.shape[1]
-        start, n = plan.start_upper.astype(np.int64), plan.n_query.astype(np.int64)
-        slots = plan.slots.astype(np.int64)
-        first = start // page
-        count = np.where(n > 0, -(-(start + n) // page) - first, 0)
-        offset = np.concatenate([[0], np.cumsum(count)])
-        row = np.repeat(np.arange(len(slots)), count)
-        col = first[row] + np.arange(int(offset[-1])) - offset[row]
-        units, dst = np.unique(pages.host_table[slots[row], col], return_inverse=True)
-        copies = self.dma.runs(self.name, units, np.arange(len(units)), int(n.sum()), len(units) <= len(self.scratch))
-        if copies is None:
-            return None
-        mid = offset[:-1][(count > 0) & (start % page != 0)]          # each such row's first page
-        parts = [slots[row] * cols + col, dst, units[dst[mid]], dst[mid]]
-        index, value, src, gather = upload(parts, self.table.device)
-        self.table.view(-1).index_copy_(0, index.long(), value)
-        return RawStaged(self.scratch, self.table, src.long(), gather.long(), len(mid), copies)
+        return staged_writes(plan, pages, self.page, self.scratch, self.table,
+                             lambda *a: self.dma.runs(self.name, *a))
 
     def prepare_device(self, meta: RawMeta, ctx) -> None:
         pass
@@ -313,7 +324,7 @@ class StreamPlanner:
         capacity, reserve = sizes(ctx.options, self.ratio, self.width)
         tokens = max(ctx.options["max_step_tokens"], ctx.options["max_verify_tokens"])
         self.cache = ctx.shared(f"std.mixers.qsa.stream[{self.group}]", lambda c: _Cache(
-            c, kv, capacity, reserve, self.ratio, tokens, self.width))
+            c, kv, capacity, reserve, self.ratio, tokens, self.width, self.limit))
 
     def plan_bounds(self, batch, pages) -> StreamMeta:
         plan = batch.plan
@@ -354,11 +365,72 @@ class StreamPlanner:
             prepare(meta.handle)
 
 
+class Staging:
+    """The staging region (docs/dev/v1-arena-tables.md D6), shared by the page groups (they stage in turn): a fixed slab
+    for the staging of (`max_step_tokens` + the dense limit) tokens' blocks, which a staged step that needs no more
+    uses; a step needing more stages in the tenant registry's range S (`std.tenants@1`), the first units of it the step
+    borrows (`need`: an upper bound from the plan, each row's blocks), or, where no host takes the tenant, in the
+    fallback per-token pool (today's region, sized as paged state is)."""
+
+    def __init__(self, ctx, unit: int, ratio: int, limit: int) -> None:
+        o = ctx.options
+        self.unit, self.ratio, self.limit = unit, ratio, limit
+        slab = -(-(o["max_step_tokens"] + limit) // ratio) + o["max_seqs"]
+        self.slab = ctx.pool(f"qsa.staging_slab[{unit}]", unit_bytes=unit, min_units=slab, pref_units=slab)
+        name = f"qsa.staging[{unit}]"
+        self.tenant = tenants.registry(ctx).register(
+            name, self.need, unit, 0, 0, {name: dict(unit_bytes=unit, tokens_per_unit=ratio)}, lend_unit=unit,
+            lend_bytes=-(-o["max_model_len"] // ratio) * unit)
+        self.lent: tuple[int, int] = (-1, 0)          # (step, S's units it borrows)
+        self.lends = 0
+
+    def need(self, plan) -> dict | None:
+        """A staged step's S units, at most (each row's blocks, before deduplication), where the slab cannot hold them
+        and the layout lends."""
+        home = self.tenant.home
+        if home is None or home[0] != "arena" or not isinstance(home[2], list) or step_kind(plan, self.limit)[1]:
+            return None
+        bound = int((-(-(plan.start_upper.astype(np.int64) + plan.n_query) // self.ratio)).sum())
+        if bound <= self.slab.capacity:
+            return None
+        self.lent, self.lends = (plan.step, min(bound, len(home[3]))), self.lends + 1
+        return {"lend": self.lent[1] * self.unit}
+
+    @property
+    def capacity(self) -> int:
+        home = self.tenant.home
+        return self.slab.capacity + (0 if home is None else next(iter(home[1].values())).capacity
+                                     if home[0] == "pool" else len(home[3]))
+
+    def region(self, step: int, n: int) -> tuple[torch.Tensor, np.ndarray | None]:
+        """Where a step stages `n` units: (the buffer [units, unit] uint8, the staging unit of each of its n local
+        units, or None: the first n)."""
+        if n <= self.slab.capacity:
+            return self.slab.device_view(torch.uint8, (self.slab.capacity, self.unit)), None
+        home = self.tenant.home
+        if home[0] == "pool":
+            pool = next(iter(home[1].values()))
+            have, buffer = pool.capacity, pool.device_view(torch.uint8, (pool.capacity, self.unit))
+            ids = None
+        else:
+            base, units = home[1], home[3]
+            have = len(units) if not isinstance(home[2], list) else self.lent[1] if self.lent[0] == step else 0
+            buffer, ids = base[:len(base) // self.unit * self.unit].view(-1, self.unit), np.asarray(units[:n])
+        if n > have:
+            raise RuntimeError(f"std.mixers.qsa: a staged step reads {n} blocks, the staging region holds "
+                               f"{max(have, self.slab.capacity)}")
+        return buffer, ids
+
+    def stats(self) -> dict[str, int]:
+        return {"lends": self.lends}
+
+
 class _Cache:
     """One page group's block cache (a shared object: the group's planner and its sub-steps' use it): the
     `qsa_cache@1` instance, its pools and its state."""
 
-    def __init__(self, ctx, kv: StateSpec, capacity: int, reserve: int, ratio: int, tokens: int, width: int) -> None:
+    def __init__(self, ctx, kv: StateSpec, capacity: int, reserve: int, ratio: int, tokens: int, width: int,
+                 limit: int) -> None:
         layers, unit = len(kv.layers), kv.shape.unit_bytes // len(kv.layers)
         self.ctx, self.name, self.layers, self.unit, self.c = ctx, kv.group, layers, unit, capacity
         self.first = kv.layers[0]
@@ -367,8 +439,8 @@ class _Cache:
         self.kernel = ctx.select_kernel(kernels.CACHE, site=f"std.mixers.qsa[{kv.group}]", **facts).impl(ctx, **facts)
         self.pool = ctx.pool(f"qsa.cache[{kv.group}]", unit_bytes=unit * layers, segments=layers, min_units=capacity,
                              pref_units=capacity)
-        self.staging = ctx.shared(f"std.mixers.qsa.staging[{unit}]", lambda c: c.pool(
-            f"qsa.staging[{unit}]", unit_bytes=unit, tokens_per_unit=ratio))
+        self.staging = ctx.shared(f"std.mixers.qsa.staging[{unit}]", lambda c: Staging(
+            c, unit, ratio, limit))
 
         def static(n: str, shape: tuple, dtype=torch.int32) -> torch.Tensor:
             return ctx.static(f"std.mixers.qsa.{n}[{kv.group}]", shape, dtype)
@@ -386,7 +458,8 @@ class _Cache:
         raw = self.ctx.state(self.name.removesuffix("kv") + "idx_raw", self.first)
         mib = lambda p: p.capacity * p.unit_bytes / 2**20                       # noqa: E731
         print(f"holon: std.mixers.qsa streamed {self.name!r}: block cache C {self.c} units a layer "
-              f"({mib(self.pool):.1f} MiB), staging {self.staging.capacity} units ({mib(self.staging):.1f} MiB), "
+              f"({mib(self.pool):.1f} MiB), staging slab {self.staging.slab.capacity} units "
+              f"({mib(self.staging.slab):.1f} MiB), "
               f"host KV {mib(self.host):.1f} MiB" + (f", raw index keys {mib(raw[1]):.1f} MiB" if raw else ""),
               file=sys.stderr, flush=True)
 
@@ -438,23 +511,22 @@ class _Cache:
         first = np.concatenate([[0], np.cumsum(reads)])
         row = np.repeat(np.arange(len(slots)), reads)
         block = np.arange(int(first[-1])) - first[row]
-        units, dst = np.unique(pages.host_table[slots[row], block], return_inverse=True)
-        if len(units) > self.staging.capacity:
-            raise RuntimeError(f"std.mixers.qsa: a staged step reads {len(units)} blocks, the staging region holds "
-                               f"{self.staging.capacity}")
+        units, local = np.unique(pages.host_table[slots[row], block], return_inverse=True)
+        buffer, ids = self.staging.region(plan.step, len(units))
+        dst = local if ids is None else ids[local]   # each block's staging unit (the region's, where it maps them)
         listed = np.flatnonzero(block < early[row])
-        _, once = np.unique(dst[listed], return_index=True)
+        _, once = np.unique(local[listed], return_index=True)
         gather = listed[once]
         tokens = np.repeat(np.arange(len(slots)), n)
         position = start[tokens] + np.arange(int(n.sum())) - np.repeat(np.cumsum(n) - n, n)
-        unit2 = dst[first[tokens] + position // ratio]
-        local = np.unique(unit2)                     # the units written (ascending, so their host units too)
-        copies = self.dma.runs(self.name, units[local], local, len(unit2))
+        at = first[tokens] + position // ratio
+        wrote = np.unique(local[at])                 # the units written (ascending, so their host units too)
+        copies = self.dma.runs(self.name, units[wrote], wrote if ids is None else ids[wrote], len(at))
         part = gather[block[gather] >= (start // ratio)[row[gather]]]
         cols = table.shape[1]
-        parts = [slots[row] * cols + block, dst, slots[row[gather]], block[gather], dst[gather], unit2, slots,
+        parts = [slots[row] * cols + block, dst, slots[row[gather]], block[gather], dst[gather], dst[at], slots,
                  start // ratio, reads, (plan.n_logits < plan.n_query), slots[row[part]], block[part], dst[part]]
         index, value, seq, blocks, dst_, unit2_, rows, written, staged, prompt, *part_ = upload(parts, table.device)
         table.view(-1).index_copy_(0, index.long(), value)
-        return Staged(self.staging.device_view(torch.uint8, (self.staging.capacity, self.unit)), table, seq, blocks,
-                      dst_, unit2_, rows, written, staged, prompt != 0, copies, tuple(part_))
+        return Staged(buffer, table, seq, blocks, dst_, unit2_, rows, written, staged, prompt != 0, copies,
+                      tuple(part_))

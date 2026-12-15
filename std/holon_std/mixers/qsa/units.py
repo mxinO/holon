@@ -22,7 +22,7 @@ import torch
 from holon.api import Paged, Ref, StateSpec
 from torch import nn
 
-from . import kernels, stream
+from . import kernels, mirror, stream
 from .reference import all_blocks, cos_sin
 
 GQA = "std.mixers.gqa@1"
@@ -80,6 +80,11 @@ class IndexMeta:
     cols: int | None = None          # the idx table's columns the rows reach (key-less steps, which are never
     #                                  captured, executor.py:388-390; None: the full table, as a graph's)
     seq: torch.Tensor | None = None
+    mirror: Any = None               # streamed: the pooled keys' mirror (`mirror.Mirror`), its table this step, a
+    table: torch.Tensor | None = None  # staged step's pooled keys' scratch (`stream.RawStaged`), the refill's pairs
+    staged: Any = None               # and what the group's first `qsa_index` waits for
+    refill: Any = None
+    join: Any = None
 
 
 class IndexPlanner:
@@ -101,6 +106,54 @@ class IndexPlanner:
         rows = torch.repeat_interleave(torch.arange(len(dev.slots), device=dev.slots.device), dev.query_start.diff(),
                                        output_size=meta.tokens)
         meta.seq = dev.slots[rows].to(torch.int32)
+
+
+class MirrorPlanner(IndexPlanner):
+    """Streamed QSA's `idx` group (docs/dev/v1-arena-tables.md D1, D4): the pooled keys in host memory, selected
+    from their mirror (`mirror.py`: its table, tags and refills; no graph key for a step its tenant answered or one
+    with a refill); a staged step's pooled keys written through a device scratch, copied to the host by DMA after the
+    group's last layer, when its raw keys are (`stream.RawPlanner`'s choice). A drafter sub-step's planner reads what
+    the step's planned."""
+
+    mixes_row_kinds = False
+
+    def __init__(self, params: dict, spec: StateSpec, ctx) -> None:
+        super().__init__(kernels.dense_limit(params["budget"], params["ratio"]))
+        self.mirror = ctx.shared(f"std.mixers.qsa.mirror[{spec.group}]", lambda c: mirror.Mirror(
+            c, spec, self.limit, params["ratio"], params["index_head_dim"]))
+        self.ctx, self.sub, self.page = ctx, bool(ctx.options.get("planner.device_lens")), spec.shape.tokens_per_unit
+        o = ctx.options
+        units = -(-max(o["max_step_tokens"], o["max_verify_tokens"]) // self.page) + 2 * o["max_seqs"]
+        self.scratch = ctx.static(f"std.mixers.qsa.idx_scratch[{spec.group}]", (units, spec.shape.unit_bytes),
+                                  torch.uint8)
+        self.scratch_table: torch.Tensor | None = None
+
+    def plan_bounds(self, batch, pages) -> IndexMeta:
+        meta = IndexPlanner.plan_bounds(self, batch, pages)
+        m, plan = self.mirror, batch.plan
+        meta.mirror = m
+        if self.sub:
+            meta.table = m.table
+            return meta
+        m.capture(pages)
+        m.sync()
+        meta.refill = m.check(plan, meta.graph_key is None or plan.step in m.answered)
+        if len(meta.refill) or plan.step in m.answered:
+            meta.graph_key = None
+        meta.table = m.mirror_table(plan)
+        if stream.step_kind(plan, self.limit)[1] is None:          # staged: the pooled keys through the scratch
+            if self.scratch_table is None:
+                self.scratch_table = self.ctx.static(f"std.mixers.qsa.idx_table[{m.group}]",
+                                                     tuple(pages.table.shape), torch.int32)
+            meta.staged = stream.staged_writes(plan, pages, self.page, self.scratch, self.scratch_table,
+                                               lambda units, local, tokens, fits: stream.runs(units, local)
+                                               if fits else None)
+        return meta
+
+    def prepare_device(self, meta: IndexMeta, ctx) -> None:
+        super().prepare_device(meta, ctx)
+        if meta.refill is not None and len(meta.refill):
+            meta.join = self.mirror.refill(meta.refill)
 
 
 def _gqa(params: dict, mirror: bool = False) -> Ref:
@@ -125,10 +178,10 @@ class QSA(nn.Module):
     @classmethod
     def planner(cls, params: dict, specs: list[StateSpec], ctx) -> Any:
         layout, limit = specs[0].layout, kernels.dense_limit(params["budget"], params["ratio"])
-        if layout in ("qsa.idx", "qsa.idx.pooled"):     # (an aux model's spec names are namespaced)
-            planner = IndexPlanner(limit)
-            planner.mixes_row_kinds = layout == "qsa.idx"
-            return planner
+        if layout == "qsa.idx":                          # (an aux model's spec names are namespaced)
+            return IndexPlanner(limit)
+        if layout == "qsa.idx.pooled":
+            return MirrorPlanner(params, specs[0], ctx)
         if layout == "qsa.idx_raw":
             return stream.RawPlanner(specs[0], ctx, limit)
         attn = _gqa(params)
@@ -207,25 +260,41 @@ class QSA(nn.Module):
                 units[:, raw_bytes:].view(torch.float32).view(-1, page // self.ratio, self.dk))
 
     def _write_index(self, ik: torch.Tensor, ctx) -> torch.Tensor:
-        """The step's index keys stored and pooled (`qsa_index@1`, streamed `@2`); the pooled keys returned. A staged
-        streamed step's (`RawStaged`) raw keys go into the scratch (the rows' pages begun before the step gathered
-        first, so a block they complete pools as from the host), then to the host by DMA, whole pages."""
+        """The step's index keys stored and pooled (`qsa_index@1`; streamed `@3`, into the mirror too); the pooled keys
+        `qsa_select` reads returned (streamed: the mirror's). A staged streamed step's (`RawStaged`) raw keys go into a
+        scratch (the rows' pages begun before the step gathered first, so a block they complete pools as from the
+        host), then to the host by DMA, whole pages; its pooled keys likewise, every layer's at once (unit-major): the
+        gather before the group's first layer, the copy after its last."""
         dev, meta = ctx.batch.dev, ctx.meta("idx")
         raw, pooled = self._idx_layer()
-        extra, staged = (), None
-        if self.streamed:
-            raw_meta = ctx.meta("idx_raw")
-            extra, staged = (raw_meta.pages.table,), raw_meta.staged
+        if not self.streamed:
+            self._index(ik, raw, pooled, meta.pages.table, meta.seq, dev.positions, self.index_k_norm, self.cos_sin)
+            return pooled
+        layer, n = self._idx[1], self._idx[2]
+        raw_meta, table = ctx.meta("idx_raw"), meta.pages.table
+        raw_table, staged, keys = raw_meta.pages.table, raw_meta.staged, meta.staged
+        units = self._idx[0].device_view(torch.uint8, (self._idx[0].capacity, self._idx[0].unit_bytes))
         if staged is not None:
             host = raw.view(len(raw), -1).view(torch.uint8)
             if staged.gathered:
                 staged.scratch[staged.dst] = host[staged.src]
-            raw, extra = staged.scratch.view(raw.dtype).view(-1, *raw.shape[1:]), (staged.table,)
-        self._index(ik, raw, pooled, meta.pages.table, meta.seq, dev.positions, self.index_k_norm, self.cos_sin,
-                    *extra)
+            raw, raw_table = staged.scratch.view(raw.dtype).view(-1, *raw.shape[1:]), staged.table
+            if keys is not None:
+                if layer == 0 and keys.gathered:
+                    keys.scratch[keys.dst] = units[keys.src]
+                pooled, table = keys.scratch.view(torch.float32).view(len(keys.scratch), n, *pooled.shape[1:])[
+                    :, layer], keys.table
+        if layer == 0 and meta.join is not None:          # the mirror's refill landed
+            torch.accelerator.current_stream(ik.device).wait_event(meta.join)
+            meta.join = None
+        mirrored = meta.mirror.layer(layer)
+        self._index(ik, raw, pooled, table, meta.seq, dev.positions, self.index_k_norm, self.cos_sin, raw_table,
+                    mirrored, meta.table[:-1])
         if staged is not None:
             stream.copy_runs(host, staged.scratch, staged.runs)
-        return pooled
+            if keys is not None and layer == n - 1:
+                stream.copy_runs(units, keys.scratch, keys.runs)
+        return mirrored
 
     def _indexer(self, x: torch.Tensor, positions: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
         """The indexer's queries [T, Hi, Dk] (normed and rotated at their positions) and raw keys [T, Dk] (fused: a
@@ -283,7 +352,7 @@ class QSA(nn.Module):
         if staged is None:                                 # the cache path: resolve into the cache, read through
             cache = self.attn.kv_view(state.cache[layer])  # the layer's map
             q, gate = self.attn.project_and_write(x, ctx, host, (cache, kv.units[layer]))
-            blocks = kv.blocks if kv.dense else self._select(iq, pooled, _narrow(meta.pages.table, meta), meta.seq,
+            blocks = kv.blocks if kv.dense else self._select(iq, pooled, _narrow(meta.table, meta), meta.seq,
                                                              dev.positions)
             kv.cache.kernel.resolve(state, layer, blocks, kv.seq, dense=kv.cache.att() if kv.dense else None)
             if kv.dense:
@@ -300,7 +369,7 @@ class QSA(nn.Module):
         if kv.dense:
             out = self._gated(x, kv.kernel.run(q, region, kv.handle), gate)
         else:
-            blocks = self._select(iq, pooled, _narrow(meta.pages.table, meta), meta.seq, dev.positions)
+            blocks = self._select(iq, pooled, _narrow(meta.table, meta), meta.seq, dev.positions)
             o = self._attend(q, region, blocks, staged.table, kv.seq, dev.positions, gate)
             out = self.attn.o_proj(o.reshape(x.shape[0], -1))
         kv.cache.kernel.seed(state, layer, staged.buffer, staged.table, staged.rows, staged.written, staged.staged,

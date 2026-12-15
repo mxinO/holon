@@ -1,7 +1,9 @@
-"""Streamed QSA (docs/dev/v1-long-context.md acceptance 1(b)): the tiny Qwen4 on the CPU with `qsa.kv=host` against
-`qsa.kv=device`, built in-process (`qwen4exp_files.random_gguf`: nothing to skip on), one trace through one
-module-scoped pair of engines at overlap depth 1, drafting with the in-file MTP head: every step's target logits, the
-head's sub-step logits, the drafted tokens and the outputs bitwise equal.
+"""Streamed QSA (docs/dev/v1-long-context.md acceptance 1(b); docs/dev/v1-arena-tables.md 5(a)): the tiny Qwen4 on the
+CPU, built in-process (`qwen4exp_files.random_gguf`: nothing to skip on), one trace through module-scoped engines
+(`ENGINES`: `qsa.kv=device`; `qsa.kv=host` with the pooled keys' mirror in its own pool, `qsa.mirror=pool`) at overlap
+depth 1, drafting with the in-file MTP head: every step's target logits, the head's sub-step logits, the drafted tokens
+and the outputs bitwise equal, pairwise. Before each step reads them, each selecting row's mirror pages carry (host
+unit, generation) and hold the host's pooled keys at its completed blocks (§6); pages refilled and reused counted.
 
 The trace (2 slots, 30-token steps: prompt chunks end mid-block; the block cache at its minimum, so it evicts): a prefix
 hit by slot 1's first request after slot 0's prompt is published (no swap); two concurrent identical prompts (a publish
@@ -20,9 +22,11 @@ then stays resident.
 """
 import contextlib
 import gc
+import itertools
 import pathlib
 import types
 
+import numpy as np
 import pytest
 import torch
 from holon.api import SamplingParams
@@ -35,6 +39,8 @@ from holon_testing import qwen4exp_files as q
 from torch.multiprocessing.reductions import StorageWeakRef
 
 TOKENS = 512                                    # every paged pool's (the host KV's cap: max_seqs × max_model_len)
+ENGINES = {"device": ("device", {}),            # the engines of the trace: `qsa.kv` and their plugin options
+           "pool": ("host", {"qsa.mirror": "pool"})}
 
 
 @pytest.fixture(scope="module")
@@ -44,11 +50,11 @@ def model(tmp_path_factory) -> pathlib.Path:
     return q.random_gguf(tmp_path_factory.mktemp("qwen4") / "tiny-qwen4exp.gguf")
 
 
-def _config(model: pathlib.Path, mode: str, state_memory: int, **over) -> EngineConfig:
+def _config(model: pathlib.Path, mode: str, state_memory: int, plugins: dict | None = None, **over) -> EngineConfig:
     spec = {"max_draft_tokens": 3, "slots": {"drafter": "drafters.mtp", "draft_policy": "std.spec.fixed_k",
                                              "verifier": "std.spec.greedy", "tier": "std.state_tier"}}
     options = {"spec.k": "3", "qsa.kv": mode, "qsa.cache_tokens": "0", "state_tier.host.bytes": "8MiB",
-               "recurrent.checkpoints": "6"}
+               "recurrent.checkpoints": "6"} | (plugins or {})
     return EngineConfig(**(dict(model=str(model), device="cpu", dtype=torch.float32, page_size=16, max_seqs=2,
                                 max_step_tokens=30, max_model_len=256, state_memory=state_memory,
                                 host_memory=64 << 20, prefix_cache=True, plugin_options=options) | spec | over))
@@ -86,7 +92,8 @@ def _profiled(seen: dict):
                                for c in caches.values() if c._state is not None)
             if caches:                    # then as a GPU's start: freed, the free memory read, sized again
                 ledger = next(iter(caches.values())).ctx.ledger
-                old = [StorageWeakRef(p.buffer.untyped_storage()) for c in caches.values() for p in (c.pool, c.staging)]
+                old = [StorageWeakRef(p.buffer.untyped_storage()) for c in caches.values()
+                       for p in (c.pool, c.staging.slab)]
                 host = [StorageWeakRef(c.host.buffer.untyped_storage()) for c in caches.values()]
                 ledger.free()
                 gc.collect()
@@ -108,16 +115,18 @@ def _dma(engine: Engine) -> dict[str, int]:
             if k.startswith("std.mixers.qsa.dma.")}
 
 
-def _build(model: pathlib.Path, mode: str, budget: int | None = None) -> tuple[Engine, int]:
-    """An engine whose paged state pools hold `TOKENS` tokens each (`budget`: their bytes, else probed), the profile
-    run before start's `reset_padding()`; its tags then checked: some on real rows before, none current after."""
+def _build(model: pathlib.Path, name: str, budget: int | None = None) -> tuple[Engine, int]:
+    """Engine `name` (`ENGINES`), its paged state pools holding `TOKENS` tokens each (`budget`: their bytes, else
+    probed), the profile run before start's `reset_padding()`; its tags then checked: some on real rows before, none
+    current after."""
+    mode, plugins = ENGINES[name]
     if budget is None:
-        probe = Engine(_config(model, mode, 64 << 20))
+        probe = Engine(_config(model, mode, 64 << 20, plugins))
         budget = _budget(probe)
         probe.close()
     seen = {}
     with _profiled(seen):
-        engine = Engine(_config(model, mode, budget))
+        engine = Engine(_config(model, mode, budget, plugins))
     for p in engine.ledger.pools.values():
         if p.tokens_per_unit and p.name.startswith("state."):
             assert (p.capacity - p.has_null) * p.tokens_per_unit == TOKENS, (p.name, p.capacity)
@@ -158,6 +167,10 @@ class _Recorder:
             cache.kernel.resolve = self._checking(cache.kernel.resolve)
             cache.state = self._keeping(cache, cache.state)
         self.qsa = [m for m in [*ex.model.modules(), *ex.drafter.head.modules()] if isinstance(m, units.QSA)]
+        self.pages = 0                                  # mirror pages checked against the host (§6's invariant)
+        for planner in ex.planners.values():
+            if isinstance(planner, units.MirrorPlanner):
+                planner.prepare_device = self._mirror_checked(planner, planner.prepare_device)
         self.views = {id(m.attn._kv[0]): m.attn.kv_view for m in self.qsa if m.streamed}
 
     def _keep(self, kind: str, t: torch.Tensor) -> torch.Tensor:
@@ -169,6 +182,12 @@ class _Recorder:
             self.at.update(mixer=mixer, positions=ctx.batch.dev.positions)
             return run(x, ctx, iq, pooled)
         return streamed
+
+    def _mirror_checked(self, planner, prepare):
+        def checked(meta, ctx):
+            prepare(meta, ctx)
+            self.pages += _mirror_ok(planner.mirror, ctx.batch.plan)
+        return checked
 
     def _keeping(self, cache, state):
         def kept(pages):
@@ -247,6 +266,28 @@ def _stale(mixer, state, layer: int, blocks, seq, positions) -> int:
     return n
 
 
+def _mirror_ok(m, plan) -> int:
+    """docs/dev/v1-arena-tables.md §6, before a step reads them: each selecting row's mirror pages carry (host unit,
+    generation) and hold the host units' bytes at the blocks the row completed before the step. Returns the pages
+    compared."""
+    table, gens, _ = m.live
+    host = m.ctx.state(m.spec.name, m.spec.layers[0])[1]
+    host = host.view(torch.uint8, (host.capacity, m.layers, m.blocks, -1))
+    ratio, n = m.page // m.blocks, 0
+    for slot, start, count in zip(plan.slots.tolist(), plan.start_upper.tolist(), plan.n_query.tolist(), strict=True):
+        if slot >= m.slots or start + count <= m.limit:
+            continue
+        cols, done = -(-(start + count) // m.page), start // ratio
+        pages, held = m.pages_of(slot, cols), table[slot, :cols].astype(np.int64)
+        assert (m.tags[pages] == np.stack([held, gens[held]], axis=1)).all(), (m.group, slot, start)
+        for c in range(-(-done // m.blocks)):
+            k = min(done - c * m.blocks, m.blocks)
+            mirrored = m.view[int(pages[c])].view(m.layers, m.blocks, -1)[:, :k]
+            assert torch.equal(mirrored, host[int(held[c]), :, :k]), (m.group, slot, start, c)
+            n += 1
+    return n
+
+
 def _trace(runs: list[_Recorder]) -> None:
     """The trace, the first engine's outputs deciding when each event happens, the same for every engine; its
     prompts random ids below the specials, p0 and p1 with PLE's EOS (its window cuts there)."""
@@ -296,20 +337,22 @@ def _same(a: list, b: list) -> None:
 
 @pytest.fixture(scope="module")
 def traced(model):
-    """Both engines through the trace in step: their recorders and the streamed engine's budget."""
-    (device, _), (host, budget) = _build(model, "device"), _build(model, "host")
-    runs = [_Recorder(device), _Recorder(host)]
+    """The engines through the trace in step: their recorders and budgets, by name."""
+    built = {name: _build(model, name) for name in ENGINES}
+    runs = {name: _Recorder(engine) for name, (engine, _) in built.items()}
     try:
-        _trace(runs)
-        yield runs, budget
+        _trace(list(runs.values()))
+        yield runs, {name: budget for name, (_, budget) in built.items()}
     finally:
-        device.close()
-        host.close()
+        for engine, _ in built.values():
+            engine.close()
 
 
 def test_streamed_is_bitwise_resident_through_the_trace(traced):
-    (device, host), _ = traced
-    _same(device.log, host.log)
+    runs, _ = traced
+    host = runs["pool"]
+    for a, b in itertools.combinations(runs.values(), 2):
+        _same(a.log, b.log)
     assert {k for k, _ in host.log} == {"logits", "draft", "out", "drafts", "held"}
     counts = {}
     for cache in _caches(host.engine):
@@ -324,28 +367,33 @@ def test_streamed_is_bitwise_resident_through_the_trace(traced):
     assert stats["prefix_tokens_saved"] > 0 and host.swaps > 0 and stats["preemptions"] > 0, (stats, host.swaps)
     assert 0 in accepting and max(accepting) > 0, stats             # drafts rejected and accepted
     dma = {k: n - host.dma0.get(k, 0) for k, n in _dma(host.engine).items()}            # the trace's own steps
+    for name in ENGINES.keys() - {"device"}:                     # §6's invariants held, and were exercised
+        mirror = {k.rsplit(".", 1)[1]: n for k, n in runs[name].engine.stats().items()
+                  if k.startswith("std.mixers.qsa.mirror[idx].")}
+        assert runs[name].pages > 0 and mirror["refilled"] > 0 and mirror["reused"] > 0, (name, mirror)
     assert all(dma[f"{g}.{k}_steps"] for g in ("kv", "idx_raw") for k in ("dma", "sm")) and dma["mtp.kv.dma_steps"], dma
 
 
 PLANTS = ("no_mirror", "mtp_no_mirror", "no_seed_refresh", "stale_map", "no_epoch", "no_materialize_bump",
           "select_bound_short", "dma_last_run_kv", "dma_last_run_raw", "dma_no_part", "dma_no_raw_gather",
-          "qsa_meta_off_by_one", "qsa_dense_rows_skip")
+          "qsa_meta_off_by_one", "qsa_dense_rows_skip", "mirror_tag_ignores_generation", "mirror_write_host_only")
 
 
 @pytest.mark.slow
 @pytest.mark.parametrize("plant", PLANTS)
 def test_plants_fail(model, traced, plant):
-    """Acceptance 1(e): each plant (judge/holon_judge/planted.py) fails the trace, run by the streamed engine alone
-    against the resident engine's record (predicted, each one: fails; slow: plants run at a step's close)."""
+    """Acceptance 1(e) and docs/dev/v1-arena-tables.md 5(e): each plant (judge/holon_judge/planted.py) fails the
+    trace, run by a streamed engine alone against the resident engine's record (predicted, each one: fails; slow:
+    plants run at a step's close)."""
     from holon_judge.planted import PLANTS as ALL
 
-    (device, _), budget = traced
+    runs, budgets = traced
     with ALL[plant](), pytest.raises(AssertionError):
-        engine, _ = _build(model, "host", budget)
+        engine, _ = _build(model, "pool", budgets["pool"])
         try:
             run = _Recorder(engine)
             _trace([run])
-            _same(device.log, run.log)
+            _same(runs["device"].log, run.log)
         finally:
             engine.close()
 
