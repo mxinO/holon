@@ -1,4 +1,5 @@
 """`propagate`: the outcomes of design §4.6 with scripted checks, and the command line end to end on a CPU model."""
+import argparse
 import dataclasses
 import pathlib
 import weakref
@@ -12,7 +13,7 @@ from holon.core.memory import Ledger
 from holon_judge import golden
 from holon_judge.snapshot import Snapshot
 from holon_tools import locks, propagate
-from holon_tools.__main__ import main
+from holon_tools.__main__ import _start, main
 
 SITE = "kv/attention.paged_decode@1"
 FP = Fingerprint("rtx-a5000", 86, 24, "cu130-torch2.11")
@@ -330,6 +331,13 @@ def test_cli_on_cpu(tiny_checkpoint, tiny_prompts, tiny_prompts_file, cpu_flags,
     assert "verdict: approve" in capsys.readouterr().out
     (first,) = home.rglob("*.lock")
     assert first.name == "1.lock" and len(list(home.rglob("snapshots/*.json"))) == 1
+    with pytest.raises(SystemExit, match="has a lock already"):
+        run(home, "--new-model")
+    other = tmp_path / "other" / first.parents[2].relative_to(home) / "rtx-0000" / "cu0"
+    other.mkdir(parents=True)
+    (other / "1.lock").write_bytes(first.read_bytes())        # only another class's: a first lock here starts anew
+    config = EngineConfig(model=str(tiny_checkpoint), **cpu_flags)
+    assert _start(argparse.Namespace(plans=str(tmp_path / "other"), cls=None, new_model=True), config)[0] is None
     assert run(home) == 0                                       # same code and settings: nothing to do
     assert "verdict: unchanged" in capsys.readouterr().out
     assert run(home, "--verify") == 0                           # the lock checked from here, trace and all

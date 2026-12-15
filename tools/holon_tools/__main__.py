@@ -103,8 +103,9 @@ def _config(a: argparse.Namespace) -> EngineConfig:
 
 def _start(a: argparse.Namespace, config: EngineConfig) -> tuple[Lock | None, dict[str, str], str]:
     """The lock to start from — the newest of `--class`, else of this machine's class, else of the nearest class
-    (`--new-model` asserts there is none) —, the kernel pins it implies here, and the model id to write under: the
-    history of the checkpoint's build if there is one (whatever name the file has here), else its identity."""
+    (`--new-model` asserts there is none of `--class` or this machine's class: another class's lock does not stop a
+    first one here) —, the kernel pins it implies here, and the model id to write under: the history of the
+    checkpoint's build if there is one (whatever name the file has here), else its identity."""
     plugins = PluginSet(discover())
     try:
         model_id = plans.history_id(a.plans, resolve_model(plugins, config)[0].identity())
@@ -113,6 +114,9 @@ def _start(a: argparse.Namespace, config: EngineConfig) -> tuple[Lock | None, di
     fp = platform.fingerprint(torch.device(config.device))
     if a.cls:
         start = plans.newest(a.plans, model_id, a.cls)
+    elif a.new_model:                                   # this class, with or without the CPU's tier
+        start = next(filter(None, (plans.newest(a.plans, model_id, plans.lock_class(fp, tier))
+                                   for tier in (True, False))), None)
     else:
         start = (plans.nearest_class(a.plans, model_id, fp) or (None,))[0]
     if start is not None and a.new_model:
