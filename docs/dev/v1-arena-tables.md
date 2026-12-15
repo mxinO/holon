@@ -59,7 +59,7 @@ Out of scope: K3-k3, the larger or per-k draft vocabulary (the next bundle, §9)
 - **Staging** keeps a small fixed slab. Steps that need more borrow just enough of S's first entries, as borrowing
   steps, with every class's lendable end below R and S.
 - **QSA's rotary table** is the shared `rope.cos_sin`.
-- **Core** gains the paged-floor bound and per-unit generations: 6–10 lines.
+- **Core** gains the paged-floor bound, per-unit generations and read-only host epochs: 8–12 lines.
 
 ## 1. Goal and acceptance (bars, statistics and predicted verdicts fixed here, before measuring)
 
@@ -264,6 +264,11 @@ mean) and the RTX 4090's 1K rule. Bar 3b's 0.985 follows from the ruling on cros
   - `register(name, need, unit_bytes, parts, part_bytes, pool) -> Tenant`.
   - `need(plan: BatchPlan) -> {"hold": {part: nbytes}, "lend": nbytes}` is called by the host before launch. A
     tenant whose `need` returns anything for a step gives that step no graph key (D3).
+  - **An obligation of the protocol** (B-m2, round 5): a tenant must own a planner, because only planners give graph
+    keys (`executor.py:176-180, 589-594`) and `before_launch` cannot veto graphing. Its planner gives no key to a step
+    for which its `need` answered, carried by `plan.step` (`need` sees the unpadded plan, the planner the padded one;
+    B-n1, round 5). The store's pending-range assertion (D3) catches a tenant that breaks it. The toy tenant's std
+    test covers it. A planner-less tenant would need an optional `graphable(plan)` on shared objects (§9).
   - `pool` is the fallback pool spec (D1).
   - `tenant.home` is read lazily at the tenant's first launch (B-N2: QSA's `after_materialize` may run before the
     store's). Its value is either `("arena", base, part_pages, s_units)` or `("pool", pool)`.
@@ -340,7 +345,8 @@ mean) and the RTX 4090's 1K rule. Bar 3b's 0.985 follows from the ruling on cros
 - **Eager steps only** (B-Q2), by one rule (A-m1, round 4). The store's `before_launch` runs before the executor
   decides whether a step is graphed (`executor.py:606-619`), so the store cannot choose. Instead **a tenant gives no
   graph key to any step for which its `need(plan)` returned anything** (a hold's growth, a new partition, a return,
-  a trim or a lend) **or for which it plans a refill** (D4). QSA carries its answer into its planner; a `None` key
+  a trim or a lend) **or for which it plans a refill** (D4), D2's obligation. QSA carries its answer to its planner
+  by `plan.step`; a `None` key
   runs the eager branch (`executor.py:589-590, 637-645`), and padding plans never key (A9).
   - This covers the case an enumeration missed: with drafting off, a short request alone whose prompt is cached up
     to its last token has a 1-token row that would otherwise be graphed (`stream.py:109-111`).
@@ -398,10 +404,11 @@ mean) and the RTX 4090's 1K rule. Bar 3b's 0.985 follows from the ruling on cros
     homes, page = unit.
   - **The check.** QSA's planner compares, for each selecting row, the tags of its mirror pages with (the row's host
     units, their generations), against the live generations read right after the step's upload (B-N3). It checks
-    every selecting row at every eager step, and **at every step, graphed included, each selecting row whose
-    `Pages.epoch` moved since its last check** (A-m2, round 4). The core bumps a row's epoch on a publish `_swap`, a
-    promote into place and a release (`state.py:451-453, 470-483, 527-536`), so a swap during graphed decode is
-    seen at the next step. A check is a vector compare of ≤ 16,384 pages, tens of µs.
+    every selecting row at every eager step, and **at every step, graphed included, each selecting row whose host
+    epoch moved since its last check** (A-m2, round 4). The core bumps a row's epoch on a publish `_swap`, a promote
+    into place and a release (`state.py:451-453, 470-483, 527-536`), so a swap during graphed decode is seen at the
+    next step. The host epochs (`StateManager.epochs`, today only uploaded) are exposed read-only on `Pages` (D9 b;
+    B-m1, round 5). A check is a vector compare of ≤ 16,384 pages, tens of µs.
   - **The refill.** Mismatched pages are refilled. A step with a refill gives no key and runs eager (D3's rule).
   - **What it catches:** a publish swap (ids change), a promote into place, a tier promote into host units
     (`tier.py:267`, A-M3), a unit reused after eviction (generations change), a partition taken by another
@@ -512,7 +519,7 @@ parked holds until the next request; if that request is short, its admission ret
   - `paged_min_tokens` is not planned (`plans.py:45-46`), so H follows the user's setting, which is the user's knob
     for host prefix capacity.
   - Toy proof: `core/tests/test_payloads.py`.
-- **(b) Per-unit generations on paged pools** (≈ 4–6 lines; an additive ABI field; replaces rev 1's host epochs).
+- **(b) Per-unit generations on paged pools, and the host epochs read-only** (≈ 6–8 lines; additive ABI fields).
   - Each paged pool (one per paged spec) keeps an int32 generation for each unit. It is bumped where the core hands a
     unit to a new owner (`Pool.alloc`: a release and reuse, a promote's or tier load's fresh units) and where it loads
     bytes into a unit a request already owns (promote into place, `state.py:451-453`). It stays monotonic across
@@ -520,15 +527,18 @@ parked holds until the next request; if that request is short, its admission ret
     fenced by `launching`, `_swap` changes ids).
   - The live array is exposed read-only on `Pages` beside the host table. Planners read it right after the step's
     upload (B-N3).
+  - The host row epochs (`StateManager.epochs`, `state.py:166, 534`; today only uploaded to `Pages.epoch`) are
+    exposed read-only on `Pages` too, ≈ 2 lines. They tell a planner cheaply which rows to recheck in a graphed step
+    (D4); the generations tell it which units changed (B-m1, round 5).
   - **Invariant:** equal generations mean only the unit's owner wrote it since.
   - Why the core: a plugin keeping derived device data of host-placed state must know whether a unit's bytes may have
     changed. Ids alone cannot tell: ids repeat after eviction and reuse, and a promote keeps ids while changing bytes.
-    Row epochs say only that *a row* changed, not whether a parked copy is still the conversation's. Generations
-    subsume them for this use.
+    Row epochs say only that *a row* changed, not whether a parked copy is still the conversation's: they pick the
+    rows to check, and generations decide the pages.
   - Toy proof: a toy planner caching per-unit data refreshes exactly the units whose generation moved, the
     reuse-after-eviction (ABA) case included.
-- **The coordinator's question** (2026-12-15): cross-turn reuse costed. D9 (a) 2–4 + D9 (b) 4–6 = 6–10 nominal,
-  ≤ 20 at bundle A's 2× seam ratio, ending ≤ 5,881 of 5,940. **In scope**; bar 3b's floor is 0.985. Without reuse,
+- **The coordinator's question** (2026-12-15): cross-turn reuse costed. D9 (a) 2–4 + D9 (b) 6–8 = 8–12 nominal,
+  ≤ 24 at bundle A's 2× seam ratio, ending ≤ 5,885 of 5,940. **In scope**; bar 3b's floor is 0.985. Without reuse,
   (b) would still be ≈ 3–5 lines of epochs, so reuse costs ≈ 1 nominal line more (§7, §8).
 
 **D10 — The locks.**
@@ -605,7 +615,7 @@ parked holds until the next request; if that request is short, its admission ret
 | Seam | Where | ABI | Proof |
 |---|---|---|---|
 | Host-placed state bounded by the paged floor where no device paged pool is (D9 a) | `core/holon/core/memory.py` `_pin_paged` | none (behaviour) | `core/tests/test_payloads.py`, the toy kind |
-| Per-unit generations (D9 b) | core `Pool` / `StateManager`, `Pages` | additive field | a toy planner's refresh test (ABA included) |
+| Per-unit generations and host epochs (D9 b) | core `Pool` / `StateManager`, `Pages` | additive fields | a toy planner's refresh test (ABA included; rechecks only rows whose epoch moved) |
 | The tenant registry `std.tenants@1` (D2) | std protocol; `std.tiered` store implements it | std protocol (new) | std tests: pull, grant, return, park, refusal, no key when `need` answers; 5(c) |
 | `lend_range` and the grant kernels (D3) | `moe_resolve.*@1`, the store's `start_step` | std contract minor | L0 against `lend_tail` at hi = limits (lfu, expert_io); against `lend_tail` less the other spares (promote) |
 | Pooled keys host-placed, the mirror (D1, D4) | `std.mixers.qsa`, `qsa_index@3` | std contract (new major) | 5(a), 5(b), L0 |
@@ -691,7 +701,7 @@ Against the opt-in it grows +352 MiB. The generations cost 4 B a unit. Long-cont
 
 **Cross-turn reuse: the decision** (coordinator, 2026-12-15).
 - Core cost: D9 (b)'s generations, ≈ 4–6 lines nominal, against ≈ 3–5 for rev 1's epochs.
-- The end state is ≤ 5,881 of 5,940, so reuse is in scope.
+- The end state is ≤ 5,885 of 5,940, so reuse is in scope.
 - Memory cost: none at rest. A parked partition holds the conversation's pages until a short request or another row
   takes it.
 
@@ -699,7 +709,8 @@ Against the opt-in it grows +352 MiB. The generations cost 4 B a unit. Long-cont
 
 **Core lines.**
 - Today 5,861 of 6,000; the end must leave ≥ 60 (≤ 5,940).
-- Nominal: D9 (a) 2–4 + D9 (b) 4–6 = 6–10. At bundle A's 2× seam ratio ≤ 20, ending ≤ 5,881.
+- Nominal: D9 (a) 2–4 + D9 (b) 6–8 (generations 4–6, host epochs read-only ≈ 2) = 8–12. At bundle A's 2× seam ratio
+  ≤ 24, ending ≤ 5,885.
 - Rule: if the count passes 5,900, the lead escalates before adding more. The reserve is rcore's measured list
   (`local/tmp/bundle-b/research/rcore.md`): 21 lines dead (`Pool.capacity_dev`, `Pool.base`, `resize`,
   `Registry.items` / `__contains__`, `_Declared.items`, `_completes_block`, `plans.find`), 28 test-only and 17
@@ -751,6 +762,8 @@ by ≈ 8 s (the third engine and the longer trace): ≈ 0.65 % of bar 9's 1 %. N
   - D12's remaining over-lend (the shortfall plus a margin, then a staging call only for a still-short class).
   - The block caches made elastic.
   - Binding host pools near the GPU.
+  - An optional `graphable(plan)` on shared objects, read where the executor decides graphing (`executor.py:613`;
+    2–3 additive core lines), for a tenant without a planner (B-m2, round 5).
   - VMM.
 
 ## 10. Review log
@@ -863,8 +876,8 @@ confirmed every round-3 major against `ring.py`; panel C confirmed the restated 
 | B-N2 the check's wording | B nit | D4 (superseded by A-m2's rule) |
 | B-N3 D1's home line | B nit | D1 |
 
-**Rev 4 → rev 5** (round 5: A 4 major, 2 minor, 1 nit; C 0 major, 2 minor, 2 nits; the majors and minors all in rev 4's
-whole-tail staging). The guardrail
+**Rev 4 → rev 5** (round 5: A 4 major, 2 minor, 1 nit; B 1 major, 2 minor, 1 nit; C 0 major, 2 minor, 2 nits; every
+major, and A's and C's minors, in rev 4's whole-tail staging). The guardrail
 (coordinator, 2026-12-15): majors in a mechanism the previous round added are answered by asking whether it is worth
 its complexity. The whole tail saved S's fixed range and its seed, which share R's code. Making it correct under
 inclusive tiers needs four changes to exclusive-tier code. It is cut, and S returns as in rev 3 with round 4's
@@ -883,6 +896,10 @@ fixes. No item the coordinator ruled into scope is cut.
 | C-m2 the whole tail reaches uncovered code | C minor | moot; §9 |
 | C-n1 the clamp keeps 14–28 % on the capture's layout | C nit | D12, bars 2, 7: slow spans 0.93–0.98, mean +2.6–4.1 %, TTFT sum +3.2–4.7 % |
 | C-n2 whole-slot rounding | C nit | bars 3, 3b, §7: ≤ 260 and ≤ 132 MiB |
+| B-M1 the staging tail lands in R_d | B major | moot; §9 |
+| B-m1 the epoch trigger needs host epochs | B minor | D9 (b): host epochs read-only on `Pages` (≈ 2 lines; end ≤ 5,885); D4 |
+| B-m2 the no-key rule's home | B minor | D2: an obligation of `std.tenants@1`, toy-tested; §9: `graphable(plan)` for later |
+| B-n1 padded and unpadded plans | B nit | D2, D3: carried by `plan.step` |
 
 ## 11. Record
 
