@@ -1,6 +1,6 @@
 # v1 — Drafts and starts: the upstream MTP head, a draft vocabulary, serving without a current lock, faster first starts
 
-Status: **design rev 2** (2026-12-15), after the challenge panel's second round (A correctness against the code, B
+Status: **design rev 3** (2026-12-15), after the challenge panel's third round (A correctness against the code, B
 architecture and generality, C numerics, performance and testability; §10). §1–§9 are the design and its
 predictions, fixed before any bar is measured; §10 the review log; §11 the record. Spike records are local until a
 section cites them, then go to `docs/dev/evidence/` under the names used here.
@@ -43,14 +43,15 @@ read as the paired ratio pooled over ≥ 8 spans.
 | 1 | **MTP decode, the new lock against today's**, drafting as each lock ships it (the new lock's k and subset included; the attribution rows of bar 1b split it), decode tok/s ≥ 1.03 at 1K, 4K and 32K on all four cards | pass at 32K everywhere; narrow at 1K and 4K on the 16 and 24 GB cards. Per card from the spike: RTX 5080 at k = 2 +4.0 / +3.9 / +8.2%; RTX 5090 as shipped (hybrid, `cost_k`, ≈ 2 drafts a pass) ≈ +5–11% from its tokens-per-pass gain, plus the subset's ≈ 4% where adopted; RTX 3090/4090 not spiked, predicted as the RTX 5080 |
 | 1b | **Attribution (reported):** at the new lock's config, the old against the new shard 1 (K1 alone) and the subset on against off (K3 alone), decode at 1K/4K/32K | K1 alone as the spike; K3 alone per bar 4 |
 | 2 | **K1, the trunk unchanged:** the new build's first lock is written by `propagate --new-model --from <today's lock>` (D1: today's engine table and pins, no re-bench); its `[engine]` and `[sites]` equal today's lock's (model id aside), checked before L2 is read; then both builds are scored at the final head with that one config by `propagate --from <today's lock> --score-only <dir>` (D1: writes no lock), and the two saved candidate recordings compared bitwise | pass, bit-equal. **Any difference stops the round and goes to the coordinator** (attribution: the old build at the final head on one card). Greedy MTP digests on long prompts may differ by rounding (the `m04-spec.md` class) when L2 is bit-equal |
-| 3 | **The MTP-dependent claims re-measured on the new head:** acceptance 3's MTP decode row (RTX 5090 against Strata S-long, 64K/128K/256K, bar min(0.95, r32 − 0.05)); acceptance 4's MTP cells against the card's 33,792 lock, the per-pass cell replaced by MTP decode tok/s ≥ 0.98 of today's lock in each cell (a no-regression floor, separate from bar 1's ≥ 1.03 gain; a k change moves ms a pass by construction) and the MTP prefill cells ≥ 0.97 as before; 5(a) on the RTX 5090 | pass, except where the card's arena shrinks: on the RTX 4090 the 1K prefill cell sat at 0.975 and 0.17 GiB of hold costs it ≈ 3% (K2 spike), so D3 adopts a subset or k = 3 only where the candidate itself passes bar 3's prefill cells (measured as served, before adopting) |
+| 3a | **The MTP-dependent claims re-measured on the new head, decode:** acceptance 3's MTP decode row (RTX 5090 against Strata S-long, 64K/128K/256K, bar min(0.95, r32 − 0.05)); acceptance 4's per-pass cell replaced by MTP decode tok/s ≥ 0.98 of today's lock in each cell (a no-regression floor, separate from bar 1's ≥ 1.03 gain; a k change moves ms a pass by construction); 5(a) on the RTX 5090 | pass (bar 1 predicts gains) |
+| 3b | **Prefill:** acceptance 4's MTP prefill cells against the card's 33,792 lock (`a748c69c`'s) ≥ 0.97, as before | pass, except where the card's arena shrinks: on the RTX 4090 the 1K prefill cell sat at 0.975 and 0.17 GiB of hold costs it ≈ 3% (K2 spike), so D3 adopts a subset or k = 3 only where the candidate itself passes bar 3b's prefill cells (measured as served, before adopting) |
 | 4 | **K3, the subset's saving per draft, on the RTX 5090** (resident: no expert slots move, so the saving is the GEMV's alone): on the named plan (acceptance 3's 32K shared-prefix plan at the lock's context), fixed k at the lock's k, the subset against the full head at one config: (Δms a pass) ÷ (drafts offered a pass, equal in both arms by construction) ≥ 0.8 × (the full head's lm_head ms a sub-step, from step 0's profile) × (1 − N/V). **The RTX 5090 must adopt the subset (D3's rule), or K3 fails.** Reported on every other adopting card, net of its arena | pass: the lm_head GEMV scales with its rows (the projection 0.254 ms a sub-step × (1 − N/V)); N is written here at step 4, before the A/B |
 | 5 | **K3, acceptance out of sample**, on every adopting card at its adopted cutoff: tokens per pass with the subset ≥ 0.99 × the full head's, paired over ≥ 8 spans, on (a) D11 natural-text spans excluded from the count, (b) a held-out domain (code: the hard set's coding items and a code corpus span), (c) on the RTX 5090, a copy-heavy cell (`bench/edit_trace.py`'s edit trace, where the hybrid's lookup drafts) — outputs equal per span | (a) ≥ 0.995; (b) ≥ 0.99, the margin least certain (Strata's subset costs it 1.7% at 32K); (c) ≥ 0.99 unless edits begin with tokens outside the set (then D3's hybrid note applies) |
 | 6 | **K3, exact:** CPU — drafter level, each draft equals `ids[argmax(full_logits[:, ids])]` with a subset that excludes the full argmax on some rows (asserted > 0), on the tiny Qwen4 GGUF with its `output.weight` written as Q8_0 (the fixture's tensors are f32 today; the vendored gguf-py quantizes Q8_0, and the gather is type-generic), the bigram rows kept so drafts are accepted; the engine's output equals plain greedy; an identity subset is bitwise the no-subset run (drafts, acceptance counts, snapshot trace). GPU — through `select_kernel` at real shapes (K 2,048, V 248,320, N ≈ 1e5, rows 1..max_seqs), the N-row head's logits equal the full head's at the subset's rows bitwise and the same implementation serves N and V | pass |
-| 7 | **K5, lockless:** Qwen4-35B-A3B UD-Q4_K_XL with no lock on a 24 GB card (RTX A5000), no flag, **both** as `holon serve unsloth/Qwen4-35B-A3B-GGUF:UD-Q4_K_XL` with a plans tree without the model and as a local path: it fetches (hub id), starts with no failed full load first, logs why it offloads, serves a chat request. (b) The local path under a host-memory limit below the expert bytes: the budget is read from the limit, the answer's entry is refused at start with kind "memory" (expected: the host budget refuses its pins), and the memory-only spill entry (`moe.ram=fit`) serves; an OOM kill fails 7(b). (c) A toy dense model larger than VRAM is refused right after resolution with today's message (CPU test). Reported: its 1K decode against the RTX 3090's lock on the same card | pass; context clamped to what fits (spike: 32,768), ≈ 2.6 min cold |
+| 7 | **K5, lockless:** Qwen4-35B-A3B UD-Q4_K_XL with no lock on a 24 GB card (RTX A5000), no flag, **both** as `holon serve unsloth/Qwen4-35B-A3B-GGUF:UD-Q4_K_XL` with a plans tree without the model and as a local path: it fetches (hub id), starts with no failed full load first, logs why it offloads, serves a chat request. (b) The local path under a host-memory limit below the expert bytes: the budget is read from the limit, the answer's entry is refused at start with kind "memory" (expected: the host budget refuses its pins), and the memory-only spill entry (`moe.ram=fit`) serves; an OOM kill fails 7(b). (c) A toy dense hub model larger than VRAM is refused right after resolution with today's message (CPU test). Reported: its 1K decode against the RTX 3090's lock on the same card | pass; context clamped to what fits (spike: 32,768), ≈ 2.6 min cold |
 | 8 | **K5, stale lock:** a lock whose units are all installed but pin other code is served unverified (the log names the units), its engine settings this core lacks dropped with a line, a failed start of it rolled back after one try; a lock pinning a unit not installed is not served; a lock of a model larger than VRAM (stale or current) keeps the lockless answer as its fallback, which serves when the lock's entry fails with "error" or "plugin" | pass (CPU tests; one A5000 start on a deliberately stale Qwen4 lock whose option value is inside its choices but refused at build: one load, then the fallback) |
 | 9 | **K5, OOM at load:** a `torch.OutOfMemoryError` during a start is kind "memory": no retries of that entry, the memory-only entries are tried next | pass (toy plugin raising it at build; the A5000 start of 7(b)) |
-| 10 | **Start time:** on the RTX 5090, the new lock started through the bare repo id after `holon prebuild`, with an empty Triton cache, no warm-up kernel-cache marker, both shards pre-read (page-cache residency ≥ 0.99 recorded), median of 3 starts each on a fresh cache directory: launch → the "engine ready" line ≤ 150 s. **And no load while serving:** after a full start and after a cached one (the marker present), the first requests — prompts of 1K, 1K again, 3K, 8K and 33K tokens, each with a decode, MTP on — load no kernel module (Triton modules, counted by Triton's `kernel_load_end_hook` in the bench process, beside the loaded-memory probe's bytes) on the RTX 5090 and the RTX 3090 lock. Reported, not gated: a cold page cache; a warm start's time (with D9 (iv)'s cost); the RTX 3090's first start; the start's peak host RSS | first start: 150–170 s if D9 (ii) passes its gate; ≈ 190–200 s if it fails and the 62 s `_score` compile stays on the critical path, unless D9 (iii)'s overlap hides it; the verdict branches in D9; step 0's per-kernel split replaces these ranges before building. No load while serving: pass with D9 (iv) |
+| 10 | **Start time:** on the RTX 5090, the new lock started through the bare repo id after `holon prebuild`, with an empty Triton cache, no warm-up kernel-cache marker, both shards pre-read (page-cache residency ≥ 0.99 recorded), median of 3 starts each on a fresh cache directory: launch → the "engine ready" line ≤ 150 s. **And no load while serving:** on the RTX 5090 with its new lock and on the RTX 3090 with its new lock, after a full start and after a cached one (the third start of the plan on one Triton cache: the first compiles, the second's full warm-up writes the marker), the first requests load no Triton module: prompts of 1K, 1K again, 3K, 8K and 33K tokens, a shared-prefix pair (the second's prefill starting at the cached prefix's block-aligned end), two concurrent requests (one prefilling beside the other's decode), and on the RTX 5090 prompts of 128K and 253,952 tokens; each with a decode, MTP on. Counted by Triton's `kernel_load_end_hook` around an in-process engine (as `edge_firstuse` ran: a `holon serve` engine is a spawned child), beside the loaded-memory probe's bytes. Reported, not gated: a cold page cache; a warm start's time (with D9 (iv)'s cost); the RTX 3090's first start; the start's peak host RSS | first start: 150–170 s if D9 (ii) passes its gate; if it fails, ≈ 190–200 s without (iii) and ≈ 160–170 s with it ((iii) hides at most the ≈ 31 s load phase of a pre-read start): a miss either way, then D9's ruled branches; step 0's per-kernel split replaces these ranges before building. No load while serving: pass with D9 (iv) |
 | 11 | **Fixes:** `holon serve` with a `TMPDIR` of 100+ bytes starts and serves; `--max-seqs 4` on the RTX 3090's new lock (its own 2) starts and serves | pass |
 | 12 | **Opt-in long context (reported, not gated):** on the RTX 4090 and 5080, measured after the k and subset decisions, `--max-model-len 262144` against the new lock as served: prefill and decode at 1K, 4K, 32K (off and MTP), one 253,952-token request served, the card's free VRAM at start recorded; or that it does not start | near the long-context ladder's: RTX 5080 at 262,144 off 1K prefill ≈ 0.958; RTX 4090 measured only to 196,608 (0.969), ≈ 0.95 predicted at 262,144; both start |
 | 13 | **Generality and size:** core gains only general mechanisms (no model, format or feature named; `check_core_denylist`), each proven on a toy plugin; core ends ≤ 5,940 lines; ABI changes additive (1.13); `run_all.sh`, `check_locks.py --release` green. **Suite time:** the default run, 4 ABAB rounds against `main` after a cool-down, the ratio of the sums of per-test-id medians over the ids both run ≤ 1.01, a call over 3× its id's own median across all arms excluded as a stall (rule fixed now); the branch's new tests ≤ 15 s of the default run (`--durations`): every test id absent on `main` counts against it, renamed or moved ones included (the `test_plans` outdated case, `test_mtp`'s subset engines), and removed ids do not offset it (estimate: three tiny-Qwen4 CPU engine builds ≈ 6–9 s, the rest under 1 s each) | pass; core per §7 |
@@ -158,8 +159,8 @@ the superseded revision (marking it in the table would cost core lines).
   slots differ by more than the arms' own cost (the subset's rows, k's graphs) ± 16 slots is rerun. The workload: MTP
   decode on D11 natural-text spans at 1K/4K/32K and 1K/4K/32K prefill, at the lock's context, 3 interleaved rounds.
 - *Adoption rules (fixed now).* A candidate (k = 3; a subset at a cutoff) is adopted only if, as served, its MTP
-  decode gains in every round at every context and it passes bar 3's prefill cells itself (MTP prefill ≥ 0.97 of the
-  card's 33,792 lock at 1K/4K/32K, by bar 3's statistic) — the margin is the card's own headroom, not a relative
+  decode gains in every round at every context and it passes bar 3b's prefill cells itself (MTP prefill ≥ 0.97 of the
+  card's 33,792 lock at 1K/4K/32K, by bar 3b's statistic) — the margin is the card's own headroom, not a relative
   tolerance (the RTX 4090's 1K cell sits at 0.975). The subset is tried at `vocab_min` 1 and, on an offload card, at
   the count keeping 99.9% of counted emissions (its arena: ≈ 0.18 GB at a Strata-sized set on the RTX 3090, 4090 and
   5080); when both pass, the larger decode gain (median over contexts) wins, the larger set on a tie within 0.003. A
@@ -199,30 +200,34 @@ outdated lock" and "Implemented (M0)") and §4.6 ("Until refreshed, an outdated 
   (ABI 1.13, additive; `cfg` and `source` as `recipe(cfg, source)` and `trained_context(cfg, source)` take them, so a
   plugin serving dense and MoE checkpoints answers per checkpoint): asked by `holon serve` when the checkpoint's bytes
   exceed `vram`, the card's total VRAM in bytes as the fingerprint reads it, with the defaults' options and flags; it
-  returns the options under which the model serves on this card, and why. `Spills` is unchanged (its "less pinned host
-  memory" contract stays the lock path's). The MoE model plugins `qwen4_exp`, `qwen3_moe` and `glm5_next` (not
-  `qwen3_5`: dense only) each answer `moe.store = std.moe.offload@1` when no `moe.store` is given, `cfg` has experts and
-  the source is one the store serves (a GGUF source: `std.moe.offload@1` refuses other expert formats,
-  `moe/offload.py:329-331,350-352`), in their own `deploy.py` (pinned by their `src`); `docs/adding-a-model.md` names
-  the hook. Otherwise the answer is None.
+  returns the options under which the model serves on this card, and why. `Spills` is unchanged in signature and
+  contract ("less pinned host memory"); its docstring gains one line: with no lock, `card` is this card's class rather
+  than the lock's. The MoE model plugins `qwen4_exp`, `qwen3_moe` and `glm5_next` (not `qwen3_5`: dense only) each
+  answer `moe.store = std.moe.offload@1` when no `moe.store` is given, `cfg` has experts and the source is one the
+  store serves (a GGUF source: `std.moe.offload@1` refuses other expert formats, `moe/offload.py:329-331,350-352`), in
+  their own `deploy.py` (pinned by their `src`); `docs/adding-a-model.md` names the hook. Otherwise the answer is
+  None.
 - *The history* (oldest first; the supervisor starts the last and walks back). The answer's entry is defaults + the
   answer, marked one start (a store refusing it costs one load, not four); below it a memory-only entry of the same
   with the spill (`Spills`, asked as for a lock — the model plugin, then the plugins declaring the answer's options,
-  std.moe's `moe.ram=fit` for an offload store — with this card's class as `card`, which `glm5_next`'s `spill` keys on)
-  and no state tier. No lock: [answer + spill (memory-only), answer (one start)]. A lock of a model larger than VRAM,
-  current or stale, where today `keep` drops the defaults entry: [answer + spill (memory-only), answer (one start), the
-  lock's spill entries (memory-only), the lock (one start if stale)] — so current big-model locks gain a fallback too
-  (a behaviour change, stated and tested). `fit_lock`'s spill loop is shared by both (it takes the options and card it
-  asks with).
+  std.moe's `moe.ram=fit` for an offload store — with this card's class as `card`, which `glm5_next`'s `spill` keys
+  on) and no state tier. No lock: [answer + spill (memory-only), answer (one start)]. A lock of a model larger than
+  VRAM, current or stale, where today `keep` drops the defaults entry: [answer + spill (memory-only), answer (one
+  start), the lock's spill entries (memory-only), the lock (one start if stale)] — so current big-model locks gain a
+  fallback too (a behaviour change, stated and tested). `fit_lock`'s spill loop is shared by both (it takes the
+  options and card it asks with).
 - *Hub ids.* `local_model` refuses a hub checkpoint larger than VRAM before fetching unless a lock or `--host-memory`
   vouches for it (`cli.py:366-372`). It now refuses before fetching only past VRAM plus the host RAM available
   (`platform.host_ram`, read silently once before `local_model`; the logged, pinned `host_budget` reading stays where
-  it is, under `pin_lock`); below that it fetches. After `resolve_model`, a checkpoint larger than VRAM with no lock
-  and no `lockless` answer is refused at once with today's message (no doomed full load). Two stated limits: a dense
-  model between VRAM and VRAM + RAM is downloaded before that refusal (the plugin is known only after the fetch); an
-  MoE checkpoint past VRAM + RAM, which `moe.ram=fit`'s file tier could serve, needs `--no-size-check`, as today.
-- `max_seqs` and the context already step down to what fits (`clamp_context`, `SERVE_MAX_SEQS` 8; the spike clamped
-  to 32,768 with one full-length sequence's pools: concurrency served by preemption, reported by bar 7).
+  it is, under `pin_lock`); below that it fetches. After `resolve_model`, a hub checkpoint larger than VRAM is refused
+  at once with today's message when there is no lock and no `lockless` answer (no doomed full load) — with today's
+  exemptions kept (a local path, `--host-memory`, `--no-size-check` are never size-refused) and plugin options the
+  user gives exempt too (the K5 spike's `--no-lock --plugin-options moe.store=std.moe.offload@1` on a local path must
+  serve, tested). Two stated limits: a dense model between VRAM and VRAM + RAM is downloaded before that refusal (the
+  plugin is known only after the fetch); an MoE checkpoint past VRAM + RAM, which `moe.ram=fit`'s file tier could
+  serve, needs `--no-size-check`, as today.
+- `max_seqs` and the context already step down to what fits (`clamp_context`, `SERVE_MAX_SEQS` 8; the spike clamped to
+  32,768 with one full-length sequence's pools: concurrency served by preemption, reported by bar 7).
 
 **D7 — An out-of-memory is kind "memory" (K5 c; core).** `platform` exports the out-of-memory type
 (`torch.OutOfMemoryError`; `ipc.py` imports no torch today) and `ipc.FAILED_KINDS` maps it to "memory": a start failing
@@ -252,48 +257,66 @@ pins it; AGENTS.md lists it with the shared code outside every `src` (`std/holon
 - (i) `qsa_triton`'s select warm (`kernel.py:594-615`, 8 `_topk` + 5 `_score` variants) through the helper.
 - (ii) `_score`'s 4-query float32 variant (≈ 62 s alone: `_relu_dots4` fully unrolls 16 chunks × 4 queries × 4 heads,
   `kernel.py:92-136,219-228`) with its chunk loops as runtime loops — fully (`tl.range`) or, if that is slower, with
-  `loop_unroll_factor=4` (same order, so the same bits, a quarter of the body) — kept only if `test_select_bits_d8` and
-  `test_select_bits_d8_ties` (int32 views against the frozen `a748c69c` kernel, the float32 4-query path included)
+  `loop_unroll_factor=4` (same order, so the same bits, a quarter of the body) — kept only if `test_select_bits_d8`
+  and `test_select_bits_d8_ties` (int32 views against the frozen `a748c69c` kernel, the float32 4-query path included)
   pass on sm_86, sm_89 and sm_120, `test_select_warm`'s variant count is unchanged, and the score's speed is ≥ 0.99 of
-  `main`'s kernel on sm_120 and sm_86 (`bench/fn_kernels.py`'s select timing at the 256K reach, `main`'s kernel and the
-  candidate interleaved in one process, median of ≥ 20 runs; the frozen kernel is the bits' reference, not the
+  `main`'s kernel on sm_120 and sm_86 (a new `bench/qsa_scores.py`: `scores()` alone, not `_topk`, against a frozen
+  copy of `main`'s kernel in one process, at 65,536 blocks with 512 and 4,096 query rows, interleaved, median of ≥ 20
+  runs; `bench/fn_kernels.py` has one provider and a 32K capture; the frozen kernel is the bits' reference, not the
   speed's). The long-context record calls this score instruction-bound, so the gate may well fail; then the unrolled
   loops stay.
 - (iii) Overlap, plugins only: the select provider (and `hc_triton`, if (v) applies) submits its warm compiles to the
-  helper's pool when the kernel is built at bind (the variants its build facts fix; step 0 lists which those are) — the thread owned by the instance, joined (and its modules loaded)
-  at its first-call warm — so compiles run during weight load and the memory profile (≈ 119 s of the RTX 5090's start
+  helper's pool when the kernel is built at bind (only variants its build facts fix: most depend on the table's and
+  pools' shapes and strides; the early ones must equal what the first-call warm takes, `test_select_warm`'s variant
+  count the check; step 0 lists which qualify) — the thread owned by the instance, joined (and its modules loaded) at
+  its first-call warm — so compiles run during weight load and the memory profile (≈ 119 s of the RTX 5090's start
   precedes `state_memory`; ≈ 31 s of load with the page cache warm). This takes the 62 s compile off the critical path
   if (ii) fails.
 - (iv) No load while serving (bar 10's check; core, the same round). *Why the RTX 4090's first 1K span loaded
   `_paged_prefill`:* not a shape the warm-up misses — the marker path. A start finding its marker runs only the first
   warm shape (one row of one token) in each reach regime and leaves the other shapes' modules to load "when serving
-  first takes them" (`executor.py:426-436`, `v1-first-use-jit.md:77-92,160-165`, accepted then at ≈ 15 ms a load).
-  The bench's starts were cached ("kernels warm (cached)" in all three logs), its warm-up request (3,072 tokens) is past
+  first takes them" (`executor.py:426-436`, `v1-first-use-jit.md:77-92,160-165`, accepted then at ≈ 15 ms a load). The
+  bench's starts were cached ("kernels warm (cached)" in all three logs), its warm-up request (3,072 tokens) is past
   QSA's dense limit (2,051) and so takes the sparse path, and a 1K prompt is the first dense prefill row. Measured on
-  the RTX A5000 with the RTX 3090's lock (Triton's load hook; `local/evidence/edge_firstuse_rtx-a5000_2026-12-15.json`):
-  a full warm-up loads 77 modules and no request after it loads any (1K, 1K, 3K, 1K, 8K, 33K); a cached start loads 12
-  in its warm-up, then `_paged_prefill` in the first 1K request (+≈ 40 ms to it) and 12 more (hc's `_down_x3`,
-  `_up_mix_x3`, `_mm3`, gdn's `_conv`/`_act`, fla's chunk kernel, qsa's `_attend`/`_prep`, `_mix_out`) in the first 33K
-  one. *The fix:* a full warm-up records which of its steps loaded a module (a load count from `platform`, which already
-  reads Triton's cache for the marker: Triton's `kernel_load_end_hook`), the marker keeps that list (its name moves to
-  `holon-warm3`), and a cached start runs exactly those steps, in their regimes, instead of the first shape alone. Every
-  module the full warm-up loads then loads before the budget's free read (the held-back bytes go to ≈ 0), and a step's
-  kernels are a function of the plan the marker is keyed by. Cost: the steps with loads took 4.2 s of the full warm-up's
-  32.9 s on that lock (27 steps), so a cached start grows from 0.3 s of warm-up to ≈ 4–6 s (≈ +5% of its 95 s start),
-  measured at step 3; ≈ 12–18 core lines. torch's own lazily loaded CUDA modules are outside the count (the first-use
-  milestone's `CUDA_MODULE_LOADING=EAGER` finding stands).
+  the RTX A5000 with the RTX 3090's lock (Triton's load hook;
+  `local/evidence/edge_firstuse_rtx-a5000_2026-12-15.json`): a full warm-up loads 77 modules and no request after it
+  loads any (1K, 1K, 3K, 1K, 8K, 33K); a cached start loads 12 in its warm-up, then `_paged_prefill` in the first 1K
+  request (+16 ms to it against the full start's same request; the RTX 4090's K2 spans showed 28–46 ms) and 12 more
+  (hc's `_down_x3`, `_up_mix_x3`, `_mm3`, gdn's `_conv`/`_act`, fla's chunk kernel, qsa's `_attend`/`_prep`,
+  `_mix_out`) in the first 33K one (+103 ms). *The fix:* a full warm-up records which of its steps loaded a module —
+  each by content (shape index, rows, start, the publishes, `n_decode`, its sampler variant), not loop position (the
+  publish set's order follows string-hash randomization and the variant follows the shape index), in both phases (the
+  eager steps and the head chunks and decode/verify steps after them, which a cached start skips today and whose
+  modules would otherwise load in graph capture, after the free read); `state_memory` given or measured joins the
+  marker's key, since a measured start's `_peak` loads modules a given one never runs — (a load count from `platform`,
+  which already reads Triton's cache for the marker: Triton's `kernel_load_end_hook`), the marker keeps that list (its
+  name moves to `holon-warm3`), and a cached start runs exactly those steps, in their regimes, instead of the first
+  shape alone. Every module the full warm-up loads then loads before the budget's free read (the held-back bytes go to
+  ≈ 0), and a step's kernels are a function of the plan the marker is keyed by. Cost: the steps with loads took 4.2 s
+  of the full warm-up's 32.9 s on that lock (27 steps), so a cached start grows from 0.3 s of warm-up to ≈ 4–6 s: ≈
+  +5% of the A5000's 95 s cached start, ≈ 8–12% of the RTX 5090's 45–55 s. Measured at step 3 on the RTX 5090 and the
+  RTX 3090 from the start's phase lines; over 12 s on either, the lead escalates. The load count is the Executor's:
+  `platform` adds Triton's hook (a process-global chain) only around a full warm-up and removes it in `finally`, so
+  engines in one process (tests, the tune's arms) never stack hooks; the marker path runs on CUDA only, so the CPU
+  proof unit-tests record and replay with an injected count the toy kernel bumps at a later shape, and the Triton
+  binding itself is proved by bar 10's GPU check. With every module loaded in the warm-up, `Executor.warm`'s hold-back
+  of the modules a cached start has not loaded yet (`max(0, loaded - took)`, `executor.py:406-414`) is ≈ 0 by
+  construction and is deleted, a superseded path spent once, here (`loaded`, which the slack uses, stays). ≈ 12–18
+  core lines added, ≈ 4–6 deleted. The marker's new name means one full warm-up (≈ 33 s on the RTX 3090's lock) on
+  each user's first start after upgrading; the README's start-time note says so. torch's own lazily loaded CUDA
+  modules are outside the count (the first-use milestone's `CUDA_MODULE_LOADING=EAGER` finding stands).
 - (v) `hc_triton`'s `_mix_rows` variants (t = 2..16; ≈ 85 of 139 s on an RTX A5000 with the RTX 3090's lock,
   `v1-first-use-jit.md:155-158`) enumerated and warmed through the helper, if step 0 shows them on the RTX 5090's path
   (its lock runs `hc.verify = tc`).
 
-Bar 10's branches, fixed now: P0 = (i)–(iii) and (v); (iv) is taken regardless. If P0 misses 150 s, P1 (an additive warm-up hook: plugins return compile
-thunks, core runs them in a pool, naming no compiler; ≈ 15–20 core lines) is built only if §7's count with it stays ≤
-5,940. If P0 misses and P1 does not fit (coordinator, 2026-12-15): P1 goes in with an offsetting core deletion only if that
-deletion is a genuine simplification a reviewer would accept on its own merits (dead code, duplicated logic, a superseded
-path; no line-golfing, joined statements or core logic moved into a plugin to save lines); otherwise bar 10 is recorded
-as missed with the measured start and P0's breakdown, and P1 waits for the core-budget discussion with bundle B. D9
-(iv)'s ≈ 4–6 s on warm starts is accepted (coordinator, 2026-12-15). P2 (recorded
-specializations replayed) is out of scope.
+Bar 10's branches, fixed now: P0 = (i)–(iii) and (v); (iv) is taken regardless. If P0 misses 150 s, P1 (an additive
+warm-up hook: plugins return compile thunks, core runs them in a pool, naming no compiler; ≈ 15–20 core lines) is
+built only if §7's count with it stays ≤ 5,940. If P0 misses and P1 does not fit (coordinator, 2026-12-15): P1 goes in
+with an offsetting core deletion only if that deletion is a genuine simplification a reviewer would accept on its own
+merits (dead code, duplicated logic, a superseded path; no line-golfing, joined statements or core logic moved into a
+plugin to save lines); otherwise bar 10 is recorded as missed with the measured start and P0's breakdown, and P1 waits
+for the core-budget discussion with bundle B. D9 (iv)'s ≈ 4–6 s on warm starts is accepted (coordinator, 2026-12-15).
+P2 (recorded specializations replayed) is out of scope.
 
 **D10 — The opt-in long context on 16–24 GB cards is a measured statement, not a lock.** Bar 12's numbers go in the
 README under "long context on 16–24 GB cards: one flag, at this cost" — the flag, the cost at 1K/4K/32K, the free VRAM
@@ -315,26 +338,28 @@ no extra lock.
 
 - K1: the trunk's bits are unchanged, so L2 is bit-equal at one config (bar 2). The snapshot trace moves (the
   acceptance pattern changes the step schedule), which a first lock records anyway. Greedy verification keeps the
-  target's tokens; on the GPU outputs agree with today's lock up to the rounding of a position computed in another pass
-  or column (the class of mtp against hybrid, `m04-spec.md:34-39`).
+  target's tokens; on the GPU outputs agree with today's lock up to the rounding of a position computed in another
+  pass or column (the class of mtp against hybrid, `m04-spec.md:34-39`).
 - K3: exact in law (every emitted token is the sampler's at its column; a draft only sets `n_accept`); the subset's
   logits equal the full head's at its rows (same GEMV, row-independent: bar 6 on the GPU). Turning it on moves the
   trace: an approval with L2 in reference form (lock 2).
-- K5, the fixes, P0 and D9 (iv) (warm steps on the padding slot) change no outputs: every other lock is predicted to advance on an identical trace with no human;
-  `_score`'s loop change lands only bit-equal (D9).
-- The round: 27 histories advance (all four classes), the four `@1de1def5` Qwen4 histories are superseded (D2), four new
-  Qwen4 histories get lock 1 (bar 2) and lock 2 (the choices). Prediction: 27 advance unattended.
+- K5, the fixes, P0 and D9 (iv) (warm steps on the padding slot) change no outputs: every other lock is predicted to
+  advance on an identical trace with no human; `_score`'s loop change lands only bit-equal (D9).
+- The round: 27 histories advance (all four classes), the four `@1de1def5` Qwen4 histories are superseded (D2), four
+  new Qwen4 histories get lock 1 (bar 2) and lock 2 (the choices). Prediction: 27 advance unattended.
 
 ## 7. Core lines
 
 Today 5,745 of 6,000; the end state must leave ≥ 60 (≤ 5,940). Nominal: D5 18–28 (the per-entry marks replacing the
 positional ones, one start), D6 30–50 (the hook's call, the answer's entries, the shared spill loop with its card,
-`local_model`'s two refusals), D7 2–4, D8 (a) 6–10, D9 (iv) 12–18: 68–110 without P1, 83–130 with it. At the last
-milestone's 2× seam ratio: 136–220, ending at 5,881–5,965 without P1 (the upper end already outside the margin) and up
-to 6,005 with it. At its 4.2× all-told ratio the end would pass 6,000 even without P1: the real risk. Rule: if the count
-passes 5,900 at any step, the lead escalates before adding more, with the cuts in this order, fixed now: (1) P1; (2)
-D6's fallback below a current lock (the answer below a stale lock and with no lock stay); (3) D5's one-start mark (a
-stale entry then rolls back after `rollback_crashes`); (4) D8 (a)'s `/tmp` fallback (then a refusal naming `TMPDIR`).
+`local_model`'s two refusals), D7 2–4, D8 (a) 6–10, D9 (iv) 8–14 net of its deletion: 64–106 without P1, 79–126 with
+it. At the last milestone's 2× seam ratio: 128–212, ending at 5,873–5,957 without P1 (the upper end outside the
+margin) and up to 5,997 with it. At its 4.2× all-told ratio the end would pass 6,000 even without P1: the real risk.
+Rule: if the count passes 5,900 at any step, the lead escalates before adding more, first with genuine simplifications
+(dead code, duplicated logic, a superseded path — the coordinator's test), then with the cuts in this order, fixed
+now: (1) P1; (2) D6's fallback below a current lock (the answer below a stale lock and with no lock stay); (3) D5's
+one-start mark (a stale entry then rolls back after `rollback_crashes`); (4) D8 (a)'s `/tmp` fallback (then a refusal
+naming `TMPDIR`). D9 (iv) and bar 10's check are the coordinator's requirement and are not on the list.
 
 ## 8. Tests (each catches something no existing test does) and steps
 
@@ -343,14 +368,14 @@ stale entry then rolls back after `rollback_crashes`); (4) D8 (a)'s `/tmp` fallb
 | `core/tests/test_plans.py`: the "outdated" case moves to a unit not installed; the stale-unverified test | a stale lock ignored for defaults, or served without its log line / dropped settings |
 | `tools/tests/test_locks.py`: the spike's replacement (current first, stale unverified, not-installed skipped) | the ranking |
 | supervisor toy: a stale entry's failed start rolls back after one try | four full loads before the fallback |
-| `core/tests`: a toy model plugin's `lockless` answer and a dense toy's None (refused after resolution with today's message); the history's entries and per-entry marks, no lock and below a big lock (current and stale); a stale big lock failing with "plugin" whose answer then serves; an answer refused at build costing one load; the hub-id refusal before fetching only past VRAM + RAM | D5/D6's wiring and marks |
+| `core/tests`: a toy model plugin's `lockless` answer and a dense toy's None (refused after resolution with today's message); the history's entries and per-entry marks, no lock and below a big lock (current and stale); a stale big lock failing with "plugin" whose answer then serves; an answer refused at build costing one load; the hub-id refusal before fetching only past VRAM + RAM; the K5 spike's command (a local path, `--no-lock`, `moe.store` given) serving with no refusal | D5/D6's wiring and marks |
 | `core/tests`: a toy plugin raising `torch.OutOfMemoryError` at build is kind "memory" | D7 |
 | `plugins/tests/test_ipc.py`: a 100+-byte `TMPDIR`, paths ≤ 107 bytes, the directory 0700, one zmq pair; a failed `Client` leaves no child or directory | D8 (a) |
 | `std` recurrent kind: a tier bound, `max_seqs` 4, a pinned count 3 → 5 units and the log line | D8 (b) |
 | `plugins/tests/test_mtp.py`: bar 6's drafter-level and identity checks, one module-scoped subset engine on the tiny Qwen4 GGUF; load errors; the GPU glue test extended to the mapped argmax and the N-row head | D3 |
 | `plugins/tests/test_qsa_kernels.py` `test_select_bits_d8(_ties)`, `test_select_warm`: unchanged, run with the pool | D9 (i)(ii) |
 | new: after the hc warm, T = 2..16 steps compile nothing | a missed `_mix_rows` variant (a first-request stall) |
-| `core/tests`: the toy loading at a later shape — a full warm-up records that step in the marker, a cached start runs it, a step after either loads nothing | D9 (iv): a module left to load while serving |
+| `core/tests`: record and replay with an injected count (the marker path is CUDA-only): a toy loading at a later shape and in a decode/verify step — a full warm-up records both by content, a cached start replays them with their own variants, a step after either loads nothing; `state_memory` given and measured key different markers | D9 (iv): a module left to load while serving |
 | `scripts/ci` `check_locks`: a superseded history passes, a missing or outdated successor fails | D2 |
 | `tools/tests`: `--from` (a planned-field flag beside it refused), `--score-only` (recordings saved, no lock written), `--supersedes` and the `draft-vocab` round trip (the model recorded, a same-tokenizer other model's file not auto-tried) on one tiny fixture | D1, D2, D3's tools |
 
@@ -366,21 +391,22 @@ stale entry then rolls back after `rollback_crashes`); (4) D8 (a)'s `/tmp` fallb
 
 ## 9. Risks and deferred items
 
-- **R1 — bar 2 fails** (L2 not bit-equal): more than blk.40 changed or the config differs; the round stops (coordinator).
+- **R1 — bar 2 fails** (L2 not bit-equal): more than blk.40 changed or the config differs; the round stops
+  (coordinator).
 - **R2 — bar 1 at 1K on the 16 and 24 GB cards:** +4% predicted against 1.03; the k and subset rules protect prefill,
   not this margin. A miss is reported with bar 1b's attribution, not tuned around after the fact.
 - **R3 — K3 on the offload cards:** the arena against the saving; the tune may decline on all three (a recorded
   outcome). The RTX 5090 must adopt (bar 4).
 - **R4 — out-of-sample coverage:** a token never seen in ≈ 1M emissions is never drafted; bar 5(b) bounds the cost on
   code.
-- **R5 — stale locks after this milestone:** between propagations every dev commit makes locks stale and they now serve
-  unverified rather than on defaults; tests that assumed defaults move to a not-installed unit.
+- **R5 — stale locks after this milestone:** between propagations every dev commit makes locks stale and they now
+  serve unverified rather than on defaults; tests that assumed defaults move to a not-installed unit.
 - **R6 — start time:** P0 may miss if D9 (ii)'s gate fails and (iii)'s overlap does not hide the 62 s compile; P1
-  depends on §7's margin (the escalation fixed in D9). D9 (iv) adds ≈ 4–6 s to every cached start, the price of no load
-  while serving. The cold page cache is reported only.
+  depends on §7's margin (the escalation fixed in D9). D9 (iv) adds ≈ 4–6 s to every cached start, the price of no
+  load while serving. The cold page cache is reported only.
 - **Deferred:** K2 and its two recorded terms (bundle B); the first-use module load of `_paged_prefill` in a fresh
-  process's first request (K2 spike: 28–46 ms, a load, not a compile; for the first-use work); an index-gather GEMV for
-  the subset (0 extra bytes; if the offload cards decline); a re-quantized smaller subset head; P2.
+  process's first request (K2 spike: 28–46 ms, a load, not a compile; for the first-use work); an index-gather GEMV
+  for the subset (0 extra bytes; if the offload cards decline); a re-quantized smaller subset head; P2.
 
 ## 10. Review log
 
@@ -459,6 +485,28 @@ noted), and the coordinator's first-use item.
 
 Clean in round 2: generality and the ABI addition (B); D2 (A, B); D5's design-text amendments (B); D8 (b) (A); the
 statistics, bar 2's config, bars 5, 7, 12, 13's statistic and the test table (C); the 27-advance prediction (B, C).
+
+**Rev 2 → rev 3** (panel round 3; reports `local/tmp/edge/panel{A,B,C}_rev2.md`; all taken).
+
+| # | Reviewer, severity | Finding | Resolution |
+|---|---|---|---|
+| 1 | A major | The refusal after resolution would refuse user-configured deployments (the K5 spike's own command) | D6: today's exemptions kept, user plugin options exempt; §8 test |
+| 2 | C major | Bar 10's no-load check misses prefix hits, concurrency and the RTX 5090's long regimes; card and cached-start setup unnamed | Bar 10 |
+| 3 | A minor | Steps recorded by loop position (hash-ordered publishes, index-keyed variants) | D9 (iv): by content, replayed with their own variant |
+| 4 | A minor | The record misses the decode/verify phase and `_peak`'s loads | D9 (iv): both phases; `state_memory` given/measured in the marker key |
+| 5 | A minor | A bench-process hook cannot see a spawned engine | Bar 10: in-process engine |
+| 6 | A minor, B minor | Process-global hook; CPU proof cannot reach the CUDA-only marker path | D9 (iv): added and removed around the warm-up; injected count |
+| 7 | A minor | (iii): bind-time variants cannot cover shape-dependent ones | D9 (iii) |
+| 8 | B minor | Deletions before cuts; the hold-back return superseded by (iv) | §7; D9 (iv) counts it net, spent once |
+| 9 | B minor | `Spills`' `card` docstring | D6 |
+| 10 | B minor | The marker rename costs one full warm-up after upgrading | D9 (iv); README |
+| 11 | C minor | (iv)'s gains and cost misquoted; the RTX 5090's share | D9 (iv): +16 ms / +103 ms; 8–12% on the RTX 5090; escalate over 12 s |
+| 12 | C minor | The speed gate's harness | D9 (ii): `bench/qsa_scores.py` |
+| 13 | C minor | "(ii) fails, (iii) on" still misses | Bar 10's prediction |
+| 14 | C minor | Bar 3 mixes baselines | Bars 3a/3b |
+
+Clean in round 3: B (major-free; 088dde82 clean); the rollback walk with per-entry marks (A, against
+`supervisor.py:339-371`); (iv) moves no outputs or pools (C).
 
 ## 11. Record
 
