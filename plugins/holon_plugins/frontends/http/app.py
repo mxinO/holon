@@ -13,7 +13,10 @@ from holon.api import EngineClient, FrontendBundle
 
 from . import anthropic, openai, responses
 from .pipeline import Efforts
+from .warm import Warm
 from .web import BadRequest
+
+WARM_PREFIX = 4096     # `http.warm_prefix`'s default
 
 
 def served_id(model_name: str) -> str:
@@ -23,9 +26,10 @@ def served_id(model_name: str) -> str:
 
 
 def build_app(client: EngineClient, bundle: FrontendBundle, drop_billing_header: bool = True,
-              model_id: str | None = None) -> FastAPI:
+              model_id: str | None = None, warm_prefix: int = WARM_PREFIX) -> FastAPI:
     """`drop_billing_header`: drop Claude Code's per-request billing-header system block (D7; counted in /metrics).
-    `model_id`: the id served (default `served_id` of the bundle's model name)."""
+    `model_id`: the id served (default `served_id` of the bundle's model name). `warm_prefix`: the fewest tokens of a
+    new conversation's shared prefix that are warmed (`warm.py`; counted in /metrics), 0 for none."""
     model_id = model_id or served_id(bundle.model_name)
     app = FastAPI(title="Holon")
     started = int(time.time())
@@ -59,7 +63,8 @@ def build_app(client: EngineClient, bundle: FrontendBundle, drop_billing_header:
                                             "owned_by": "holon"}]}
 
     efforts = Efforts(bundle)                             # the template's effort levels, read once, when needed
-    app.include_router(openai.router(client, bundle, model_id, efforts))
-    app.include_router(anthropic.router(client, bundle, model_id, drop_billing_header, counters, efforts))
-    app.include_router(responses.router(client, bundle, model_id, efforts))
+    warm = Warm(client, warm_prefix, counters)
+    app.include_router(openai.router(client, bundle, model_id, efforts, warm))
+    app.include_router(anthropic.router(client, bundle, model_id, drop_billing_header, counters, efforts, warm))
+    app.include_router(responses.router(client, bundle, model_id, efforts, warm))
     return app

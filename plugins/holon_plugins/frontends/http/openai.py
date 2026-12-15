@@ -29,6 +29,7 @@ from holon.api import (
 from .pipeline import Blocks, Chat, Efforts, pieces
 from .schemas import ChatRequest, CompletionRequest, GenerationRequest
 from .stream import Piece, cached, generate
+from .warm import Warm
 from .web import BadRequest, EventStream, collect, failure, rejected, unless_disconnected
 
 # A token's logprob row: its text, its logprob (None for the unscored first prompt token) and the ranked top-k.
@@ -36,7 +37,8 @@ Row = tuple[str, float | None, list[tuple[str, float]] | None]
 MASKED = -9999.0       # the logprob reported for a token a constrained request may not take (−inf: not JSON)
 
 
-def router(client: EngineClient, bundle: FrontendBundle, model_id: str, efforts: Efforts) -> APIRouter:
+def router(client: EngineClient, bundle: FrontendBundle, model_id: str, efforts: Efforts, warm: Warm
+           ) -> APIRouter:
     r = APIRouter()
     tok = bundle.tokenizer
 
@@ -57,7 +59,7 @@ def router(client: EngineClient, bundle: FrontendBundle, model_id: str, efforts:
     async def chat(req: ChatRequest, request: Request) -> Response:
         prepared = Chat(bundle, req.conversation(), efforts)
         rid, params = f"chatcmpl-{uuid.uuid4().hex}", req.params(prepared.ext)
-        gen = pieces(client, bundle, prepared, params, rid, req.stops)
+        gen = pieces(client, bundle, prepared, params, rid, req.stops, warm)
         return await _respond(request, req, ChatCompletion(tok), [gen], rid, len(prepared.ids), params.n)
 
     async def _respond(request: Request, req: GenerationRequest, fmt: ChatCompletion | Completion,

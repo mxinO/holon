@@ -380,6 +380,78 @@ def test_usage_reports_the_prompt_tokens_the_cache_served_and_the_reasoning_toke
     assert (usage["input_tokens"], usage["cache_read_input_tokens"]) == (n_prompt - 4, 4)
 
 
+class SlowWarm(FakeEngine):
+    """A warm (one token) still runs when the first turns that share its prefix arrive."""
+
+    async def generate(self, token_ids, params, rid=None, resume_output=0):
+        if params.max_tokens == 1:
+            await asyncio.sleep(0.05)
+        async for d in super().generate(token_ids, params, rid, resume_output):
+            yield d
+
+
+def test_new_conversations_started_together_warm_their_shared_prefix_once():
+    """First turns sharing a long system prompt, sent at once through every dialect (K6): the prefix — the prompt up
+    to where another user message would render differently — goes to the engine alone first (one greedy token) and
+    once, the requests after it, each sent unchanged. A later first turn the cache still serves at least that hit
+    goes straight on; one served less warms again, and a late report of the dropped warm changes nothing; a later
+    turn or a short prefix never warms; warms the next request does not hit at all, three in a row, turn warming
+    off."""
+    import types
+
+    import httpx
+    from holon_plugins.frontends.http.warm import Warm
+
+    system = "You are a careful agent. " * 4
+    head = list(f"<system>{system}<user>".encode())
+    engine = SlowWarm(max_prompt=4096, cached=len(head))
+    app = build_app(engine, Bundle(), warm_prefix=64)
+
+    async def send(*bodies):
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://t") as client:
+            return await asyncio.gather(*(client.post(path, json=body) for path, body in bodies))
+
+    def chat(task, system=system, turns=()):
+        return "/v1/chat/completions", {"messages": [{"role": "system", "content": system}, *turns,
+                                                     {"role": "user", "content": task}]}
+
+    def warms():
+        return [ids for ids, params, _ in engine.requests if params.max_tokens == 1]
+
+    tasks = [chat("Task 1"), chat("Task 2"), ("/v1/messages", {"system": system, "max_tokens": 64, "messages": [
+        {"role": "user", "content": "Task 3"}]}), ("/v1/responses", {"instructions": system, "input": "A task"})]
+    answers = asyncio.run(send(*tasks))
+    assert [r.status_code for r in answers] == [200] * 4
+    assert answers[0].json()["choices"][0]["message"]["content"] == OUTPUTS[0]
+    assert answers[2].json()["content"] == [{"type": "text", "text": OUTPUTS[0]}]
+    (warm, warm_params, _), *firsts = engine.requests
+    assert warm == head and (warm_params.temperature, warm_params.max_tokens) == (0.0, 1)
+    assert sorted(bytes(ids).decode() for ids, _, _ in firsts) == [
+        f"<system>{system}<user>{task}<assistant>" for task in ("A task", "Task 1", "Task 2", "Task 3")]
+    asyncio.run(send(chat("Task 5"), chat("Next", turns=[{"role": "user", "content": "Hi"},
+                                                         {"role": "assistant", "content": "Hello"}]),
+                     chat("Task 6", system="Short.")))
+    assert len(warms()) == 1                     # served, a later turn, a short prefix
+    engine.cached -= 16
+    asyncio.run(send(chat("Task 7")))            # served less: the cache dropped it
+    asyncio.run(send(chat("Task 8")))
+    assert warms() == [head, head]
+    engine.cached = 0
+    for i in range(OFF := 4):
+        asyncio.run(send(chat("Task", system=system + f"Other {i}.")))
+    assert len(warms()) == 2 + OFF - 1
+    assert TestClient(app).get("/metrics").json()["prefix_warms"] == 2 + OFF - 1
+
+    warm = Warm(engine, 4, {})                   # a late report of a dropped warm
+    prompt = types.SimpleNamespace(ids=list(range(10)), prefix=lambda: list(range(8)))
+    old = asyncio.run(warm.ready(prompt))
+    warm.report(old, 8)
+    warm.report(old, 0)
+    new = asyncio.run(warm.ready(prompt))
+    warm.report(old, 0)
+    assert new is not old and warm.warmed[new.key] is new and warm.missed == 0
+
+
 def test_chat_stream_n2_usage(http):
     r = http.post("/v1/chat/completions", json={
         "messages": [{"role": "user", "content": "Hi"}], "n": 2, "stream": True,
@@ -442,7 +514,8 @@ def test_models_health_metrics(http, engine, bundle, monkeypatch):
 
     assert [m["id"] for m in http.get("/v1/models").json()["data"]] == ["toy"]
     assert http.get("/health").status_code == 200
-    assert http.get("/metrics").json() == {"waiting": 0, "running": 1, "billing_headers_dropped": 0}
+    assert http.get("/metrics").json() == {"waiting": 0, "running": 1, "billing_headers_dropped": 0,
+                                           "prefix_warms": 0}
     monkeypatch.setattr(bundle, "model_name", "org/repo/Qwen3-8B-Q4_K_M")
     for model_id, want in ((None, "Qwen3-8B-Q4_K_M"), ("mine", "mine")):
         client = TestClient(build_app(engine, bundle, model_id=model_id))
@@ -926,7 +999,8 @@ def _snapshot(name):
                                                ("Qwen3.8-27B", "qwen3_5", "qwen_xml@2")])
 def test_bundle_formats_follow_the_template(name, module, fmt):
     """A bundle names the format its template writes (R §4.1); a call sent with JSON-text arguments (OpenAI's wire
-    form, which the XML templates refuse) renders, and the frontend's parser reads the rendered call back."""
+    form, which the XML templates refuse) renders, and the frontend's parser reads the rendered call back. A first
+    turn's shared prefix (K6) holds the system prompt and the tools and stops where the user's text starts."""
     import importlib
     import types
 
@@ -946,6 +1020,10 @@ def test_bundle_formats_follow_the_template(name, module, fmt):
     text = bundle.tokenizer.decode(ids)
     rendered = text[text.rindex("<tool_call>"):].rstrip()               # the template lists the format first
     assert _answer(_coalesced(TOOLS[fmt]([WEATHER]).feed(rendered, final=True))) == [("call", "get_weather", args)]
+    chat = Chat(bundle, Conversation([{"role": "system", "content": "Be brief."}, {"role": "user", "content": "Hi"}],
+                                     [WEATHER]))
+    prefix = bundle.tokenizer.decode(chat.prefix())
+    assert "Be brief." in prefix and "get_weather" in prefix and prefix + "Hi" in bundle.tokenizer.decode(chat.ids)
 
 
 PI_TOOLS = [{"type": "function", "function": {"name": "read", "description": "Read a file", "strict": False,

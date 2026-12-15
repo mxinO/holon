@@ -1,0 +1,435 @@
+{
+ "what": "K6: the HTTP frontend warms a new conversation's shared system/tools prefix once (http.warm_prefix, default 4096; arm 'off' = 0)",
+ "date": "2026-12-15",
+ "gpu": "RTX A5000",
+ "commit": "the branch's commit; fan-out and trace measured at its pre-squash commit f59b0234 (the same plugin code), the bounded check at 86fe5450 (the same plugin code)",
+ "model": "unsloth/Qwen4-35B-A3B-GGUF UD-Q4_K_XL, revision 85a51187d937d87d799be9a10fa30732ee31432c",
+ "lock": "plans/unsloth/Qwen4-35B-A3B-GGUF/Qwen4-35B-A3B-UD-Q4_K_XL@1de1def5050b865f/rtx-3090/cu130-torch2.11/11.lock (the RTX 3090's, borrowed: sm_86); plan sha256:854dc6ededbdf6e8066765981ed4adce9dff62a1ef7102c5745c68d2ef823f04 in both arms",
+ "arms": {
+  "warm": "holon serve <model gguf> --host 127.0.0.1 --port {port}",
+  "off": "the same + --plugin-options http.warm_prefix=0"
+ },
+ "harness": "bench/agent_bench.py run --rounds 3 (ABBA, a fresh server per arm and round); report --ref off",
+ "fanout": {
+  "trace": "agent_bench format, seed 6: per phase 4 first turns sent at once, sharing a system prompt of ~16.0K tokens (the agent bench's instructions and 11 tool definitions in the system message plus project notes of natural text), each with its own ~0.85K-token task, max_tokens 200, greedy; 3 timed phases (distinct prefixes) per server plus an untimed warm-up fan-out on another prefix",
+  "trace_sha256": "0d60cdfd55f7f0bf0a35738e381aec027fe72e7f75cbdcd4ebb1289b5f88a777",
+  "metric": "all_first_s: from the first send to the last sibling's first content chunk; total_s: the phase's wall (all 4 replies done)",
+  "per_round_median": {
+   "warm": {
+    "all_first_s": [
+     6.994,
+     6.916,
+     6.79
+    ],
+    "total_s": [
+     8.851,
+     8.538,
+     8.592
+    ]
+   },
+   "off": {
+    "all_first_s": [
+     13.73,
+     13.936,
+     13.554
+    ],
+    "total_s": [
+     15.492,
+     15.671,
+     15.386
+    ]
+   }
+  },
+  "median": {
+   "warm": {
+    "all_first_s": 6.908,
+    "total_s": 8.594
+   },
+   "off": {
+    "all_first_s": 13.666,
+    "total_s": 15.425
+   }
+  },
+  "cells": {
+   "warm": [
+    {
+     "round": 0,
+     "phase": "fan1",
+     "all_first_s": 7.091,
+     "total_s": 8.914,
+     "cached": [
+      16064,
+      16064,
+      16064,
+      16064
+     ]
+    },
+    {
+     "round": 0,
+     "phase": "fan2",
+     "all_first_s": 6.79,
+     "total_s": 8.669,
+     "cached": [
+      16064,
+      16064,
+      16064,
+      16064
+     ]
+    },
+    {
+     "round": 0,
+     "phase": "fan3",
+     "all_first_s": 6.994,
+     "total_s": 8.851,
+     "cached": [
+      16064,
+      16064,
+      16064,
+      16064
+     ]
+    },
+    {
+     "round": 1,
+     "phase": "fan1",
+     "all_first_s": 7.001,
+     "total_s": 8.294,
+     "cached": [
+      16064,
+      16064,
+      16064,
+      16064
+     ]
+    },
+    {
+     "round": 1,
+     "phase": "fan2",
+     "all_first_s": 6.798,
+     "total_s": 8.594,
+     "cached": [
+      16064,
+      16064,
+      16064,
+      16064
+     ]
+    },
+    {
+     "round": 1,
+     "phase": "fan3",
+     "all_first_s": 6.916,
+     "total_s": 8.538,
+     "cached": [
+      16064,
+      16064,
+      16064,
+      16064
+     ]
+    },
+    {
+     "round": 2,
+     "phase": "fan1",
+     "all_first_s": 6.79,
+     "total_s": 8.592,
+     "cached": [
+      16064,
+      16064,
+      16064,
+      16064
+     ]
+    },
+    {
+     "round": 2,
+     "phase": "fan2",
+     "all_first_s": 6.627,
+     "total_s": 8.455,
+     "cached": [
+      16064,
+      16064,
+      16064,
+      16064
+     ]
+    },
+    {
+     "round": 2,
+     "phase": "fan3",
+     "all_first_s": 6.908,
+     "total_s": 8.656,
+     "cached": [
+      16064,
+      16064,
+      16064,
+      16064
+     ]
+    }
+   ],
+   "off": [
+    {
+     "round": 0,
+     "phase": "fan1",
+     "all_first_s": 10.435,
+     "total_s": 12.138,
+     "cached": [
+      0,
+      1472,
+      16064,
+      16064
+     ]
+    },
+    {
+     "round": 0,
+     "phase": "fan2",
+     "all_first_s": 16.951,
+     "total_s": 18.745,
+     "cached": [
+      1472,
+      1472,
+      1472,
+      1472
+     ]
+    },
+    {
+     "round": 0,
+     "phase": "fan3",
+     "all_first_s": 13.73,
+     "total_s": 15.492,
+     "cached": [
+      1472,
+      1472,
+      1472,
+      16064
+     ]
+    },
+    {
+     "round": 1,
+     "phase": "fan1",
+     "all_first_s": 10.451,
+     "total_s": 12.217,
+     "cached": [
+      0,
+      1472,
+      16064,
+      16064
+     ]
+    },
+    {
+     "round": 1,
+     "phase": "fan2",
+     "all_first_s": 16.962,
+     "total_s": 18.884,
+     "cached": [
+      1472,
+      1472,
+      1472,
+      1472
+     ]
+    },
+    {
+     "round": 1,
+     "phase": "fan3",
+     "all_first_s": 13.936,
+     "total_s": 15.671,
+     "cached": [
+      1472,
+      1472,
+      1472,
+      16064
+     ]
+    },
+    {
+     "round": 2,
+     "phase": "fan1",
+     "all_first_s": 10.335,
+     "total_s": 12.191,
+     "cached": [
+      0,
+      1472,
+      16064,
+      16064
+     ]
+    },
+    {
+     "round": 2,
+     "phase": "fan2",
+     "all_first_s": 13.554,
+     "total_s": 15.386,
+     "cached": [
+      1472,
+      1472,
+      1472,
+      16064
+     ]
+    },
+    {
+     "round": 2,
+     "phase": "fan3",
+     "all_first_s": 13.666,
+     "total_s": 15.425,
+     "cached": [
+      1472,
+      1472,
+      1472,
+      16064
+     ]
+    }
+   ]
+  },
+  "prefix_warms_per_server": {
+   "warm": 4,
+   "off": 0
+  },
+  "replies": {
+   "identical_across_arms": "0/36",
+   "identical_within_warm_rounds": "0/12",
+   "identical_within_off_rounds": "1/12",
+   "first_divergent_word_p50": {
+    "within_off": 10.0,
+    "within_warm": 24.5,
+    "across": 8.0
+   }
+  }
+ },
+ "agent_trace": {
+  "trace": "the agent bench's trace (v1-agent-bench.md: seed 0, Qwen4's tokenizer), as v1-qwen4-agents.md runs it",
+  "trace_sha256": "e4b6b6207e78d9dc94a74c69526053ee34b836fd4af089ede987c952a13154ab",
+  "total_wall_s": {
+   "warm": [
+    215.437,
+    211.474,
+    211.399
+   ],
+   "off": [
+    216.864,
+    218.486,
+    216.723
+   ]
+  },
+  "paired_ratio_warm_over_off": [
+   0.9934,
+   0.9679,
+   0.9754
+  ],
+  "reread_tokens_per_run": {
+   "warm": [
+    153582,
+    153582,
+    153582
+   ],
+   "off": [
+    182318,
+    182318,
+    182318
+   ]
+  },
+  "prefix_warms_per_server": {
+   "warm": 4,
+   "off": 0
+  },
+  "report_table": {
+   "warm": {
+    "ttft_p50_s_abc": [
+     0.568,
+     3.518,
+     0.491
+    ],
+    "decode_tps_abc": [
+     160.2,
+     96.8,
+     159.4
+    ]
+   },
+   "off": {
+    "ttft_p50_s_abc": [
+     0.579,
+     3.619,
+     0.492
+    ],
+    "decode_tps_abc": [
+     162.0,
+     99.8,
+     156.2
+    ]
+   }
+  },
+  "replies_vs_off": {
+   "ref": "off",
+   "arms": {
+    "warm": {
+     "cold": {
+      "requests": 36,
+      "prefix_words_p10": 8.0,
+      "prefix_words_p50": 29.0,
+      "identical": 1.0
+     },
+     "warm": {
+      "requests": 252,
+      "prefix_words_p10": 0.0,
+      "prefix_words_p50": 1.0,
+      "identical": 0.012
+     }
+    }
+   }
+  },
+  "replies_within_arm_identical": {
+   "off": "225/288",
+   "warm": "244/288"
+  },
+  "replies_across_arms_identical": "39/288"
+ },
+ "notes": [
+  "Requests are unchanged by the warm (CPU test: the exact prompts reach the engine); requests served from no cache are identical across arms (36/36). Requests that read the shared prefix read KV and checkpoints computed by the warm (the prefix alone, its last prefill chunk shorter) rather than by the first full request, so their greedy replies differ from the off arm's as prefix-cache paths do (design 7.10: bounded, not bit-identical; the bounded judge passes the warm, above); concurrent fan-outs are not reproducible run to run in either arm (batch composition).",
+  "The prior partial run (pre-review code, fan-out rounds 0-1) gave the same fan-out numbers (warm 6.99 / 8.87 s, off 13.8 / 15.6 s) and is not used."
+ ],
+ "bounded": {
+  "what": "holon_judge bounded at the lock (its engine table and kernel pins, as `bounded --lock`), the prefix warm against no warm; the warm is the frontend's, so a local driver reuses bounded.compare_configs (floor, margins, reference engine) and adds one configuration: before the first wave the shared system prompt is sent alone (greedy, max_tokens 1) and the wave follows once it finished",
+  "engine_args": "--host-memory 54000000000 over 11.lock (the RTX 3090's, borrowed)",
+  "trace": "16 sessions x 4 turns, 128 greedy tokens a turn; system prompt 6,000 tokens (not a multiple of the 4,096-token prefill step) from judge/prompts/v1-long.jsonl (recall-8k for the plain run, math-think-12k for the logprob run, so each run starts uncached); user chunks the first 96 tokens of judge/prompts/v1-qwen3_5.jsonl's prompts",
+  "warms": "2 in the warm configuration (one per run), 0 elsewhere",
+  "results": {
+   "baseline": {
+    "top1": 0.9461669921875,
+    "top1_se": 0.007377128229343069,
+    "confident": 0.9538557213930349,
+    "kl_p50": 0.003583544653304781,
+    "kl_p99": 1.5483039320937975,
+    "tokens_saved": 0,
+    "margins": {
+     "top1": 0.026082086983255964,
+     "confident": 0.025085312208584648,
+     "kl_p50": 0.003583544653304781,
+     "kl_p99": 1.5483039320937975
+    },
+    "passed": true
+   },
+   "prefix on, depth 1": {
+    "top1": 0.947265625,
+    "top1_se": 0.004921719987638341,
+    "confident": 0.9546076358661858,
+    "kl_p50": 0.002195229924381227,
+    "kl_p99": 1.4198584696899939,
+    "tokens_saved": 508352,
+    "margins": {
+     "top1": 0.026082086983255964,
+     "confident": 0.025085312208584648,
+     "kl_p50": 0.003583544653304781,
+     "kl_p99": 1.5483039320937975
+    },
+    "passed": true
+   },
+   "prefix on, depth 1, warm": {
+    "top1": 0.9451904296875,
+    "top1_se": 0.005528496036904979,
+    "confident": 0.9542003733665214,
+    "kl_p50": 0.001948410483249885,
+    "kl_p99": 1.384355478738363,
+    "tokens_saved": 635328,
+    "margins": {
+     "top1": 0.026082086983255964,
+     "confident": 0.025085312208584648,
+     "kl_p50": 0.003583544653304781,
+     "kl_p99": 1.5483039320937975
+    },
+    "passed": true
+   }
+  },
+  "passed": true
+ }
+}
