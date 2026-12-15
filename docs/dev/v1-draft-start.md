@@ -673,9 +673,36 @@ recorded first launch also loaded in that warm-up (D9 (iv); asserted in the two-
       ≥ 0.995 at all three that gains decode) ships `62dfc2f6`, the only file in `vocab/`, so every card's tune A/Bs it
       alone.
   - Verification is greedy over the target's logits, so drafts change only how many tokens a verify pass carries. The
-    differing outputs above are read as that width's numerics moving an argmax (deterministic, the same token in every
-    round, only in the arm whose drafts are rejected most). This is not proven at the logits. "Outputs equal" in
-    bar 5 is therefore measured, not guaranteed by construction.
+    differing outputs above are that width's numerics moving an argmax at a near-tie. Acceptance confirmed this at
+    the logits; see the divergence entry below.
+- **Divergence checks** (coordinator, 2026-12-15; RTX 5090, 3.lock, at acceptance):
+  - **Speculation off against on.** On the `offload_ctx` spans 0–5 at 1K / 4K / 32K, plain greedy decoding's reply
+    differs from **both** the full head's speculating reply and the subset's, on all 18 spans. The first difference
+    comes at tokens 1–80 (median 6.5). The full head and the subset agree on 17 of 18.
+  - So greedy output already depends on the verify width without the subset. This predates the milestone, and it is
+    m04-spec's contract: speculation is bounded, not bitwise.
+  - **Top-2 logit gaps.** The verify hook runs eagerly here, and its ids equal the served ones. At each first
+    difference, the gap between the top two logits under each arm's verify width is:
+
+    | divergence | position | gap, one arm / the other |
+    |---|---|---|
+    | full head against `27e46ded` | span 1024/1, token 229 | 0.041 / 0.040 (the pick flips) |
+    | full head against `27e46ded` | span 4096/2, token 129 | 0.143 / 0.036 |
+    | full head against `62dfc2f6` | span 4096/3, token 139 | 0.023 / 0.18 |
+    | speculation off against on | three spans | 0.054, 0.075, 0.618 |
+
+    Every difference is a near-tie: the arms' logits differ because verify passes of other widths wrote the earlier
+    KV.
+- **Bar 5's "outputs equal per span" clause** (coordinator, 2026-12-15): kept as written. Each difference below is a
+  near-tie, and the evidence above shows speculation on and off differ without the subset.
+  - 5 (a): met, 27 of 27 span-rounds on every card's tune A/B.
+  - 5 (b) on the RTX 5090: **missed on 8 of 214 spans** (3.7 %), over all three held-out pools. Tokens per pass
+    passes at 0.9969; on the 58-span set the other cards run, it is 0.9971 with outputs equal on 58 of 58.
+  - 5 (c) on the RTX 5090: **missed on 1 of 24 requests**. Tokens per pass passes at 0.9989.
+  - On the 8 spans of 5 (b): both arms are deterministic, and plain greedy equals the subset on 1, follows the full
+    head further on 2, and parts from both on 5.
+- Follow-up for future bars: per-span output equality across verify widths is not a test of drafting correctness; it
+  measures numerics. A drafting change is judged by tokens per pass and the bounded judge (m04-spec's contract).
 - Bar 5 (a) is recorded as **missed on the RTX 4090 and the RTX 5080, each at its adopted k = 3** (coordinator,
   2026-12-15). **The pattern: both k = 3 cards miss, and both k = 2 cards pass** (RTX 5090 0.9968, RTX 3090 0.9991).
 

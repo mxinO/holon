@@ -676,6 +676,12 @@ outside the HF cache is hashed once to find its lock; the hash is remembered in 
 - **Traces are run-identical on one machine, not across machines:** two RTX 3090 desktops recorded different
   Qwen3.8-27B snapshot traces at the same lock, both within the judge's L2 budget (`docs/dev/release.md` §19.1), and
   so did Qwen4-35B-A3B's (`docs/dev/v1-qwen4-35b.md` §12).
+- **Speculation is bounded, not bitwise:** a speculating lock emits only the model's own greedy choices, but the
+  width of a verify pass (how many drafts it checks) moves a logit's last bits. At a near-tie, its reply can part from
+  plain greedy decoding's, or from another drafter's. On the RTX 5090's Qwen4-35B-A3B lock, turning speculation off
+  changed the reply on all 18 raw-text spans measured, first at tokens 1–80. Every first difference examined was at
+  a top-2 logit gap of 0.02–0.62 (`docs/dev/v1-draft-start.md` §11). The judge checks speculation within bounds
+  (`holon_judge bounded`).
 - **No authentication:** the server checks no API key; do not expose it beyond a trusted network.
 - **Every start compiles FlashInfer's CuTe DSL norms** in memory (about 1 s; First start).
 - **M0.6's low-precision files on the RTX 5090 and RTX 3090** (8B NVFP4 and FP8, 30B NVFP4, 30B MXFP4_MOE) run with
