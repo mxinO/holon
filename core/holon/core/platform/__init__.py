@@ -9,7 +9,8 @@ import pathlib
 import re
 import time
 import types
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterator, Sequence
+from typing import Any
 
 import torch
 
@@ -117,6 +118,28 @@ def jit_cache() -> tuple[pathlib.Path, str] | None:
 def jit_entries(path: pathlib.Path) -> set[str]:
     """What a JIT cache directory holds: a compile adds an entry."""
     return set(os.listdir(path)) if path.is_dir() else set()
+
+
+@contextlib.contextmanager
+def jit_kernels(source: Any = None) -> Iterator[tuple[set, set]]:
+    """The JIT compiler's (Triton's) kernels launched and those loaded inside the block, by their loaded function
+    (each variant is one): its hooks are in a process-global chain, so they are added for the block only (no launch
+    outside it pays for them, and engines never stack them). `source`: the chains (Triton's runtime knobs; a test's
+    own); empty sets where it is not installed."""
+    launched, loaded = set(), set()
+    if source is None:
+        with contextlib.suppress(ImportError):
+            from triton import knobs
+            source = knobs.runtime
+    hooks = ((source.launch_enter_hook, lambda meta: launched.add(meta.get()["function"])),
+             (source.kernel_load_end_hook, lambda module, function, *_: loaded.add(function))) if source else ()
+    for chain, hook in hooks:
+        chain.add(hook)
+    try:
+        yield launched, loaded
+    finally:
+        for chain, hook in hooks:
+            chain.remove(hook)
 
 
 def free_memory(device: torch.device) -> int:

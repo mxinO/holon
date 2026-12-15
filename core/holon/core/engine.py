@@ -286,16 +286,18 @@ class Engine:
                                  shared=self.shared + [self.tier] * (self.tier is not None))   # its step hooks
         if cfg.clamp_context and hasattr(self.tier, "host_floor"):   # live context first, then the tier's floor
             self.ledger.host_reserve = self.tier.host_floor(self._tier_ctx(attach=False))
-        # Nothing compiles while serving (design §7.4): the start runs every eager step shape first (`warm_up`), or,
-        # where a marker says an earlier start of this plan compiled nothing, one step (its plugins' first-call warms).
-        marker, cached = self._jit_marker() if self.device.type == "cuda" else (None, None)
-        if cached is not None:
-            print("holon: kernels warm (cached)" if cached else "holon: warming up kernels (compiling for this GPU "
-                  "on a first start only; cached afterwards)", file=sys.stderr, flush=True)
-        known = platform.jit_entries(marker.parent) if marker is not None and not cached else None
+        # Nothing compiles or loads while serving (design §7.4): the start runs every eager step shape first
+        # (`warm_up`), or, where a marker says an earlier start of this plan compiled nothing, the steps of it that
+        # first launched a JIT kernel (their modules load, its plugins' first-call warms run).
+        cuda = self.device.type == "cuda"
+        marker, steps = self._jit_marker() if cuda else (None, None)
+        if cuda:
+            print("holon: kernels warm (cached)" if steps is not None else "holon: warming up kernels (compiling for "
+                  "this GPU on a first start only; cached afterwards)", file=sys.stderr, flush=True)
+        known = platform.jit_entries(marker.parent) if marker is not None and steps is None else None
         # The pools' budget, given or measured (measured; or, on a GPU, warmed on the minimum pools first)
-        self.ledger.materialize(self.executor.state_memory(self.ledger, cfg.memory_fraction, cached, cfg.state_memory)
-                                if cached is not None or cfg.state_memory is None else cfg.state_memory)
+        self.ledger.materialize(self.executor.state_memory(self.ledger, cfg.memory_fraction, steps, cfg.state_memory)
+                                if cuda or cfg.state_memory is None else cfg.state_memory)
         if note := self.executor.memory_note:
             print(f"holon: GPU memory: state pools {self.ledger.device_bytes() / 2**30:.2f} GiB = {note}",
                   file=sys.stderr, flush=True)
@@ -309,11 +311,12 @@ class Engine:
         if self.tier is not None:                        # after the final materialize, before graph capture
             self.state.index.restore(self.tier.attach(self._tier_ctx()))
             self.state.index.tier = self.tier
-        if known is not None and platform.jit_entries(marker.parent) == known:
+        if known is not None and platform.jit_entries(marker.parent) == known and self.executor.warm_steps is not None:
             with contextlib.suppress(OSError):           # (a read-only cache: every start warms up)
                 marker.parent.mkdir(parents=True, exist_ok=True)
                 marker.write_text(f"{self.executor.loaded} bytes of kernels loaded; a start of this plan compiled "
-                                  "nothing\n")
+                                  f"nothing; the warm-up's steps that first launched one:\n"
+                                  f"{json.dumps(self.executor.warm_steps)}\n")
         self.executor.capture_graphs()
         if cfg.loop_core is not None:
             platform.pin_loop(cfg.loop_core)
@@ -328,33 +331,35 @@ class Engine:
         # What a request's `SamplingParams.ext` may name: the resources of the plugins this engine runs.
         self._served = {str(r) for name in p.loaded for r in p.installed[name].manifest.provides}
 
-    def _jit_marker(self) -> tuple[pathlib.Path | None, bool]:
+    def _jit_marker(self) -> tuple[pathlib.Path | None, list[list] | None]:
         """The file a start that compiled nothing leaves in the kernels' JIT cache (so clearing the cache clears it),
         named by what its kernels depend on — this engine's plan (the kernels bound at its sites, the settings that
-        shape steps), the bytes of the code that runs (by each file's size and time: the plan's code hash leaves out
-        comments and lines, which a JIT kernel's key keeps), the GPU, the toolchain and the compiler's own key — and
-        whether it is there; (None, False) where there is no JIT cache or no plan."""
+        shape steps), whether the state pools' budget is given (a measured one's profile loads modules first), the
+        bytes of the code that runs (by each file's size and time: the plan's code hash leaves out comments and lines,
+        which a JIT kernel's key keeps), the GPU, the toolchain and the compiler's own key — and the warm-up steps it
+        keeps (`Executor.warm_up`; None: no marker, no JIT cache or no plan)."""
         from . import plans  # it imports the engine
         jit = platform.jit_cache()
         if jit is None:
-            return None, False
+            return None, None
         try:
             plan = plans.plan_of(self)
         except Exception as e:  # noqa: BLE001 — then every start warms up
             print(f"holon: no kernel-cache marker (no plan: {type(e).__name__}: {e}): every start warms up",
                   file=sys.stderr, flush=True)
-            return None, False
+            return None, None
         dirs = plans.unit_dirs(self.plugins.installed)
         files = [(str(f), (st := f.stat()).st_size, st.st_mtime_ns) for unit in sorted(plan.units)
                  for f in sorted(dirs[unit].rglob("*.py"))]
-        key = json.dumps([plan.plan_id, files, dataclasses.astuple(platform.fingerprint(self.device)),
-                          torch.__version__, jit[1]])
-        marker = jit[0] / f"holon-warm2-{hashlib.sha256(key.encode()).hexdigest()[:32]}"
-        try:                                             # (it keeps what the warm-up's kernels took: `Executor.warm`)
-            self.executor.loaded = int(marker.read_text().split()[0])
-        except (OSError, LookupError, ValueError):       # (an empty marker: no figure)
-            return marker, False
-        return marker, True
+        key = json.dumps([plan.plan_id, self.cfg.state_memory is None, files,
+                          dataclasses.astuple(platform.fingerprint(self.device)), torch.__version__, jit[1]])
+        marker = jit[0] / f"holon-warm3-{hashlib.sha256(key.encode()).hexdigest()[:32]}"
+        try:                                             # (it keeps what the warm-up's kernels took: `Executor`)
+            loaded, steps = marker.read_text().splitlines()[:2]
+            self.executor.loaded = int(loaded.split()[0])
+            return marker, json.loads(steps)
+        except (OSError, LookupError, ValueError):       # (an older or partial marker: a full warm-up)
+            return marker, None
 
     def _clamp(self) -> None:
         """Serve at most what the paged pools hold for one request (`clamp_context`; release design D2): after they

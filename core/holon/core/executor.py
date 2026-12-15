@@ -12,6 +12,7 @@ import dataclasses
 import functools
 import itertools
 import sys
+from collections.abc import Callable, Collection
 from typing import Any
 
 import numpy as np
@@ -267,6 +268,7 @@ class Executor:
         self._lenders = [o for o in shared if hasattr(o, "lend_activations")]
         self.memory_note = ""                    # how `slack` derived the state pools' budget (logged)
         self.loaded = 0                          # bytes a full warm-up's kernels hold loaded (`Engine`'s marker)
+        self.warm_steps: list[list] | None = []  # its steps that first launched a JIT kernel (None: some loaded before)
         self._observers = [o for o in shared if hasattr(o, "after_commit")]
         self._telemetry: list[dict[str, tuple[torch.Tensor, list[torch.Tensor]]]] | None = None   # at first launch
 
@@ -287,26 +289,31 @@ class Executor:
         return out
 
     # -- startup --------------------------------------------------------------------------------------------------
-    def state_memory(self, ledger: Ledger, fraction: float, cached: bool | None = None, given: int | None = None
+    def state_memory(self, ledger: Ledger, fraction: float, steps: list[list] | None = None, given: int | None = None
                      ) -> int:
         """Bytes for the state pools: `fraction` of the free memory, minus the activation peak of a worst-case step
         and what the start's graphs hold (`_peak`), measured on minimum-size pools. `fraction` 0: `slack`'s rule. The
-        warm-up (`warm(cached)`, its return held back too; None: none) runs here too, on the minimum pools: its steps
-        need no loan, and run beside no pool larger than they are. A `given` budget: the warm-up alone, then that
-        budget (the pools freed and the allocator's cache emptied first, so they materialize into the space); with
-        `given`, the warm-up's held-back bytes are the caller's to budget."""
+        warm-up (`warm_up(steps)`) runs here too, on the minimum pools: its steps need no loan, and run beside no pool
+        larger than they are; a full one records what its kernels' modules took (`loaded`) and the steps that first
+        launched a JIT kernel (`warm_steps`; None unless each of those kernels loaded in this start: a process that
+        held some already would record less), both kept by `Engine`'s marker. A `given` budget: the warm-up alone,
+        then that budget (the pools freed and the allocator's cache emptied first, so they materialize into the
+        space)."""
         ledger.materialize(None)
         self.state.reset_padding()
-        peak = self._peak() if given is None else 0
-        if cached is not None:
-            peak += self.warm(cached)
+        with platform.jit_kernels() as (launched, loaded):          # (the profile's loads are this start's too)
+            peak = self._peak() if given is None else 0
+            launched.clear()
+            took = platform.loaded_memory(self.device, lambda: self.warm_up(steps, launched))
+        if steps is None:
+            self.loaded, self.warm_steps = took, self.warm_steps if launched <= loaded else None
         ledger.free()
         free = platform.free_memory(self.device)                         # (the allocator's cache emptied too)
         if given is not None:
-            return given                                                 # (held back: the caller's budget holds it)
+            return given
         if fraction:
             return int(free * fraction) - peak
-        return free - peak - self.slack(ledger, free, peak, self.loaded if cached is not None else 0)
+        return free - peak - self.slack(ledger, free, peak, self.loaded)
 
     @torch.no_grad()
     def _peak(self) -> int:
@@ -326,9 +333,9 @@ class Executor:
     def slack(self, ledger: Ledger, free: int, peak: int, loaded: int) -> int:
         """`memory_fraction` 0 (docs/dev/v1-auto-config.md D2): today's 10% of the free memory, unless a fill pool
         would stay short of its preference there; then a reserve for clients that grow later: 256 MiB less `loaded`
-        (the warm-up's kernel modules, out of `free` already: by its own free read or, on a cached start, held back in
-        the peak), at least 128 MiB, plus 768 MiB on a card a display or another process shares (NVML; not where it
-        cannot tell), at most those 10% (the allocator's own rounding is in the peak: `platform.peak_memory`)."""
+        (the warm-up's kernel modules, out of `free` already: a cached start's warm-up loads them too), at least 128
+        MiB, plus 768 MiB on a card a display or another process shares (NVML; not where it cannot tell), at most those
+        10% (the allocator's own rounding is in the peak: `platform.peak_memory`)."""
         pools = [p for p in ledger.pools.values() if not p.host]
         sizes = ledger.sizes(pools, max(0, int(free * 0.9) - peak))
         short = [p for p in pools if p.fill and sizes[p.name] < p.pref_units]
@@ -404,16 +411,7 @@ class Executor:
                                  torch.arange(r, device=self.device))
 
     @torch.no_grad()
-    def warm(self, cached: bool) -> int:
-        """`warm_up(cached)`, measured: a full one records what its kernels' modules took (`loaded`: `Engine`'s marker
-        keeps it); a cached one, whose skipped steps' modules load as serving first takes them, returns what of that
-        it did not load yet — bytes for the budget to hold back."""
-        took = platform.loaded_memory(self.device, lambda: self.warm_up(cached))
-        if not cached:
-            self.loaded = took
-        return max(0, self.loaded - took) if cached else 0
-
-    def warm_up(self, cached: bool = False) -> None:
+    def warm_up(self, steps: list[list] | None = None, launched: Collection = ()) -> None:
         """Run at start the eager steps whose kernels serving would otherwise compile on first use (design §7.4), on
         the padding slot: the steps `warm_shapes` names, each like a step that ends prompts — its rows sampled,
         drafting after themselves at the widest k, masked where a logits processor is selected, its last row filling a
@@ -422,42 +420,53 @@ class Executor:
         steps also with its leading rows decoding where its last row is a chunk such steps take —; the head alone on
         the row counts prompt logprobs' chunks take; then decode and verify steps of each width at every row count
         (eager ones — with logprobs — take any). Each step runs in every reach regime it fits (`_regimes`), planned
-        from a page-aligned start there and run from 0, as graph padding runs. `cached` (the JIT cache holds every
-        kernel these steps take: `Engine`'s marker): only the first step, in every reach regime, so a plugin's own
-        first-call warm still runs on each regime's path."""
+        from a page-aligned start there and run from 0, as graph padding runs. `launched` (the JIT kernels launched so
+        far, `platform.jit_kernels`): a step that launches one no earlier step did is kept in `warm_steps`, by what it
+        runs (its shape's index, start, publishes and decoding rows; the head's rows; decode's rows, width and start),
+        not its place in the loop. `steps` (a full warm-up's `warm_steps`: `Engine`'s marker, the JIT cache holding
+        every kernel they take): only those, so every module the full warm-up loaded loads before serving."""
         pad, cfg = self.state.padding_slot, self.cfg
         k = max(self.widths) - 1 if self.drafter is not None else 0
         mixing = cfg.chunk_with_decode and self.drafter is None
         grids = [(b.spec.name, b.spec.in_step, b.pool.name, pad * (1 + b.spec.shape.draft_slots))
                  for b in self.state.bound if b.spec.in_step and isinstance(b.spec.shape, Slot)]
         self.sampler.admit(pad, _VARIANTS[0])           # (a key `_regimes` plans reads a variant)
-        regimes = self._regimes()
-        shapes = warm_shapes(cfg.max_step_tokens, cfg.max_seqs, cfg.max_model_len)
-        for i, rows in enumerate(shapes[:1] if cached else shapes):
+        regimes, self.warm_steps = self._regimes(), []
+
+        def run(key: list, step: Callable[[], object]) -> None:
+            if steps is None or key in steps:
+                seen = len(launched)
+                step()
+                if len(launched) > seen:
+                    self.warm_steps.append(key)
+
+        def eager(i: int, n: np.ndarray, start: int, publishes: list, n_decode: int) -> None:
+            plan = host_plan(0, np.full(len(n), pad, dtype=np.int32), np.full_like(n, start), n, np.ones_like(n),
+                             np.zeros(int(n.sum()), dtype=np.int64))
+            plan.draft_k, plan.n_decode, plan.publishes = k, n_decode, publishes
+            self.sampler.admit(pad, _VARIANTS[i % len(_VARIANTS)])
+            ctx = self._context(plan, masks=([], np.zeros(0, dtype=np.int64)) if self.processor is not None
+                                else None, run_from=0)
+            self._prepare(ctx)
+            h = self.model.trunk(ctx)
+            self._tail(ctx, h, self._head(ctx, h))
+        for i, rows in enumerate(warm_shapes(cfg.max_step_tokens, cfg.max_seqs, cfg.max_model_len)):
             n, last = np.array(rows, dtype=np.int32), rows[-1]
             publish = [InStepPublish(len(n) - 1, spec, (last - 1) // grid * grid, Payload((unit,), pool))
                        for spec, grid, pool, unit in grids if last > grid]
             mixed = {0, len(n) - 1 if mixing and n[:-1].max(initial=1) == 1 and last <= cfg.chunk_with_decode else 0}
             for start, publishes, n_decode in itertools.product(self._starts(regimes, max(rows)),
                                                                  {(), tuple(publish)}, mixed):
-                plan = host_plan(0, np.full(len(n), pad, dtype=np.int32), np.full_like(n, start), n, np.ones_like(n),
-                                 np.zeros(int(n.sum()), dtype=np.int64))
-                plan.draft_k, plan.n_decode, plan.publishes = k, n_decode, list(publishes)
-                self.sampler.admit(pad, _VARIANTS[i % len(_VARIANTS)])
-                ctx = self._context(plan, masks=([], np.zeros(0, dtype=np.int64)) if self.processor is not None
-                                    else None, run_from=0)
-                self._prepare(ctx)
-                h = self.model.trunk(ctx)
-                self._tail(ctx, h, self._head(ctx, h))
-        if cached:
-            self.sampler.admit(pad, _VARIANTS[0])
-            return
+                run(["step", i, start, bool(publishes), n_decode],
+                    functools.partial(eager, i, n, start, list(publishes), n_decode))
+        width, dtype = self.model.residual
         for n in warm_counts(min(PROMPT_LOGPROB_CHUNK, cfg.max_step_tokens)):   # prompt logprobs' head chunks
-            self.model.head(h.new_zeros(n, *h.shape[1:]))
+            run(["head", n], lambda n=n: self.model.head(torch.zeros(n, width, dtype=dtype, device=self.device)))
         for width in self.widths:
             for rows in range(1, min(cfg.max_seqs, self.verify_tokens // width) + 1):
                 for start in self._starts(regimes, width):
-                    self._decode(self._graph_plan(rows, width, start))
+                    run(["decode", rows, width, start],
+                        lambda a=(rows, width, start): self._decode(self._graph_plan(*a)))
         self.sampler.admit(pad, _VARIANTS[0])
 
     def _regimes(self) -> list[int]:
