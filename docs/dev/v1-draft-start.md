@@ -570,3 +570,15 @@ recorded first launch also loaded in that warm-up (D9 (iv); asserted in the two-
   (the target's view exposes no tokenizer, and adding one costs core lines). The tools check it where the file is
   counted (`draft-vocab`) and chosen (`tune`, `--draft-vocab` included); the drafter keeps its V and id-range checks.
   A mismatched file can only slow drafting: verification stays greedy, so every emitted token is still the target's.
+- `draft-vocab <file> --ship` imports a file already counted (as `profile --ship` does), rather than counting and
+  shipping in one command.
+- `tune`'s draft stage decides k first (fixed-k cards), then A/Bs the vocabulary at the adopted k; the pair is not
+  measured jointly.
+- D3's slot-skew rule is read as: a round whose arm-minus-base expert-slot difference lies more than 16 slots from the
+  rounds' median difference is rerun (up to twice); the decode gain is the median over contexts of each round's ratio
+  of decode medians.
+- D4's p_top buckets are recorded only by `draft-vocab --p-top` (an eager run), not in the tune's arms.
+- D2's `check_locks` test lives in `tools/tests/test_propagate.py`.
+- The tiny Qwen4 has no GPU path (no gated-delta kernel at its head size), so bar 6's GPU half is the glue and N-row
+  head tests at real shapes; end-to-end subset drafting on a GPU is run with the real model (step 4 and acceptance), as
+  are the real-model `draft-vocab` count on two cards and the tune's A/B end to end.
