@@ -27,8 +27,10 @@ class Index:
                  eps: float, dtype: str) -> None:
         self.ratio, self.eps = ratio, eps
 
-    def __call__(self, k, raw, pooled, table, seq, positions, weight, cos_sin, raw_table=None):   # @2 (@1: none)
-        qsa_index(k, raw, pooled, table, seq, positions, weight, cos_sin, self.ratio, self.eps, raw_table)
+    def __call__(self, k, raw, pooled, table, seq, positions, weight, cos_sin, raw_table=None, mirror=None,
+                 mirror_table=None):                                     # @3 (@2: no mirror; @1: no raw_table)
+        qsa_index(k, raw, pooled, table, seq, positions, weight, cos_sin, self.ratio, self.eps, raw_table, mirror,
+                  mirror_table)
 
 
 class Select:

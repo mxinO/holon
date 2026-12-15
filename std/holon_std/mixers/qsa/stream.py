@@ -7,8 +7,8 @@ sizes the cache: C = max(G + ⌈max_step_tokens / ratio⌉ + 2, cache_tokens / r
 × width. `device` where `auto` would stream logs the opt-in once at build (`device_hint`).
 
 **State** (`state_specs`): the attention's `kv` spec at page `ratio` (a unit is a selection block) placed in host
-memory; `idx` with the pooled keys only (VRAM, every step scores every block); `idx_raw` (host, its own page group),
-the raw keys `qsa_index@2` pools from. The `kv` group's planner (`StreamPlanner`) owns, per page group (the target's,
+memory; `idx` with the pooled keys only (host, unit-major: docs/dev/v1-arena-tables.md D1); `idx_raw` (host, its own
+page group), the raw keys `qsa_index@3` pools from. The `kv` group's planner (`StreamPlanner`) owns, per page group (the target's,
 the MTP head's: `_Cache`), `qsa_cache@1`'s state (maps, tags, stamps, CLOCK hands: statics), the block cache (a
 segmented plugin pool of C units) and the staging region (a per-token plugin pool of one layer's units, shared by the
 groups: they run in turn).
@@ -91,14 +91,15 @@ def sizes(options: dict, ratio: int, width: int) -> tuple[int, int]:
 
 def state_specs(kv: StateSpec, layers: tuple[int, ...], ratio: int, index_head_dim: int, page: int,
                 dtype: torch.dtype) -> list[StateSpec]:
-    """The streamed specs: gqa's `kv` at page `ratio` in host memory (page bytes are linear in the page), the pooled
-    keys `idx` (VRAM) and the raw keys `idx_raw` (host), each in its own page group."""
+    """The streamed specs, each in host memory and its own page group: gqa's `kv` at page `ratio` (page bytes are
+    linear in the page), the pooled keys `idx` (unit-major, a unit every layer's: one host run of units is one
+    contiguous copy, docs/dev/v1-arena-tables.md D1) and the raw keys `idx_raw`."""
     n, shape = len(layers), kv.shape
     if shape.unit_bytes * ratio % shape.tokens_per_unit:
         raise ValueError(f"std.mixers.qsa: {kv.layout} pages are not linear in the page")
     return [dataclasses.replace(kv, shape=Paged(shape.unit_bytes * ratio // shape.tokens_per_unit, ratio), host=True),
             StateSpec("idx", "paged@1", Paged(page // ratio * index_head_dim * 4 * n, page), layers,
-                      "qsa.idx.pooled", segments=n),
+                      "qsa.idx.pooled", host=True),
             StateSpec("idx_raw", "paged@1", Paged(page * index_head_dim * dtype.itemsize * n, page), layers,
                       "qsa.idx_raw", segments=n, host=True)]
 

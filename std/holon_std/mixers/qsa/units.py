@@ -160,10 +160,14 @@ class QSA(nn.Module):
         self.index_rope = ctx.unit(rope, head_dim=index_head_dim)
         rotary, theta = rope.param("rotary_dim") or index_head_dim, rope.param("theta")
         positions = ctx.options.get("max_model_len", 8192)
-        self.cos_sin = ctx.static(f"std.mixers.qsa.cos_sin[{rotary},{theta},{positions}]", (positions, rotary),
-                                  torch.float32, shared=True)          # the MTP head's too: the same bytes
-        with torch.device("cpu"):                                     # (a build runs under the meta device)
-            self.cos_sin.copy_(cos_sin(positions, rotary, theta))     # the pooled keys' rotation (rope@1's table)
+        # the pooled keys' rotation: the table the index rope's kernel names (rope@1's `cos_sin`, filled by it; the
+        # MTP head's too), else one of QSA's own, built here (docs/dev/v1-arena-tables.md D7)
+        named = (getattr(self.index_rope, "fusion_facts", lambda: None)() or {}).get("cos_sin")
+        self.cos_sin = ctx.static(named or f"std.mixers.qsa.cos_sin[{rotary},{theta},{positions}]",
+                                  (positions, rotary), torch.float32, shared=True)
+        if named is None:
+            with torch.device("cpu"):                                 # (a build runs under the meta device)
+                self.cos_sin.copy_(cos_sin(positions, rotary, theta))
         dtype, site = str(ctx.dtype).removeprefix("torch."), f"std.mixers.qsa[layer={layer}]"
         page = idx[0].shape.tokens_per_unit if idx is not None else 16
         layout = kv[0].layout if kv is not None else "kv.hnd"
@@ -171,7 +175,7 @@ class QSA(nn.Module):
         self._raw = None if raw is None else raw[1]
         facts = {"head_dim": index_head_dim, "ratio": ratio, "page": page, "rotary_dim": rotary,
                  "max_positions": positions, "eps": eps, "dtype": dtype}
-        index = kernels.INDEX2 if self.streamed else kernels.INDEX
+        index = kernels.INDEX3 if self.streamed else kernels.INDEX
         self._index = ctx.select_kernel(index, site=site, **facts).impl(ctx, **facts)
         facts = {"heads": index_heads, "head_dim": index_head_dim, "ratio": ratio, "budget": budget, "page": page}
         self._select = _watched(ctx, ctx.select_kernel(kernels.SELECT, site=site, **facts).impl(ctx, **facts), site)
@@ -191,14 +195,14 @@ class QSA(nn.Module):
 
     def _idx_layer(self) -> tuple[torch.Tensor, torch.Tensor]:
         """This layer's raw [units, page, Dk] (model dtype) and pooled [units, page / ratio, Dk] (f32) keys (streamed:
-        the raw keys in their own host pool, its device view)."""
+        each in its own host pool, their device views)."""
         pool, index, n, page = self._idx
-        units = pool.view(torch.uint8, (n, pool.capacity, pool.unit_bytes // n))[index]
         raw_bytes = page * self.dk * self.index_k_norm.element_size()
-        if self._raw is not None:
+        if self._raw is not None:                 # the pooled keys unit-major in host memory (`stream.state_specs`)
             raw = self._raw.device_view(torch.uint8, (n, self._raw.capacity, raw_bytes))[index]
-            return raw.view(self.index_k_norm.dtype).view(-1, page, self.dk), units.view(torch.float32).view(
-                -1, page // self.ratio, self.dk)
+            pooled = pool.device_view(torch.float32, (pool.capacity, n, page // self.ratio, self.dk))[:, index]
+            return raw.view(self.index_k_norm.dtype).view(-1, page, self.dk), pooled
+        units = pool.view(torch.uint8, (n, pool.capacity, pool.unit_bytes // n))[index]
         return (units[:, :raw_bytes].view(self.index_k_norm.dtype).view(-1, page, self.dk),
                 units[:, raw_bytes:].view(torch.float32).view(-1, page // self.ratio, self.dk))
 

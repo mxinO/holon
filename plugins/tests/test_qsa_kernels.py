@@ -5,17 +5,19 @@ context.
 
 - `qsa_index@1` (one launch): prefill in two chunks per sequence, the second starting inside a block (its pooled keys
   read raw keys of the first chunk and of its own), and padding tokens; k in bf16 and in f32 (pooled from k as raw
-  stores it); `qsa_index@2` with `raw_table` the table (bitwise `@1`'s) and with a table of its own (streamed QSA's raw
-  keys, docs/dev/v1-long-context.md D2). `raw` bitwise; `pooled` within
+  stores it); `qsa_index@3` with `raw_table` the table (bitwise `@1`'s) and with a table of its own (streamed QSA's raw
+  keys, docs/dev/v1-long-context.md D2), and with a mirror (docs/dev/v1-arena-tables.md D4): every pooled key also on
+  its row's mirror page, bitwise, where the mirror table names one. `raw` bitwise; `pooled` within
   `l0.check(f32, Dk)`; slots no token writes stay untouched. The kernels read `raw` and `pooled` as the unit lays them
   out: views of one segment per unit (raw keys, then pooled; units strided), as `std.mixers.qsa@1`'s `_idx_layer`.
-- `qsa_select@1`, exactly equal to the oracle where its float32 scores have no near-ties: pooled keys drawn from six
+- `qsa_select@2`, exactly equal to the oracle where its float32 scores have no near-ties: pooled keys drawn from six
   vectors, one of them zero, so every boundary is a large tie that D2's lower-block rule decides, a tie at ReLU's 0.0
-  among them (asserted). Rows: 32K-token queries (8,192 blocks, and 8,195 and 8,448: past one top-k program's
-  8,192, split in two; the table's 33,792 tokens), queries just above, at and below the budget, open blocks,
-  padding. With continuous keys, a valid top-k of the oracle's scores within float32 rounding. Shape invariance
-  (B-1): a query's scores and selection are the same bits alone and in a 128-row call; sub-batching and a table
-  narrowed to the rows (a view, as QSA hands an eager step) change no bit.
+  among them (asserted). Rows of at most budget / ratio blocks read no table entry (docs/dev/v1-arena-tables.md D5):
+  the same blocks with their slots' table rows −1 or far past the pool. Rows: 32K-token queries (8,192 blocks, and
+  8,195 and 8,448: past one top-k program's 8,192, split in two; the table's 33,792 tokens), queries just above, at
+  and below the budget, open blocks, padding. With continuous keys, a valid top-k of the oracle's scores within
+  float32 rounding. Shape invariance (B-1): a query's scores and selection are the same bits alone and in a 128-row
+  call; sub-batching and a table narrowed to the rows (a view, as QSA hands an eager step) change no bit.
 - D8 (docs/dev/v1-long-context.md, acceptance 1(c)): `qsa_select@1`'s scores and selections bit-equal to the kernel
   as of a748c69c (`fixtures/qsa_select_a748c69c.py`, frozen) on every case above and in a 65,536-block table: rows of
   8,193–16,384 and 65,000 blocks at T = 1, 3, 12, 19 and 4,096, the score programs' tiles of 4 mixing sequences,
@@ -82,12 +84,12 @@ def _addresses(rows: list[tuple[int, int, int]]) -> tuple[torch.Tensor, torch.Te
     return torch.tensor(seq, dtype=torch.int32), torch.tensor(pos, dtype=torch.int64)
 
 
-@pytest.mark.parametrize("tables", ["@1", "@2", "@2 own"])   # @2: raw_table = table (bitwise @1's), or its own
-@pytest.mark.parametrize("k_dtype", [torch.bfloat16, torch.float32])         # f32 k: pooled as stored (bf16)
-def test_index(k_dtype, tables):
+@pytest.mark.parametrize("tables", ["@1", "@2", "@2 own", "@3"])   # @2: raw_table = table (bitwise @1's), or its own;
+@pytest.mark.parametrize("k_dtype", [torch.bfloat16, torch.float32])   # @3: its own and a mirror; f32 k: pooled as
+def test_index(k_dtype, tables):                                       # stored (bf16)
     lengths, cut = {3: 37, 0: 130, 6: 5}, {3: 13, 0: 66, 6: 2}        # second chunks start inside a block
     table = _table(max(lengths.values()), 0)
-    raw_table = _table(max(lengths.values()), 1) if tables == "@2 own" else table
+    raw_table = table if tables in ("@1", "@2") else _table(max(lengths.values()), 1)
     units = int(max(table.max(), raw_table.max())) + 1
     g = torch.Generator().manual_seed(0)
     keys = {s: torch.randn(n, DK, generator=g).to(k_dtype) for s, n in lengths.items()}
@@ -101,13 +103,22 @@ def test_index(k_dtype, tables):
             view.copy_(init)
     facts = dict(head_dim=DK, ratio=RATIO, page=PAGE, rotary_dim=ROT, max_positions=len(cos_sin), eps=1e-6,
                  dtype="bfloat16")
-    kernel, plain = _kernel(qsa_kernels.INDEX2, **facts), _kernel(qsa_kernels.INDEX, **facts)
-    extra = () if tables == "@1" else (raw_table.cuda(),)
+    kernel, plain = _kernel(qsa_kernels.INDEX3, **facts), _kernel(qsa_kernels.INDEX, **facts)
+    extra, mirrored = () if tables == "@1" else (raw_table.cuda(),), ()
+    if tables == "@3":         # slots 0 and 3 mirrored on pages of their own (some columns −1), slot 6 past the
+        mirror_table = torch.full_like(table, -1)                   # mirror table's rows, its pages too
+        mirror_table[[0, 3, 6]] = _table(max(lengths.values()), 2)[:3]
+        mirror_table[3, 1] = -1
+        mirror = _segments(int(mirror_table.max()) + 1)[1]
+        mirror.fill_(float("nan"))
+        extra, mirrored = (*extra, mirror, mirror_table[:6].cuda()), (torch.full(mirror.shape, float("nan")),
+                                                                      mirror_table[:6])
+        mirror_table[6:] = -1                              # (rows past the mirror table's: slot 6 writes none)
     for chunk in (lambda s: (0, cut[s]), lambda s: (cut[s], lengths[s])):
         rows = [(-1, 0, 2)] + [(s, *(lambda a, b: (a, b - a))(*chunk(s))) for s in lengths] + [(-1, 0, 1)]
         seq, pos = _addresses(rows)
         k = torch.cat([torch.zeros(n, DK, dtype=k_dtype) if s < 0 else keys[s][p:p + n] for s, p, n in rows])
-        ref.qsa_index(k, raw, pooled, table, seq, pos, weight, cos_sin, RATIO, 1e-6, raw_table)
+        ref.qsa_index(k, raw, pooled, table, seq, pos, weight, cos_sin, RATIO, 1e-6, raw_table, *mirrored)
         args = (table.cuda(), seq.cuda(), pos.cuda(), weight.cuda(), cos_sin.cuda())
         kernel(k.cuda(), *ours, *args, *extra)
         plain(k.cuda(), *first, *args)
@@ -118,6 +129,14 @@ def test_index(k_dtype, tables):
     assert (~pooled.isnan()).sum() == sum(n // RATIO for n in lengths.values()) * DK
     report = l0.check(ours[1], pooled, torch.float32, DK)                 # NaN (never written) must match in place
     assert report.passed, report
+    if tables == "@3":                    # each mirror page bitwise its unit's pooled keys; unmapped pages untouched
+        on = mirror_table >= 0
+        mine = ours[1].cpu()[table[on].long()].view(torch.int32)
+        assert torch.equal(mirror.cpu()[mirror_table[on].long()].view(torch.int32), mine)
+        assert torch.equal(mirrored[0][mirror_table[on].long()].view(torch.int32),
+                           pooled[table[on].long()].view(torch.int32))               # (the oracle's own)
+        assert int(on.sum()) < len(mirror) and mirror.cpu()[~torch.isin(torch.arange(len(mirror)),
+                                                                        mirror_table[on])].isnan().all()
 
 
 SELECT_ROWS = [(2, 32 * 1024 - 1, 3), (3, 32 * 1024 + 12, 1), (5, 2048, 1), (1, 2047, 2), (4, 2043, 1), (7, 100, 2),
@@ -168,6 +187,10 @@ def test_select_ties():
     assert torch.equal(qsa_kernel.qsa_select(*shorts, RATIO, BUDGET, 512).cpu(), ours[short.cpu()])
     for tail in (False, True):                                                     # a748c69c's, qsa.topk_tail off, on
         assert torch.equal(frozen.qsa_select(*args, RATIO, BUDGET, 512, tail=tail).cpu(), ours)
+    poisoned = table.clone()                             # @2: rows of at most 512 blocks read no table entry and no
+    poisoned[[6, 7]], poisoned[4] = -1, 1 << 30          # key (slots 4, 6, 7 hold only such rows)
+    assert torch.equal(ref.qsa_select(q, pooled, poisoned, *_addresses(SELECT_ROWS), RATIO, BUDGET), oracle)
+    assert torch.equal(qsa_kernel.qsa_select(*args[:2], poisoned.cuda(), *args[3:], RATIO, BUDGET, 512).cpu(), ours)
     seq, pos = _addresses(SELECT_ROWS)                   # a boundary tie at 0.0 occurs, many keys deep
     k, t = BUDGET // RATIO, len(seq) - 1
     scores = _oracle_scores(q[t], pooled, table, int(seq[t]), (int(pos[t]) + 1) // RATIO).sort(descending=True).values

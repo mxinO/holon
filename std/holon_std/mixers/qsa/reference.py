@@ -37,8 +37,9 @@ def _where(table: torch.Tensor, seq: int, position: int, page: int) -> tuple[int
 
 def qsa_index(k: torch.Tensor, raw: torch.Tensor, pooled: torch.Tensor, table: torch.Tensor, seq: torch.Tensor,
               positions: torch.Tensor, weight: torch.Tensor, cos_sin: torch.Tensor, ratio: int, eps: float,
-              raw_table: torch.Tensor | None = None) -> None:
-    """`qsa_index@2` (`@1`: `raw_table` None, the raw keys through `table`)."""
+              raw_table: torch.Tensor | None = None, mirror: torch.Tensor | None = None,
+              mirror_table: torch.Tensor | None = None) -> None:
+    """`qsa_index@3` (`@2`: no mirror; `@1`: `raw_table` None too, the raw keys through `table`)."""
     page, raw_table = raw.shape[1], table if raw_table is None else raw_table
     for t in range(len(k)):
         if seq[t] >= 0:
@@ -54,10 +55,14 @@ def qsa_index(k: torch.Tensor, raw: torch.Tensor, pooled: torch.Tensor, table: t
         x = x * torch.rsqrt(x.pow(2).mean() + eps) * (1.0 + weight.float())
         unit, off = _where(table, int(seq[t]), start, pooled.shape[1] * ratio)
         pooled[unit, off // ratio] = rope(x, start, cos_sin)
+        if mirror is not None and int(seq[t]) < len(mirror_table) and (
+                at := _where(mirror_table, int(seq[t]), start, pooled.shape[1] * ratio)[0]) >= 0:
+            mirror[at, off // ratio] = pooled[unit, off // ratio]
 
 
 def qsa_select(q: torch.Tensor, pooled: torch.Tensor, table: torch.Tensor, seq: torch.Tensor, positions: torch.Tensor,
                ratio: int, budget: int, w: torch.Tensor | None = None) -> torch.Tensor:
+    """`qsa_select@2`: a query with n ≤ budget / ratio selects its n blocks without reading `table` or `pooled`."""
     page = pooled.shape[1] * ratio
     top = budget // ratio
     out = torch.full((len(q), top + 1), -1, dtype=torch.int32)
@@ -66,7 +71,9 @@ def qsa_select(q: torch.Tensor, pooled: torch.Tensor, table: torch.Tensor, seq: 
             continue
         p = int(positions[t])
         n = (p + 1) // ratio
-        if n:
+        if 0 < n <= top:
+            out[t, :n] = torch.arange(n, dtype=torch.int32)
+        elif n:
             first = torch.arange(n) * ratio                          # each block's first position
             keys = pooled[table[int(seq[t]), first // page].long(), (first % page) // ratio].double()
             heads = (keys @ q[t].double().T).relu()                  # [n, Hi]
