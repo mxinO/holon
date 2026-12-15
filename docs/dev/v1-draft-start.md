@@ -674,6 +674,21 @@ recorded first launch also loaded in that warm-up (D9 (iv); asserted in the two-
     differing outputs above are read as that width's numerics moving an argmax (deterministic, the same token in every
     round, only in the arm whose drafts are rejected most). This is not proven at the logits. "Outputs equal" in
     bar 5 is therefore measured, not guaranteed by construction.
+- Bar 5 (a) is recorded as **missed on the RTX 4090 at its adopted k = 3** (coordinator, 2026-12-15). The tune's A/B
+  gave tokens per pass of 0.9942 / 1.0035 / 0.9862 against the full head's at 1K / 4K / 32K, against ≥ 0.995. The
+  adoption stands:
+  - decode gained 1.088 overall (238.5 / 262.0 / 269.1 tok/s against 219.2 / 239.8 / 253.0, ≥ 1.06 at 32K, in every
+    round);
+  - outputs were equal on 27 of 27 span-rounds;
+  - prefill held against the reference lock;
+  - the subset head's arena took 130 expert slots, net of which decode still gained.
+
+  The RTX 5090 (0.997) and RTX 3090 (0.999) passed at k = 2. Our reading, not measured: at k = 3 the third draft
+  rides on two earlier drafts, so an out-of-set token ends a longer chain and costs more of each pass. The bar is
+  kept as written. Changing it per (card, k) after the result would move it, and re-tuning the vocabulary at k = 2
+  would give up k = 3's measured 4 % decode gain.
+- Follow-up (no work in this milestone): on k ≥ 3 cards, a file of the K = 100K class might restore bar 5 (a). Such a
+  file, `f70196fa` (N = 106,255), gave 1.000 / 1.000 / 0.997 on the RTX 5090 at k = 2.
 - The A/B reads expert slots from `offload_ctx`'s per-run worker logs, because its record cuts lines at 240
   characters; follow-up for bench: record each arm's slots in its rows, and let the tools read the row.
 - D2's `check_locks` test lives in `tools/tests/test_propagate.py`.
