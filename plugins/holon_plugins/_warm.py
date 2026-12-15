@@ -9,9 +9,11 @@ compiles what the kernels' own warm-ups name and shapes no output.
 from __future__ import annotations
 
 import os
+import threading
 from collections.abc import Callable, Iterable
 from concurrent.futures import ThreadPoolExecutor
 
+import torch
 import triton
 
 WIDTH = max(1, min(8, len(os.sched_getaffinity(0))))      # compile threads (a consumer desktop has 8 cores or more)
@@ -29,3 +31,24 @@ def warm(warmups: Iterable[Callable[[], object]]) -> None:
     for kernel in compile_all(warmups):
         kernel[(1, 1, 1)]
 
+
+class Background:
+    """`compile_all` on a thread of its own from now (e.g. while the weights load), for the variants a kernel's build
+    facts fix; `join` waits for it. A compile that fails here is left to the first-call warm, which compiles it again
+    (and raises)."""
+
+    def __init__(self, device: torch.device, warmups: list[Callable[[], object]]) -> None:
+        index = device.index if device.index is not None else torch.cuda.current_device()
+        self._thread = threading.Thread(target=self._run, args=(index, warmups), daemon=True)
+        self._thread.start()
+
+    @staticmethod
+    def _run(device: int, warmups: list[Callable[[], object]]) -> None:
+        torch.cuda.set_device(device)           # (a new thread's current device is the first)
+        try:
+            compile_all(warmups)
+        except Exception:  # noqa: BLE001, S110 — the first-call warm compiles it again, and raises
+            pass
+
+    def join(self) -> None:
+        self._thread.join()

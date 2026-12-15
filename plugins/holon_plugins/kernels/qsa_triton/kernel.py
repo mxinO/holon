@@ -618,7 +618,9 @@ def warm_select(q, pooled, table, seq, positions, ratio: int, budget: int, w: to
 def score_variants(q_dtype, pooled_dtype, table_dtype, seq_dtype, pos_dtype, heads: int, d: int, page: int,
                    ratio: int, stride_q: int, stride_table: int, stride_pooled: int) -> list:
     """`_score`'s launch-free warm-ups for every shape at float32 queries, which a long step's last sub-batch takes at
-    any row count, and a short step's two at q's own dtype."""
+    any row count, and a short step's two at q's own dtype. Its constexprs are build facts, and its ints take one Triton
+    key wherever the table's width and the strides are multiples of 16 (the workspace's is: `_ws_width`), so the
+    provider compiles these at bind (`plugin.Select`)."""
     f32, blocks = torch.float32, stride_table * (page // ratio)
     out = []
     for dtype, rows in ((f32, 1), (f32, FEW_QUERIES), (f32, FEW_QUERIES + 1), (q_dtype, 1), (q_dtype, 2)):
