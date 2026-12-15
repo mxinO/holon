@@ -98,9 +98,10 @@ toolchain; then the same SM; then a class whose VRAM fits in this card's, the ne
 borrowed lock's settings apply as they are and its kernel pins become preferences (a provider that cannot run here falls
 back to the default choice, logged). It was not verified on this card. If it does not start with a plugin or memory
 error, the server falls back at once to serving without a lock (defaults; for a checkpoint larger than the card, its
-experts offloaded to host memory, where the model supports it). A lock pinning other code than is installed (outdated) is served unverified, starting
-once: any failed start falls back the same way. A borrowed lock pins the host RAM of the lock it borrows (Host RAM
-above): on an RTX 4090, for example, the Qwen3.8-27B UD-IQ3_S borrows the RTX 5080's lock and its KV tier.
+experts offloaded to host memory, where the model supports it). A lock pinning other code than is installed
+(outdated) is served unverified, starting once: any failed start falls back the same way. A borrowed lock pins the
+host RAM of the lock it borrows (Host RAM above): on an RTX 4090, for example, the Qwen3.8-27B UD-IQ3_S borrows the
+RTX 5080's lock and its KV tier.
 
 **Served without a lock** (defaults, logged): every other checkpoint of these architectures, for example
 Qwen3.5 4B / 9B and the bf16 Qwen3.8-27B and Qwen3-30B-A3B (large-memory paths). Defaults serve at most 8 sequences
