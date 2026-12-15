@@ -1175,11 +1175,14 @@ device inputs (`DEVICE_LAST`) are already consistent.
   (sampled, drafting, masked, publishing in-step; mixed or not), in each reach regime the planners' graph keys show;
   every row count of one-token rows; the head on prompt logprobs' chunks; eager decode and verify steps at every row
   count. It runs in the memory profile, on the minimum pools, so its steps need no activation loan. A start whose
-  warm-up compiled nothing leaves a marker in the JIT cache, keyed by the plan, its code's files, the GPU, torch and
-  the compiler; a start that finds it runs one warm step per reach regime instead (`holon: kernels warm (cached)`) and
-  holds back from its budget the modules the skipped steps would have loaded (the marker keeps their size). A plugin may
-  warm variants it enumerates itself, on a first eager call inside that window (QSA's `warm_select` on the long-context
-  branch).
+  warm-up compiled nothing leaves a marker in the JIT cache (`holon-warm3`), keyed by the plan, whether the pools'
+  budget is given, its code's files, the GPU, torch and the compiler; it keeps the size of the modules the warm-up
+  loaded and the steps that first launched or loaded a JIT kernel (by Triton's launch and load hooks,
+  `platform.jit_kernels`), the first step among them. A start that finds it replays exactly those steps (`holon:
+  kernels warm (cached)`), so every module the full warm-up loaded loads before serving. A plugin may warm variants
+  it enumerates itself, on a first eager call inside that window (QSA's `warm_select` on the long-context branch),
+  compiling them in parallel (`holon_plugins._warm`), or from its build facts while the weights load (QSA's
+  `_score`).
 - **CPU work inside a FULL graph** (CPU expert compute, Strata/FreeToken style) uses a one-word handshake per
   layer with a persistent native CPU worker (spike S6): the graph signals REQ, the worker computes on pinned
   memory and answers DONE, the graph waits. **As built (v1 offload):** the handshake is a kernel plugin,

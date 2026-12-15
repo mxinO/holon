@@ -32,6 +32,7 @@ Same GPU, same model, same requests; every engine in its own environment; client
 | `placement_replay.py` | M6's offline replay of expert placement policies over routing traces, CPU only (`--selfcheck`; docs/dev/v1-offload.md §8; the placement plugins' references) |
 | `fn_oracle.py` | FN N4's streamed fp32 oracle run on the CPU; `--capture` saves the QSA indexer inputs `fn_kernels.py` reads (docs/dev/v1-flash-next.md N4) |
 | `loan_need.py` | the fixed bytes an offload deployment's prompt step needs past its tokens' share of the activation loan, per prompt size and prompt-logprob count, from the store's own overflow counter (docs/dev/v1-glm.md step 7) |
+| `qsa_scores.py` | D9 (ii)'s speed gate (docs/dev/v1-draft-start.md): `kernels.qsa_triton`'s unweighted block scores against a frozen copy of the kernel as of main at 35d23ccf, one process, interleaved, at 65,536 blocks and 512 / 4,096 float32 query rows; the outputs checked bit-equal |
 
 `workloads.py`, `driver.py` and `worker.py` are stdlib-only so they run unchanged in every engine's environment. The
 HTTP backends fit the same protocol: `add` posts a streaming request, `step` returns the tokens that arrived.

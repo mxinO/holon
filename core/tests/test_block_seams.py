@@ -243,9 +243,7 @@ def test_the_start_warms_every_step_shape_serving_takes(tiny, streams, monkeypat
     monkeypatch.setattr(toy.RunningSum, "forward", keyed)
     engine = Engine(EngineConfig(str(tiny), device="cpu", dtype=torch.float32, page_size=16, max_seqs=3,
                                  max_step_tokens=100, max_model_len=320, state_memory=1 << 22, **kw))
-    engine.executor.warm_up(cached=True)               # (a start runs it on a GPU only: CPU kernels never compile)
-    assert {k[3:5] for k in keys} == {(False, False), (True, False), (True, True)}   # a cached start: every regime
-    engine.executor.warm_up()
+    engine.executor.warm_up()                          # (a start runs it on a GPU only: CPU kernels never compile)
     warmed, serving = set(keys), len(keys)
     g = torch.Generator().manual_seed(3)
     ids = lambda n: torch.randint(1, 128, (n,), generator=g).tolist()          # noqa: E731
@@ -259,6 +257,75 @@ def test_the_start_warms_every_step_shape_serving_takes(tiny, streams, monkeypat
     engine.generate([p + ids(1), p + ids(2)], dataclasses.replace(GREEDY, max_tokens=8, logprobs=1))
     assert engine.stats()["prefix_tokens_saved"] > 0
     assert set(keys[serving:]) <= warmed, sorted(set(keys[serving:]) - warmed)
+    engine.close()
+
+
+class _Chain(list):
+    """A hook chain as Triton's runtime knobs hold them (`add`, `remove`, called in order)."""
+
+    def add(self, hook) -> None:
+        self.append(hook)
+
+    def __call__(self, *args) -> None:
+        for hook in self:
+            hook(*args)
+
+
+def test_a_cached_start_replays_the_steps_that_first_launch_a_kernel(tiny, streams, monkeypatch, tmp_path):
+    """No module loads while serving (docs/dev/v1-draft-start.md D9 (iv)): the block's running sum stands for a JIT
+    kernel launched through an injected source as Triton's hooks report it, a variant (its function) per key it is
+    compiled for (`_cls` of its tokens and rows, mixed, and whether its rows are verified: a verify step's own) loaded
+    at its first launch in the process. A start's full warm-up, after the measured profile, keeps the steps that first
+    launched one, by content, decode and verify steps among them; a cached start's warm-up replays only those and
+    launches every variant the full one did, and serving launches none new. A second engine of the plan in the process
+    keeps the same steps but loaded none of their kernels, so it keeps no list (no marker: its loaded bytes would be
+    short). The marker the start leaves reads back as its steps; its name tells a given budget from a measured one."""
+    forward, source, functions, launches = toy.RunningSum.forward, types.SimpleNamespace(), {}, []
+    source.launch_enter_hook, source.kernel_load_end_hook = _Chain(), _Chain()
+
+    def keyed(self, x, ctx):
+        plan = ctx.batch.plan
+        key = (_cls(len(x)), _cls(len(plan.n_query))[0], plan.n_decode > 0, int(plan.n_logits.max(initial=0)) > 1)
+        if key not in functions:                            # loaded at its first launch in the process
+            functions[key] = len(functions)
+            source.kernel_load_end_hook(None, functions[key], "sum", None, "")
+        source.launch_enter_hook(types.SimpleNamespace(get=lambda: {"function": functions[key]}))
+        launches.append(key)
+        return forward(self, x, ctx)
+    monkeypatch.setattr(toy.RunningSum, "forward", keyed)
+    cfg = EngineConfig(str(tiny), device="cpu", dtype=torch.float32, page_size=16, max_seqs=3, max_step_tokens=100,
+                       max_model_len=320, state_memory=1 << 22, **SPEC, plugin_options={"spec.k": "3"})
+    engine = Engine(cfg)
+    ex, kernels = engine.executor, platform.jit_kernels
+    monkeypatch.setattr(platform, "jit_kernels", lambda: kernels(source))
+    monkeypatch.setattr(platform, "free_memory", lambda device: 2 << 22)      # (a budget of 4 MiB at fraction 0.5)
+    monkeypatch.setattr(platform, "peak_memory", lambda device, fn: (fn(), 0)[1])
+    monkeypatch.setattr(platform, "loaded_memory", lambda device, fn: fn() or 3)
+
+    def start(steps):                                   # the start's measured budget: the profile, then the warm-up
+        launches.clear()
+        engine.ledger.materialize(ex.state_memory(engine.ledger, 0.5, steps))
+        engine.state.reset_padding()
+        return set(launches)
+    full = start(None)
+    monkeypatch.setattr(platform, "jit_cache", lambda: (tmp_path, "toy"))
+    marker = engine._jit_marker()[0]
+    engine._mark(marker)                                # what the start leaves, read back
+    steps = engine._jit_marker()[1]
+    assert ex.loaded == 3 and steps == ex.warm_steps and {s[0] for s in steps} == {"step", "decode"}
+    assert start(steps) == full and ex.warm_steps == steps          # a cached start: the full one's variants
+    with kernels(source) as (launched, _):
+        ex.warm_up(None, launched)
+    assert ex.warm_steps == steps                                  # a second engine's list: the same
+    start(None)
+    assert ex.warm_steps is None                                   # ... but its kernels loaded before: no marker
+    serving = len(launches)
+    g = torch.Generator().manual_seed(3)
+    for n in (1, 99, 230):
+        engine.generate([torch.randint(1, 128, (n,), generator=g).tolist()], dataclasses.replace(GREEDY, max_tokens=3))
+    assert set(launches[serving:]) <= full
+    engine.cfg = dataclasses.replace(cfg, state_memory=None)
+    assert engine._jit_marker()[0] != marker and engine._jit_marker()[1] is None
     engine.close()
 
 
@@ -345,9 +412,9 @@ def test_streams_and_block_state_from_cuda_graphs(tiny, streams, monkeypatch):
 def test_an_explicit_budget_warms_up_on_the_minimum_pools(tiny, monkeypatch):
     """A start given its `state_memory` warms up as a measured start does: on minimum-size pools, before the budget
     is materialized (beside full pools, an uncached warm-up's steps ran out of memory at a fixed fraction)."""
-    pools, warm = [], Executor.warm
-    monkeypatch.setattr(Executor, "warm", lambda self, cached: pools.append(sum(
-        p.capacity * p.unit_bytes for p in self.pools.values() if not p.host)) or warm(self, cached))
+    pools, warm = [], Executor.warm_up
+    monkeypatch.setattr(Executor, "warm_up", lambda self, *a: pools.append(sum(
+        p.capacity * p.unit_bytes for p in self.pools.values() if not p.host)) or warm(self, *a))
     engine = Engine(EngineConfig(str(tiny), device="cuda", max_seqs=2, max_model_len=128, state_memory=64 << 20))
     assert len(pools) == 1 and 0 < pools[0] < engine.ledger.device_bytes() // 8, (pools, engine.ledger.device_bytes())
     engine.close()

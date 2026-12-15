@@ -622,9 +622,10 @@ so they were checked within bounds (KL), not bitwise. An SSD level below the hos
 ## First start
 
 After `holon prebuild`, a first start on an empty Triton cache compiles the Triton kernels of every step shape the lock
-serves, one after another, and caches them on disk, so that nothing compiles while serving: for Qwen4-35B-A3B about
-3.5–6 min on the RTX 5090 (6–7.5 min on an RTX A5000 with the RTX 3090's lock; compiling them in parallel is a
-follow-up, `docs/dev/v1-long-context.md` §11). Later starts load them from the cache, about 45–90 s to ready.
+serves, a kernel's variants in parallel, and caches them on disk, so that nothing compiles while serving: for
+Qwen4-35B-A3B about 3.5–6 min on the RTX 5090 (6–7.5 min on an RTX A5000 with the RTX 3090's lock). Later starts load
+them from the cache, about 45–90 s to ready. The first start after upgrading to this version warms up in full once:
+the cache's marker of a start that compiled nothing is new (`holon-warm3`).
 FlashInfer's CuTe DSL norms compile in memory at every start, about 0.3 s per norm shape and about 1 s per start. A file
 outside the HF cache is hashed once to find its lock; the hash is remembered in `~/.cache/holon/weights`.
 
