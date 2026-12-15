@@ -224,10 +224,10 @@ def _score(q_ptr, pooled_ptr, table_ptr, seq_ptr, pos_ptr, ws_ptr, rows, limit, 
             tl.store(ws + stride_ws, sc1 * scale, mask=b < n1)
             tl.store(ws + 2 * stride_ws, sc2 * scale, mask=b < n2)
             tl.store(ws + 3 * stride_ws, sc3 * scale, mask=b < n3)
-    else:
-        for j in tl.static_range(4):
-            if t0 + j < rows:
-                _score_one(q_ptr, pooled_ptr, table_ptr, seq_ptr, pos_ptr, ws_ptr, t0 + j, b0, limit, stride_q,
+    else:       # a runtime loop: unrolled, its four copies doubled the variant's compile and slowed the shared path
+        for i in range(4):          # (sm_86: 61 against 27 s; 74 against 50 ms at 4,096 rows; the same bits)
+            if t0 + i < rows:
+                _score_one(q_ptr, pooled_ptr, table_ptr, seq_ptr, pos_ptr, ws_ptr, t0 + i, b0, limit, stride_q,
                            stride_table, stride_ws, pooled_unit, scale, H, D, PAGE, RATIO, BB, DC)
 
 
