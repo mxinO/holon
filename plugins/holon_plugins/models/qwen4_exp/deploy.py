@@ -1,16 +1,20 @@
 """What fits Qwen3.8-Flash-Next's locks to a machine (docs/dev/v1-auto-config.md D1, D5), asked by `holon serve`:
 `spill`, the PLE n-gram table read from the SSD when RAM is short (byte-identical, `v1-flash-next.md` §22.1), and
-`source_hint`, how to make the MTP pack the locks name with Strata's public tools (Holon loads it as it is)."""
+`source_hint`, how to make the MTP pack the locks name with Strata's public tools (Holon loads it as it is); and
+`lockless`, how a checkpoint larger than the card serves without a lock (its experts offloaded,
+docs/dev/v1-draft-start.md D6)."""
 from __future__ import annotations
 
 import os
 import pathlib
 from collections.abc import Mapping
+from typing import Any
 
 MTP = "mtp-q2_0@a22206a4d74eafbf"        # the pack the locks name (`[sources] mtp.path`; v1-flash-next.md §13)
 GGUF_PY = "27c7a769da1671c97b2e3f6cb88704a6e1e0d0cd"   # gguf-py with Q2_0: the llama.cpp commit std vendors (v1-pip D7)
 STRATA = "296b59d2f73c8f04a805df29c2fa97655adace78"    # Strata's tools that make the pack (v1-flash-next.md §13)
 NUMPY = "2.5.4"                                        # uv.lock's: the pack's bytes depend on nothing else
+OFFLOAD = "std.moe.offload@1"     # the expert store that offloads to host memory (std.moe's)
 NETWORK = {"nfs", "nfs4", "cifs", "smb3", "smbfs", "lustre", "ceph", "glusterfs", "fuse.sshfs", "9p", "gpfs",
            "beegfs", "afs"}
 
@@ -73,3 +77,15 @@ def source_hint(identity: str) -> str | None:
             '    STRATA_GGUF_PY=$(mtp-env/bin/python -c "import gguf, pathlib; '
             'print(pathlib.Path(gguf.__file__).parents[1])") '
             f"mtp-env/bin/python strata/tools/mtp_pack.py --src mtp --experts q2_0 --out {out}/mtp-q2_0.gguf")
+
+
+def lockless(cfg: Mapping[str, Any], source: str, options: Mapping[str, object], *, vram: int
+             ) -> tuple[dict[str, str], str] | None:
+    """`holon serve` of a checkpoint larger than the card's VRAM with no lock (or below its lock, as the fallback):
+    the routed experts offloaded to host memory (`std.moe.offload@1`, which serves GGUF files' experts), unless the
+    options already name that store; None for another store, a checkpoint without experts or another format."""
+    if source != "gguf" or not cfg.get("gguf", {}).get("expert_count") or options.get("moe.store", OFFLOAD) != OFFLOAD:
+        return None
+    return {} if "moe.store" in options else {"moe.store": OFFLOAD}, (
+        f"the routed experts in host memory, the GPU's {vram / 2**30:.0f} GiB caching the ones in use (slower than "
+        "a lock tuned for this card: `holon_tools tune` makes one)")

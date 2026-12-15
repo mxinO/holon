@@ -261,6 +261,30 @@ def test_the_kinds_cuts_follow_the_in_step_grid():
     assert _kind("every:1024").cut(_Seq(1500, 1024), 1024, 476) == 476
 
 
+@pytest.mark.parametrize("asked, slots, units, required, said", [
+    ("3", {"tier": "std.state_tier"}, 5, 5, True),        # a lock's count for its own max_seqs, served at 4: raised
+    ("", {"tier": "std.state_tier"}, 5, 5, False),        # unset: the tier's floor, required
+    ("0", {"tier": "std.state_tier"}, 0, 0, False),       # an explicit 0 stays (the tier refuses it)
+    ("3", {}, 3, 3, False),                               # no tier: as set
+])
+def test_a_tier_raises_the_checkpoint_units_to_its_floor(asked, slots, units, required, said, capsys):
+    """D8 (b): with a state tier and the prefix cache, the checkpoint pool is at least max_seqs + 1 units, required."""
+    from holon.api import Slot, StateSpec
+    from holon_std.state.recurrent.kind import Recurrent
+
+    asks = {}
+
+    class _Ctx:
+        options = {"plugins": {"recurrent.checkpoints": asked}, "max_seqs": 4, "page_size": 4, "slots": slots}
+
+        def pool(self, name, **kw):
+            asks.update(kw)
+            return type("P", (), {"capacity": kw["pref_units"], "name": f"plugin.{name}"})()
+    Recurrent(StateSpec("ssm_state", "recurrent@1", Slot(8), (0,), "t", alignment=64), None, _Ctx())
+    assert (asks["pref_units"], asks["min_units"]) == (units, required)
+    assert ("recurrent.checkpoints 3 → 5" in capsys.readouterr().err) is said
+
+
 class _EveryBlock:
     """A policy unit: a tentative checkpoint at every 64-token position."""
 

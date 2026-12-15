@@ -234,6 +234,7 @@ class ModelPlugin(Protocol):
     def recipe(self, cfg: Mapping[str, Any], source: str) -> ModelSpec: ...
 
     def bundle(self, source: WeightSource) -> FrontendBundle:
-        """Tokenizer, chat template and parsers for the checkpoint `source` reads."""
+        """Tokenizer, chat template and parsers for the checkpoint `source` reads (`holon serve` may call it on a
+        worker thread while the engine starts)."""
 
-    # Optional hooks (`holon.api.hooks`): DeclaresDraftHead, TrainedContext, Spills, HintsSources.
+    # Optional hooks (`holon.api.hooks`): DeclaresDraftHead, TrainedContext, Spills, HintsSources, Lockless.

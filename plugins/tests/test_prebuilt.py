@@ -57,9 +57,17 @@ def test_only_a_cuda_13_nvcc_counts_as_a_toolkit(tmp_path, monkeypatch):
 
 
 def test_every_triton_user_checks_the_c_toolchain_at_load():
-    """The plugins that import Triton (found by grep, not by family) call the check in `register` (rev 2.1, A-R2)."""
-    users = {p.parent.relative_to(PLUGINS).parts[:2] for p in PLUGINS.rglob("*.py")
-             if "vendor" not in p.parts and re.search(r"^\s*(import triton|from triton)", p.read_text(), re.M)}
+    """The plugins that import Triton (found by grep, not by family) call the check in `register` (rev 2.1, A-R2).
+
+    A shared module beside `host` that imports Triton (`_warm`) counts against each plugin importing it."""
+    files = [p for p in PLUGINS.rglob("*.py") if "vendor" not in p.parts]
+    triton = r"^\s*(import|from) triton"
+    shared = "|".join(p.stem for p in files if p.parent == PLUGINS and re.search(triton, p.read_text(), re.M))
+    shared = shared or "$^"
+    uses = re.compile(rf"{triton}|^\s*from holon_plugins import .*\b({shared})\b"
+                      rf"|^\s*(from|import) holon_plugins\.({shared})\b", re.M)
+    users = {p.parent.relative_to(PLUGINS).parts[:2] for p in files
+             if p.parent != PLUGINS and uses.search(p.read_text())}
     assert users
     for parts in users:
         text = (PLUGINS.joinpath(*parts) / "plugin.py").read_text()

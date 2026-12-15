@@ -1,8 +1,10 @@
+from . import deploy
 from .recipe import recipe
 
 
 class Plugin:
     recipe = staticmethod(recipe)
+    lockless = staticmethod(deploy.lockless)            # `holon serve` (docs/dev/v1-draft-start.md D6)
 
     @staticmethod
     def trained_context(cfg, source) -> int | None:

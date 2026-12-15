@@ -7,7 +7,8 @@ walks the most recent addition, and lists the checks a new package must pass.
 
 ## The three packages
 
-Each package has the same five files: `plugin.toml`, `__init__.py` (empty), `plugin.py`, `recipe.py`, `bundle.py`.
+Each package has the same five files: `plugin.toml`, `__init__.py` (empty), `plugin.py`, `recipe.py`, `bundle.py`;
+an MoE package adds `deploy.py`, its answer to `holon serve` without a lock (`lockless`, under Mechanics).
 
 | | `qwen3` (dense) | `qwen3_moe` | `qwen3_5` (hybrid) |
 |---|---|---|---|
@@ -18,7 +19,7 @@ Each package has the same five files: `plugin.toml`, `__init__.py` (empty), `plu
 | HF `WeightMap` | 7 name rules; `skip=("lm_head.",)` when tied | qwen3's, its `mlp.{rest}` rule replaced by a router rule and 3 expert rules with `stack="e"` | `model.language_model.` prefix; `skip` the vision tower and `mtp.`; conv1d through a transform |
 | GGUF `WeightMap` | llama.cpp names, no transforms | expert tensors (`ffn_*_exps`) are whole stacks: no `stack` | norms and `ssm_a` through transforms; MTP blocks skipped |
 | Config read | HF keys (a GGUF file's keys mapped to them by the weight source) | qwen3's, plus the MoE facts from GGUF raw `qwen3moe.*` keys or HF keys (`moe_facts`) | HF `text_config` or GGUF raw `qwen35.*` keys (`_facts`) |
-| `plugin.py` hooks | `recipe`, `bundle`, `trained_context` | identical to qwen3's | adds `register` (transforms), `draft_head` (MTP); `trained_context` reads `text_config` |
+| `plugin.py` hooks | `recipe`, `bundle`, `trained_context` | qwen3's, plus `lockless` (`deploy.py`) | adds `register` (transforms), `draft_head` (MTP); `trained_context` reads `text_config` |
 | Bundle | `tool_format = "hermes@1"`, `reasoning_format = "think@1"` | byte-identical to qwen3's | `think@1`; `tool_format` read off the chat template (`qwen_xml@1` or `qwen_xml@2`) |
 
 ### qwen3
@@ -33,8 +34,8 @@ layer index and `{rest}` any captured span:
 
 ### qwen3_moe
 
-A copy of qwen3 (diff to it: 26 lines added and 8 removed in `recipe.py`, three lines in `plugin.toml`; `plugin.py`
-and `bundle.py` unchanged). The HF experts are one tensor per expert, so each expert rule fills one slice of an
+A copy of qwen3 (diff to it: 26 lines added and 8 removed in `recipe.py`, three lines in `plugin.toml`; `bundle.py`
+unchanged; `plugin.py` later gained `lockless`, from `deploy.py`). The HF experts are one tensor per expert, so each expert rule fills one slice of an
 `[E, …]` parameter:
 
 ```python
@@ -119,6 +120,13 @@ emits. See [design §5.1](design.md#51-model-plugin-contract).
 **`WeightMap` / `stack`.** `WeightMap(source, rules, root="", skip=(), only=())`; `WeightRule(pattern, target,
 transform=None, stack=None)` (`core/holon/api/model.py`). A transform is registered by the plugin and declared in its
 manifest. See [design §5.5](design.md#55-quantization-and-weight-loading).
+
+**Serving without a lock** (`holon.api.hooks`, optional). `holon serve` asks the model plugin's
+`lockless(cfg, source, options, *, vram)` when a checkpoint's bytes exceed the card's VRAM: `(options, note)` serves it
+with those plugin options added (an MoE package answers `moe.store = std.moe.offload@1` for a GGUF file with experts:
+`deploy.py`), `({}, note)` serves it as given, None means it cannot serve on this card, and a hub reference with no
+lock is then refused before any load. The answer also serves below a lock of such a model, as its fallback, after
+its spill (`spill`, the `Spills` hook). A dense model needs none. See `docs/dev/v1-draft-start.md` D6.
 
 **The bundle.** `bundle(source)` returns a `FrontendBundle` (`core/holon/api/frontend.py`): `model_name`, a
 tokenizer, `tool_format`, `reasoning_format` and `render_chat`. The checkpoint's tokenizer and chat template come

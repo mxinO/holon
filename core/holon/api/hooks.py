@@ -277,8 +277,20 @@ class Spills(Protocol):
         is refused. None: nothing to offer for `checkpoint` (its local path). `card` (ABI 1.7; passed only to an
         implementation naming it, so one without it serves as before): the lock's fingerprint class
         (`<gpu>[+<cpu tier>]/<toolchain>`), for a set measured on one card — the lock's also when it is borrowed from
-        another card (served unverified: its spill as measured with it). The owners are asked model plugin first,
-        and the first to set an option wins: a model's measured values refine a generic spill."""
+        another card (served unverified: its spill as measured with it); with no lock (`Lockless`' answer), this
+        card's class. The owners are asked model plugin first, and the first to set an option wins: a model's
+        measured values refine a generic spill."""
+
+
+class Lockless(Protocol):
+    def lockless(self, cfg: Mapping[str, Any], source: str, options: Mapping[str, object], *, vram: int
+                 ) -> tuple[Mapping[str, str], str] | None:
+        """On the model plugin (ABI 1.13), asked by `holon serve` when the checkpoint's bytes exceed `vram` (the
+        card's total VRAM in bytes), with the plugin options of the defaults and flags (`cfg` and `source` as
+        `recipe`'s): `(options, note)`, the checkpoint serves on this card with these options added (why, in
+        `note`); `({}, note)`, it serves as given (the options already make it fit — unlike `Spills`, where empty
+        options are no spill); None, it cannot serve here (a hub checkpoint with no lock is then refused before
+        any load). The answer serves when there is no lock, and below a lock as its fallback; it starts once."""
 
 
 class HintsSources(Protocol):

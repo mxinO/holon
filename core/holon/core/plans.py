@@ -247,15 +247,17 @@ def served(engine: Any, lock: str | None) -> dict[str, Any]:
 
 
 def lock_overrides(lock: Lock) -> dict[str, Any]:
-    """EngineConfig overrides that rebuild the lock's deployment on its checkpoint: the engine settings and a kernel
-    preference per op (site keys are `<site>/<op>`; an op bound to two providers is left to default priority)."""
+    """EngineConfig overrides that rebuild the lock's deployment on its checkpoint: the engine settings (those this
+    core no longer has dropped: an outdated lock's, which `cli.find_lock` names) and a kernel preference per op (site
+    keys are `<site>/<op>`; an op bound to two providers is left to default priority)."""
     pins: dict[str, str | None] = {}
     for key, binding in lock.plan.sites.items():
         op = parse_versioned(key.rpartition("/")[2])[0]
         if pins.setdefault(op, binding.impl) != binding.impl:
             pins[op] = None
     hints = typing.get_type_hints(EngineConfig)
-    settings = {k: getattr(torch, v) if hints.get(k) is torch.dtype else v for k, v in lock.plan.engine.items()}
+    settings = {k: getattr(torch, v) if hints[k] is torch.dtype else v for k, v in lock.plan.engine.items()
+                if k in hints}
     return settings | {"kernel_preferences": {op: p for op, p in pins.items() if p is not None}}
 
 
@@ -328,30 +330,37 @@ def find(plans: str | pathlib.Path, identity: str, fp: Fingerprint, current: Map
     return nearest_class(plans, history_id(plans, identity), fp, current)
 
 
+def outdated(lock: Lock, current: Mapping[str, str] | None) -> list[str]:
+    """The units `lock` pins at other code than is installed (`current`: unit -> src; None: none checked)."""
+    return [] if current is None else sorted(n for n, pin in lock.plan.units.items() if current.get(n) != pin.src)
+
+
 def nearest_class(plans: str | pathlib.Path, model_id: str, fp: Fingerprint,
                   current: Mapping[str, str] | None = None) -> tuple[Lock, bool, pathlib.Path] | None:
-    """The lock to start from, whether it is `unverified` (borrowed from another class), and its file: this class
-    first — the CPU's tier's (`lock_class`) before the one without a tier, both verified —, then the same GPU and
-    toolchain on another tier, the same GPU on another toolchain; then another GPU's: the same SM first, then one whose
-    VRAM fits in this card's, the nearest VRAM, the same toolchain. With `current` (unit -> src installed now) a
-    lock pinning other code is outdated and treated as missing (design §4.4). None: no usable lock."""
-    def usable(lock: Lock) -> bool:
-        return current is None or all(current.get(name) == pin.src for name, pin in lock.plan.units.items())
-
+    """The lock to start from, whether it is `unverified`, and its file: with `current` (unit -> src installed now), a
+    lock pinning the installed code first, from any class; then one pinning other code (`outdated`), unverified even on
+    this class (design §4.4); a lock pinning a unit that is not installed never. Among those, this class — the CPU's
+    tier's (`lock_class`) before the one without a tier —, then the same GPU and toolchain on another tier, the same
+    GPU on another toolchain; then another GPU's (unverified): the same SM first, then one whose VRAM fits in this
+    card's, the nearest VRAM, the same toolchain. None: no usable lock."""
     best = None
     root = pathlib.Path(plans, model_id)
     for cls in sorted({p.parent.relative_to(root).as_posix() for p in root.glob("*/*/*.lock")}):
         found = history(plans, model_id, cls)
-        if not found or not usable(lock := read(path := found[-1])):
+        if not found:
             continue
+        lock, path = read(found[-1]), found[-1]
+        if current is not None and not current.keys() >= lock.plan.units.keys():
+            continue                                  # it pins a unit that is not installed
         gpu, _, toolchain = cls.partition("/")
         gpu, _, tier = gpu.partition("+")
         own = gpu == fp.gpu and toolchain == fp.toolchain
-        rank = (own and tier in ("", fp.cpu_isa), gpu == fp.gpu, lock.sm == fp.sm, lock.vram_gib <= fp.vram_gib,
-                -abs(lock.vram_gib - fp.vram_gib), toolchain == fp.toolchain, tier == fp.cpu_isa)
+        rank = (not outdated(lock, current), own and tier in ("", fp.cpu_isa), gpu == fp.gpu, lock.sm == fp.sm,
+                lock.vram_gib <= fp.vram_gib, -abs(lock.vram_gib - fp.vram_gib), toolchain == fp.toolchain,
+                tier == fp.cpu_isa)
         if best is None or rank > best[0]:
             best = (rank, lock, path)
-    return None if best is None else (best[1], not best[0][0], best[2])
+    return None if best is None else (best[1], not all(best[0][:2]), best[2])
 
 
 def _sha256(data: bytes) -> str:

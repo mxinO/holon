@@ -195,9 +195,11 @@ class EngineChecks:
     cached blocks, the process's own growth, another session's load); an explicit `config.state_memory` wins."""
 
     def __init__(self, config: EngineConfig, trace: list[Request], l2: L2Inputs | None,
-                 pool_bytes: int | None = None, model_id: str | None = None) -> None:
+                 pool_bytes: int | None = None, model_id: str | None = None,
+                 recordings: pathlib.Path | None = None) -> None:
         self.config, self.trace, self.inputs, self.pool_bytes = config, trace, l2, pool_bytes
         self.model_id = model_id           # the build's existing history, if it has one (else the checkpoint identity)
+        self.recordings = recordings       # where L2's reference form saves each candidate recording (`--score-only`)
         self._built: Engine | None = None
         self._last: Engine | None = None   # the newest engine: closed before the next is built
 
@@ -255,15 +257,22 @@ class EngineChecks:
             meta = model_meta(pathlib.Path(self.config.model)) | {
                 "dtype": str(self.config.dtype).removeprefix("torch."), "gpu_class": engine.ctx.fingerprint.gpu}
             budgets = reference.Budgets.load(reference.budgets_path(path))
-            result = reference.judge(ref, score(engine, prompts, ref.k, meta), budgets, reference.sha256(path))
+            candidate = score(engine, prompts, ref.k, meta)
+            if self.recordings is not None:
+                self.recordings.mkdir(parents=True, exist_ok=True)
+                candidate.save(self.recordings / path.name)
+            result = reference.judge(ref, candidate, budgets, reference.sha256(path))
             _no_overflow(engine)
             passed &= result.passed
             reports.append(result.table())
+            del engine                                   # freed by the next set's `_fresh` (its docstring)
         return passed, "\n".join(reports)
 
     def _fresh(self, config: EngineConfig) -> Engine:
         """A new engine, the previous one closed first: its pinned host pools go now, not when the collector reaches
-        it (a store's helper threads keep it alive; two of a deployment's host pools need not fit at once)."""
+        it (a store's helper threads keep it alive; two of a deployment's host pools need not fit at once). Callers
+        drop their own reference first: a closed engine's other device tensors (weights, tables) go only when the
+        collector frees it, and the next engine measures its budget on what is left."""
         self._built = None
         if self._last is not None:
             getattr(self._last, "close", lambda: None)()

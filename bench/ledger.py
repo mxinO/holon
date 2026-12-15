@@ -86,9 +86,9 @@ def main() -> None:
         setattr(platform, held, growth_)
         stages = {"start": outside()}
 
-        def state_memory_(self, ledger, fraction, stages=stages):
+        def state_memory_(self, *args, stages=stages):
             stages["model_built"] = outside()
-            out = state_memory(self, ledger, fraction)
+            out = state_memory(self, *args)
             stages["profiled"] = outside()
             return out
 

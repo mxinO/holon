@@ -40,3 +40,40 @@ def test_compare_ends_windows_at_steps_and_pools_kinds():
     assert got["kinds"]["a"] == {"decode": 1.2, "capped": round(50 / 70, 4), "judged": round(7 / 13, 3)}
     assert got["kinds"]["b"] == {"decode": 2.0, "capped": 1.0, "judged": 1.0}
     assert got["decode"] == round((1.2 * 2.0) ** 0.5, 4)
+
+
+def test_an_arm_loads_its_own_model_and_records_its_tree(tmp_path, monkeypatch):
+    """An arm's `model` replaces `--model` for its worker (one session, two builds), and the worker's row names the
+    checkout its `holon` came from: its commit, marked dirty when edited; a tree that is not its own checkout (copied
+    without `.git`, here inside the test's temp dir) is not given an enclosing checkout's commit."""
+    import argparse
+    import subprocess
+    import types
+
+    init = tmp_path / "tree/core/holon/__init__.py"
+    init.parent.mkdir(parents=True)
+    init.write_text("")
+    monkeypatch.setitem(sys.modules, "holon", types.SimpleNamespace(__file__=str(init), __version__="9.9"))
+    assert offload_ctx.imported_tree() == "holonlm 9.9 (tree, not a checkout)"
+    git = ["git", "-C", str(tmp_path / "tree"), "-c", "user.name=t", "-c", "user.email=t", "-c", "commit.gpgsign=false"]
+    for cmd in (["init", "-q"], ["add", "-A"], ["commit", "-qm", "t"]):
+        subprocess.run(git + cmd, check=True)
+    head = offload_ctx.run.git("rev-parse", "HEAD", cwd=tmp_path / "tree")
+    assert offload_ctx.imported_tree() == head
+    init.write_text("x = 1\n")
+    assert offload_ctx.imported_tree() == head + "-dirty"
+    cmds = []
+
+    def fake_run(cmd, stdout, **_):
+        cmds.append(cmd)
+        stdout.write('RESULT {"results": {}}\n')
+        return subprocess.CompletedProcess(cmd, 0)
+    monkeypatch.setattr(offload_ctx, "gpu_busy", lambda gpu: None)
+    monkeypatch.setattr(offload_ctx, "peak_vram", lambda *a: None)
+    monkeypatch.setattr(offload_ctx.subprocess, "run", fake_run)
+    a = argparse.Namespace(gpu=0, model="new.gguf", ctx=1024, seqs=1, prompt_repeats=0, holon_python="py",
+                           python="py")
+    for arm in ({"name": "new", "engine": "holon", "flags": "--auto"},
+                {"name": "old", "engine": "holon", "flags": "--auto", "model": "old.gguf"}):
+        offload_ctx.run_arm(arm, a, tmp_path / f"{arm['name']}.log")
+    assert [c[c.index("--model") + 1] for c in cmds] == ["new.gguf", "old.gguf"]

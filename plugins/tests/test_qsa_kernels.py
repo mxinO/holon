@@ -305,8 +305,9 @@ def test_select_past_table(d8_table, t):
 
 def test_select_warm(d8_table):
     """A provider's first call (the start's) compiles every `_topk` and `_score` variant a narrower cut of its table
-    takes: later steps at longer reaches (more segments, other workspace strides) and any row count (a long step's
-    sub-batch remainders; a short step's, its scores at the queries' own dtype) add no compiled kernel."""
+    takes (`_score`'s exactly those its bind compiled from its facts): later steps at longer reaches (more segments,
+    other workspace strides) and any row count (a long step's sub-batch remainders; a short step's, its scores at the
+    queries' own dtype) add no compiled kernel."""
     table, pooled = d8_table
     kernels = (qsa_kernel._topk, qsa_kernel._score)
     for f in kernels:                    # earlier tests' variants out of memory: each counted here is this test's own
@@ -314,6 +315,8 @@ def test_select_warm(d8_table):
             c[0].clear()
     kernel = _kernel(qsa_kernels.SELECT, heads=HI, head_dim=DK, ratio=RATIO, budget=BUDGET, page=PAGE)
     compiled = lambda: [sum(map(len, (c[0] for c in f.device_caches.values()))) for f in kernels]   # noqa: E731
+    kernel.compiles.join()
+    assert compiled() == [0, 5]                                         # `_score`'s five, from the bind's facts
 
     def step(end: int, t: int) -> None:
         seq, pos = (x.cuda() for x in _addresses([(1, end - t, t)]))
@@ -321,11 +324,14 @@ def test_select_warm(d8_table):
         kernel(q, pooled, table[:, :-(-end // PAGE)], seq, pos)
     step(4096, 4096)                                                    # a profile step's reach
     warmed = compiled()
+    assert warmed[1] == 5                                               # (none the bind missed)
     for end, t in ((40000, 513), (140004, 257), (262143, 129), (262143, 130), (262143, 150), (199996, 144)):
         step(end, t)                     # 2 to 8 segments, strides %16 or not, sub-batch remainders 1, 21, 1, 2, 22
     assert compiled() == warmed
     step(262143, 3)                                                     # short steps: bfloat16 scores
     step(262143, 1)
+    seq, pos = (x.cuda() for x in _addresses([(1, 4000, 100)]))         # a width not a multiple of 16 (a drafter's)
+    kernel(torch.randn(100, HI, DK, device="cuda").bfloat16(), pooled, table[:, :-1].contiguous(), seq, pos)
     assert compiled() == warmed
 
 

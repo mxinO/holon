@@ -151,7 +151,13 @@ def _q8_0(rows: int, cols: int, g: torch.Generator) -> tuple[torch.Tensor, torch
 
 @pytest.mark.parametrize("prefill, verify", [("sgemm", "gemv"), ("bf16x3", "gemv"), ("bf16x3", "tc")])
 def test_hc_q8_0(prefill, verify):
+    """sgemm-gemv also: a Q8_0 up's `_mix_rows` (its rows unrolled: a variant each row count) is compiled for every
+    row count, 2 to GEMV_ROWS, at a provider's first such call, per pending-combine case; later calls compile none."""
+    from holon_plugins.kernels.hc_triton import kernel as hc_kernel
     streams, hidden, rank = 4, 2048, 256                      # Qwen4-35B-A3B's
+    for c in hc_kernel._mix_rows.device_caches.values():      # earlier tests' variants out of memory
+        c[0].clear()
+    compiled = lambda: sum(len(c[0]) for c in hc_kernel._mix_rows.device_caches.values())    # noqa: E731
     g = torch.Generator().manual_seed(3)
     width = streams * hidden
     norm = (torch.randn(width, generator=g) * 0.1).bfloat16()
@@ -179,6 +185,8 @@ def test_hc_q8_0(prefill, verify):
                     ours = r.cuda()
                     runs.append((*mix(ours, *weights, *[e.cuda() if e is not None else None for e in extra]), ours))
                 assert all(a is b is None or torch.equal(a, b) for a, b in zip(*runs, strict=True))
+                if (prefill, verify, inject, t, extra[0]) == ("sgemm", "gemv", True, 3, None):
+                    assert compiled() == hc_kernel.GEMV_ROWS - 1               # the first call's: every row count
                 x, w, ours = runs[0]
                 r_ref = r.clone()
                 x_ref, w_ref = hc.hc_gr_mix(r_ref, *dense, *extra, streams, EPS, torch.bfloat16)
@@ -188,6 +196,8 @@ def test_hc_q8_0(prefill, verify):
                 _check(ours, r_ref, torch.float32, 1, f"mix r, {what}")
                 if inject:
                     _check(w, w_ref, torch.float32, width, f"mix w, {what}")
+    if (prefill, verify) == ("sgemm", "gemv"):
+        assert compiled() == 2 * (hc_kernel.GEMV_ROWS - 1)                     # (and none past them)
 
 
 @pytest.mark.parametrize("warps, verify", [(4, "gemv"), (8, "gemv"), (4, "tc")])

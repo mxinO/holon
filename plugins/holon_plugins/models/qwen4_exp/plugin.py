@@ -17,6 +17,7 @@ class Plugin:
     draft_head = staticmethod(draft_head)
     spill = staticmethod(deploy.spill)                  # `holon serve` (docs/dev/v1-auto-config.md D1, D5)
     source_hint = staticmethod(deploy.source_hint)
+    lockless = staticmethod(deploy.lockless)            # (v1-draft-start.md D6)
 
     @staticmethod
     def trained_context(cfg, source) -> int | None:

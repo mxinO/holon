@@ -8,11 +8,11 @@ from __future__ import annotations
 import torch
 from holon.api import Constraint, KernelSpec
 
-from holon_plugins import host
+from holon_plugins import _warm, host
 
 from . import mla
 from .cache import QsaCache
-from .kernel import qsa_attend, qsa_index, qsa_select, warm_select
+from .kernel import qsa_attend, qsa_index, qsa_select, score_variants, warm_select
 
 INDEX, SELECT, ATTEND = "qsa_index", "qsa_select", "qsa_attend"
 DSA_INDEX, MLA_ATTEND = "dsa_index", "mla_attend"
@@ -41,6 +41,15 @@ class Select:
         tail = str(ctx.options.get("plugins", {}).get(TOPK_TAIL, "off"))
         if tail not in ("off", "on"):
             raise ValueError(f"kernels.qsa_triton: {TOPK_TAIL} {tail!r}: off or on")
+        # `_score`'s variants are fixed by these facts (and the dtypes and strides QSA's unit hands it: q in the
+        # model's dtype, f32 pooled keys, strides multiples of 16), so they compile from now, while the weights load,
+        # once for every site of this shape; the first call's warm joins them (a variant missed compiles there)
+        scored = not head_weights and ctx.options.get("max_model_len", 8192) > budget
+        self.compiles = ctx.shared(
+            f"qsa_triton.select.compiles[{heads},{head_dim},{ratio},{page}]",
+            lambda root: _warm.Background(root.device, score_variants(
+                root.dtype, torch.float32, torch.int32, torch.int32, torch.int64, heads, head_dim, page, ratio,
+                heads * head_dim, 16, 16))) if scored and ctx.device.type == "cuda" else None
 
     def __call__(self, q, pooled, table, seq, positions, w=None):
         """The table's width sizes the work (`kernel.qsa_select`): a caller narrows it to its rows' blocks. A row past
@@ -51,6 +60,8 @@ class Select:
             if torch.cuda.is_current_stream_capturing():
                 raise RuntimeError("kernels.qsa_triton: select's first call at this table width is inside graph "
                                    "capture; its kernel warm runs eagerly, in the start's warm-up")
+            if self.compiles is not None:
+                self.compiles.join()
             warm_select(q, pooled, table, seq, positions, self.ratio, self.budget, w)
             self.warmed = table.stride(0)
         return qsa_select(q, pooled, table, seq, positions, self.ratio, self.budget, SUB_BATCH, w, self.error)

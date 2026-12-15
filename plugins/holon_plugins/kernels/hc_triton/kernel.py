@@ -11,9 +11,13 @@ bf16x3's products of q (exact in bf16) per 32-run, times d, in two kernels that 
 SGEMMs. Correct and graph-safe."""
 from __future__ import annotations
 
+import functools
+
 import torch
 import triton
 import triton.language as tl
+
+from holon_plugins import _warm
 
 BM, BN, BK = 16, 64, 64          # token, output and reduction tiles (`_down_sum`'s, and the hidden size's multiple)
 PREFILL_ROWS = 4096               # prefill: rows per pass (its float32 scratch: 2 × rows × S·H) — under bf16x3
@@ -508,7 +512,7 @@ def _stacked(a, b):
 
 
 def hc_gr_mix(r, norm, down, up, inject, y_prev, w_prev, streams: int, eps: float, dtype: torch.dtype,
-              prefill: str = "sgemm", x3_tiles=X3_TILES_DEFAULT, verify: str = "gemv"):
+              prefill: str = "sgemm", x3_tiles=X3_TILES_DEFAULT, verify: str = "gemv", warmed: set | None = None):
     """At most GEMV_ROWS tokens (decode, verify): `_down_gemv`, then `_mix_gemv` for one token, `_down_sum` and
     `_mix_rows` for more (a pending combine through `rn`; under verify="tc" `_mix_tc` instead of `_mix_rows`, for a
     Q8_0 or bf16 up and a rank that is a multiple of 32). Prefill, in passes of PREFILL_ROWS rows: `_prep`
@@ -517,7 +521,8 @@ def hc_gr_mix(r, norm, down, up, inject, y_prev, w_prev, streams: int, eps: floa
     `_mix_out` (which applies a pending combine to R); under bf16x3 `_mm3`'s products instead of the SGEMMs, and with
     a Q8_0 weight (any of down, up and inject may be a pair (values, scales)) `_down_x3`, `_act` and `_up_mix_x3`
     over all rows in one pass. A fused `down_inject`'s halves are read in place (`_stacked`). The returned w is a new
-    tensor, never w_prev."""
+    tensor, never w_prev. `warmed` (the caller's set; None: no warm here): the pending-combine cases whose `_mix_rows`
+    is compiled for every row count (a variant each under a Q8_0 up), all at their first call, in parallel."""
     t, width = r.shape
     hidden, rank = width // streams, len(down[0] if isinstance(down, tuple) else down)
     if hidden % BK or r.stride(1) != 1 or r.stride(0) != width:
@@ -561,9 +566,13 @@ def hc_gr_mix(r, norm, down, up, inject, y_prev, w_prev, streams: int, eps: floa
                 pending, bj, GEMV_ROWS, q8u, num_warps=warps, num_stages=stages)
             return x, w
         bj, warps = MIX_ROWS_Q8 if q8u else MIX_ROWS
-        _mix_rows[(triton.cdiv(hidden, bj),)](
-            a, rstd, up_v, up_d, r, rn, norm, x, t, hidden, rank, streams, pending, bj, triton.next_power_of_2(rank),
-            triton.next_power_of_2(t) if q8u else GEMV_ROWS, q8u, t if q8u else 0, num_warps=warps)
+        rows = functools.partial(_mix_rows_args, a, rstd, up_v, up_d, r, rn, norm, x, hidden, rank, streams, pending,
+                                 q8u)
+        if warmed is not None and pending not in warmed and not torch.cuda.is_current_stream_capturing():
+            _warm.warm(functools.partial(_mix_rows.warmup, *rows(n), num_warps=warps, grid=(1,))
+                       for n in range(2, GEMV_ROWS + 1))
+            warmed.add(pending)
+        _mix_rows[(triton.cdiv(hidden, bj),)](*rows(t), num_warps=warps)
         return x, w
     if torch.backends.cuda.matmul.allow_tf32:                  # D10: float32 products, IEEE sums
         raise RuntimeError("hc_gr_mix: TF32 matmuls are enabled (torch.backends.cuda.matmul.allow_tf32)")
@@ -607,6 +616,13 @@ def hc_gr_mix(r, norm, down, up, inject, y_prev, w_prev, streams: int, eps: floa
         _mix_out[(triton.cdiv(n, 16), triton.cdiv(hidden, 128))](
             u, rc, yc, wc, rs, norm, xc, n, hidden, streams, pending, 16, 128, num_warps=WARPS)
     return x, w
+
+
+def _mix_rows_args(a, rstd, up_v, up_d, r, rn, norm, x, hidden, rank, streams, pending, q8u, t) -> tuple:
+    """`_mix_rows`' arguments for t rows: a Q8_0 up's rows unrolled (a variant each row count), else looped."""
+    bj = (MIX_ROWS_Q8 if q8u else MIX_ROWS)[0]
+    return (a, rstd, up_v, up_d, r, rn, norm, x, t, hidden, rank, streams, pending, bj, triton.next_power_of_2(rank),
+            triton.next_power_of_2(t) if q8u else GEMV_ROWS, q8u, t if q8u else 0)
 
 
 def hc_gr_combine(r, y, w) -> None:

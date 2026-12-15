@@ -17,7 +17,12 @@
   benchmark-only and tier locks: the lookup ranks a lock of the host's tier first, so a committed one would become the
   default of every host of that tier (docs/plan.md §10, "F5b locks").
 
-`--release` (before a release tag) also checks that every newest lock pins the unit sources of this tree.
+A superseded build (its `source.toml` names `superseded_by`, written by `holon_tools propagate --new-model
+--supersedes`; docs/dev/v1-draft-start.md D2) keeps its histories, which are only re-read with their digests: nothing
+else of them is checked, and they are not propagated.
+
+`--release` (before a release tag) also checks that every newest lock pins the unit sources of this tree, and that
+every superseded build's successor has a lock history of each class it had, whose newest lock pins this tree.
 `--plans <dir>` checks another tree of lock histories (default: the repository's `plans/`). Run in the project
 environment."""
 from __future__ import annotations
@@ -34,55 +39,83 @@ from holon.core import cli, plans
 from holon.core.engine import EngineConfig
 from holon.core.plugins import discover
 
-PLANS = pathlib.Path(sys.argv[sys.argv.index("--plans") + 1]) if "--plans" in sys.argv else ROOT / "plans"
-installed = discover()
-declared = cli.declared_options(installed)
-msgs = []
-for path in sorted(PLANS.rglob("*.lock")):
-    try:
-        lock = plans.read(path)
-    except ValueError as e:
-        msgs.append(str(e).replace(str(PLANS.parent) + "/", ""))
-        continue
-    name = path.relative_to(PLANS.parent)
-    msgs += [f"{name}: pins {unit}" for unit in lock.plan.units if unit.startswith("testing.")]
-    if "+" in path.parents[1].name or "+" in lock.plan.fingerprint_class:
-        msgs.append(f"{name}: carries a CPU tier ({lock.plan.fingerprint_class}): no tier locks until their policy is "
-                    "decided (docs/plan.md §10, F5b locks)")
-    judged = tomllib.loads(path.read_text()).get("judged") or {}
-    for named in [v for k in ("recording", "recordings", "floors", "budgets") for v in
-                  ([judged[k]] if isinstance(judged.get(k), str) else judged.get(k, []))]:
-        file, _, digest = named.rpartition("@")
-        found = ROOT / "judge" / "goldens" / file
-        if not found.is_file() or hashlib.sha256(found.read_bytes()).hexdigest() != digest:
-            msgs.append(f"{name}: judged by {file}, which judge/goldens/ does not hold with sha256 {digest[:12]}…")
-    options = lock.plan.engine.get("plugin_options", {})
-    msgs += [f"{name}: no installed plugin declares the option {key}" for key in options if key not in declared]
-    msgs += [f"{name}: {bad}" for bad in cli.outside_choices(options, declared)]
-    if str(options.get("moe.ram", "")).strip() == "fit":
-        msgs.append(f"{name}: sets moe.ram=fit, which varies with the host: a lock's placement is fixed (fit lives in "
-                    "holon serve's spills only, docs/dev/v1-glm-ram.md D5)")
-defaults = cli.serve_defaults(PLANS)
-msgs += [f"defaults.toml: {key} is no EngineConfig field" for key in defaults
-         if key not in {f.name for f in dataclasses.fields(EngineConfig)}]
-msgs += [f"defaults.toml: no installed {slot} plugin {name}" for slot, name in defaults.get("slots", {}).items()
-         if name not in installed or installed[name].manifest.slot != slot]
-msgs += [f"defaults.toml: no installed plugin declares the option {key}" for key in defaults.get("plugin_options", {})
-         if key not in declared]
-builds = collections.defaultdict(list)
-for model_id in plans.model_ids(PLANS):
-    builds[model_id.rpartition("@")[2]].append(model_id)
-msgs += [f"build {b}: lock histories under several model ids {ids}" for b, ids in builds.items() if len(ids) > 1]
-msgs += [f"{model_id}: not servable by name (<org>/<repo>[/<stem>])" for model_id in plans.model_ids(PLANS)
-         if not cli.SERVABLE.fullmatch(model_id.rpartition("@")[0])]
-if "--release" in sys.argv:
-    current = plans.current_srcs(installed)
-    for directory in sorted({p.parent for p in PLANS.rglob("*.lock")}):
-        if found := plans.numbered(directory):
-            lock = plans.read(found[-1])
-            msgs += [f"{found[-1].relative_to(PLANS.parent)}: {name} differs from this tree"
-                     + ("" if pin.src.startswith(f"{plans.SRC_SCHEME}:") else " (an older src scheme)")
-                     for name, pin in lock.plan.units.items() if current.get(name) != pin.src]
-fail(msgs, "locks read back, one servable model id per build, no test-only plugins, declared options, no fit, no CPU "
-     "tier, defaults.toml valid"
-     + (", newest locks pin this tree" if "--release" in sys.argv else ""))
+
+def check(root: pathlib.Path, release: bool, installed: dict | None = None, current: dict | None = None) -> list[str]:
+    """What is wrong with the lock histories under `root` (a `plans/` directory); `current` (unit -> src installed
+    now, `plans.current_srcs`) is read when `release` needs it and not given."""
+    installed = discover() if installed is None else installed
+    declared = cli.declared_options(installed)
+    superseded = {m: s["superseded_by"] for m in plans.model_ids(root)
+                  if "superseded_by" in (s := plans.source(root, m))}
+    msgs = []
+    for path in sorted(root.rglob("*.lock")):
+        try:
+            lock = plans.read(path)
+        except ValueError as e:
+            msgs.append(str(e).replace(str(root.parent) + "/", ""))
+            continue
+        name = path.relative_to(root.parent)
+        if path.relative_to(root).parents[2].as_posix() in superseded:
+            continue                                     # a superseded build's lock: read back, nothing else
+        msgs += [f"{name}: pins {unit}" for unit in lock.plan.units if unit.startswith("testing.")]
+        if "+" in path.parents[1].name or "+" in lock.plan.fingerprint_class:
+            msgs.append(f"{name}: carries a CPU tier ({lock.plan.fingerprint_class}): no tier locks until their policy "
+                        "is decided (docs/plan.md §10, F5b locks)")
+        judged = tomllib.loads(path.read_text()).get("judged") or {}
+        for named in [v for k in ("recording", "recordings", "floors", "budgets") for v in
+                      ([judged[k]] if isinstance(judged.get(k), str) else judged.get(k, []))]:
+            file, _, digest = named.rpartition("@")
+            found = ROOT / "judge" / "goldens" / file
+            if not found.is_file() or hashlib.sha256(found.read_bytes()).hexdigest() != digest:
+                msgs.append(f"{name}: judged by {file}, which judge/goldens/ does not hold with sha256 {digest[:12]}…")
+        options = lock.plan.engine.get("plugin_options", {})
+        msgs += [f"{name}: no installed plugin declares the option {key}" for key in options if key not in declared]
+        msgs += [f"{name}: {bad}" for bad in cli.outside_choices(options, declared)]
+        if str(options.get("moe.ram", "")).strip() == "fit":
+            msgs.append(f"{name}: sets moe.ram=fit, which varies with the host: a lock's placement is fixed (fit lives "
+                        "in holon serve's spills only, docs/dev/v1-glm-ram.md D5)")
+    defaults = cli.serve_defaults(root)
+    msgs += [f"defaults.toml: {key} is no EngineConfig field" for key in defaults
+             if key not in {f.name for f in dataclasses.fields(EngineConfig)}]
+    msgs += [f"defaults.toml: no installed {slot} plugin {name}" for slot, name in defaults.get("slots", {}).items()
+             if name not in installed or installed[name].manifest.slot != slot]
+    msgs += [f"defaults.toml: no installed plugin declares the option {key}"
+             for key in defaults.get("plugin_options", {}) if key not in declared]
+    builds = collections.defaultdict(list)
+    for model_id in plans.model_ids(root):
+        builds[model_id.rpartition("@")[2]].append(model_id)
+    msgs += [f"build {b}: lock histories under several model ids {ids}" for b, ids in builds.items() if len(ids) > 1]
+    msgs += [f"{model_id}: not servable by name (<org>/<repo>[/<stem>])" for model_id in plans.model_ids(root)
+             if model_id not in superseded and not cli.SERVABLE.fullmatch(model_id.rpartition("@")[0])]
+    if not release:
+        return msgs
+    current = plans.current_srcs(installed) if current is None else current
+
+    def outdated(newest: pathlib.Path) -> list[str]:
+        return [f"{name} differs from this tree" + ("" if pin.src.startswith(f"{plans.SRC_SCHEME}:") else
+                                                     " (an older src scheme)")
+                for name, pin in plans.read(newest).plan.units.items() if current.get(name) != pin.src]
+    for directory in sorted({p.parent for p in root.rglob("*.lock")}):
+        model_id, cls = (directory.relative_to(root).parents[1].as_posix(),
+                         directory.relative_to(directory.parents[1]).as_posix())
+        if not (found := plans.numbered(directory)):
+            continue
+        if model_id not in superseded:
+            msgs += [f"{found[-1].relative_to(root.parent)}: {m}" for m in outdated(found[-1])]
+            continue
+        successor = plans.numbered(root / superseded[model_id] / cls)
+        if not successor:
+            msgs.append(f"{model_id} is superseded by {superseded[model_id]}, which has no {cls} lock")
+        elif bad := outdated(successor[-1]):
+            msgs.append(f"{model_id} is superseded by {superseded[model_id]}, whose newest {cls} lock is outdated: "
+                        + "; ".join(bad))
+    return msgs
+
+
+if __name__ == "__main__":
+    release = "--release" in sys.argv
+    fail(check(pathlib.Path(sys.argv[sys.argv.index("--plans") + 1]) if "--plans" in sys.argv else ROOT / "plans",
+               release),
+         "locks read back, one servable model id per build, no test-only plugins, declared options, no fit, no CPU "
+         "tier, defaults.toml valid, superseded builds read back"
+         + (", newest locks pin this tree, superseded builds' successors current" if release else ""))

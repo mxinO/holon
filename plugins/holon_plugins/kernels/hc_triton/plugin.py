@@ -28,10 +28,11 @@ class Mix:
         self.verify = str(ctx.options.get("plugins", {}).get("hc.verify", "gemv"))
         if self.verify not in ("gemv", "tc"):
             raise ValueError(f"kernels.hc_triton: hc.verify {self.verify!r}: gemv or tc")
+        self.warmed: set[bool] = set()     # `_mix_rows` compiled at every row count, by pending combine (`hc_gr_mix`)
 
     def __call__(self, r, norm, down, up, inject, y_prev=None, w_prev=None):
         return hc_gr_mix(r, norm, down, up, inject, y_prev, w_prev, self.streams, self.eps, self.dtype, self.prefill,
-                         self.x3_tiles, self.verify)
+                         self.x3_tiles, self.verify, self.warmed)
 
 
 class Combine:
