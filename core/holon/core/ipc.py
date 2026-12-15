@@ -85,7 +85,11 @@ class Endpoints:
 
     @classmethod
     def local(cls) -> Endpoints:
+        """In a new directory (mode 0700) under TMPDIR, or under /tmp where TMPDIR is too long for a socket's path."""
         base = pathlib.Path(tempfile.mkdtemp(prefix="holon-"))
+        if len(os.fsencode(base / "requests")) > _SOCKET_PATH:
+            base.rmdir()
+            base = pathlib.Path(tempfile.mkdtemp(prefix="holon-", dir="/tmp"))
         return cls(f"ipc://{base / 'requests'}", f"ipc://{base / 'results'}", str(base))
 
 
@@ -310,7 +314,13 @@ class EngineProcess:
         to start. `target` runs in the child (tests substitute engines that fail on purpose)."""
         kills = platform.oom_kills()
         proc, endpoints = launch(config, target, lock)
-        engine = cls(proc, endpoints, Client(endpoints, alive=proc.is_alive))
+        try:
+            engine = cls(proc, endpoints, Client(endpoints, alive=proc.is_alive))
+        except BaseException:                     # (a socket ZeroMQ refuses): no child or socket directory is left
+            proc.kill()
+            shutil.rmtree(endpoints.directory, ignore_errors=True)
+            await asyncio.to_thread(proc.join)
+            raise
         try:
             await engine.client.wait_ready()
         except BaseException as e:
