@@ -1,10 +1,12 @@
 """The GGUF weight source on the cached unsloth Qwen3-8B files, checked against the HF checkpoint they were made
 from (M0.1 design §4.2): the reader, the configuration, the self-contained tokenizer, the stop set, the template. And
 the hub references both weight sources resolve (release design §14.3), on listings faked here: no network."""
+import itertools
 import json
 import pathlib
 
 import gguf
+import numpy as np
 import pytest
 from holon.core.assembly import detect_source
 from holon.core.plugins import PluginSet, discover
@@ -165,6 +167,90 @@ def test_a_files_digest_is_read_once_until_the_file_changes(tmp_path, monkeypatc
     assert gguf_source._file_digest(path) == hashlib.sha256(b"b" * 100).hexdigest() and len(reads) == 2
 
 
+def _numpy_read(path):
+    """The reader before its header parse moved to `struct` (kept here, not in std, as the fast path's reference):
+    numpy slices of a memory map of the whole file; its metadata, tensor table (name, type, dims, offset) and end."""
+    buf, at = np.memmap(path, dtype=np.uint8, mode="r"), 0
+
+    def take(n):
+        nonlocal at
+        if at + n > len(buf):
+            raise ValueError(f"{path}: truncated GGUF header")
+        at += n
+        return buf[at - n:at]
+
+    def scalar(dtype):
+        return take(np.dtype(dtype).itemsize).view(dtype)[0].item()
+
+    def string():
+        return take(scalar(np.uint64)).tobytes().decode("utf-8", errors="replace")
+
+    def value(kind):
+        if kind == 8:
+            return string()
+        if kind != 9:
+            return scalar(reader._SCALARS[kind])
+        elem, n = scalar(np.uint32), scalar(np.uint64)
+        if elem == 8:
+            return [string() for _ in range(n)]
+        return take(n * np.dtype(reader._SCALARS[elem]).itemsize).view(reader._SCALARS[elem]).tolist()
+
+    assert take(4).tobytes() == b"GGUF" and scalar(np.uint32) in (2, 3)
+    n_tensors, n_fields = scalar(np.uint64), scalar(np.uint64)
+    fields = {string(): value(scalar(np.uint32)) for _ in range(n_fields)}
+    table = []
+    for _ in range(n_tensors):
+        name = string()
+        dims = [scalar(np.uint64) for _ in range(scalar(np.uint32))]
+        table.append((name, scalar(np.uint32), dims, scalar(np.uint64)))
+    return fields, table, at
+
+
+@pytest.mark.parametrize("which", ["tiny", pytest.param("qwen4", marks=pytest.mark.model)])
+def test_the_header_parse_equals_the_numpy_one(tmp_path, monkeypatch, which):
+    """`reader.read`'s header, parsed from the file's bytes in growing chunks, equals the memory-map parse it
+    replaced (`_numpy_read`), values and types: on a file holding every value type (read in 7-byte first chunks, so
+    strings and arrays straddle them), and on Qwen4's first shard (a 248K vocabulary and its merges); a header cut
+    short, or a length past the file's end, fails as it did (that length never read)."""
+    if which == "qwen4":
+        if not QWEN4:
+            pytest.skip("needs the cached Qwen4-35B-A3B GGUF")
+        path = QWEN4[0]
+    else:
+        monkeypatch.setattr(reader, "CHUNK", 7)
+        w = gguf.GGUFWriter(path := tmp_path / "t.gguf", "llama")
+        for i, kind in enumerate(gguf.GGUFValueType):
+            if kind == gguf.GGUFValueType.ARRAY:
+                w.add_array("a.strings", ["", "é", "x" * 40])
+            else:
+                one = {"STRING": "Ünï", "BOOL": True}.get(kind.name, 3.5 if "FLOAT" in kind.name else 7 + i)
+                w.add_key_value(f"s.{kind.name}", one, kind)
+                if kind != gguf.GGUFValueType.STRING:
+                    w.add_key_value(f"a.{kind.name}", [one, one], gguf.GGUFValueType.ARRAY, sub_type=kind)
+        w.add_tensor("t", np.arange(64, dtype=np.float32).reshape(2, 32))
+        w.write_header_to_file()
+        w.write_kv_data_to_file()
+        w.write_tensors_to_file()
+        w.close()
+    fields, infos = reader.read(path)
+    want, table, end = _numpy_read(path)
+    assert [(k, v, type(v)) for k, v in fields.items()] == [(k, v, type(v)) for k, v in want.items()]
+    lists = [k for k, v in fields.items() if isinstance(v, list)]
+    assert all(type(a) is type(b) for k in lists for a, b in zip(fields[k], want[k], strict=True))
+    align = fields.get("general.alignment", 32)
+    start = -(-end // align) * align
+    assert [(t.name, t.type, list(reversed(t.shape)), t.offset - start) for t in infos] == table
+    if which == "tiny":
+        cut = tmp_path / "cut.gguf"
+        cut.write_bytes(path.read_bytes()[:end - 3])
+        data = path.read_bytes()
+        corrupt = tmp_path / "corrupt.gguf"                       # the first key's length: 2^40 bytes, never read
+        corrupt.write_bytes(data[:24] + (1 << 40).to_bytes(8, "little") + data[32:])
+        for parse, bad in itertools.product((reader.read, _numpy_read), (cut, corrupt)):
+            with pytest.raises(ValueError, match="truncated GGUF header"):
+                parse(bad)
+
+
 REPOS = {"o/gguf": {"Qwen3-8B-Q4_K_M.gguf": 5, "Qwen3-8B-UD-Q4_K_M.gguf": 6, "Qwen3-8B-UD-IQ3_XXS.gguf": 4,
                     "BF16/Qwen3-8B-BF16-00001-of-00002.gguf": 9, "BF16/Qwen3-8B-BF16-00002-of-00002.gguf": 9,
                     "UD-Q8_K_XL/Qwen3-8B-UD-Q8_K_XL.gguf": 8, "mmproj-F16.gguf": 1, "config.json": 1, "README.md": 1,
@@ -190,7 +276,8 @@ UNREACHABLE = "the hub is unreachable (ConnectError; offline, HF_HUB_OFFLINE=1 s
     ("o/gguf:BF16", {G: ("o/gguf/BF16/Qwen3-8B-BF16-00001-of-00002.gguf (2 files)", 18)}),   # a split file (D14)
     ("o/half", {G: "o/half: Qwen3-8B-BF16 is split into 2 files, of which it has 1"}),
     ("o/gguf:F16", {G: ("o/gguf/Qwen3-8B-F16.gguf", 3)}),                    # the single file beside a split set
-    ("o/gguf:Q2_K", {G: "no GGUF file tagged Q2_K in o/gguf; name one as o/gguf:<TAG> or o/gguf/<name>: Qwen3-8B-B"}),
+    ("o/gguf:Q2_K", {G: "no GGUF file tagged Q2_K in o/gguf; name one by its tag, `holon serve o/gguf:<TAG>` with "
+                        "<TAG> one of BF16 ("}),          # (the tags, their sizes: test_a_failed_pick_lists_the_tags)
     ("o/gguf", {G: "several GGUF files"}),               # its config.json does not make it the HF source's
     ("o/one", {G: ("o/one/Qwen3-8B-Q4_K_M.gguf", 5)}),
     ("o/two", {G: "several GGUF files in o/two"}),       # a split set is a file too: not "the only one"
@@ -266,6 +353,24 @@ def test_hub_references_are_claimed_by_one_source(tmp_path, monkeypatch, ref, wa
                      "model.safetensors.index.json", "tokenizer.json"]
             files = sorted(files + ["consolidated.safetensors"]) if ref.endswith("unindexed") else files
             assert claim.fetch() == f"fetched {files}"
+
+
+def test_a_failed_pick_lists_the_tags():
+    """A reference naming no single file lists the tags that pick each of the model's files (a draft file's name is
+    none), with the file's size (a split file's shards summed; left out where a shard's is not known), and an example
+    command that keeps `<TAG>` (no quant chosen); without a name the files share, the stems alone."""
+    from holon_std.weights.gguf import hub as gguf_hub
+
+    files = {"M-Q8_0.gguf": 9 * 2**30, "mtp-M-Q8_0.gguf": 1, "M-UD-Q4_K_XL.gguf": None,
+                         "BF16/M-BF16-00001-of-00002.gguf": 3 * 2**29, "BF16/M-BF16-00002-of-00002.gguf": 2**29}
+    with pytest.raises(ValueError) as e:
+        gguf_hub.pick(files, None, "", "o/m")
+    assert str(e.value) == ("several GGUF files in o/m; name one by its tag, `holon serve o/m:<TAG>` with <TAG> one "
+                            "of BF16 (2.0 GiB), Q8_0 (9.0 GiB), UD-Q4_K_XL; or as o/m/<name>: M-BF16, M-Q8_0, "
+                            "M-UD-Q4_K_XL, mtp-M-Q8_0")
+    no_name = "^no GGUF file tagged Q2_K in o/x; name one as o/x:<TAG> or o/x/<name>: A, B$"
+    with pytest.raises(ValueError, match=no_name):
+        gguf_hub.pick({"A.gguf": 1, "B.gguf": 1}, "Q2_K", "", "o/x")
 
 
 def test_hub_revisions(tmp_path, monkeypatch, capsys):

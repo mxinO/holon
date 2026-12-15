@@ -22,7 +22,9 @@ Where checkpoints are taken is a list of policies, from the deployment's plugin 
   give them (0: no checkpoints, no cuts). Unset, the default is one per request slot, best effort: a budget that does
   not fit them gives the pool 0 units, so the kind takes no checkpoints and cuts nothing, and says so once (stderr).
   With the prefix cache off (`BuildCtx.options["prefix_cache"]`) the pool gets 0 units: nothing would adopt them.
-  With a state tier the pool only stages payloads between a step and its commit (D7).
+  With a state tier the pool only stages payloads between a step and its commit (D7), and the tier's floor, max_seqs
+  + 1 units, is required: a count set below it is raised, said once (stderr), so a lock pinning a count for its own
+  max_seqs serves a larger one (docs/dev/v1-draft-start.md D8 (b)); an explicit 0 stays (the tier refuses it).
 
 Positions are multiples of the spec's alignment and of the page size: the prefix index files payloads per block of
 `lcm(page, alignment)` tokens, and a payload off a block boundary could never be found.
@@ -87,10 +89,20 @@ class Recurrent:
                          str(opts.get("recurrent.policy", "prompt_end")).split(",") if name.strip()]
         self.keep_tentative = max((getattr(p, "keep", 0) for p in self.policies), default=0)
         asked = str(opts.get("recurrent.checkpoints", "")).strip()
-        units = (int(asked) if asked else ctx.options["max_seqs"]) if ctx.options.get("prefix_cache", True) else 0
+        cached = ctx.options.get("prefix_cache", True)
+        units = (int(asked) if asked else ctx.options["max_seqs"]) if cached else 0
+        # A state tier stages every payload here between a step and its commit: its floor, max_seqs + 1 units, is
+        # required (an explicit 0 stays, and the tier refuses it), so a lock's count below it serves a larger max_seqs.
+        tiered, floor = cached and "tier" in ctx.options.get("slots", {}), ctx.options["max_seqs"] + 1
+        if tiered and (not asked or 0 < units < floor):
+            if asked:
+                print(f"holon: recurrent.checkpoints {units} → {floor} (the state tier stages max_seqs + 1 payloads)",
+                      file=sys.stderr, flush=True)
+            units = floor
+        required = bool(asked) or tiered
         self.payloads = ctx.pool(f"{spec.name}.checkpoints", unit_bytes=spec.shape.unit_bytes, segments=spec.segments,
-                                 min_units=units if asked else 0, pref_units=units)    # set: required
-        self.warn = not asked and units > 0          # the default, best effort: say so if it got no units
+                                 min_units=units if required else 0, pref_units=units)    # set or tiered: required
+        self.warn = not required and units > 0       # the default, best effort: say so if it got no units
         self.payload_pool = self.payloads.name
 
     def _policy(self, name: str, ctx):

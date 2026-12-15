@@ -76,7 +76,32 @@ CUDA_VISIBLE_DEVICES=<gpu> python -m holon_tools propagate Qwen/Qwen3-0.6B \
 python -m holon_tools profile <model file> [--prompts …] [--max-tokens 64] [--name <stem>.profile.json] [--no-lock]
                               [--plans plans] [engine flags: --host-memory …]
 python -m holon_tools profile <profile.json> --ship
+
+# a new build's first lock from another build's lock: its engine settings and kernel pins, no re-bench (flags for
+# settings a plan records are refused beside --from, and a moved engine setting or site stops it before L2);
+# --supersedes marks the old build (its source.toml)
+... propagate <model> --new-model --from <old build's n.lock> --supersedes <old model id> --reference … --approve
+# that config's L2 (reference form) on any checkpoint, its candidate recordings saved to <dir>; no lock written
+... propagate <model> --from <n.lock> --score-only <dir> --reference …
+# two such runs' recordings, tensor by tensor (their metadata aside: hub revision, GPU class)
+python -m holon_tools same-recordings <dir> <other dir>
+
+# a draft vocabulary for drafters.mtp (mtp.vocab): the target's greedy emissions counted, held-out coverage and
+# Good–Turing mass in the record, a bench session's timed spans kept out (its requests.json, checked to be this
+# corpus); --ship imports a counted file into the drafter's vocab/
+python -m holon_tools draft-vocab <model> [--prompts …] [--corpus …] [--exclude <requests.json> …] [--max-tokens 8192]
+                                  [--tokens 1000000] [--out .] [--json record] [engine flags]
+python -m holon_tools draft-vocab <sha16>.json --ship
+# a tune first A/Bs, as served (bench/offload_ctx.py sessions, from a process holding no CUDA context), a fixed-k
+# card's k (default 2 and 3) and the shipped vocabularies counted on this model, adopted by docs/dev/v1-draft-start.md
+# D3's rules, on the card tuned (--ab-gpu: another, of its class); then measures spec.cost, the clock,
+# the CPU split and the kernels on the drafting adopted
+... tune <model> --from <n.lock> [--spec-k none|<k>…] [--draft-vocab none|<sha16>] [--prefill-ref <lock>
+             [--prefill-ref-python <python>]] [--draft-ab-only | --draft-options spec.k=3 …]
 ```
+
+A superseded build's histories stay: `scripts/ci/check_locks.py` only re-reads them, and `--release` asks the
+successor for a current newest lock of every class the old build had.
 
 The tools build engines in process, which never derive a deployment value (docs/dev/v1-auto-config.md P2): an offload
 or tier lock's runs pass `--host-memory BYTES` (its pools' bytes; a start refuses with what they need), and

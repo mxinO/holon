@@ -334,7 +334,7 @@ def _random(rng, name: str, dims: tuple[int, ...]):
     return (0.05 if mtp else 0.02) * x
 
 
-def random_gguf(path: pathlib.Path, seed: int = 0) -> pathlib.Path:
+def random_gguf(path: pathlib.Path, seed: int = 0, head: gguf.GGMLQuantizationType | None = None) -> pathlib.Path:
     """The merged tiny file's layout (`MERGED_GGUF_SHA256`: its keys, tensor names, shapes and f32) with random values
     (`seed`, `_random`) and a `VOCAB`-token byte-level BPE (`_bpe`; the specials at `ENDOFTEXT`, `IM_END`, `IMAGE`,
     PLE's EOS at `ENDOFTEXT`) at `path` (7.7 MB), for tests comparing the engine with itself (no HF reference).
@@ -359,7 +359,10 @@ def random_gguf(path: pathlib.Path, seed: int = 0) -> pathlib.Path:
     tensors["output.weight"][rng.permutation(VOCAB)] = emb
     tensors["blk.8.nextn.eh_proj.weight"][:, :64] = 2 * np.eye(64, dtype=np.float32)
     for name, x in tensors.items():
-        w.add_tensor(name, x)
+        if name == "output.weight" and head is not None:
+            w.add_tensor(name, gguf.quants.quantize(x, head), raw_dtype=head)
+        else:
+            w.add_tensor(name, x)
     w.write_header_to_file()
     w.write_kv_data_to_file()
     w.write_tensors_to_file()

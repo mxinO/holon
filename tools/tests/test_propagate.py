@@ -1,5 +1,6 @@
 """`propagate`: the outcomes of design §4.6 with scripted checks, and the command line end to end on a CPU model."""
 import dataclasses
+import pathlib
 
 import pytest
 import torch
@@ -227,6 +228,84 @@ def test_snapshot_engines_share_one_pool_size(monkeypatch):
         assert built[-2:] == [None, None], lend
 
 
+def test_from_refuses_a_planned_setting_and_supersedes_needs_a_new_model(tiny_checkpoint, tmp_path):
+    """D1: beside `--from` the lock's plan is the config, so a flag for a planned setting or a kernel pin is refused
+    (the not-planned ones the procedure passes stay), and the plan built must have the lock's engine settings and
+    sites before any snapshot or L2 runs (bar 2), else nothing is written, and `same-recordings` passes no comparison
+    of nothing; D2: `--supersedes` marks an old build only from a new build's first lock."""
+    from holon_tools.__main__ import _Against
+
+    lock = tmp_path / "1.lock"
+    with pytest.raises(SystemExit, match="the lock's plan sets the engine; drop --max-step-tokens, --page-size"):
+        main(["propagate", str(tiny_checkpoint), "--from", str(lock), "--memory-fraction", "0.5",
+              "--max-step-tokens", "8", "--page-size", "4"])
+    with pytest.raises(SystemExit, match="drop --kernels$"):
+        main(["propagate", str(tiny_checkpoint), "--from", str(lock), "--kernels", "qlinear=kernels.ggml_cuda"])
+    plan = Plan("org/m@1", "cpu/x", "r", "c1", "none", {}, {"a/qlinear@2": Binding("p")},
+                {"page_size": 16})
+    lock = locks.append(tmp_path / "plans", Lock(plan))
+
+    class Checks:
+        def __init__(self, built):
+            self.built = built
+
+        def plan(self):
+            return self.built
+
+        def snapshot(self):
+            raise AssertionError("ran a snapshot")
+    with pytest.raises(SystemExit, match=r"differ at \['engine:page_size'\]; no lock written"):
+        propagate.decide(None, _Against(Checks(dataclasses.replace(plan, engine={"page_size": 32})), lock), FP)
+    with pytest.raises(SystemExit, match=r"differ at \['site:a/qlinear@2'\]"):
+        propagate.decide(None, _Against(Checks(dataclasses.replace(
+            plan, model_id="org/m@2", sites={"a/qlinear@2": Binding("q")})), lock), FP)
+    with pytest.raises(AssertionError, match="ran a snapshot"):     # another build, the same engine and sites
+        propagate.decide(None, _Against(Checks(dataclasses.replace(plan, model_id="org/m@2")), lock), FP)
+    (tmp_path / "none").mkdir(), (tmp_path / "empty").mkdir()
+    assert main(["same-recordings", str(tmp_path / "none"), str(tmp_path / "empty")]) == 1
+    with pytest.raises(SystemExit, match=r"--supersedes: .*\(--new-model\)"):
+        main(["propagate", str(tiny_checkpoint), "--supersedes", "org/old@1"])
+
+
+def test_a_superseded_build_is_read_back_and_its_successor_checked_at_release(tmp_path, monkeypatch):
+    """D2 (scripts/ci/check_locks.py): a superseded history is only re-read with its digests (a stale lock with an
+    undeclared option passes), in every mode; `--release` asks its successor for a current newest lock of every class
+    it had, and fails on a missing class or an outdated lock."""
+    monkeypatch.syspath_prepend(str(pathlib.Path(__file__).resolve().parents[2] / "scripts" / "ci"))
+    import check_locks
+    from holon.core.plugins import discover
+
+    found = plans.numbered(pathlib.Path(__file__).resolve().parents[2] / "plans" / "nvidia" /
+                           "Qwen3-8B-NVFP4@70613544a162fdd3" / "rtx-5080" / "cu130-torch2.11")
+    lock, installed = plans.read(found[-1]), discover()
+    current = plans.current_srcs(installed)
+    old, new, root = lock.plan.model_id, "nvidia/Qwen3-8B-NVFP4@00000000000000aa", tmp_path / "plans"
+    engine = lock.plan.engine | {"plugin_options": {"no.such.option": "1"}}
+    locks.append(root, dataclasses.replace(lock, plan=dataclasses.replace(lock.plan, engine=engine)))
+    with pytest.raises(ValueError, match="no lock history of another build"):
+        locks.supersede(root, new, old)
+    assert check_locks.check(root, False, installed) == [f"plans/{old}/rtx-5080/cu130-torch2.11/1.lock: no installed "
+                                                         "plugin declares the option no.such.option"]
+    assert locks.supersede(root, old, new).endswith(f"superseded by {new}")
+    assert locks.supersede(root, old, new).endswith("kept (superseded by nvidia/Qwen3-8B-NVFP4@00000000000000aa)")
+    assert check_locks.check(root, False, installed) == []
+    assert check_locks.check(root, True, installed, current) == [f"{old} is superseded by {new}, which has no "
+                                                                 "rtx-5080/cu130-torch2.11 lock"]
+    units = {k: dataclasses.replace(u, src=current.get(k, u.src)) for k, u in lock.plan.units.items()}
+    successor = locks.append(root, dataclasses.replace(lock, plan=dataclasses.replace(lock.plan, model_id=new,
+                                                                                      units=units)))
+    assert check_locks.check(root, True, installed, current) == []
+    stale = dict(current, holon="src2:other")
+    assert check_locks.check(root, True, installed, stale) == [
+        f"plans/{new}/rtx-5080/cu130-torch2.11/1.lock: holon differs from this tree",
+        f"{old} is superseded by {new}, whose newest rtx-5080/cu130-torch2.11 lock is outdated: holon differs from "
+        "this tree"]
+    successor.write_text(successor.read_text().replace("rtx-5080", "rtx-5090"))      # a hand edit: still refused
+    assert "does not match the content" in check_locks.check(root, False, installed)[0]
+    with pytest.raises(ValueError, match="superseded by .* already"):
+        locks.supersede(root, old, "nvidia/Qwen3-8B-NVFP4@00000000000000bb")
+
+
 @pytest.mark.slow
 def test_cli_on_cpu(tiny_checkpoint, tiny_prompts, tiny_prompts_file, cpu_flags, tmp_path, capsys, monkeypatch):
     gold, floor = tmp_path / "gold.safetensors", tmp_path / "floor.safetensors"
@@ -309,3 +388,30 @@ def test_cli_first_lock_in_the_reference_form(tiny_checkpoint, tiny_prompts_file
     judged = locks.judged_of(lock)
     assert judged["form"] == "reference" and judged["recordings"] == [f"{ref.name}@{reference.sha256(ref)}"]
     assert judged["budgets"] == [f"{ref.stem}.budgets.json@{reference.sha256(reference.budgets_path(ref))}"]
+
+    # D1/D2: the lock's config scored on its checkpoint with nothing written but the candidate recording; then a new
+    # build's first lock from it (its engine and sites equal), marking the old build superseded.
+    flags = ["--plans", str(tmp_path / "plans"), "--prompts", str(tiny_prompts_file), "--device", "cpu",
+             "--state-memory", str(4 << 20), "--from", str(lock), "--reference", str(ref)]
+    assert main(["propagate", str(tiny_checkpoint), *flags, "--score-only", str(tmp_path / "scored")]) == 0
+    assert (tmp_path / "scored" / ref.name).is_file() and len(list((tmp_path / "plans").rglob("*.lock"))) == 1
+    # Bar 2's comparison: a second run's recordings hold the same tensors (the metadata aside); a changed one differs.
+    assert main(["propagate", str(tiny_checkpoint), *flags, "--score-only", str(tmp_path / "again")]) == 0
+    assert main(["same-recordings", str(tmp_path / "scored"), str(tmp_path / "again")]) == 0
+    moved = reference.Recording.load(tmp_path / "again" / ref.name)
+    moved.target_lp[0] += 1e-6
+    moved.save(tmp_path / "again" / ref.name)
+    assert main(["same-recordings", str(tmp_path / "scored"), str(tmp_path / "again")]) == 1
+    copy = tmp_path / "new_build"
+    copy.mkdir()
+    for f in tiny_checkpoint.iterdir():          # another build: the last weight's lowest mantissa bit flipped
+        data = f.read_bytes()
+        (copy / f.name).write_bytes(data[:-4] + bytes([data[-4] ^ 1]) + data[-3:] if f.suffix == ".safetensors"
+                                    else data)
+    old = plans.read(lock).plan.model_id
+    capsys.readouterr()
+    assert main(["propagate", str(copy), *flags, "--new-model", "--approve", "--supersedes", old]) == 0
+    out = capsys.readouterr().out
+    assert "engine and sites equal" in out and "superseded by" in out
+    new = plans.source(tmp_path / "plans", old)["superseded_by"]
+    assert new != old and plans.newest(tmp_path / "plans", new, plans.read(lock).plan.fingerprint_class)

@@ -23,7 +23,12 @@ from holon.core.plans import CORE_DIR, history, loads, numbered, read
 
 def plan_of(engine: Engine, model_id: str | None = None) -> Plan:
     """`plans.plan_of` at the checked-out commit, under `model_id` (an existing history's id for the build)."""
-    return plans.plan_of(engine, model_id, _git(CORE_DIR, "rev-parse", "HEAD") or "unknown")
+    return plans.plan_of(engine, model_id, commit() or "unknown")
+
+
+def commit(directory: pathlib.Path = CORE_DIR) -> str | None:
+    """The commit checked out where `directory` is (default: the tree this process imports); None outside git."""
+    return _git(directory, "rev-parse", "HEAD")
 
 
 def uncovered(plan: Plan) -> tuple[str, ...]:
@@ -106,6 +111,22 @@ def record_source(plans_dir: str | pathlib.Path, model_id: str, checkpoint: str 
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(f'{SOURCE}revision = "{rev}"\ndate = {date}\n')
     return f"{path}: wrote {rev} of {date}"
+
+
+def supersede(plans_dir: str | pathlib.Path, old: str, new: str) -> str:
+    """Mark the build `old` superseded by `new` (docs/dev/v1-draft-start.md D2): `superseded_by` in `old`'s
+    `source.toml`, added to what it records; what was done, as a line. `old` must have lock histories; a mark naming
+    another successor is refused."""
+    if old == new or old not in plans.model_ids(plans_dir):
+        raise ValueError(f"--supersedes {old}: no lock history of another build under {plans_dir}")
+    path, found = pathlib.Path(plans_dir, old, "source.toml"), plans.source(plans_dir, old).get("superseded_by")
+    if found is not None:
+        if found != new:
+            raise ValueError(f"{path}: superseded by {found} already, not {new}")
+        return f"{path}: kept (superseded by {new})"
+    text = path.read_text() if path.is_file() else SOURCE
+    path.write_text(f'{text}superseded_by = "{new}"\n')
+    return f"{path}: superseded by {new}"
 
 
 def _commit_date(repo: str, rev: str) -> str | None:
