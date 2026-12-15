@@ -98,7 +98,7 @@ toolchain; then the same SM; then a class whose VRAM fits in this card's, the ne
 borrowed lock's settings apply as they are and its kernel pins become preferences (a provider that cannot run here falls
 back to the default choice, logged). It was not verified on this card. If it does not start with a plugin or memory
 error, the server falls back at once to serving without a lock (defaults; for a checkpoint larger than the card, its
-model plugin's `lockless` answer). A lock pinning other code than is installed (outdated) is served unverified, starting
+experts offloaded to host memory, where the model supports it). A lock pinning other code than is installed (outdated) is served unverified, starting
 once: any failed start falls back the same way. A borrowed lock pins the host RAM of the lock it borrows (Host RAM
 above): on an RTX 4090, for example, the Qwen3.8-27B UD-IQ3_S borrows the RTX 5080's lock and its KV tier.
 
@@ -251,7 +251,7 @@ holon: engine ready, plan sha256:…, from …/<n>.lock
 ```
 
 A borrowed lock adds `(unverified: <class>'s)`; no lock logs
-`no current lock for <model>@<build> in …/plans: serving defaults`. The line
+`no current lock for <model>@<build> in …/plans: serving without a lock`. The line
 `the fallback without a lock: max_seqs 8` describes the configuration used only if the lock fails to start.
 The `differs from the lock` lines list every setting that differs from the lock: the flags you gave, and
 `max_model_len` when the lock's context does not fit this card's memory. `/metrics` reports the same plan.
@@ -365,7 +365,8 @@ lock's is warned about and that lock not used.
   what to do. One `holon serve` of a user at a time reads the RAM and pins (`~/.cache/holon/pin.lock`): a second start
   waits for the first to be ready; two users' starts at the same moment are not serialized.
 - **Ignore the lock:** `holon serve <model> --no-lock` serves without a lock: defaults (`plans/defaults.toml`: the
-  grammar processor) and your flags; a checkpoint larger than the card as its model plugin answers (`lockless`).
+  grammar processor) and your flags; a checkpoint larger than the card with its experts offloaded to host memory,
+  where the model supports it.
   Use it if a start hangs: the server tries a start that fails other than with a plugin or memory error 4 times,
   each up to 600 s, before falling back to serving without a lock.
 - **Change or delete one key of the lock:** dict flags merge per key, and `key=` (empty value) deletes the lock's

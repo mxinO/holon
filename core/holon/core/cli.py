@@ -5,11 +5,14 @@ D1).
 
 `holon serve <model>` takes a local path or a reference a weight-source plugin resolves (e.g. a hub id; release design
 §14.3): an existing path first; then a repository reference becomes the one model under it with a verified lock for
-this GPU; then the weight sources' claims, the one claim logged, refused before fetching when larger than the GPU.
+this GPU; then the weight sources' claims, the one claim logged, refused before fetching when larger than the GPU and
+the host RAM available.
 
 `holon serve` starts from the checkpoint's lock (release design D2): the newest lock of its build for this GPU class
 (or borrowed from the nearest, unverified), its settings under the flags given — flags win; dict flags merge per key
-and `key=` deletes one of the lock's — and its kernel pins as preferences. `--no-lock` serves defaults and flags."""
+and `key=` deletes one of the lock's — and its kernel pins as preferences; a lock pinning other code than is installed
+is served unverified, starting once. `--no-lock` serves without the model's lock: defaults and flags (a checkpoint
+larger than the GPU as its model plugin answers, `Lockless`)."""
 from __future__ import annotations
 
 import argparse
@@ -423,7 +426,8 @@ def local_model(ref: str, plugins: PluginSet, kind: str | None, rows: list[tuple
         claim = claim_ref(plugins, name := repo_ref(ref, rows), kind)
     except PluginError as e:                                  # a user's mistake: the message, not a traceback
         raise SystemExit(f"holon: {e}") from None
-    _say(f"{ref}: {claim.what} ({f'{claim.nbytes / 2**30:.1f} GiB' if claim.nbytes else 'size unknown'})")
+    size = f"{claim.nbytes / 2**30:.1f} GiB" if claim.nbytes else "size unknown"
+    _say(f"{ref}: {claim.what} ({size})")
     locked = pinned or name in {m.rpartition("@")[0] for m, found in rows if isinstance(found, tuple)}
     if fp is not None and fp.vram_gib > 0 and not host_memory and not locked and claim.nbytes and \
             claim.nbytes > fp.vram_gib * 2**30 + ram:
