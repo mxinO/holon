@@ -37,7 +37,7 @@ class Pool:
         self.name, self.unit_bytes, self.segments, self.device = name, unit_bytes, segments, device
         self.min_units, self.pref_units, self.tokens_per_unit = min_units, pref_units, tokens_per_unit
         self.priority, self.has_null, self.fill, self.host, self.mapped = priority, null_unit, fill, host, mapped
-        self.buffer = None
+        self.buffer, self._gen0 = None, 0
         self._set(0)
 
     def _set(self, capacity: int) -> None:
@@ -52,6 +52,8 @@ class Pool:
         self.null = capacity - 1 if self.has_null and capacity else None
         self.__dict__.pop("_free", None)          # the units' bookkeeping, again on first use
         self.__dict__.pop("_refs", None)
+        gen = self.__dict__.pop("gen", None)      # generations stay monotonic across a materialize
+        self._gen0 = (self._gen0 if gen is None else int(gen.max(initial=self._gen0))) + 1
         if self.null is not None:   # zeroed, so what padding rows read is finite
             self.buffer.view(self.segments, capacity, self.unit_bytes // self.segments)[:, self.null] = 0
 
@@ -63,6 +65,13 @@ class Pool:
     @functools.cached_property
     def _refs(self) -> np.ndarray:
         return np.zeros(self.capacity, dtype=np.int32)
+
+    @functools.cached_property
+    def gen(self) -> np.ndarray:
+        """Per unit, its generation: bumped where the unit gets a new owner (`alloc`) or the core loads bytes into a
+        unit its owner keeps (a promote into place), never lowered; so equal generations mean only the unit's owner
+        wrote it since (`Pages.generations`)."""
+        return np.full(self.capacity, self._gen0, dtype=np.int32)
 
     @property
     def base(self) -> int:
@@ -95,10 +104,12 @@ class Pool:
         if n == 1:                                # the common case: one page more
             unit = self._free.pop()
             self._refs[unit] = 1
+            self.gen[unit] += 1
             return np.array((unit,), dtype=np.int32)
         units = np.array(self._free[len(self._free) - n:][::-1], dtype=np.int32)    # as n pops would
         del self._free[len(self._free) - n:]
         self._refs[units] = 1
+        self.gen[units] += 1
         return units
 
     def refcount(self, units: np.ndarray) -> np.ndarray:
@@ -350,7 +361,7 @@ class Ledger:
 
     def _pin_paged(self, profile: bool) -> None:
         """Host-placed paged pools (`StateSpec.host`), freed and pinned again: at their minimum for the profile, else
-        H tokens each — the least of the device's paged pools' tokens (`max_tokens` without one), `max_tokens` and
+        H tokens each — the least of the device's paged pools' tokens (the paged floor without one), `max_tokens` and
         what `host_left()` less `host_reserve` holds at their bytes a token — (the first two rounded up to `block`, the
         host's down), plus the null unit. `host_fit` keeps the terms (docs/dev/v1-long-context.md acceptance 6(b))."""
         if not (pools := [p for p in self.pools.values() if p.host and p.tokens_per_unit]):
@@ -360,8 +371,8 @@ class Ledger:
         room = self._host_room()
         units, left = {p.name: p.min_units for p in pools}, min(room) - self.host_reserve if room else None
         if not profile:
-            tokens = min([(p.capacity - p.has_null) * p.tokens_per_unit for p in self.pools.values()
-                          if p.tokens_per_unit and not p.host] + [self.max_tokens])
+            tokens = min(min([(p.capacity - p.has_null) * p.tokens_per_unit for p in self.pools.values()
+                              if p.tokens_per_unit and not p.host] or [self.paged_min_tokens]), self.max_tokens)
             tokens = -(-tokens // self.block) * self.block           # up: a requested context is never shrunk
             if left is not None:
                 lcm = math.lcm(*(p.tokens_per_unit for p in pools))
