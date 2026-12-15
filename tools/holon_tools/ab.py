@@ -152,7 +152,11 @@ def card(gpu: int | None, device: torch.device, cls: str) -> int:
         uuid = f"GPU-{torch.cuda.get_device_properties(device).uuid}"
         smi = subprocess.run(["nvidia-smi", "--query-gpu=uuid,index", "--format=csv,noheader"], capture_output=True,
                              text=True, check=True).stdout
-        return next(int(i) for u, _, i in (x.partition(", ") for x in smi.splitlines()) if u == uuid)
+        if (index := next((int(i) for u, _, i in (x.partition(", ") for x in smi.splitlines()) if u == uuid),
+                          None)) is None:
+            raise SystemExit(f"the tuned device's {uuid} is not among nvidia-smi's GPUs (a MIG instance?): pass "
+                             "--ab-gpu <its physical index>")
+        return index
     if (found := _bench().run.gpu_class(index := gpu)) != cls:
         raise SystemExit(f"the draft A/B's GPU {index} (physical) is a {found}, not this tune's {cls}: pass --ab-gpu "
                          "<the physical index of the card tuned>")
