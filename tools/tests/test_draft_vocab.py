@@ -1,0 +1,283 @@
+"""D3's tools (docs/dev/v1-draft-start.md): `draft-vocab` end to end on the tiny Qwen4 (the file, its model and
+tokenizer, the coverage record, `--ship`, which files a tune tries, the bench's spans kept out), and the tune's draft
+A/B: its candidates and arms (the config the tune writes, as flags over its lock), D3's adoption rules, the slot-skew
+rerun, its place before any engine of the tune's, on scripted sessions; and once as served on a real card."""
+import argparse
+import dataclasses
+import hashlib
+import json
+import os
+import pathlib
+import subprocess
+import sys
+
+import pytest
+import torch
+from holon.api import Lock, Plan, UnitPin
+from holon.core import plans, platform
+from holon.core.assembly import resolve_model
+from holon.core.engine import EngineConfig
+from holon.core.plugins import PluginSet, discover
+from holon_plugins.drafters.mtp import plugin as mtp
+from holon_testing import qwen4exp_files
+from holon_tools import __main__ as cli
+from holon_tools import ab, locks, vocab
+from holon_tools.__main__ import _draft_ab, main
+
+ENGINE = ["--device", "cpu", "--dtype", "float32", "--page-size", "16", "--max-seqs", "2", "--max-model-len", "256",
+          "--max-step-tokens", "64", "--state-memory", str(16 << 20), "--max-draft-tokens", "3", "--slots",
+          "drafter=drafters.mtp", "draft_policy=std.spec.fixed_k", "verifier=std.spec.greedy", "--plugin-options",
+          "spec.k=3"]
+
+
+@pytest.fixture(scope="module")
+def qwen4(tmp_path_factory):
+    directory = tmp_path_factory.mktemp("draft_vocab")
+    path = qwen4exp_files.random_gguf(directory / "tiny-qwen4exp.gguf")
+    g = torch.Generator().manual_seed(4)
+    rows = [{"id": f"p{i}", "category": "chat", "ids": torch.randint(0, qwen4exp_files.ENDOFTEXT, (n,),
+                                                                      generator=g).tolist()}
+            for i, n in enumerate((12, 30, 21, 8, 17))]
+    prompts = directory / "prompts.jsonl"
+    prompts.write_text("".join(json.dumps(r) + "\n" for r in rows))
+    source = resolve_model(PluginSet(discover()), EngineConfig(model=str(path)))[0]
+    return path, prompts, source
+
+
+def test_draft_vocab_round_trip(qwen4, tmp_path, monkeypatch, capsys):
+    path, prompts, source = qwen4
+    monkeypatch.setattr(mtp, "VOCABS", tmp_path / "shipped")
+    out, record = tmp_path / "out", tmp_path / "record.json"
+    out.mkdir()
+    assert main(["draft-vocab", str(path), "--no-lock", "--prompts", str(prompts), "--corpus", "--max-tokens", "24",
+                 "--tokens", "60", "--out", str(out), "--json", str(record), *ENGINE]) == 0
+    (file,) = out.glob("*.json")
+    d, r = vocab.read(file), json.loads(record.read_text())
+    tokenizer = vocab.tokenizer_digest(source.tokenizer())
+    assert (d["model"], d["tokenizer"], d["vocab"]) == (source.identity().rpartition("@")[0], tokenizer, 1024)
+    assert d["ids"] == sorted(set(d["ids"])) and sum(d["counts"]) == r["counted"] == 4 * 24 and r["held_out"] == 24
+    assert 0 < r["coverage_held_out"] <= 1 and 0 <= r["good_turing_missing_mass"] <= 1 and r["sha16"] == file.stem
+    assert main(["draft-vocab", str(file), "--ship"]) == 0
+    assert (mtp.VOCABS / file.name).read_bytes() == file.read_bytes()
+    assert mtp.subset({"mtp.vocab": file.stem}, 1024) == d["ids"]
+    # The tune tries the files counted on this model; another model's with the same tokenizer only when named.
+    other = json.dumps(d | {"model": "other/model"}, sort_keys=True, separators=(",", ":")).encode()
+    named = hashlib.sha256(other).hexdigest()[:16]
+    (mtp.VOCABS / f"{named}.json").write_bytes(other)
+    assert [s for s, _ in vocab.matching(d["model"], tokenizer, 1024)] == [file.stem]
+    assert [s for s, _ in vocab.matching(d["model"], tokenizer, 1024, named)] == [named]
+    with pytest.raises(SystemExit, match="with this model's tokenizer"):
+        vocab.matching(d["model"], "0" * 16, 1024, named)
+    # The bench's timed spans are kept out of the corpus, from its requests.json, refused on another token stream.
+    corpus = tmp_path / "corpus.jsonl"
+    corpus.write_text(json.dumps({"text": "x" * 40}) + "\n")
+    stream = list(range(40))
+    bench = {"corpus_tokens": 40, "corpus_sha256": hashlib.sha256(json.dumps(stream).encode()).hexdigest(),
+             "requests": [{"start": 4, "context": 8}, {"start": 36, "context": 8}]}           # the second wraps
+    (requests := tmp_path / "requests.json").write_text(json.dumps(bench))
+    split = lambda text, add_special_tokens: {"input_ids": stream}            # noqa: E731
+    got, spans = vocab.prompts(split, 1024, [], [corpus], 4, [requests])
+    assert spans == [(4, 8), (36, 8)] and got == [stream[i:i + 4] for i in range(12, 36, 4)]
+    requests.write_text(json.dumps(bench | {"corpus_tokens": 41}))
+    with pytest.raises(SystemExit, match="would not be the measured ones"):
+        vocab.prompts(split, 1024, [], [corpus], 4, [requests])
+
+
+def _rows(speed: dict[str, float], prefill: dict[str, float], rounds: int = 3, slot: dict | None = None) -> list:
+    """Scripted offload_ctx rows: per arm a decode and prefill rate (scaled per round and context), two spans each."""
+    out = []
+    for rnd in range(rounds):
+        for arm, s in speed.items():
+            out.append({"round": rnd, "arm": arm, "slots": (slot or {}).get((rnd, arm), 1000),
+                        "results": {f"{c}/{k}": {"decode_tps": s(rnd, c) if callable(s) else s * (1 + k / 100),
+                                                 "prefill_tps": prefill[arm] * (1 + k / 100)}
+                                    for c in ab.CONTEXTS for k in range(2)}})
+    return out
+
+
+def test_the_draft_ab_rules(tmp_path):
+    """D3's rules: adopted only on a decode gain in every round at every context and a prefill ≥ 0.97 of the reference
+    lock's; the larger gain wins, the larger set within 0.003; a slot-skewed round is found by its difference from the
+    arms' own cost, the slots read from the worker's whole `layout` line (the record cuts it)."""
+    speed = {"base": 100.0, "ref": 90.0, "fast": 104.0, "close": 103.8, "thin": 105.0,
+             "dip": lambda r, c: 99.0 if (r, c) == (1, 4096) else 106.0}
+    pre = {"base": 1000.0, "ref": 1000.0, "fast": 980.0, "close": 990.0, "thin": 960.0, "dip": 1000.0}
+    rows = _rows(speed, pre)
+    v = {n: ab.verdict(rows, n) for n in ("fast", "close", "thin", "dip")}
+    assert [v[n]["adopted"] for n in ("fast", "close", "thin", "dip")] == [True, True, False, False]
+    assert not v["thin"]["prefill_floor"] and v["thin"]["decode_gains_all"] and not v["dip"]["decode_gains_all"]
+    assert v["fast"]["gain"] == 1.04 and v["fast"]["prefill"] == dict.fromkeys(ab.CONTEXTS, 0.98)
+    assert ab.choose(v, {"fast": 100, "close": 200}.get) == "close"         # within 0.003: the larger set
+    assert ab.choose(v, {"fast": 200, "close": 100}.get) == "fast"
+    assert ab.choose({"thin": v["thin"]}, lambda n: 1) is None
+    skew = {(r, "fast"): 900 + (60 if r == 2 else 0) for r in range(3)}        # the cost: 100 slots; round 2 off by 60
+    assert ab.skewed(_rows(speed, pre, slot=skew), "fast") == [2] and ab.skewed(rows, "fast") == []
+    layout = {f"gate_up.q{i}_k.1024x2048": {"cache": 1000 + i, "ram": 4096} for i in range(6)}     # > 240 characters
+    (log := tmp_path / "r0_base.log").write_text(f"holon: …\nlayout {json.dumps(layout)}\nRESULT {{}}\n")
+    assert ab._layout(log) == 6015 and ab._layout(tmp_path / "none.log") is None
+
+
+def _lock(config: EngineConfig, model_id: str, cls: str = "rtx-a5000/cu130-torch2.11") -> Lock:
+    """A lock whose engine table is `config`'s planned settings (as `plans.plan_of` records them)."""
+    engine = {f.name: str(v).removeprefix("torch.") if isinstance(v := getattr(config, f.name), torch.dtype) else v
+              for f in dataclasses.fields(EngineConfig) if f.name not in plans.NOT_PLANNED and f.name != "source"}
+    return Lock(Plan(model_id, cls, "sha256:r", "c1", "none", {"holon": UnitPin("0.0.1", "core")}, {}, engine))
+
+
+def test_the_draft_ab_candidates_and_rerun(qwen4, tmp_path, monkeypatch, capsys):
+    """`tune`'s draft A/B on a fixed-k offload lock: k first (the lock's 2 against the default 2 and 3), then the
+    shipped file at vocab_min 1 and at its 99.9% cut over the adopted k; every arm the tune's config over the lock (a
+    setting given on the command line kept, one not given left to `--auto`), the candidates its options; a slot-skewed
+    odd round run again in its own order; the reference lock in its own interpreter and tree, else `base`; a table
+    `spec.k` skips the k stage; a failed arm, a rerun's too, named; never from a process holding a context."""
+    path, _, source = qwen4
+    monkeypatch.setattr(mtp, "VOCABS", tmp_path / "shipped")
+    mtp.VOCABS.mkdir()
+    name = source.identity().rpartition("@")[0]
+    counts = [1000] * 10 + [1] * 5                                            # the 99.9% cut keeps the 10
+    data = json.dumps({"model": name, "tokenizer": vocab.tokenizer_digest(source.tokenizer()), "vocab": 1024,
+                       "ids": list(range(15)), "counts": counts}, sort_keys=True, separators=(",", ":")).encode()
+    sha = hashlib.sha256(data).hexdigest()[:16]
+    (mtp.VOCABS / f"{sha}.json").write_bytes(data)
+    config = EngineConfig(model=str(path), max_draft_tokens=2, max_model_len=4096,
+                          slots={"drafter": "drafters.mtp", "draft_policy": "std.spec.fixed_k"},
+                          plugin_options={"spec.k": "2", "moe.store": "std.moe.offload@1"})
+    lock = _lock(config, source.identity())
+    written = locks.append(tmp_path / "plans", lock)
+    ref = locks.append(tmp_path / "ref", Lock(dataclasses.replace(lock.plan, engine={"max_model_len": 33792})))
+    config = dataclasses.replace(config, host_memory=1 << 30, memory_fraction=0.5)    # given; not given
+    sessions, runs = [], []
+
+    def run(cmd):                                     # a session: its arms' rows as offload_ctx would record them
+        arms = json.loads(open(cmd[cmd.index("--arms") + 1]).read())
+        n = int(cmd[cmd.index("--rounds") + 1])
+        runs.append((cmd[cmd.index("--name") + 1], n, [x["name"] for x in arms]))
+        speed = {x["name"]: 110.0 if x["name"] in ("k3", f"vocab-{sha}-1000") else 100.0 for x in arms}
+        skew = {(1, "k3"): 800} if len(runs) == 1 else {}                   # k's first session: round 1 skewed
+        sessions.append(arms) if n == ab.ROUNDS else None
+        open(cmd[cmd.index("--out") + 1], "w").write(json.dumps(
+            {"rows": _rows(speed, dict.fromkeys(speed, 1000.0), n, skew)}))
+    monkeypatch.setattr(ab.subprocess, "run", lambda cmd, check: run(cmd))
+    monkeypatch.setattr(ab, "own_context", lambda gpu: False)
+    monkeypatch.setattr(ab, "LOGS", tmp_path / "logs")                 # no worker logs: the scripted rows' slots
+    monkeypatch.setattr(cli, "_tree", lambda python: f"tree of {python}")
+    a = argparse.Namespace(spec_k=[], draft_vocab=None, prefill_ref=ref, prefill_ref_python="frozen/python",
+                           plans=tmp_path / "plans", from_lock=None, given={"host_memory": 1 << 30},
+                           ab_out=tmp_path / "ab", ab_gpu=0, ab_corpus="qwen4", ab_rounds=ab.ROUNDS)
+    record, adopted = _draft_ab(a, lock, config)
+    assert adopted == {"options": {"spec.k": "3", "mtp.vocab": sha, "mtp.vocab_min": "1000"}, "max_draft_tokens": 3}
+    assert record["k"]["adopted"] == "k3" and record["vocab"]["declined"] == [f"vocab-{sha}-1"]
+    assert record["prefill_ref"] == {"lock": str(ref), "tree": "tree of frozen/python"}
+    assert runs == [("tune-k", 3, ["base", "ref", "k3"]), ("tune-k-r1-0", 1, ["k3", "ref", "base"]),
+                    ("tune-vocab", 3, ["base", "ref", f"vocab-{sha}-1", f"vocab-{sha}-1000"])]
+    k, v = sessions
+    assert k[0] == {"name": "base", "engine": "holon", "lock": str(written), "ctx": 4096,
+                    "flags": f"--auto --host-memory {1 << 30}"}
+    assert k[1] == {"name": "ref", "engine": "holon", "lock": str(ref), "flags": "--auto", "ctx": 33792,
+                    "python": "frozen/python"}
+    assert k[2]["flags"] == f"--auto --max-draft-tokens 3 --plugin-options spec.k=3 --host-memory {1 << 30}"
+    assert v[0]["flags"] == k[2]["flags"]
+    assert v[3]["flags"] == (f"--auto --max-draft-tokens 3 --plugin-options spec.k=3 mtp.vocab={sha} "
+                             f"mtp.vocab_min=1000 --host-memory {1 << 30}")
+    # No reference lock: `base` is the floor's; `--spec-k none`: the vocabulary stage alone.
+    runs.clear()
+    record, _ = _draft_ab(argparse.Namespace(**vars(a) | {"prefill_ref": None, "spec_k": ["none"]}), lock, config)
+    assert [r[2] for r in runs] == [["base", f"vocab-{sha}-1", f"vocab-{sha}-1000"]]
+    assert record["prefill_ref"] == {"lock": "base", "tree": "tree of None"} and "k" not in record
+    # A per-rows spec.k: no k stage by default, refused when asked for.
+    table = dataclasses.replace(config, plugin_options=config.plugin_options | {"spec.k": "8:3,64:2"})
+    assert cli._spec_ks(argparse.Namespace(spec_k=[]), table) == [] and "per-rows table" in capsys.readouterr().out
+    with pytest.raises(SystemExit, match="per-rows table"):
+        cli._spec_ks(argparse.Namespace(spec_k=["3"]), table)
+    # A failed arm, in a rerun too, is named; a process holding a context on the card runs none.
+    def failing(cmd):
+        run(cmd)
+        out = cmd[cmd.index("--out") + 1]
+        rows = json.loads(open(out).read())["rows"]
+        if "-r1-" in cmd[cmd.index("--name") + 1]:
+            rows[0] = {"round": 0, "arm": rows[0]["arm"], "error": "out of memory"}
+        open(out, "w").write(json.dumps({"rows": rows}))
+    runs.clear()
+    with pytest.raises(SystemExit, match=r"tune-k-r1-0: arms failed: \[.round 0 k3: out of memory"):
+        ab.session("tune-k", k, str(path), 0, "qwen4", 4096, tmp_path / "ab", run=failing)
+    monkeypatch.setattr(ab, "own_context", lambda gpu: True)
+    with pytest.raises(SystemExit, match="holds a CUDA context"):
+        ab.session("tune-k", k, str(path), 0, "qwen4", 4096, tmp_path / "ab", run=failing)
+
+
+def test_tune_runs_the_draft_ab_before_any_engine(qwen4, tmp_path, monkeypatch, capsys):
+    """`tune` runs the draft A/B before it builds an engine, then measures (and tunes) on the drafting adopted;
+    `--draft-options` gives that outcome instead (only the A/B's options); `--draft-ab-only` stops after it."""
+    path, _, source = qwen4
+    config = EngineConfig(model=str(path), device="cpu", max_draft_tokens=2,
+                          slots={"drafter": "drafters.mtp", "draft_policy": "std.spec.fixed_k"},
+                          plugin_options={"spec.k": "2"})
+    lock = locks.append(tmp_path / "plans", _lock(config, source.identity(),
+                                                  platform.fingerprint(torch.device("cpu")).cls))
+    calls = []
+
+    class Built(Exception):
+        pass
+
+    def engine(cfg):
+        calls.append(("engine", cfg.plugin_options, cfg.max_draft_tokens))
+        raise Built
+    monkeypatch.setattr(cli, "Engine", engine)
+    monkeypatch.setattr(cli, "_draft_ab", lambda a, start, cfg: calls.append(("ab", cfg.plugin_options)) or (
+        {"k": "k3"}, {"options": {"spec.k": "3"}, "max_draft_tokens": 3}))
+    tune = ["tune", str(path), "--plans", str(tmp_path / "plans"), "--from", str(lock), "--device", "cpu"]
+    with pytest.raises(Built):
+        main(tune)
+    assert calls == [("ab", {"spec.k": "2"}), ("engine", {"spec.k": "3"}, 3)]
+    calls.clear()
+    with pytest.raises(Built):
+        main([*tune, "--draft-options", "spec.k=4"])
+    assert calls == [("engine", {"spec.k": "4"}, 4)]
+    with pytest.raises(SystemExit, match="only the draft A/B's options"):
+        main([*tune, "--draft-options", "spec.cost=2"])
+    calls.clear()
+    assert main([*tune, "--draft-ab-only"]) == 0
+    assert calls == [("ab", {"spec.k": "2"})] and "--draft-options spec.k=3" in capsys.readouterr().out
+
+
+HUB = pathlib.Path.home() / ".cache/huggingface/hub"
+QWEN4 = sorted(HUB.glob("models--unsloth--Qwen4-35B-A3B-GGUF/snapshots/*/UD-Q4_K_XL/*-00001-of-00002.gguf"))
+
+
+@pytest.mark.slow
+@pytest.mark.model
+@pytest.mark.skipif(not QWEN4 or not torch.cuda.is_available(), reason="needs a GPU and the cached Qwen4-35B-A3B")
+def test_the_draft_ab_runs_as_served_on_a_card(tmp_path):
+    """D3's A/B as served, on this card's fixed-k Qwen4 lock: one round of its k stage (a k against the lock's), from
+    a tune process holding no CUDA context, every arm a fresh process on the card; `base` is the lock with no flag over
+    it (`--from`: the config the lock is written from), the candidate the lock with its k. Run alone in its pytest
+    process (no other test's context on the card): `CUDA_VISIBLE_DEVICES=<i> python -m pytest -m "model and slow"
+    tools/tests/test_draft_vocab.py -k as_served`."""
+    root = pathlib.Path(__file__).resolve().parents[2]
+    cls = platform.fingerprint(torch.device("cuda")).cls
+    for model in QWEN4:                              # the cached build with a lock for this card
+        model_id = plans.history_id(root / "plans", resolve_model(PluginSet(discover()), EngineConfig(
+            model=str(model)))[0].identity())
+        if (start := plans.newest(root / "plans", model_id, cls)) is not None:
+            break
+    else:
+        pytest.skip(f"no Qwen4 lock for {cls}")
+    if start.plan.engine["slots"].get("draft_policy") != "std.spec.fixed_k":
+        pytest.skip(f"{cls}'s Qwen4 lock is not fixed-k")
+    lock = plans.history(root / "plans", model_id, cls)[-1]
+    gpu = os.environ.get("CUDA_VISIBLE_DEVICES", "0").split(",")[0]
+    k = 3 if start.plan.engine["plugin_options"].get("spec.k") != "3" else 2
+    out = tmp_path / "ab"
+    done = subprocess.run([sys.executable, "-m", "holon_tools", "tune", str(model), "--plans", str(root / "plans"),
+                           "--from", str(lock), "--spec-k", str(k), "--draft-vocab", "none", "--draft-ab-only",
+                           "--ab-rounds", "1", "--ab-gpu", gpu, "--ab-out", str(out), "--json",
+                           str(tmp_path / "record.json")], cwd=root, env=os.environ | {"HF_HUB_OFFLINE": "1"})
+    assert done.returncode == 0
+    record = json.loads((tmp_path / "record.json").read_text())["drafts"]
+    assert f"k{k}" in record["k"]["verdicts"] and record["prefill_ref"]["lock"] == "base"
+    session = json.loads((out / "tune-k.record.json").read_text())
+    arms = {x["name"]: x for x in json.loads((out / "tune-k.arms.json").read_text())}
+    assert arms["base"]["flags"] == "--auto" and arms["base"]["lock"] == str(lock)
+    candidate = arms[f"k{k}"]["flags"]
+    assert candidate.startswith("--auto") and candidate.endswith(f"--plugin-options spec.k={k}")
+    assert all("error" not in r and r["results"] for r in session["rows"])

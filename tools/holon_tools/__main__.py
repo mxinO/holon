@@ -13,8 +13,15 @@
                                     [engine flags: --device --dtype --max-seqs ...]
     python -m holon_tools tune <model> [--ops op ...] [--batch 8] [--tokens 64] [--cpu-split] [--no-lock]
                                 [--json record] [the flags of propagate]
+                                [--spec-k none|<k>...] [--draft-vocab none|<sha16>]   # D3's draft A/B, as served
+                                [--prefill-ref <lock> [--prefill-ref-python <python>]] [--ab-gpu 0] [--ab-rounds 3]
+                                [--draft-ab-only | --draft-options spec.k=3 mtp.vocab=<sha16> ...]
     python -m holon_tools profile <model> [--prompts judge/prompts/v1.jsonl] [--max-tokens 64]
                                   [--name <stem>.profile.json] [engine flags: --host-memory ...]
+    python -m holon_tools draft-vocab <model> [--prompts <set>...] [--corpus <set>...] [--span 1024]
+                                      [--exclude <bench requests.json> ...] [--max-tokens 8192] [--tokens 1000000]
+                                      [--out .] [--json record] [engine flags]
+    python -m holon_tools draft-vocab <file> --ship   # into drafters.mtp's vocab/ (mtp.vocab = "<sha16>")
 
 `propagate` and `tune` exit 0 when nothing needs doing or the lock was written (a byte-identical trace advances
 without L2), 2 when the new lock needs an approval (re-run with --approve to write it), 1 on failure — a lock binding
@@ -29,6 +36,12 @@ with no re-bench; a flag for a setting a plan records is refused beside it, the 
 `--host-memory` …) stay. `--score-only <dir>` builds that config on any checkpoint, runs L2 in its reference form and
 saves the candidate recordings to `<dir>` (named as their references), writing no lock. `--supersedes <old model id>`
 marks the old build superseded by the new one once its first lock is written (`superseded_by` in its `source.toml`).
+
+`tune` runs D3's draft A/B first, while its process holds no CUDA context (each arm is a fresh process on the card):
+on a fixed-k card the k (`--spec-k`, default 2 and 3), then the draft vocabularies, each arm the config the lock is
+written from with the candidate's options; then the measured settings (`--cpu-split`, `--clock`, `--spec-cost`) and the
+kernels on the drafting adopted. `--draft-ab-only` stops after the A/B, printing its outcome as the `--draft-options`
+a later tune takes instead of running it.
 """
 from __future__ import annotations
 
@@ -37,6 +50,7 @@ import dataclasses
 import json
 import pathlib
 import statistics
+import subprocess
 import sys
 
 import torch
@@ -50,9 +64,11 @@ from holon_judge.golden import resolve_model as checkpoint_dir
 from holon_judge.recording import PromptSet
 from holon_judge.snapshot import Snapshot, trace
 
-from . import impact, locks, profile, propagate, tune
+from . import ab, impact, locks, profile, propagate, tune, vocab
 
 DEFAULT_PROMPTS = pathlib.Path(__file__).resolve().parents[2] / "judge" / "prompts" / "v1.jsonl"
+SPEC_K = (2, 3)                                  # a fixed-k card's k the draft A/B tries by default (D3)
+DRAFT_OPTIONS = ("spec.k", "mtp.vocab", "mtp.vocab_min")
 
 
 def _impact(a: argparse.Namespace) -> int:
@@ -197,6 +213,24 @@ def _tune(a: argparse.Namespace) -> int:
     config = _config(a)
     start, pins, model_id = (None, {}, None) if a.no_lock else _start(a, config)
     base = config if a.from_lock else dataclasses.replace(config, kernels=pins)
+    record = {}
+    # D3 first, before this process builds an engine (its arms are fresh processes on this card, which a context of
+    # ours would hold memory on): what follows is measured on the drafting the lock ships
+    if a.draft_options:
+        adopted = _given_drafts(a.draft_options, base)
+    elif start is not None and (drafts := _draft_ab(a, start, base)):
+        record["drafts"], adopted = drafts
+    else:
+        adopted = None
+    if adopted:
+        base = dataclasses.replace(base, plugin_options=base.plugin_options | adopted["options"],
+                                   max_draft_tokens=adopted.get("max_draft_tokens", base.max_draft_tokens))
+    if a.draft_ab_only:
+        given = " ".join(f"{k}={v}" for k, v in (adopted or {"options": {}})["options"].items())
+        print(f"drafts adopted: --draft-options {given}" if given else "drafts: none adopted")
+        if a.json:
+            pathlib.Path(a.json).write_text(json.dumps(record, indent=1) + "\n")
+        return 0
     engine = Engine(base)
     resolved = _pins(Lock(locks.plan_of(engine)))  # every tuned op starts pinned to what the base resolves to
     ops = tune.candidates(engine, tuple(a.ops))
@@ -207,7 +241,6 @@ def _tune(a: argparse.Namespace) -> int:
                     default=0)                       # the SSD level's I/O unit: a page, unit-major (D10)
     engine.close()
     del engine, store
-    record = {}
     if a.cpu_split:                                  # F5b first: the kernels are then tuned with its decision in
         if not misses:
             raise SystemExit("--cpu-split: the engine flags must offload experts (--plugin-options moe.store=…)")
@@ -263,10 +296,9 @@ def _tune(a: argparse.Namespace) -> int:
     return _run(a, start, dataclasses.replace(base, kernels=pins), model_id)
 
 
-def _profile(a: argparse.Namespace) -> int:
-    if a.ship:
-        print(f"shipped {profile.ship(pathlib.Path(a.model))}")
-        return 0
+def _served(a: argparse.Namespace) -> tuple[EngineConfig, pathlib.Path | None]:
+    """The model's engine config as its lock for this card (or the nearest class's) sets it, under the flags given
+    (`--no-lock`: the flags alone), and the lock's file."""
     model = str(checkpoint_dir(a.model))
     flags = {k: v for k, v in engine_settings(a).items() if k != "max_model_len" or v != "auto"}
     found = None if a.no_lock else plans.nearest_class(
@@ -274,10 +306,148 @@ def _profile(a: argparse.Namespace) -> int:
         platform.fingerprint(torch.device(flags.get("device", "cuda"))))
     if found is not None:
         print(f"from {found[2]}, under the flags given")
-    config = EngineConfig(model=model, **layered(plans.lock_overrides(found[0]) if found else {}, flags))
+    return (EngineConfig(model=model, **layered(plans.lock_overrides(found[0]) if found else {}, flags)),
+            found and found[2])
+
+
+def _given_drafts(items: list[str], config: EngineConfig) -> dict:
+    """`--draft-options`: the draft A/B's outcome given (a fixed-k card's k, a draft vocabulary), not measured."""
+    if any("=" not in i for i in items):
+        raise SystemExit(f"--draft-options: expected KEY=VALUE items, got {items}")
+    options = dict(i.split("=", 1) for i in items)
+    if bad := sorted(set(options) - set(DRAFT_OPTIONS)):
+        raise SystemExit(f"--draft-options: {bad}: only the draft A/B's options, {list(DRAFT_OPTIONS)}")
+    k = options.get("spec.k")
+    return {"options": options} | ({"max_draft_tokens": max(int(k), config.max_draft_tokens)} if k else {})
+
+
+def _spec_ks(a: argparse.Namespace, config: EngineConfig) -> list[int]:
+    """The k a fixed-k card's A/B tries beside its own: `--spec-k`'s, default SPEC_K; `none`: no k stage."""
+    fixed = config.slots.get("draft_policy") == "std.spec.fixed_k"
+    if a.spec_k == ["none"] or not fixed and not a.spec_k:
+        return []
+    if not fixed:
+        raise SystemExit(f"--spec-k: the draft policy is {config.slots.get('draft_policy')}, not std.spec.fixed_k")
+    own = str(config.plugin_options.get("spec.k", config.max_draft_tokens))
+    if not own.isdigit():                            # fixed_k's per-rows table, "<rows>:<k>,…"
+        if a.spec_k:
+            raise SystemExit(f"--spec-k: spec.k is a per-rows table ({own}); the k A/B compares one k")
+        print(f"draft A/B: no k stage (spec.k is a per-rows table, {own})")
+        return []
+    try:
+        ks = [int(k) for k in a.spec_k] if a.spec_k else list(SPEC_K)
+    except ValueError:
+        raise SystemExit(f"--spec-k: k values or none, got {a.spec_k}") from None
+    return [k for k in ks if k != int(own)]
+
+
+def _tree(python: str | None) -> str | None:
+    """The commit of the tree `python` imports Holon from (default: this process's)."""
+    if python is None:
+        return locks.commit()
+    where = subprocess.run([python, "-c", "import holon, os; print(os.path.dirname(holon.__file__))"],
+                           capture_output=True, text=True, check=True).stdout.strip()
+    return locks.commit(pathlib.Path(where))
+
+
+def _draft_ab(a: argparse.Namespace, start: Lock, config: EngineConfig) -> tuple[dict, dict] | None:
+    """D3's A/B on `config`, the config the tune writes its lock from, as served: k first on a fixed-k card, then the
+    draft vocabularies (the shipped files counted on this model with its tokenizer, or `--draft-vocab`'s) at the k
+    adopted, each at `mtp.vocab_min` 1 and, on an offload card, at the 99.9% cut. Every arm starts from the lock
+    `config` came from (`--from`'s, else the newest of the history tuned), with `config`'s other settings and the
+    candidate's options as flags (`ab.flags`). The record and the options adopted; None: nothing to try."""
+    if not config.max_draft_tokens or "drafter" not in config.slots:
+        return None
+    ks, files = _spec_ks(a, config), []
+    if a.draft_vocab != "none":
+        source, plugin = resolve_model(PluginSet(discover()), config)
+        files = vocab.matching(start.plan.model_id.rpartition("@")[0], vocab.tokenizer_digest(source.tokenizer()),
+                               plugin.recipe(source.config(), source.kind).vocab, a.draft_vocab)
+    if not ks and not files:
+        return None
+    lock = a.from_lock or plans.history(a.plans, start.plan.model_id, start.plan.fingerprint_class)[-1]
+    served, given = plans.lock_overrides(plans.read(lock)), set(getattr(a, "given", ()))
+    ref = []                                         # the prefill floor's reference: another lock, else `base`
+    if a.prefill_ref is not None:
+        ref = [{"name": "ref", "engine": "holon", "lock": str(a.prefill_ref), "flags": "--auto",
+                "ctx": plans.read(a.prefill_ref).plan.engine["max_model_len"]}
+               | ({"python": a.prefill_ref_python} if a.prefill_ref_python else {})]
+    out, adopted = pathlib.Path(a.ab_out), {"options": {}}
+    record = {"lock": str(lock), "prefill_ref": {"lock": str(a.prefill_ref) if ref else "base",
+                                                 "tree": _tree(a.prefill_ref_python if ref else None)}}
+
+    def arm(name: str, options: dict[str, str], k: int | None = None) -> dict:
+        trial = dataclasses.replace(config, plugin_options=config.plugin_options | adopted["options"] | options,
+                                    max_draft_tokens=k or adopted.get("max_draft_tokens", config.max_draft_tokens))
+        return {"name": name, "engine": "holon", "lock": str(lock), "ctx": config.max_model_len,
+                "flags": ab.flags(served, trial, given)}
+
+    def decide(stage: str, candidates: dict[str, tuple[dict, int | None, int]]) -> str | None:
+        arms = [arm("base", {}), *ref, *(arm(n, o, k) for n, (o, k, _) in candidates.items())]
+        rows = ab.session(f"tune-{stage}", arms, config.model, a.ab_gpu, a.ab_corpus, config.max_model_len, out,
+                          a.ab_rounds)
+        verdicts = {n: ab.verdict(rows, n, ref="ref" if ref else "base") for n in candidates}
+        won = ab.choose(verdicts, lambda n: candidates[n][2])
+        record[stage] = {"verdicts": verdicts, "adopted": won, "declined": sorted(set(candidates) - {won})}
+        print(f"{stage}: " + ", ".join(f"{n} gain {v['gain']:.4f} prefill {v['prefill']} "
+                                       f"{'adopted' if n == won else 'declined'}" for n, v in verdicts.items()))
+        if won is not None:
+            adopted["options"] |= candidates[won][0]
+            if candidates[won][1]:
+                adopted["max_draft_tokens"] = candidates[won][1]
+        return won
+
+    if ks:
+        decide("k", {f"k{n}": ({"spec.k": str(n)}, max(n, config.max_draft_tokens), 0) for n in ks})
+    offload = str(config.plugin_options.get("moe.store", "")).partition("@")[0] == "std.moe.offload"
+    candidates = {}
+    for sha, d in files:
+        candidates[f"vocab-{sha}-1"] = ({"mtp.vocab": sha, "mtp.vocab_min": "1"}, None, len(d["ids"]))
+        if offload:
+            cut = vocab.cutoff(d["counts"])
+            candidates[f"vocab-{sha}-{cut}"] = ({"mtp.vocab": sha, "mtp.vocab_min": str(cut)}, None,
+                                                 sum(c >= cut for c in d["counts"]))
+    if candidates:
+        decide("vocab", candidates)
+    return record, adopted
+
+
+def _profile(a: argparse.Namespace) -> int:
+    if a.ship:
+        print(f"shipped {profile.ship(pathlib.Path(a.model))}")
+        return 0
+    config, _ = _served(a)
+    model = config.model
     counts, directory = profile.profile(config, [p.ids for p in PromptSet.load(a.prompts).prompts], a.max_tokens)
     name = a.name or profile.default_name(pathlib.Path(model))
     print(f"wrote {profile.write(directory, name, counts)}: moe.placement.profile={name}")
+    return 0
+
+
+def _draft_vocab(a: argparse.Namespace) -> int:
+    if a.ship:
+        print(f"shipped {vocab.ship(pathlib.Path(a.model))}")
+        return 0
+    config, lock = _served(a)
+    source, plugin = resolve_model(PluginSet(discover()), config)
+    tokenizer, size = source.tokenizer(), plugin.recipe(source.config(), source.kind).vocab
+    prompts, spans = vocab.prompts(tokenizer, size, a.prompts, a.corpus, a.span, a.exclude)
+    outputs = vocab.count(config, prompts, a.max_tokens)
+    model_id = plans.history_id(a.plans, source.identity())
+    data, record = vocab.build(model_id.rpartition("@")[0], vocab.tokenizer_digest(tokenizer), size, outputs)
+    record |= {"model_id": model_id, "lock": str(lock.relative_to(a.plans)) if lock else None,
+               "commit": locks.commit(), "max_tokens": a.max_tokens, "span": a.span,
+               "exclude": {"requests": [p.name for p in a.exclude], "spans": spans},
+               "prompt_sets": [p.name for p in a.prompts], "corpus": [p.name for p in a.corpus]}
+    if a.json:
+        pathlib.Path(a.json).write_text(json.dumps(record, indent=1) + "\n")
+    print(json.dumps(record | {"exclude": {"requests": record["exclude"]["requests"], "spans": len(spans)}}))
+    if record["counted"] < a.tokens:
+        raise SystemExit(f"counted {record['counted']} emitted tokens, under --tokens {a.tokens}: more prompts "
+                         "(--corpus, --span) or a longer --max-tokens; no file written")
+    out = pathlib.Path(a.out) / f"{record['sha16']}.json"
+    out.write_bytes(data)
+    print(f"wrote {out}: mtp.vocab={record['sha16']} (ship it with --ship)")
     return 0
 
 
@@ -341,6 +511,28 @@ def main(argv: list[str] | None = None) -> int:
                            "largest page unit)")
             p.add_argument("--no-lock", action="store_true", help="measure and report only; write no lock")
             p.add_argument("--json", help="write the measured rates here")
+            p.add_argument("--spec-k", nargs="*", default=[], metavar="none|K",
+                           help="a fixed-k card's k to A/B against the lock's, as served (D3; default "
+                                f"{' '.join(map(str, SPEC_K))}); none: no k stage")
+            p.add_argument("--draft-vocab", metavar="none|SHA16",
+                           help="the draft vocabulary A/B: default the shipped files counted on this model with its "
+                                "tokenizer; none: no subset; a sha16: that file (any model's with this tokenizer)")
+            p.add_argument("--prefill-ref", type=pathlib.Path, metavar="LOCK",
+                           help="the draft A/B's prefill floor (a candidate's MTP prefill at least "
+                                f"{ab.FLOOR} of this lock's, as served; default: the lock tuned from, as `base` runs)")
+            p.add_argument("--prefill-ref-python", metavar="PYTHON",
+                           help="the interpreter --prefill-ref's arm runs in (another tree's venv; its commit is "
+                                "recorded)")
+            p.add_argument("--draft-options", nargs="+", metavar="KEY=VALUE",
+                           help=f"the draft A/B's outcome, given instead of measured ({', '.join(DRAFT_OPTIONS)})")
+            p.add_argument("--draft-ab-only", action="store_true",
+                           help="run the draft A/B and print what it adopts as --draft-options; nothing else")
+            p.add_argument("--ab-rounds", type=int, default=ab.ROUNDS, help="the draft A/B's rounds")
+            p.add_argument("--ab-gpu", type=int, default=0, help="the draft A/B's GPU, its physical index "
+                                                                  "(bench/offload_ctx.py --gpu)")
+            p.add_argument("--ab-corpus", default="qwen4", help="the draft A/B's natural-text corpus (offload_ctx's)")
+            p.add_argument("--ab-out", default=str(ab.BENCH.parent / ".out" / "tune-ab"),
+                           help="the draft A/B's sessions and records")
 
     f = sub.add_parser("profile", help="a routing profile for the offload store's warm start, beside the checkpoint")
     f.add_argument("model", help="checkpoint file or directory, or hub id")
@@ -356,8 +548,32 @@ def main(argv: list[str] | None = None) -> int:
     engine_flags(f, given_only=True)
     f.set_defaults(run=_profile)
 
+    v = sub.add_parser("draft-vocab", help="a draft vocabulary for drafters.mtp, counted from the target's own greedy "
+                                           "emissions (docs/dev/v1-draft-start.md D3)")
+    v.add_argument("model", help="checkpoint file or directory, or hub id (with --ship: a counted file)")
+    v.add_argument("--prompts", type=pathlib.Path, nargs="*", default=[vocab.PROMPTS / n for n in vocab.SETS],
+                   help="prompt sets counted by their ids")
+    v.add_argument("--corpus", type=pathlib.Path, nargs="*", default=[vocab.PROMPTS / n for n in vocab.CORPUS],
+                   help="prompt sets whose text, tokenized by the model, is cut into --span-token prompts (none: no "
+                        "corpus)")
+    v.add_argument("--span", type=int, default=1024, help="tokens per corpus prompt")
+    v.add_argument("--exclude", type=pathlib.Path, nargs="*", default=[], metavar="REQUESTS_JSON",
+                   help="bench/offload_ctx.py's requests.json: its timed spans kept out of the count (its corpus "
+                        "checked to be this one)")
+    v.add_argument("--max-tokens", type=int, default=8192, help="greedy tokens generated per prompt")
+    v.add_argument("--tokens", type=int, default=1_000_000, help="the fewest counted emissions to write a file")
+    v.add_argument("--out", default=".", help="the directory the file is written to, as <sha16>.json")
+    v.add_argument("--json", help="the record (coverage, missing mass, provenance) to this file")
+    v.add_argument("--plans", default="plans", help="the lock histories: the engine settings start from the model's "
+                                                     "lock for this card (or the nearest class's)")
+    v.add_argument("--no-lock", action="store_true", help="the engine flags alone")
+    v.add_argument("--ship", action="store_true", help="<model> is a counted file: import it into drafters.mtp's "
+                                                       "vocab/ (then mtp.vocab = its sha16)")
+    engine_flags(v, given_only=True)
+    v.set_defaults(run=_draft_vocab)
+
     a = ap.parse_args(argv)
-    if getattr(a, "from_lock", None) is not None:      # the engine flags given, not their defaults (`--from`)
+    if a.run in (_propagate, _tune):                  # the engine flags given, not their defaults (`--from`, D3's arms)
         given = argparse.ArgumentParser(add_help=False)
         engine_flags(given, given_only=True)
         a.given = engine_settings(given.parse_known_args(sys.argv[1:] if argv is None else argv)[0])

@@ -1,0 +1,174 @@
+"""`tune`'s draft A/B (docs/dev/v1-draft-start.md D3): a fixed-k card's k and a draft vocabulary, each candidate
+measured against the lock as served and adopted by D3's rules, fixed before any measurement.
+
+The sessions are `bench/offload_ctx.py`'s, as every as-served A/B is: each arm loads in a fresh process per round
+(one process building two engines can give the second fewer expert slots), from its lock, as `holon serve --auto`
+derives its settings, drafting on (an MTP-off engine builds neither the head nor its graphs); rounds interleaved, their
+arms in reverse order on odd rounds; natural-text spans (`--corpus`) at 1K, 4K and 32K, MTP decode and prefill, at the
+lock's context; 3 rounds. The arms: `base`, the config the tune writes its lock from (the lock its settings came from,
+the settings it changes as flags: `flags`), the candidates (`base` with their options), and optionally `ref`, another
+lock (at its own context, in its own interpreter if given) whose prefill is the floor's reference; without one the
+floor's reference is `base`. No process holding a CUDA context on the card may live while an arm runs (`session`
+checks its own).
+
+Rules:
+- a round's value is the median over its spans of each context; a candidate is adopted only if its MTP decode gains
+  over `base` in every round at every context and its MTP prefill is at least `FLOOR` of the reference's at every
+  context (the median of the rounds' ratios): a no-regression floor;
+- of several adopted, the larger decode gain (the median over contexts of each context's median over rounds) wins,
+  the larger set on a tie within `TIE`; a declined candidate is recorded;
+- expert slots: a round whose candidate's slots differ from `base`'s by more than `SLACK` from the arms' own cost
+  (their difference's median over the rounds: the subset's rows, k's graphs) is rerun, at most `RERUNS` times, in the
+  round's own arm order (a resident card moves none: no layout, no rule).
+"""
+from __future__ import annotations
+
+import dataclasses
+import json
+import os
+import pathlib
+import shlex
+import statistics
+import subprocess
+import sys
+from collections.abc import Callable, Iterable
+
+from holon.core import plans
+from holon.core.engine import EngineConfig
+
+BENCH = pathlib.Path(__file__).resolve().parents[2] / "bench" / "offload_ctx.py"
+LOGS = BENCH.parent / ".out"                     # offload_ctx's own directory of a session's worker logs
+CONTEXTS = (1024, 4096, 32768)
+ROUNDS = 3
+FLOOR = 0.97                     # a candidate's MTP prefill, at least this share of the reference lock's
+TIE = 0.003
+SLACK = 16                       # expert slots
+RERUNS = 2
+
+
+def flags(served: dict, config: EngineConfig, given: Iterable[str] = ()) -> str:
+    """An arm's flags over its lock (`served`: its settings, `plans.lock_overrides`): `--auto` (what `holon serve`
+    derives where nothing gives it), then as `holon serve`'s flags each setting a plan records where `config`'s is
+    not the lock's, and each other setting `given` on the command line."""
+    out = ["--auto"]
+    for f in dataclasses.fields(EngineConfig):
+        name, value = f.name, getattr(config, f.name)
+        if name in ("model", "kernels", "kernel_preferences", "clamp_context") or (name == "source" and value is None):
+            continue                                       # (pins: the lock's preferences; the source: detected)
+        was = served.get(name, f.default_factory() if f.default is dataclasses.MISSING else f.default)
+        if value == was or name in plans.NOT_PLANNED and name not in given:
+            continue
+        flag = "--" + name.replace("_", "-")
+        if isinstance(value, bool):
+            out.append(flag if value else "--no-" + name.replace("_", "-"))
+        elif isinstance(value, dict):
+            out += [flag, *(f"{k}={v}" for k, v in value.items() if was.get(k) != v), *(f"{k}=" for k in was
+                                                                                       if k not in value)]
+        elif value is None:
+            raise SystemExit(f"the draft A/B: {flag} unset has no flag (the lock's: {was})")
+        else:
+            out += [flag, str(value).removeprefix("torch.")]
+    return shlex.join(out)
+
+
+def slots(row: dict) -> int | None:
+    """The expert cache slots the arm's engine got, None without an offload store (`session` reads them)."""
+    return row.get("slots")
+
+
+def _layout(log: pathlib.Path) -> int | None:
+    """The expert cache slots in a worker's log (its `layout` line, whole: the record keeps 240 characters a line)."""
+    found = [json.loads(x.partition(" ")[2]) for x in log.read_text(errors="replace").splitlines()
+             if x.startswith("layout ")] if log.is_file() else []
+    return sum(c["cache"] for c in found[0].values()) if found else None
+
+
+def _medians(rows: list[dict], arm: str, kind: str) -> dict[int, dict[int, float]]:
+    """Round -> context -> the median over the context's spans of `kind` (prefill_tps, decode_tps)."""
+    out: dict[int, dict[int, list[float]]] = {}
+    for r in rows:
+        if r["arm"] == arm and "error" not in r:
+            for key, m in r["results"].items():
+                out.setdefault(r["round"], {}).setdefault(int(key.split("/")[0]), []).append(m[kind])
+    return {rnd: {c: statistics.median(v) for c, v in by.items()} for rnd, by in out.items()}
+
+
+def skewed(rows: list[dict], arm: str, base: str = "base") -> list[int]:
+    """The rounds whose `arm` got slots off `base`'s by more than SLACK from their difference's median."""
+    diff = {r: slots(x) - slots(y) for r in {x["round"] for x in rows}
+            for x in rows if x["arm"] == arm and x["round"] == r
+            for y in rows if y["arm"] == base and y["round"] == r
+            if slots(x) is not None and slots(y) is not None}
+    if not diff:
+        return []
+    cost = statistics.median(diff.values())
+    return sorted(r for r, d in diff.items() if abs(d - cost) > SLACK)
+
+
+def verdict(rows: list[dict], arm: str, base: str = "base", ref: str = "base") -> dict:
+    """D3's rule for candidate `arm`: its decode gains per round and context, its prefill against `ref`'s, adopted or
+    not."""
+    d, b = _medians(rows, arm, "decode_tps"), _medians(rows, base, "decode_tps")
+    p, q = _medians(rows, arm, "prefill_tps"), _medians(rows, ref, "prefill_tps")
+    gains = {r: {c: d[r][c] / b[r][c] for c in b[r]} for r in b}
+    contexts = sorted({c for g in gains.values() for c in g})
+    prefill = {c: statistics.median(p[r][c] / q[r][c] for r in q) for c in contexts}
+    gain = statistics.median(statistics.median(g[c] for g in gains.values()) for c in contexts)
+    decode_ok = all(x > 1 for g in gains.values() for x in g.values())
+    prefill_ok = all(x >= FLOOR for x in prefill.values())
+    return {"adopted": decode_ok and prefill_ok, "gain": round(gain, 4), "decode_gains_all": decode_ok,
+            "prefill_floor": prefill_ok, "prefill": {c: round(x, 4) for c, x in prefill.items()},
+            "decode": {r: {c: round(x, 4) for c, x in g.items()} for r, g in gains.items()}}
+
+
+def choose(verdicts: dict[str, dict], size: Callable[[str], int]) -> str | None:
+    """The adopted candidate with the larger decode gain; on a tie within TIE, the one of the larger set (`size`)."""
+    adopted = [n for n, v in verdicts.items() if v["adopted"]]
+    if not adopted:
+        return None
+    top = max(verdicts[n]["gain"] for n in adopted)
+    return max((n for n in adopted if verdicts[n]["gain"] >= top - TIE), key=lambda n: (size(n), verdicts[n]["gain"]))
+
+
+def own_context(gpu: int) -> bool:
+    """Whether this process holds a CUDA context on physical GPU `gpu` (nvidia-smi's compute processes)."""
+    smi = subprocess.run(["nvidia-smi", "-i", str(gpu), "--query-compute-apps=pid", "--format=csv,noheader"],
+                         capture_output=True, text=True, check=True)
+    return str(os.getpid()) in smi.stdout.split()
+
+
+def session(name: str, arms: list[dict], model: str, gpu: int, corpus: str, ctx: int, out: pathlib.Path,
+            rounds: int = ROUNDS, run: Callable[[list[str]], None] = lambda cmd: subprocess.run(cmd, check=True)
+            ) -> list[dict]:
+    """The arms' rows over `rounds` rounds, each with its expert cache slots (`slots`), each skewed round run again
+    (at most RERUNS times) in a session of one, its arms in the round's order (reversed on an odd one)."""
+    if own_context(gpu):
+        raise SystemExit(f"{name}: this process holds a CUDA context on GPU {gpu}: the arms would not run as served")
+
+    def session_rows(tag: str, order: list[dict], n: int) -> list[dict]:
+        arms_file = out / f"{tag}.arms.json"
+        arms_file.write_text(json.dumps(order))
+        record = out / f"{tag}.record.json"
+        run([sys.executable, str(BENCH), "run", "--name", tag, "--gpu", str(gpu), "--model", model, "--arms",
+             str(arms_file), "--rounds", str(n), "--contexts", *map(str, CONTEXTS), "--ctx", str(ctx), "--corpus",
+             corpus, "--holon-python", sys.executable, "--out", str(record)])
+        rows = json.loads(record.read_text())["rows"]
+        for r in rows:
+            if (n := _layout(LOGS / tag / f"r{r['round']}_{r['arm']}.log")) is not None:
+                r["slots"] = n
+        if errors := [f"round {r['round']} {r['arm']}: {r['error']}" for r in rows if "error" in r]:
+            raise SystemExit(f"{tag}: arms failed: {errors}")
+        return rows
+
+    out.mkdir(parents=True, exist_ok=True)
+    rows = session_rows(name, arms, rounds)
+    for attempt in range(RERUNS + 1):
+        bad = sorted({r for a in arms if a["name"] not in ("base", "ref") for r in skewed(rows, a["name"])})
+        if not bad:
+            return rows
+        if attempt == RERUNS:
+            raise SystemExit(f"{name}: rounds {bad} stay slot-skewed after {RERUNS} reruns; not decided")
+        for r in bad:
+            again = session_rows(f"{name}-r{r}-{attempt}", arms[::-1] if r % 2 else arms, 1)
+            rows = [x for x in rows if x["round"] != r] + [x | {"round": r} for x in again]
+    return rows

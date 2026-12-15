@@ -23,7 +23,12 @@ from holon.core.plans import CORE_DIR, history, loads, numbered, read
 
 def plan_of(engine: Engine, model_id: str | None = None) -> Plan:
     """`plans.plan_of` at the checked-out commit, under `model_id` (an existing history's id for the build)."""
-    return plans.plan_of(engine, model_id, _git(CORE_DIR, "rev-parse", "HEAD") or "unknown")
+    return plans.plan_of(engine, model_id, commit() or "unknown")
+
+
+def commit(directory: pathlib.Path = CORE_DIR) -> str | None:
+    """The commit checked out where `directory` is (default: the tree this process imports); None outside git."""
+    return _git(directory, "rev-parse", "HEAD")
 
 
 def uncovered(plan: Plan) -> tuple[str, ...]:
