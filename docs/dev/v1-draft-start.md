@@ -570,6 +570,17 @@ recorded first launch also loaded in that warm-up (D9 (iv); asserted in the two-
   (the target's view exposes no tokenizer, and adding one costs core lines). The tools check it where the file is
   counted (`draft-vocab`) and chosen (`tune`, `--draft-vocab` included); the drafter keeps its V and id-range checks.
   A mismatched file can only slow drafting: verification stays greedy, so every emitted token is still the target's.
+- D6, amended: with a lock found for a model larger than VRAM, the model plugin's `lockless` answer, when it exists,
+  replaces the defaults entry as the lock's last fallback (the defaults cannot fit such a model), whether or not
+  `--host-memory` is given; with no answer, today's rule for the defaults entry stands.
+- D8 (a): `launch()` stays before the `try` in `EngineProcess.start` and cleans up after itself when the process start
+  raises (a failed start still leaves no child and no directory).
+- D6's refusal after resolution names the model without its `@build`; the log says "serving without a lock" where it
+  said "serving defaults", and `holon models` reads "outdated (pins a unit not installed)".
+- `plans.outdated` is computed in both `find_lock` and `_main` (`find_lock`'s return type is patched by
+  `bench/serve_lock.py`).
+- Bar 7's 1K decode is a timed streamed request (a 1,192-token prompt, 256 tokens, 3 runs), not `offload_ctx`; bar 11's
+  ready time is re-recorded at the final head at acceptance.
 - `draft-vocab <file> --ship` imports a file already counted (as `profile --ship` does), rather than counting and
   shipping in one command.
 - `tune`'s draft stage decides k first (fixed-k cards), then A/Bs the vocabulary at the adopted k; the pair is not
