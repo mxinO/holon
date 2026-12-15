@@ -814,8 +814,8 @@ the 3 rounds:
 |---|---|---|---|
 | RTX 5090 | 2 (with the lookup), 85,457 tokens | 402 / 420 / 406 | 1.123 / 1.045 / 1.104 |
 | RTX 4090 | 3, full | 217 / 261 / 236 | 1.035 / 1.138 / 1.148 |
-| RTX 5080 | 3, 85,457 tokens | 240 / 240 / 235 | 1.106 / 1.128 / 1.136 |
-| RTX 3090 | 2, 85,457 tokens | 204 / 233 / 232 | 1.056 / 1.082 / 1.134 |
+| RTX 5080 | 3, 85,457 tokens | 240 / 239 / 235 | 1.106 / 1.128 / 1.136 |
+| RTX 3090 | 2, 85,457 tokens | 204 / 233 / 231 | 1.056 / 1.082 / 1.134 |
 
 Prefill stays at 0.97 or more of the 33,792-token lock's on every card at 1K, 4K and 32K. The tables against Strata
 below were measured at earlier locks and not re-run, except the RTX 5090's long-context MTP decode: at this version

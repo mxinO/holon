@@ -817,18 +817,19 @@ recorded first launch also loaded in that warm-up (D9 (iv); asserted in the two-
     | RTX 4090, 2.lock | 1.120 / 1.231 / 1.240 | 1.085 / 1.196 / 1.206 | 1.082 / 1.083 / 1.079 | **0.877** / 0.979 / 0.983 |
     | RTX 4090, 3.lock | 1.035 / 1.138 / 1.148 | 1.092 / 1.204 / 1.212 | (no subset) | 0.981 / 0.979 / 0.985 |
 
-    Every ratio is §1's statistic: each round's ratio of the two arms' medians over the spans, the median of the 3
-    rounds (what `bench/offload_ctx.py` summarizes). The RTX 5090's figures were first given as the median of per-span
-    ratios (1.087 / 1.098 / 1.099 for bar 1, 1.006 / 1.010 / 1.014 for bar 3b) and are restated here from the same rows;
-    no verdict changes. D11's per-span reading, which is not this milestone's statistic, would put the RTX 5080's 1K
-    prefill at 0.969 (rounds 0.965 / 0.969 / 0.975), within 0.003 of its bar.
-    K1 alone is the new shard against the old at the new lock's config; K3 alone the subset on against off. Bar 3a's
-    acceptance 4 cells are bar 1's ratios (≥ 0.98): met everywhere. The RTX 3090's 1K prefill is 0.0039 above its
-    bar. The RTX 4090's 3.lock, measured in its own session (the same arms less K3), meets bars 1, 3a and 3b: 1K
-    decode 0.005 above its bar (rounds 1.034 / 1.035 / 1.035), 1K prefill 0.981 with one round at 0.968; its 1K
-    prefill levels match 2.lock's subset-off arm span for span (the same config), 2 of 8 spans slow in rounds 1–2.
-    Absolute MTP decode at 1K / 4K / 32K, the median of the 3 rounds (round 2's is the same to the unit), tok/s: RTX
-    5090 402 / 420 / 406, RTX 4090 (3.lock) 217 / 261 / 236, RTX 5080 240 / 240 / 235, RTX 3090 204 / 233 / 232.
+    Every ratio is §1's statistic: an arm's round value is the median over its spans, a ratio is the two arms' round
+    values, and the verdict is the median of the 3 rounds' ratios. The RTX 5090's figures were first given as the median
+    of per-span ratios (1.087 / 1.098 / 1.099 for bar 1, 1.006 / 1.010 / 1.014 for bar 3b) and are restated here from
+    the same rows; no verdict changes. D11's per-span reading puts the RTX 5080's 1K prefill at 0.969, 0.001 under its
+    bar (rounds 0.965 / 0.969 / 0.975, two of three under): a miss under that reading, which is not this milestone's
+    statistic. K1 alone is the new shard against the old at the new lock's config; K3 alone the subset on against off.
+    Against the predicted "as the spike", K1 alone is not faster at the RTX 5090's 4K (0.997) or the RTX 3090's 1K
+    (0.998) (bar 1b is reported, not gated). Bar 3a's acceptance 4 cells are bar 1's ratios (≥ 0.98): met everywhere.
+    The RTX 3090's 1K prefill is 0.0039 above its bar. The RTX 4090's 3.lock, measured in its own session (the same arms
+    less K3), meets bars 1, 3a and 3b: 1K decode 0.005 above its bar (rounds 1.034 / 1.035 / 1.035), 1K prefill 0.981
+    with one round at 0.968; its 1K prefill levels match 2.lock's subset-off arm span for span (the same config), 2 of 8
+    spans slow in rounds 1–2. Absolute MTP decode at 1K / 4K / 32K, the median of the 3 rounds, tok/s: RTX 5090 402 /
+    420 / 406, RTX 4090 (3.lock) 217 / 261 / 236, RTX 5080 240 / 239 / 235, RTX 3090 204 / 233 / 231.
   - Bar 3a, acceptance 3's MTP decode row (RTX 5090 against Strata S-long, 32K-primed shared prefix, 8 tails; its own
     protocol's statistic, the median of per-tail ratios): r32 1.005, so the bar is 0.95; 64K 1.137, 128K 1.152, 253,952
     tokens 1.099. Met.
