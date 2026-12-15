@@ -581,6 +581,12 @@ recorded first launch also loaded in that warm-up (D9 (iv); asserted in the two-
   `bench/serve_lock.py`).
 - Bar 7's 1K decode is a timed streamed request (a 1,192-token prompt, 256 tokens, 3 runs), not `offload_ctx`; bar 11's
   ready time is re-recorded at the final head at acceptance.
+- P-b (the frontend bundle built in a thread while the engine starts): a failing tokenizer or chat template surfaces
+  after the engine's start (≈ 100 s for Qwen4 on an RTX A5000) rather than before it; and the engine reads the host's
+  available memory while the parent builds the bundle, so `moe.ram=fit`-sized spill entries depend on that timing (no
+  committed lock uses one).
+- Bar 8's GPU start failed with kind "plugin" (an `fp8` KV format refused at build on sm_86), which rolled back at once
+  before this milestone too; the one-start mark itself is shown by the CPU supervisor test.
 - `draft-vocab <file> --ship` imports a file already counted (as `profile --ship` does), rather than counting and
   shipping in one command.
 - `tune`'s draft stage decides k first (fixed-k cards), then A/Bs the vocabulary at the adopted k; the pair is not
