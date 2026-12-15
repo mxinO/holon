@@ -594,7 +594,17 @@ recorded first launch also loaded in that warm-up (D9 (iv); asserted in the two-
 - D3's slot-skew rule is read as: a round whose arm-minus-base expert-slot difference lies more than 16 slots from the
   rounds' median difference is rerun (up to twice); the decode gain is the median over contexts of each round's ratio
   of decode medians.
-- D4's p_top buckets are recorded only by `draft-vocab --p-top` (an eager run), not in the tune's arms.
+- D4's p_top buckets are recorded by an untracked eager script for step 4, not by a shipped tool or the tune's arms.
+- The draft A/B runs before `tune` builds any engine, its arms at the lock's previous `spec.cost`, `step_cost`, F5b
+  and kernel preferences; these are re-measured after adoption, the only order that is not circular. No confirming
+  round follows: `spec.cost` only picks the narrow width (k = 2) over the wide one for a single request copying
+  through the lookup, rare on the A/B's natural-text spans; both arms share it, and re-measured with the subset it
+  moves ≈ +0.9 % (1.22 → ≈ 1.231 on the RTX 5090), well under 0.1 % of decode against a ≈ 4 % predicted gain, and
+  towards understating the subset. The RTX 5090's A/B and bar 4 therefore run at the pre-adoption `spec.cost`.
+- The A/B's prefill floor defaults to the lock being tuned (a general no-regression floor); step 5 passes
+  `--prefill-ref` with the card's 33,792-token lock on the offload cards, so the floor is D3's.
+- The A/B reads expert slots from `offload_ctx`'s per-run worker logs, because its record cuts lines at 240
+  characters; follow-up for bench: record each arm's slots in its rows, and let the tools read the row.
 - D2's `check_locks` test lives in `tools/tests/test_propagate.py`.
 - The tiny Qwen4 has no GPU path (no gated-delta kernel at its head size), so bar 6's GPU half is the glue and N-row
   head tests at real shapes; end-to-end subset drafting on a GPU is run with the real model (step 4 and acceptance), as
