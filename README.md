@@ -491,11 +491,11 @@ are all resident; every lock keeps the PLE table and the token embeddings in pin
 once (four on the RTX 5090) at the context below, drafts with the head in the file (no separate pack), two tokens a step
 (three on the RTX 5080 and RTX 4090; on the RTX 5090 a lookup into the request's own context takes over, up to six
 tokens, where a reply copies it), on the RTX 5090, 5080 and 3090 from a draft vocabulary of 85,457 tokens (counted model
-output and the tokenizer's frequent ids; `mtp.vocab`: a smaller output head for the drafts, which changes only how many
-drafts a verify pass accepts; `--plugin-options mtp.vocab=` drafts over the full vocabulary;
-`docs/dev/v1-draft-start.md`), selects the grammar processor and keeps a host state tier ([KV tiers](#kv-tiers)), so
-that an agent's conversations resume where they left off instead of re-reading their prompts (`docs/dev/v1-qwen4-35b.md`
-§12, `docs/dev/v1-qwen4-agents.md`, `docs/dev/v1-qwen4-lookup.md`).
+output and the tokenizer's frequent ids; `mtp.vocab`: a smaller output head for the drafts, which changes how many
+drafts a verify pass accepts and, where the top two logits are close, the reply (Known limitations); `--plugin-options
+mtp.vocab=` drafts over the full vocabulary; `docs/dev/v1-draft-start.md`), selects the grammar processor and keeps a
+host state tier ([KV tiers](#kv-tiers)), so that an agent's conversations resume where they left off instead of
+re-reading their prompts (`docs/dev/v1-qwen4-35b.md` §12, `docs/dev/v1-qwen4-agents.md`, `docs/dev/v1-qwen4-lookup.md`).
 
 - **Long context** (`docs/dev/v1-long-context.md`): the RTX 5090's lock serves the model's native 262,144 tokens with
   the KV in VRAM (`qsa.kv=device`), one 262K conversation at a time; `--plugin-options qsa.kv=host` streams the KV from
@@ -514,12 +514,17 @@ that an agent's conversations resume where they left off instead of re-reading t
   less free memory than the card its lock was tuned on keeps the lock's context, and its short-prompt time to first
   token can exceed that bar. `--max-model-len 196608` or `262144` serves more context as a trade: on the RTX 5080,
   196,608 runs a 1K prompt's prefill at 0.967 and its decode at 0.985 of the 33,792-token lock's speed, and 262,144 its
-  prefill at 0.958 and an MTP decode pass at 1K at 0.977. The long agent trace (prompts to 186,213 tokens) completes on
-  all four cards at 262,144 (on the RTX 4090 and RTX 5080 under the `--max-model-len 262144` opt-in) with no clamp or
-  OOM. The start log's context line states what the pools hold (`holon: context: the state pools hold N tokens: …`). An
-  agent client must be told the served context, or it compacts against its own default window and meets the server's
-  limit first: set the client's context window to the context the start log states (pi: the model's `contextWindow` in
-  `models.json`, compacting 16,384 tokens below it; Claude Code: see [Claude Code](#claude-code) above).
+  prefill at 0.958 and an MTP decode pass at 1K at 0.977. At this version's locks, 262,144 against the lock's own
+  131,072, with MTP (`docs/dev/v1-draft-start.md` §11): a 1K / 4K / 32K prompt's prefill at 0.961 / 0.999 / 1.001 and
+  its decode at 0.989 / 0.981 / 0.983 on the RTX 5080 (557 MiB free at start), 0.904 / 0.995 / 1.003 and 0.992 / 0.992 /
+  0.986 on the RTX 4090 (770 MiB free; the 1K prefill follows the expert slots the longer context takes). Each starts
+  with no clamp and serves one 253,952-token request: the first token at 40.3 s on the RTX 5080 and 30.9 s on the RTX
+  4090, decode 170 tok/s. The long agent trace (prompts to 186,213 tokens) completes on all four cards at 262,144 (on
+  the RTX 4090 and RTX 5080 under the `--max-model-len 262144` opt-in) with no clamp or OOM. The start log's context
+  line states what the pools hold (`holon: context: the state pools hold N tokens: …`). An agent client must be told the
+  served context, or it compacts against its own default window and meets the server's limit first: set the client's
+  context window to the context the start log states (pi: the model's `contextWindow` in `models.json`, compacting
+  16,384 tokens below it; Claude Code: see [Claude Code](#claude-code) above).
 
 - **Replies that copy their context** (a file rewritten, an agent's edit call, quoted tool output; `bench/edit_trace.py`):
   the RTX 5090's lock decodes them 1.34–1.37× as fast as MTP alone (rewrites 1.94–1.95×); on the RTX 5080, 4090 and
@@ -626,9 +631,10 @@ so they were checked within bounds (KL), not bitwise. An SSD level below the hos
 ## First start
 
 After `holon prebuild`, a first start on an empty Triton cache compiles the Triton kernels of every step shape the lock
-serves, a kernel's variants in parallel, and caches them on disk, so that nothing compiles while serving: for
-Qwen4-35B-A3B about 3.5–6 min on the RTX 5090 (6–7.5 min on an RTX A5000 with the RTX 3090's lock). Later starts load
-them from the cache, about 45–90 s to ready. The first start after upgrading to this version warms up in full once:
+serves, a kernel's variants in parallel, and caches them on disk, so that nothing compiles or loads while serving: for
+Qwen4-35B-A3B about 2.5 min on the RTX 5090 with the model files already in the page cache (143–181 s to ready, median
+148 s; `docs/dev/v1-draft-start.md` §11) and about 5 min on the RTX 3090. Later starts load them from the cache, about
+45–90 s to ready. The first start after upgrading to this version warms up in full once:
 the cache's marker of a start that compiled nothing is new (`holon-warm3`).
 FlashInfer's CuTe DSL norms compile in memory at every start, about 0.3 s per norm shape and about 1 s per start. A file
 outside the HF cache is hashed once to find its lock; the hash is remembered in `~/.cache/holon/weights`.
@@ -791,6 +797,25 @@ Caveats:
 - **Exact against exact.** Strata's defaults add approximations (a routed-expert tail skip, int8 KV, a suffix
   drafter), with which it decoded faster than its exact arms when first measured (`docs/dev/v1-flash-next.md` §13);
   the close did not measure Holon against them.
+
+### Qwen4-35B-A3B's drafting at this version
+
+Measured at this version's close (`docs/dev/v1-draft-start.md` §11) with `bench/offload_ctx.py`: batch 1, a prompt of
+natural text of 1K, 4K or 32K tokens, then 256 greedy tokens, 6–8 prompts per context, 3 rounds, every arm a fresh
+process, the arms interleaved and reversed on odd rounds. Each card's lock as served against its lock of the
+release before (k = 2, drafting from the full vocabulary, the file's previous upload), MTP decode, medians of the
+rounds:
+
+| card | lock: k, draft vocabulary | MTP decode 1K / 4K / 32K, tok/s | against the lock before |
+|---|---|---|---|
+| RTX 5090 | 2 (with the lookup), 85,457 tokens | 402 / 420 / 406 | 1.087 / 1.098 / 1.099 |
+| RTX 4090 | 3, full | 217 / 261 / 236 | 1.035 / 1.138 / 1.148 |
+| RTX 5080 | 3, 85,457 tokens | 240 / 240 / 235 | 1.106 / 1.128 / 1.136 |
+| RTX 3090 | 2, 85,457 tokens | 204 / 233 / 232 | 1.056 / 1.082 / 1.134 |
+
+Prefill stays at 0.97 or more of the 33,792-token lock's on every card at 1K, 4K and 32K. The tables against Strata
+below were measured at earlier locks and not re-run, except the RTX 5090's long-context MTP decode: at this version
+1.137 / 1.152 / 1.099 of Strata's at 65,536 / 131,072 / 253,952 tokens.
 
 ### Qwen4-35B-A3B against Strata
 

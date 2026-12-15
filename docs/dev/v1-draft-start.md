@@ -780,7 +780,7 @@ recorded first launch also loaded in that warm-up (D9 (iv); asserted in the two-
   comparable across a history. It does not re-measure them, or check headroom, when an adoption grows an arena: the
   MTP arena grew 312 → 328 slots on the RTX 4090, and the subset head took arena space on every adopting card.
   - Measured headroom, served start and under `--verify` at the stored pools: RTX 5090 1.92 / 1.39 GiB, RTX 4090
-    (2.lock) 0.78 / 1.37 GiB, RTX 5080 0.55 / 0.85 GiB; RTX 3090 0.78 GiB served (pools 19.33 against the stored
+    (2.lock) 0.78 / 1.37 GiB and (3.lock) 0.78 / 1.52 GiB, RTX 5080 0.55 / 0.85 GiB; RTX 3090 0.78 GiB served (pools 19.33 against the stored
     19.461 GiB; under `--verify` not measured). On the RTX 4090, 5080 and 3090 the engine child was the only CUDA
     process of a served start: the serving parent holds no CUDA context.
   - A served start sizes its own pools (free − peak − slack) and never reads the stored bytes, so the users' risk is
@@ -797,15 +797,15 @@ recorded first launch also loaded in that warm-up (D9 (iv); asserted in the two-
   are the real-model `draft-vocab` count on two cards and the tune's A/B end to end.
 - **Acceptance (step 6, 2026-12-15).** Local records: `local/evidence/edge_accept_{rtx-5090,rtx-4090_rtx-5080,
   rtx-3090_rtx-a5000}.md` and `edge_accept_suite.json`.
-  - Setup: the head at f8222385 (bench and a tools test then moved to 95aecc23, no unit or lock), against today's
-    locks at 4459d329 and the 33,792-token reference locks at a748c69c, each arm in its own tree and venv, as served
-    from its lock (`--auto`). Locks: RTX 5090 3.lock (k = 2 with the hybrid, the subset), RTX 5080 2.lock (k = 3, the
-    subset), RTX 3090 2.lock (k = 2, the subset), RTX 4090 2.lock (k = 3, the subset; superseded, above). Statistics as
-    §1: ABBA, 3 rounds, `--corpus qwen4`, spans 0–5 on the RTX 5090 and 0–7 elsewhere, clocks screened before and
-    after; no median fell within 0.003 of a bar. The reference arm ran the old build under its own lock, except on the
-    RTX 5090 (the new shard, as the tune's floor). The harness was the head's `bench/offload_ctx.py` with a per-arm
-    `model`, drafts offered per pass and the imported file recorded (local diffs; their function is a subset of
-    95aecc23's), and the tree's at 95aecc23 for bar 5 (b) on the RTX 3090 and 5090.
+  - Setup: the head at f8222385 (bench and a tools test then moved to 95aecc23, no unit or lock), against today's locks
+    at 4459d329 and the 33,792-token reference locks at a748c69c, each arm in its own tree and venv, as served from its
+    lock (`--auto`). Locks: RTX 5090 3.lock (k = 2 with the hybrid, the subset), RTX 5080 2.lock (k = 3, the subset),
+    RTX 3090 2.lock (k = 2, the subset), RTX 4090 2.lock (k = 3, the subset; superseded, above) and 3.lock (k = 3).
+    Statistics as §1: ABBA, 3 rounds, `--corpus qwen4`, spans 0–5 on the RTX 5090 and 0–7 elsewhere, clocks screened
+    before and after; no median fell within 0.003 of a bar. The reference arm ran the old build under its own lock,
+    except on the RTX 5090 (the new shard, as the tune's floor). The harness was the head's `bench/offload_ctx.py` with
+    a per-arm `model`, drafts offered per pass and the imported file recorded (local diffs; their function is a subset
+    of 95aecc23's), and the tree's at 95aecc23 for bar 5 (b) on the RTX 3090 and 5090 and for the RTX 4090's 3.lock.
   - Bars 1, 1b, 3a and 3b, medians of 3 rounds at 1K / 4K / 32K:
 
     | card | 1: decode, new / today's lock (≥ 1.03) | 1b: K1 alone | 1b: K3 alone | 3b: prefill, new / reference (≥ 0.97) |
@@ -814,11 +814,15 @@ recorded first launch also loaded in that warm-up (D9 (iv); asserted in the two-
     | RTX 5080 | 1.106 / 1.128 / 1.136 | 1.116 / 1.141 / 1.125 | 1.075 / 1.072 / 1.061 | 0.979 / 0.987 / 0.995 |
     | RTX 3090 | 1.056 / 1.082 / 1.134 | 0.998 / 1.025 / 1.078 | 1.064 / 1.065 / 1.057 | 0.974 / 0.987 / 1.000 |
     | RTX 4090, 2.lock | 1.120 / 1.231 / 1.240 | 1.085 / 1.196 / 1.206 | 1.082 / 1.083 / 1.079 | **0.877** / 0.979 / 0.983 |
+    | RTX 4090, 3.lock | 1.035 / 1.138 / 1.148 | 1.092 / 1.204 / 1.212 | (no subset) | 0.981 / 0.979 / 0.985 |
 
     K1 alone is the new shard against the old at the new lock's config; K3 alone the subset on against off. Bar 3a's
     acceptance 4 cells are bar 1's ratios (≥ 0.98): met everywhere. The RTX 3090's 1K prefill is 0.0039 above its
-    bar. Absolute MTP decode at 1K / 4K / 32K, tok/s: RTX 5090 402 / 420 / 406, RTX 5080 240 / 240 / 235, RTX 3090
-    204 / 233 / 232.
+    bar. The RTX 4090's 3.lock, measured in its own session (the same arms less K3), meets bars 1, 3a and 3b: 1K
+    decode 0.005 above its bar (rounds 1.034 / 1.035 / 1.035), 1K prefill 0.981 with one round at 0.968; its 1K
+    prefill levels match 2.lock's subset-off arm span for span (the same config), 2 of 8 spans slow in rounds 1–2.
+    Absolute MTP decode at 1K / 4K / 32K, round 2, tok/s: RTX 5090 402 / 420 / 406, RTX 4090 (3.lock) 217 / 261 /
+    236, RTX 5080 240 / 240 / 235, RTX 3090 204 / 233 / 232.
   - Bar 3a, acceptance 3's MTP decode row (RTX 5090 against Strata S-long, 32K-primed shared prefix, 8 tails): r32
     1.005, so the bar is 0.95; 64K 1.137, 128K 1.152, 253,952 tokens 1.099. Met.
   - Bar 2: met on all four cards in step 5 (both builds' recordings tensor-equal at one config; each lock 1's
@@ -838,9 +842,39 @@ recorded first launch also loaded in that warm-up (D9 (iv); asserted in the two-
   - Bar 12 (reported), the RTX 5080 at `--max-model-len 262144` against its lock as served (131,072): prefill 0.975 /
     1.000 / 1.001 and decode 0.994 / 0.994 / 0.990 off; prefill 0.961 / 0.999 / 1.001 and decode 0.989 / 0.981 /
     0.983 with MTP. It starts with no clamp and 557 MiB free, and serves a 253,952-token request: 40.3 s to the first
-    token, decode 170.5 tok/s.
-  - Bar 10's no-load check on the RTX 3090: no request loads a module after a full start or a cached one; the cached
-    start's replayed warm-up takes 4.1 s against the full 28.4 s; the first start is ready at 298 s.
+    token, decode 170.5 tok/s. The RTX 4090 (3.lock; spans 0–5, clocks steady after): prefill **0.877** / 0.993 /
+    1.002 and decode 0.997 / 0.994 / 0.993 off; prefill **0.904** / 0.995 / 1.003 and decode 0.992 / 0.992 / 0.986
+    with MTP, under the ≈ 0.95 predicted at 1K. The 1K drop is the card's 1K prefill levels (above): 262,144 leaves
+    about 370 fewer expert slots, and with MTP 5 of the 6 spans run slow against 1 of 6 at 131,072. It starts with no
+    clamp (the pools hold 262,144 tokens) and 770 MiB free, and serves a 253,952-token request: 30.9 s to the first
+    token, decode 170.3 tok/s, 242 MiB free after it.
+  - Bar 10, start time (RTX 5090, the bare repo id, 3.lock, after `holon prebuild`, an empty Triton cache, the shards
+    pre-read to residency 1.000; coordinator, 2026-12-15): **met under its pre-defined protocol, narrowly and not
+    robustly**: the median of the 3 planned starts (181.4 / 148.5 / 142.6 s) is 148.5 s against ≤ 150 s, where the
+    earlier "missed" was a prediction (≈ 225–265 s); but a fourth start took 162.6 s, which would put a 4-start median
+    at 155.5 s, over the bar, and starts with no rebuild range 142.6–162.6 s. The fourth start was not planned: it was
+    added once the first was found to have paid ≈ 28 s of FlashInfer rebuilding two JIT modules (below), as a start
+    clean of that rebuild after the head's own prebuild. A start (148.5 s): launch to the engine's interpreter 11.7 s,
+    weights 23.7 s, the profile step 49.2 s, warm-up 39.7 s; 155 Triton compiles of 148 s summed over threads, 106 s
+    of them QSA's. A warm start (full warm-up, the marker written) 59.8 s; a cached one 46.3 s, of which D9 (iv)'s
+    replayed warm-up is 2.4 s against the full 17.4 s. Peak host RSS 24.9 GiB.
+  - Bar 10, P0 against `main` (reported; both trees serving the old build's 12.lock, which the head serves unverified,
+    the accepted deviation; the start-path code is what differs): an empty cache, pre-read, 235.5 s on `main` against
+    150.0 s on the head (means of two), **85 s sooner**, 72 s of it in the profile step (P0's select warm, predicted
+    ≤ 84 s) and ≈ 11 s before the engine's interpreter runs; cached, medians 57.3 against 49.0 s.
+  - The "≈ 40 s cached-profile gap" of step 3's A/B: FlashInfer's JIT cache is one per user and its build files name
+    the venv that built them, so the first start after switching venvs rebuilds `rope` (≈ 20 s) and `silu_and_mul`
+    (≈ 3 s) inside the profile step, in either tree. Step 3's A/B and this pairing alternate venvs; the figures above
+    use starts that did not switch. One install does not pay it (`holon prebuild` builds both modules).
+  - Bar 10, no load while serving: on the RTX 5090 (3.lock; 1K twice, 3K, 8K, 33K, a shared-prefix pair, two
+    concurrent requests, 128K and 253,952 tokens) and the RTX 3090 (2.lock; the same without the two longest), **no
+    request loads a module** after a full start or a cached one. The cached start's replayed warm-up is 4.1 s against
+    the full 28.4 s on the RTX 3090. The RTX 3090's first start (in process, an empty cache) is ready at 298 s.
+  - As served on the RTX 5090: `holon serve unsloth/Qwen4-35B-A3B-GGUF` starts from 3.lock in 64 s (cached) and
+    serves; pools 5.21 GiB (stored 5.357), 1.93 GiB free after the start.
+  - As served on the RTX 4090: `holon serve unsloth/Qwen4-35B-A3B-GGUF:UD-Q4_K_XL` starts from 3.lock in 101 s (cached)
+    and answers "Paris"; pools 17.84 GiB (stored 17.14), 0.78 GiB free after the start, 1.52 GiB at least under
+    `--verify` (identical again), the engine child the only CUDA process.
   - Bar 13: the suite ratio 0.9982 over 2,045 shared ids (4 ABAB rounds, at 7c9b94cc); the branch's 44 new tests take
     13.27 s. Later commits add one test id (under a second) and extend two existing tests. Core 5,861 lines, ABI 1.13
     (additive); `run_all.sh` and `check_locks --release` green. Met.
