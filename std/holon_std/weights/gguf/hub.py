@@ -4,6 +4,7 @@ library is imported only here, when a reference is resolved, so serving a local 
 configuration applies (`HF_HOME`, `HF_TOKEN`, `HF_HUB_OFFLINE`)."""
 from __future__ import annotations
 
+import collections
 import pathlib
 import re
 import sys
@@ -55,11 +56,12 @@ def resolve(ref: str) -> Resolved | None:
 def pick(files: list[str], tag: str | None, stem: str, repo: str) -> list[str]:
     """The file a reference names among the repository's model files (paths in it), as its paths (a split file's
     shards, in order): with `tag`, of the files whose stem ends in `-TAG` or `.TAG` (any case), the shortest stem
-    (`Q4_K_M` takes `X-Q4_K_M` over `X-UD-Q4_K_M`); with `stem`, the file of that stem; else the only file."""
+    (`Q4_K_M` takes `X-Q4_K_M` over `X-UD-Q4_K_M`); with `stem`, the file of that stem; else the only file. Failing,
+    it lists the stems, and as tags what follows the name most of them start with (none chosen: a quant is the
+    user's pick), each a tag that picks its file."""
     whole = {p: SPLIT.sub("", pathlib.PurePosixPath(p).stem) for p in files}      # the stem without a split suffix
     if tag is not None:
-        found = [p for p, s in whole.items() if s.lower().endswith((f"-{tag.lower()}", f".{tag.lower()}"))]
-        found = [p for p in found if len(whole[p]) == min(len(whole[q]) for q in found)]
+        found = tagged(whole, tag)
     else:
         found = [p for p, s in whole.items() if not stem or s == stem]
     split = [p for p in found if whole[p] != pathlib.PurePosixPath(p).stem]
@@ -73,8 +75,21 @@ def pick(files: list[str], tag: str | None, stem: str, repo: str) -> list[str]:
             raise ValueError(f"{repo}: {whole[found[0]]} is split into {n} files, of which it has {len(found)}")
         return sorted(found)
     what = "several GGUF files" if found else f"no GGUF file {stem}" if stem else f"no GGUF file tagged {tag}"
-    raise ValueError(f"{what} in {repo}; name one as {repo}:<TAG> or {repo}/<name>: "
-                     + (", ".join(sorted(set(whole.values()))) or "it has none"))
+    stems = sorted(set(whole.values()))
+    heads = collections.Counter(s[:i + 1] for s in stems for i, c in enumerate(s) if c in "-.")
+    head = max(heads, key=lambda h: (heads[h], len(h)), default="")     # the model's name: most files', to a - or .
+    tags = [s[len(head):] for s in stems if heads[head] > 1 and s.startswith(head)
+            and {whole[p] for p in tagged(whole, s[len(head):])} == {s}]           # (a draft file's is not a tag)
+    named = f" ({', '.join(tags)}; e.g. `holon serve {repo}:{tags[0]}`)" if tags else ""
+    raise ValueError(f"{what} in {repo}; name one as {repo}:<TAG>{named} or {repo}/<name>: "
+                     + (", ".join(stems) or "it has none"))
+
+
+def tagged(whole: dict[str, str], tag: str) -> list[str]:
+    """The paths `:TAG` picks among `whole` (path -> stem without a split suffix): of the stems ending in `-TAG` or
+    `.TAG` (any case), the shortest."""
+    found = [p for p, s in whole.items() if s.lower().endswith((f"-{tag.lower()}", f".{tag.lower()}"))]
+    return [p for p in found if len(whole[p]) == min(len(whole[q]) for q in found)]
 
 
 def listing(repo: str, rev: str = "", hub: bool = True, ref: str = "") -> tuple[dict[str, int], str | None, dict]:
