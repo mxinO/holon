@@ -1,11 +1,14 @@
 """D9 (ii)'s speed gate (docs/dev/v1-draft-start.md): `kernels.qsa_triton`'s unweighted block scores (`scores()`
 alone, not the top-k) against the kernel as of main at 35d23ccf, frozen below, in one process: a 65,536-block table
 (262,144 tokens; QSA's indexer, 4 heads of 128, 4-token blocks), the last 512 and 4,096 positions of one sequence as
-float32 queries (a long step's), the two kernels interleaved (their order alternating), each timed alone by CUDA events,
-the median of --runs; the head's outputs checked bit-equal to the frozen kernel's once per row count. The gate: the
-head's speed at least 0.99 of the frozen kernel's in every cell (on sm_86 and sm_120).
+float32 queries (a long step's), and a decode-like batch, 32 rows from 32 sequences (`32/32`: rows from that many
+sequences in turn, so every group of four rows mixes sequences: the branch D9 (ii) changed). The two kernels are
+interleaved (their order alternating), each timed alone by CUDA events, the median of --runs; the head's outputs
+checked bit-equal to the frozen kernel's once per cell. The gate: the head's speed at least 0.99 of the frozen
+kernel's in every cell (on sm_86 and sm_120). Not a cell: 512 rows alternating between 2 sequences (every group mixed,
+no serving step's shape: a step keeps a sequence's rows together) measures 0.95 on sm_86 and sm_120.
 
-    python bench/qsa_scores.py [--rows 512,4096] [--runs 25] [--json out.json]
+    python bench/qsa_scores.py [--rows 512,4096,32/32] [--runs 25] [--json out.json]
 """
 from __future__ import annotations
 
@@ -186,18 +189,20 @@ def timed(fn) -> float:
 
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--rows", default="512,4096", help="query rows (comma-separated)")
+    ap.add_argument("--rows", default="512,4096,32/32", help="query rows, each [/sequences] (comma-separated)")
     ap.add_argument("--runs", type=int, default=25, help="timed runs of each kernel per row count (>= 20)")
     ap.add_argument("--json", default=None, help="write the cells here")
     args = ap.parse_args()
     g = torch.Generator("cuda").manual_seed(0)
     pages = BLOCKS * RATIO // PAGE
-    table = torch.randperm(pages + 7, generator=g, device="cuda")[:pages].int().view(1, pages)
+    row = torch.randperm(pages + 7, generator=g, device="cuda")[:pages].int()
     pooled = torch.randn(pages + 7, PAGE // RATIO, DK, generator=g, device="cuda")
     cells = []
-    for t in map(int, args.rows.split(",")):
+    for spec in args.rows.split(","):
+        t, n = (int(x) for x in (spec + "/1").split("/")[:2])
+        table = row.view(1, pages).repeat(n, 1)                     # (each sequence at the same table and reach)
         q = torch.randn(t, HI, DK, generator=g, device="cuda").bfloat16().float()   # a long step's float32 copy
-        seq = torch.zeros(t, dtype=torch.int32, device="cuda")
+        seq = (torch.arange(t, device="cuda") % n).int()
         pos = torch.arange(BLOCKS * RATIO - t, BLOCKS * RATIO, device="cuda")
         ws = {k: torch.full((t, BLOCKS), float("nan"), device="cuda") for k in ("head", "main")}
         inputs = q, pooled, table, seq, pos, RATIO
@@ -211,10 +216,10 @@ def main() -> None:
             for k in (("head", "main") if i % 2 else ("main", "head")):
                 ms[k].append(timed(run[k]))
         med = {k: statistics.median(v) for k, v in ms.items()}
-        cell = {"rows": t, "blocks": BLOCKS, "head_ms": med["head"], "main_ms": med["main"],
+        cell = {"rows": t, "seqs": n, "blocks": BLOCKS, "head_ms": med["head"], "main_ms": med["main"],
                 "speed": med["main"] / med["head"], "bits_equal": bits, "runs": ms}
         cells.append(cell)
-        print(f"T {t}: head {med['head']:.3f} ms, main {med['main']:.3f} ms, speed {cell['speed']:.4f}, "
+        print(f"T {t} ({n} seqs): head {med['head']:.3f} ms, main {med['main']:.3f} ms, speed {cell['speed']:.4f}, "
               f"bits {'equal' if bits else 'DIFFER'}", flush=True)
     sm = "{}{}".format(*torch.cuda.get_device_capability())
     record = {"gpu": torch.cuda.get_device_name(), "sm": sm, "cells": cells,
