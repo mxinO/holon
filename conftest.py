@@ -60,6 +60,9 @@ _STRICT = [False]        # a `strict_warm_marker` test running
 
 
 def _test_marks(state_memory):
+    """Test engines keep their warm-up's recorded steps even when an earlier test in the process loaded some kernel
+    first (unless `strict_warm_marker`). Such a marker, written to the run's Triton cache (the user's unless
+    `TRITON_CACHE_DIR` is set), carries short `loaded` bytes, so a later start of that plan over-reserves slack."""
     @functools.wraps(state_memory)
     def wrapper(self, ledger, fraction, steps=None, given=None):
         recorded = []

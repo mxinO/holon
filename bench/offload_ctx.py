@@ -642,13 +642,18 @@ def holon_worker(a: argparse.Namespace, corpus: list[int] | None) -> dict:
 
 
 def imported_tree() -> str:
-    """The commit of the checkout the worker's `holon` came from (an arm may run another tree's venv), else its
-    directory's name (no git in the container)."""
-    tree = pathlib.Path(sys.modules["holon"].__file__).resolve().parents[2]       # <tree>/core/holon/__init__.py
+    """The commit of the source checkout the worker's `holon` came from (an arm may run another tree's venv), with
+    "-dirty" when its tracked files are edited. Git is trusted only when the checkout's own toplevel is that tree: an
+    installed package, or a tree copied without its `.git`, would otherwise report an enclosing checkout's commit;
+    those record holon's version and the directory's name."""
+    holon = sys.modules["holon"]
+    tree = pathlib.Path(holon.__file__).resolve().parents[2]                       # <tree>/core/holon/__init__.py
     try:
-        return run.git("rev-parse", "HEAD", cwd=tree)
+        if pathlib.Path(run.git("rev-parse", "--show-toplevel", cwd=tree)).resolve() == tree:
+            return run.git("describe", "--always", "--dirty", "--abbrev=40", "--exclude", "*", cwd=tree)
     except (OSError, subprocess.CalledProcessError):
-        return tree.name
+        pass
+    return f"holonlm {holon.__version__} ({tree.name}, not a checkout)"
 
 
 WORKERS = {"llama": llama_worker, "freetoken": freetoken_worker, "strata": strata_worker, "maya": maya_worker,

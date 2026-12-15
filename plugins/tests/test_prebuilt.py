@@ -63,7 +63,9 @@ def test_every_triton_user_checks_the_c_toolchain_at_load():
     files = [p for p in PLUGINS.rglob("*.py") if "vendor" not in p.parts]
     triton = r"^\s*(import|from) triton"
     shared = "|".join(p.stem for p in files if p.parent == PLUGINS and re.search(triton, p.read_text(), re.M))
-    uses = re.compile(rf"{triton}|^\s*from holon_plugins import .*\b({shared or '$^'})\b", re.M)
+    shared = shared or "$^"
+    uses = re.compile(rf"{triton}|^\s*from holon_plugins import .*\b({shared})\b"
+                      rf"|^\s*(from|import) holon_plugins\.({shared})\b", re.M)
     users = {p.parent.relative_to(PLUGINS).parts[:2] for p in files
              if p.parent != PLUGINS and uses.search(p.read_text())}
     assert users
