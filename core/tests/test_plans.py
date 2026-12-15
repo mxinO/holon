@@ -131,16 +131,17 @@ def test_serve_starts_from_the_lock_of_its_build(tmp_path, capsys, monkeypatch, 
     flags = {"plugin_options": {"b": "", "c": "3"}, "kernels": {"rope": "x"}, "max_seqs": 4} if case == "flags" else {}
     model = types.SimpleNamespace(trained_context=lambda cfg, kind: cfg["n"]) if case == "none" else object()
     history = cli.serve_history("m", flags, found, cli.auto_context(model, source), cli.serve_defaults(tmp_path))
-    defaults = history[0][0]
-    assert history[0][1] is None and defaults.clamp_context and defaults.kernel_preferences == {}
+    defaults = history[0].config
+    assert history[0].lock is None and defaults.clamp_context and defaults.kernel_preferences == {}
     assert defaults.max_model_len == (1000 if case == "none" else cli.AUTO_CONTEXT)
     assert defaults.max_seqs == (4 if case == "flags" else 2) and defaults.slots == {"logits_processor": "toy"}
     if case in ("outdated", "none"):                            # one pinning a unit not installed is missing
         assert found is None and len(history) == 1
         return
-    config, path, memory_only, once = history[1]
-    assert path == str(written) and found[1] == (case == "borrowed")    # borrowed: unverified, the same otherwise
-    assert (memory_only, once) == (None, False)
+    config = history[1].config
+    assert history[1].lock == str(written)
+    assert found[1] == (case == "borrowed")                     # borrowed: unverified, the same otherwise
+    assert (history[1].spilled, history[1].once) == (None, False)
     assert (config.max_model_len, config.dtype, config.kernel_preferences) == (4096, torch.bfloat16,
                                                                             {"rmsnorm": "kernels.fast"})
     assert (config.max_seqs, config.kernels, config.plugin_options) == (
@@ -163,8 +164,8 @@ def test_a_lock_pinning_other_code_is_served_unverified(tmp_path, capsys):
     assert "pins other code than is installed (std.ops): served unverified, starting once" in err
     assert "settings this core has no field for, dropped: gone_setting" in err and "M, an unverified lock" in err
     history = cli.serve_history("m", {}, found, 64, stale=True)
-    assert [(p, once) for _, p, _, once in history] == [(None, False), (str(stale), True)]
-    assert history[1][0].plugin_options == {"a": "1", "b": "2"}
+    assert [(e.lock, e.once) for e in history] == [(None, False), (str(stale), True)]
+    assert history[1].config.plugin_options == {"a": "1", "b": "2"}
     _lock(tmp_path, f"org/repo/N@{'0' * 16}", src="s0")
     with pytest.raises(SystemExit, match="several models have an unverified lock for this GPU, name one: org/repo/M"):
         cli.repo_ref("org/repo", cli.locked_models(tmp_path, FP, INSTALLED))

@@ -29,7 +29,7 @@ import textwrap
 import time
 import tomllib
 import typing
-from collections.abc import Iterator, Mapping
+from collections.abc import Callable, Iterator, Mapping
 
 import torch
 
@@ -113,47 +113,55 @@ def serve_defaults(directory: pathlib.Path) -> dict[str, object]:
     return tomllib.loads(path.read_text()) if path.is_file() else {}
 
 
+class Entry(typing.NamedTuple):
+    """An entry of the supervisor's history (`serve_history`)."""
+    config: EngineConfig
+    lock: str | None
+    spilled: str | None             # a memory-only entry's note: rolled back to only after a memory failure
+    once: bool                      # rolled back from after one failed start
+
+
 def serve_history(model: str, flags: dict[str, object], found: tuple | None, auto: int,
                   defaults: Mapping[str, object] | None = None, *, lock_extra: Mapping[str, object] | None = None,
                   spill: tuple[Mapping[str, str], list[str]] | None = None, keep_defaults: bool = True,
                   answer: Mapping[str, str] | None = None,
                   answer_spill: tuple[Mapping[str, str], list[str]] | None = None, stale: bool = False
-                  ) -> list[tuple[EngineConfig, str | None, str | None, bool]]:
-    """The supervisor's history, oldest first, each entry (config, its lock or None, the note of a memory-only entry
-    or None, whether it starts once): defaults (`serve_defaults`) + flags unless not `keep_defaults` — or, with the
-    model plugin's `answer` (its `lockless` options), defaults + those + flags in its place, starting once —, then the
-    lock (`plans.find`'s result) + `lock_extra` + flags, starting once if `stale` (it pins other code). Each of the
-    two is preceded by the same with its spill's options (`answer_spill`, `spill`: the options and their notes)
-    and no state tier if any (the supervisor's memory-only entry: the host RAM goes to the model's pools) — for a
-    drafting config, preceded by that without speculation (memory-only too: a spill's start refused for memory may
-    serve without the drafter's head). The requested
-    `max_model_len` is a flag's, else the lock's, else `auto`; every config clamps it to what fits and derives its GPU
-    memory's slack unless `--memory-fraction` is given. The defaults serve at most SERVE_MAX_SEQS sequences unless
-    `--max-seqs` says otherwise."""
+                  ) -> list[Entry]:
+    """The supervisor's history (`Entry`), oldest first: defaults (`serve_defaults`) + flags unless not
+    `keep_defaults` — or, with the model plugin's `answer` (its `lockless` options), defaults + those + flags in its
+    place, starting once —, then the lock (`plans.find`'s result) + `lock_extra` + flags, starting once if `stale` (it
+    pins other code). Each of the two is preceded by the same with its spill's options (`answer_spill`, `spill`: the
+    options and their notes) and no state tier if any (the supervisor's memory-only entry: the host RAM goes to the
+    model's pools; starting once only below a stale lock) — for a drafting config, preceded by that without
+    speculation (memory-only too: a spill's start refused for memory may serve without the drafter's head). The
+    requested `max_model_len` is a flag's, else the lock's, else `auto`; every config clamps it to what fits and
+    derives its GPU memory's slack unless `--memory-fraction` is given. The defaults serve at most SERVE_MAX_SEQS
+    sequences unless `--max-seqs` says otherwise."""
     def config(base: dict[str, object]) -> EngineConfig:
         settings = {"clamp_context": True, "memory_fraction": 0.0} | layered(base, flags)
         if settings.get("max_model_len", "auto") == "auto":
             settings["max_model_len"] = auto
         return EngineConfig(model=model, **settings)
 
-    def entries(base: dict[str, object], lock: str | None, spill: tuple | None, once: bool) -> list[tuple]:
+    def entries(base: dict[str, object], lock: str | None, spill: tuple | None, once: bool, spill_once: bool
+                ) -> list[Entry]:
         spilled = []
         if spill and spill[0]:
             c = config(layered(base, {"plugin_options": dict(spill[0]), "slots": {"tier": ""}}))
             first = [dataclasses.replace(c, max_draft_tokens=0)] if c.max_draft_tokens else []    # (m8)
-            spilled = [(x, lock, "(spilled: " + "; ".join(spill[1]) + ")", once) for x in first + [c]]
-        return spilled + [(config(base), lock, None, once)]
+            spilled = [Entry(x, lock, "(spilled: " + "; ".join(spill[1]) + ")", spill_once) for x in first + [c]]
+        return spilled + [Entry(config(base), lock, None, once)]
 
     if "max_seqs" not in flags and (keep_defaults or answer is not None or found is None):
         _say(f"{'the fallback' if found else 'defaults'} without a lock: max_seqs {SERVE_MAX_SEQS} (--max-seqs)")
     base = {"max_seqs": SERVE_MAX_SEQS} | dict(defaults or {})
     if answer is not None:
-        history = entries(layered(base, {"plugin_options": dict(answer)}), None, answer_spill, True)
+        history = entries(layered(base, {"plugin_options": dict(answer)}), None, answer_spill, True, False)
     else:
-        history = [(config(base), None, None, False)] if keep_defaults else []
+        history = [Entry(config(base), None, None, False)] if keep_defaults else []
     if found is not None:
         lock = layered(plans.lock_overrides(found[0]), dict(lock_extra or {}))
-        history += entries(lock, str(found[2]), spill, stale)
+        history += entries(lock, str(found[2]), spill, stale, stale)
     return history
 
 
@@ -238,6 +246,24 @@ def fit_lock(found: tuple | None, flags: Mapping[str, object], owners: list, che
     return extra, *spills(options, given, owners, checkpoint, found[0].plan.fingerprint_class)
 
 
+def fit_lockless(model_plugin: object, source: object, options: Mapping[str, object], flags: Mapping[str, object],
+                 owners: Callable[[list[str]], list], checkpoint: str, nbytes: int, fp: Fingerprint, locked: bool
+                 ) -> tuple[tuple[dict[str, str], str] | None, tuple[dict[str, str], list[str]] | None, list[str]]:
+    """What serves a checkpoint larger than the GPU (`nbytes`) without a lock, or below one (`locked`) as its
+    fallback (docs/dev/v1-draft-start.md D6): the model plugin's answer (`Lockless`, asked with the defaults' and
+    flags' plugin `options`; None: none, or the checkpoint fits), logged, with its spill (`spills`, asked by `owners`
+    of the options with this card's class) and the notes of manual alternatives."""
+    ask = getattr(model_plugin, "lockless", None) if 0 < fp.vram_gib * 2**30 < nbytes else None
+    answer = ask(source.config(), source.kind, options, vram=fp.vram_gib * 2**30) if ask else None
+    if answer is None:
+        return None, None, []
+    _say(f"{nbytes / 2**30:.1f} GiB, more than this GPU's {fp.vram_gib} GiB" + (", the lock's fallback" if locked
+         else "") + ": " + "".join(f"{k}={v} " for k, v in answer[0].items()) + answer[1])
+    spill, notes, manual = spills(options | answer[0], flags.get("plugin_options", {}), owners([*options, *answer[0]]),
+                                  checkpoint, fp.cls)
+    return answer, (spill, notes), manual
+
+
 def spills(options: Mapping[str, object], given: Mapping[str, object], owners: list, checkpoint: str, card: str
            ) -> tuple[dict[str, str], list[str], list[str]]:
     """The spill of a deployment's plugin `options` (`Spills`, asked with `card`) with its notes, and the notes of
@@ -274,7 +300,7 @@ def auto_context(model_plugin: object, source: object) -> int:
 def find_lock(directory: pathlib.Path, source: object, fp: Fingerprint, current: Mapping[str, str]) -> tuple | None:
     """The lock `holon serve` starts from (loudly: which, or why none; one pinning other code, the units that differ
     and the settings dropped). A history it cannot read (two model ids for one build, a lock edited by hand) is warned
-    about, and defaults serve."""
+    about, and it serves without a lock."""
     found = None
     if not directory.is_dir():
         _say(f"WARNING: no lock directory {directory}: serving without a lock (install holonlm for the locks, or name "
@@ -294,7 +320,7 @@ def find_lock(directory: pathlib.Path, source: object, fp: Fingerprint, current:
     else:
         _say(f"starting from {found[2]}" + (f" (unverified: {found[0].plan.fingerprint_class}'s)" if found[1] else ""))
         if stale := plans.outdated(found[0], current):
-            gone = sorted(found[0].plan.engine.keys() - {f.name for f in dataclasses.fields(EngineConfig)})
+            gone = sorted(found[0].plan.engine.keys() - plans.lock_overrides(found[0]).keys())
             dropped = f"; settings this core has no field for, dropped: {', '.join(gone)}" if gone else ""
             _say(f"WARNING: {found[2]} pins other code than is installed ({', '.join(stale)}): served unverified, "
                  f"starting once{dropped}")
@@ -323,7 +349,7 @@ def models_table(rows: list[tuple[str, object]]) -> list[str]:
         if isinstance(found, ValueError):
             rank, status = 3, f"unreadable: {found}"
         elif found is None:
-            rank, status = 2, "outdated (pins a unit not installed): serves defaults"
+            rank, status = 2, "outdated (pins a unit not installed): serves without a lock"
         else:
             lock, borrowed, path = found
             whose = f"{lock.plan.fingerprint_class.partition('/')[0]}'s lock {path.stem}, unverified" if borrowed \
@@ -408,7 +434,8 @@ def local_model(ref: str, plugins: PluginSet, kind: str | None, rows: list[tuple
 def too_big(what: str, nbytes: int, fp: Fingerprint, ram: int = 0) -> SystemExit:
     """The refusal of a checkpoint larger than the GPU's memory (and `ram`, the host RAM available, if given)."""
     room = f"this GPU's {fp.vram_gib} GiB" + (f" and the {ram / 2**30:.1f} GiB of RAM available" if ram else "")
-    return SystemExit(f"holon: {what} is {nbytes / 2**30:.1f} GiB, more than {room}: it cannot fit (`holon models` "
+    size = f"{nbytes / 2**30:.1f} GiB"
+    return SystemExit(f"holon: {what} is {size}, more than {room}: it cannot fit (`holon models` "
                       "lists the models locked for it; --no-size-check skips this check)")
 
 
@@ -433,18 +460,18 @@ def check_flags(flags: Mapping[str, object], declared: Mapping[str, Mapping[str,
         raise SystemExit("holon: --plugin-options " + "; ".join(bad))
 
 
-def checked_options(history: list[tuple], declared: Mapping[str, Mapping[str, Option]]) -> list[tuple]:
-    """The option checks before any start (the flags passed `check_flags`) of a history's entries (config, lock, …):
-    a key no plugin declares is warned about (it is still served and planned); a lock entry whose value is outside a
-    declaring plugin's `choices` is warned about and dropped from the history, so defaults and flags serve."""
-    for key in sorted({k for cfg, *_ in history for k in cfg.plugin_options} - declared.keys()):
+def checked_options(history: list[Entry], declared: Mapping[str, Mapping[str, Option]]) -> list[Entry]:
+    """The option checks before any start (the flags passed `check_flags`) of a history's entries: a key no plugin
+    declares is warned about (it is still served and planned); a lock entry whose value is outside a declaring
+    plugin's `choices` is warned about and dropped from the history, so the entries without a lock serve."""
+    for key in sorted({k for entry in history for k in entry.config.plugin_options} - declared.keys()):
         _say(f"WARNING: no installed plugin declares the option {key} (`holon serve --help` lists them)")
     kept = []
-    for cfg, lock, *marks in history:
-        if lock is not None and (bad := outside_choices(cfg.plugin_options, declared)):
-            _say(f"WARNING: {lock}: {'; '.join(bad)}; serving without it")
+    for entry in history:
+        if entry.lock is not None and (bad := outside_choices(entry.config.plugin_options, declared)):
+            _say(f"WARNING: {entry.lock}: {'; '.join(bad)}; serving without it")
         else:
-            kept.append((cfg, lock, *marks))
+            kept.append(entry)
     return kept
 
 
@@ -521,7 +548,7 @@ def _main(argv: list[str] | None) -> None:
                         help="restart a failed engine and resubmit its requests (default: on)")
     launch.add_argument("--plans", type=pathlib.Path, default=plans.TREE / "plans",
                         help="the lock histories (default: plans/ of this tree)")
-    launch.add_argument("--no-lock", action="store_true", help="serve defaults and flags, not the model's lock")
+    launch.add_argument("--no-lock", action="store_true", help="serve without the model's lock: defaults and flags")
     launch.add_argument("--no-size-check", action="store_true",
                         help="fetch a model reference even if it is larger than the GPU's memory")
     engine_flags(serve.add_argument_group("serving settings (flags override the model's lock, which overrides these "
@@ -567,19 +594,15 @@ def _main(argv: list[str] | None) -> None:
 
     keys = [*found[0].plan.engine.get("plugin_options", {}), *found[0].plan.sources] if found else []
     extra, spill, notes, manual = fit_lock(found, flags, owners(keys), model)
-    defaults, nbytes = serve_defaults(args.plans), checkpoint_bytes(model)
-    options, big = layered(defaults, flags).get("plugin_options", {}), 0 < fp.vram_gib * 2**30 < nbytes
-    ask = getattr(model_plugin, "lockless", None) if big else None
-    answer = ask(source.config(), source.kind, options, vram=fp.vram_gib * 2**30) if ask else None
+    defaults = serve_defaults(args.plans)
+    nbytes = checkpoint_bytes(model)
+    big = 0 < fp.vram_gib * 2**30 < nbytes
+    options = layered(defaults, flags).get("plugin_options", {})
+    answer, answer_spill, alternatives = fit_lockless(model_plugin, source, options, flags, owners, model, nbytes, fp,
+                                                      found is not None)
     if answer is None and big and sized and not found and not os.path.exists(args.model) and "host_memory" not in flags:
         raise too_big(source.identity().rpartition("@")[0], nbytes, fp)
-    answer_spill = None
-    if answer is not None:
-        _say(f"{nbytes / 2**30:.1f} GiB, more than this GPU's {fp.vram_gib} GiB" + (", the lock's fallback" if found
-             else "") + ": " + "".join(f"{k}={v} " for k, v in answer[0].items()) + answer[1])
-        *answer_spill, alternatives = spills(options | answer[0], flags.get("plugin_options", {}),
-                                             owners([*options, *answer[0]]), model, fp.cls)
-        manual += alternatives
+    manual += alternatives
     pin = contextlib.ExitStack()
     pin.enter_context(pin_lock())
     budget = host_budget(flags)
@@ -591,8 +614,8 @@ def _main(argv: list[str] | None) -> None:
     history = checked_options(history, declared)
     if not history:
         raise SystemExit("holon: no configuration left to serve (the lock's was refused above, and the defaults "
-                         "cannot hold this model): --no-lock serves defaults and your flags")
-    config, lock = history[-1][:2]
+                         "cannot hold this model): --no-lock serves without it, on defaults and your flags")
+    config, lock = history[-1].config, history[-1].lock
     admit = functools.partial(admit_restart, derived=budget is not None)
 
     def refused(e: object) -> SystemExit:
@@ -629,9 +652,9 @@ def _main(argv: list[str] | None) -> None:
                     raise
                 raise refused(e) from None
             return
-        supervisor = Supervisor([entry[:2] for entry in history], admit=admit,
-                                memory_only={i: e[2] for i, e in enumerate(history) if e[2] is not None},
-                                once={i for i, e in enumerate(history) if e[3]})
+        supervisor = Supervisor([(e.config, e.lock) for e in history], admit=admit,
+                                memory_only={i: e.spilled for i, e in enumerate(history) if e.spilled is not None},
+                                once={i for i, e in enumerate(history) if e.once})
         try:
             await supervisor.start()
         except RuntimeError as e:

@@ -168,12 +168,14 @@ def test_the_lock_is_fitted_with_its_files_a_spill_and_manual_notes(tmp_path, mo
     monkeypatch.setattr(cli.plans, "lock_overrides", lambda lock: dict(lock.plan.engine))
     history = cli.serve_history("m", {"host_memory": 7}, found, 64, lock_extra={"max_draft_tokens": 0},
                                 spill=(spill, notes), keep_defaults=False)
-    assert [(c.plugin_options, c.max_draft_tokens, c.host_memory, c.memory_fraction) for c, *_ in history] == [
+    configs = [e.config for e in history]
+    assert [(c.plugin_options, c.max_draft_tokens, c.host_memory, c.memory_fraction) for c in configs] == [
         (spill, 0, 7, 0.0), ({"rows.place": "t:host"}, 0, 7, 0.0)]
-    assert [m for _, _, m, _ in history] == ["(spilled: " + "; ".join(notes) + ")", None]       # memory-only, noted
+    assert [e.spilled for e in history] == ["(spilled: " + "; ".join(notes) + ")", None]       # memory-only, noted
     slots = found[0].plan.engine["slots"] = {"tier": "std.state_tier", "drafter": "d"}
     history = cli.serve_history("m", {}, found, 64, spill=(spill, notes), keep_defaults=False)   # (drafting)
-    assert [(c.plugin_options, c.max_draft_tokens, c.slots) for c, *_ in history] == [  # a spill has no state tier
+    configs = [e.config for e in history]
+    assert [(c.plugin_options, c.max_draft_tokens, c.slots) for c in configs] == [  # a spill has no state tier
         (spill, 0, {"drafter": "d"}), (spill, 3, {"drafter": "d"}), ({"rows.place": "t:host"}, 3, slots)]
 
 
@@ -352,7 +354,7 @@ def _serve(tmp_path, monkeypatch, argv, model, lock=None, serves=None, refuse=No
                                   "host lock"])
 def test_a_checkpoint_larger_than_the_card_serves_as_its_model_plugin_answers(tmp_path, monkeypatch, capsys, case):
     """`lockless`, asked with the defaults' and flags' options and the card's VRAM: no lock, [answer + its spill
-    (memory-only, asked with this card's class), answer], each starting once; below a big model's lock (current or
+    (memory-only, asked with this card's class), answer], the answer starting once; below a big model's lock (current or
     stale: then it starts once too) as its fallback, in the defaults' place (under --host-memory too). No answer: a
     hub checkpoint is refused at once with today's message (no doomed load), a local path serves defaults; options
     already naming the store (the K5 spike's `--no-lock --plugin-options …`) are answered `{}` and serve, never
@@ -382,10 +384,10 @@ def test_a_checkpoint_larger_than_the_card_serves_as_its_model_plugin_answers(tm
     assert ("toy.store=offload toy offload" if "given" not in case else "GiB: toy offload") in err
     answer = [(plain, False), (OFFLOAD, False)]
     if lock is None:
-        assert got == answer and sup.memory_only == {0: "(spilled: toy.ram=fit toy fit)"} and sup.once == {0, 1}
+        assert got == answer and sup.memory_only == {0: "(spilled: toy.ram=fit toy fit)"} and sup.once == {1}
         return
     assert got == answer + [(plain, True), (OFFLOAD, True)] and set(sup.memory_only) == {0, 2}
-    assert sup.once == ({0, 1, 2, 3} if case == "stale lock" else {0, 1})
+    assert sup.once == ({1, 2, 3} if case == "stale lock" else {1})
     started = []
 
     async def start(config, target, lock):    # the lock refused; the answer serving, or failing (no retry: given up)

@@ -250,8 +250,8 @@ def test_serve_help_and_option_checks_follow_the_declarations(tmp_path, monkeypa
         cli.main(["serve", "org/repo:TAG", "--device", "cpu", "--plugin-options", "k.both=y"])
 
     declared = cli.declared_options(installed)
-    history = [(EngineConfig("m", plugin_options={"zz": "1", "k.fmt": "x"}), None),
-               (EngineConfig("m", plugin_options={"zz": "1", "k.fmt": "z"}), "1.lock")]
+    history = [cli.Entry(EngineConfig("m", plugin_options={"zz": "1", "k.fmt": "x"}), None, None, False),
+               cli.Entry(EngineConfig("m", plugin_options={"zz": "1", "k.fmt": "z"}), "1.lock", None, False)]
     cli.check_flags({"plugin_options": {"zz": "1", "k.fmt": ""}}, declared)      # undeclared, or deleting: no error
     assert cli.checked_options(history, declared) == history[:1]
     err = capsys.readouterr().err
