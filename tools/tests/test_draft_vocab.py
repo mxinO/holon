@@ -159,8 +159,9 @@ def test_the_draft_ab_candidates_and_rerun(qwen4, tmp_path, monkeypatch, capsys)
         open(cmd[cmd.index("--out") + 1], "w").write(json.dumps(
             {"gpu": "rtx-a5000", "rows": _rows(speed, dict.fromkeys(speed, 1000.0), n, skew)}))
     target = source.tokenizer().get_vocab()                               # offload_ctx's tokenizers and GPU class
-    bench = argparse.Namespace(TOKENIZERS={"glm": 0, "qwen4": 0}, LONG={"qwen4-long": "qwen4"}, tokenizer=lambda n: (
-        argparse.Namespace(get_vocab=lambda: target if n == "qwen4" else {"x": 0})),
+    bench = argparse.Namespace(TOKENIZERS={"fn": 0, "glm": 0, "qwen4": 0}, LONG={"qwen4-long": "qwen4"},  # fn: uncached
+                               tokenizer=lambda n: argparse.Namespace(get_vocab={"qwen4": lambda: target,
+                                                                                 "glm": lambda: {"x": 0}}[n]),
                                run=argparse.Namespace(gpu_class=lambda i: "rtx-a5000" if i == 0 else "rtx-5090"))
     monkeypatch.setattr(ab, "_bench", lambda: bench)
     monkeypatch.setattr(cli.platform, "fingerprint", lambda device: argparse.Namespace(gpu="rtx-a5000"))
@@ -172,7 +173,8 @@ def test_the_draft_ab_candidates_and_rerun(qwen4, tmp_path, monkeypatch, capsys)
                            plans=tmp_path / "plans", from_lock=None, given={"host_memory": 1 << 30},
                            ab_out=tmp_path / "ab", ab_gpu=0, ab_corpus="qwen4", ab_rounds=ab.ROUNDS)
     for bad, refused in (({"ab_gpu": 1}, "GPU 1 .physical. is a rtx-5090, not this tune's rtx-a5000: pass --ab-gpu"),
-                         ({"ab_corpus": "glm"}, "--ab-corpus glm: .* pass --ab-corpus qwen4 or qwen4-long")):
+                         ({"ab_corpus": "glm"}, "--ab-corpus glm: .* pass --ab-corpus qwen4 or qwen4-long"),
+                         ({"ab_corpus": "fn"}, "--ab-corpus fn: its tokenizer .* could not be loaded")):
         with pytest.raises(SystemExit, match=refused):
             _draft_ab(argparse.Namespace(**vars(a) | bad), lock, config)
     record, adopted = _draft_ab(a, lock, config)

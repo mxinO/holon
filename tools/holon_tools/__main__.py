@@ -387,8 +387,9 @@ def _draft_ab(a: argparse.Namespace, start: Lock, config: EngineConfig) -> tuple
                                plugin.recipe(source.config(), source.kind).vocab, a.draft_vocab)
     if not ks and not files:
         return None
-    cls = platform.fingerprint(torch.device(config.device)).gpu    # (device properties: no CUDA context)
-    gpu = ab.card(a.ab_gpu, cls)
+    device = torch.device(config.device)
+    cls = platform.fingerprint(device).gpu           # (device properties: no CUDA context)
+    gpu = ab.card(a.ab_gpu, device, cls)
     ab.check_corpus(a.ab_corpus, tokenizer.get_vocab())
     tag = f"{cls}-{os.getpid()}"                     # two tunes from one tree: their sessions apart
     lock = a.from_lock or plans.history(a.plans, start.plan.model_id, start.plan.fingerprint_class)[-1]
@@ -573,7 +574,7 @@ def main(argv: list[str] | None = None) -> int:
                            help="run the draft A/B and print what it adopts as --draft-options; nothing else")
             p.add_argument("--ab-rounds", type=int, default=ab.ROUNDS, help="the draft A/B's rounds")
             p.add_argument("--ab-gpu", type=int, help="the draft A/B's GPU, its physical index (bench/offload_ctx.py "
-                                                       "--gpu; default: CUDA_VISIBLE_DEVICES's first, else 0)")
+                                                       "--gpu; default: the tuned device's)")
             p.add_argument("--ab-corpus", default="qwen4",
                            help="the draft A/B's natural-text corpus (offload_ctx's), of the model's tokenizer")
             p.add_argument("--ab-out", help="the draft A/B's sessions and records (default: bench/.out/"

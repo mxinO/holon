@@ -9,7 +9,7 @@ lock's context; 3 rounds. The arms: `base`, the config the tune writes its lock 
 the settings it changes as flags: `flags`), the candidates (`base` with their options), and optionally `ref`, another
 lock (at its own context, in its own interpreter if given) whose prefill is the floor's reference; without one the
 floor's reference is `base`. No process holding a CUDA context on the card may live while an arm runs (`session`
-checks its own); the arms run on the card tuned (`card`: CUDA_VISIBLE_DEVICES's first, of the tune's GPU class), on a
+checks its own); the arms run on the card tuned (`card`: the tune's device, by its UUID), on a
 corpus of the target's tokenizer (`check_corpus`), in sessions named by that class and the tune's process.
 
 Rules:
@@ -36,6 +36,7 @@ import subprocess
 import sys
 from collections.abc import Callable, Iterable
 
+import torch
 from holon.core import plans
 from holon.core.engine import EngineConfig
 
@@ -136,19 +137,23 @@ def choose(verdicts: dict[str, dict], size: Callable[[str], int]) -> str | None:
 @functools.cache
 def _bench():
     """`bench/offload_ctx.py` as a module (its corpus tokenizers, and `bench/run.py`'s GPU class through it)."""
-    sys.path.insert(0, str(BENCH.parent))
+    sys.path.append(str(BENCH.parent))                # (after everything: bench/ shadows nothing)
     spec = importlib.util.spec_from_file_location("offload_ctx", BENCH)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
 
 
-def card(gpu: int | None, cls: str) -> int:
-    """The physical GPU the arms run on: `gpu`, else the first of CUDA_VISIBLE_DEVICES (else 0), which must be a
-    `cls` card (the tune's own fingerprint GPU class)."""
-    visible = os.environ.get("CUDA_VISIBLE_DEVICES", "").split(",")[0].strip()
-    index = gpu if gpu is not None else int(visible) if visible.isdigit() else 0
-    if (found := _bench().run.gpu_class(index)) != cls:
+def card(gpu: int | None, device: torch.device, cls: str) -> int:
+    """The physical GPU (nvidia-smi's index: offload_ctx's --gpu) the arms run on: the tune's own `device`, found by
+    its UUID (device properties: no CUDA context), whatever CUDA_VISIBLE_DEVICES and CUDA_DEVICE_ORDER name it by;
+    else `gpu`, which must be a `cls` card (the tune's fingerprint GPU class)."""
+    if gpu is None:
+        uuid = f"GPU-{torch.cuda.get_device_properties(device).uuid}"
+        smi = subprocess.run(["nvidia-smi", "--query-gpu=uuid,index", "--format=csv,noheader"], capture_output=True,
+                             text=True, check=True).stdout
+        return next(int(i) for u, _, i in (x.partition(", ") for x in smi.splitlines()) if u == uuid)
+    if (found := _bench().run.gpu_class(index := gpu)) != cls:
         raise SystemExit(f"the draft A/B's GPU {index} (physical) is a {found}, not this tune's {cls}: pass --ab-gpu "
                          "<the physical index of the card tuned>")
     return index
@@ -159,13 +164,18 @@ def check_corpus(corpus: str, target: dict[str, int]) -> None:
     every (token, id) of the corpus's tokenizer must be the target's."""
     bench = _bench()
 
-    def fits(name: str) -> bool:
-        name = bench.LONG.get(name, name)
-        try:
-            return name in bench.TOKENIZERS and bench.tokenizer(name).get_vocab().items() <= target.items()
-        except Exception:                                # (`tokenizers` raises a bare Exception: not cached here)
+    def fits(name: str) -> bool | None:
+        """Whether `name`'s ids are the target's; None: its tokenizer could not be loaded."""
+        if (name := bench.LONG.get(name, name)) not in bench.TOKENIZERS:
             return False
-    if not fits(corpus):
+        try:
+            return bench.tokenizer(name).get_vocab().items() <= target.items()
+        except Exception:                                # (`tokenizers` raises a bare Exception)
+            return None
+    if (ok := fits(corpus)) is None:
+        raise SystemExit(f"--ab-corpus {corpus}: its tokenizer (bench/offload_ctx.py TOKENIZERS) could not be loaded "
+                         "from the Hugging Face cache")
+    if not ok:
         found = [n for n in (*bench.TOKENIZERS, *bench.LONG) if fits(n)]
         raise SystemExit(f"--ab-corpus {corpus}: its token ids are not this model's tokenizer's; pass --ab-corpus "
                          + (" or ".join(found) if found else "<a bench/offload_ctx.py corpus of this tokenizer>"))
