@@ -236,11 +236,17 @@ def test_sockets_fit_under_a_long_tmpdir_and_a_failed_client_leaves_nothing(tmp_
         ctx.destroy(linger=0)
     finally:
         shutil.rmtree(ends.directory)
-    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
+    made, local = [], Endpoints.local
+
+    def recorded():
+        made.append(local())
+        return made[-1]
+
     def refused(*args, **kwargs):
         raise zmq.ZMQError(errno.ENAMETOOLONG)
+    monkeypatch.setattr(Endpoints, "local", recorded)
     monkeypatch.setattr(ipc, "Client", refused)
     monkeypatch.setattr(os, "fork", lambda: pytest.fail("forked"))
     with pytest.raises(zmq.ZMQError):
         asyncio.run(EngineProcess.start(None, _sleeping_engine))
-    assert not multiprocessing.active_children() and not list(tmp_path.glob("holon-*"))
+    assert len(made) == 1 and not os.path.exists(made[0].directory) and not multiprocessing.active_children()
