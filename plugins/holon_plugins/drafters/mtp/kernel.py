@@ -7,7 +7,8 @@ were a dozen, bitwise theirs (tested): the same copies, casts and products, and 
 - `commit`: per row, the slot's carried hidden and position ← the row's last committed token's (a verify row: its
   first plus its accepted drafts; else its last).
 - `argmax`: per row of logits the index of the first maximum (NaN above any number, as `torch.argmax`), into
-  `out` and `drafts[rows, column]`, in two launches (blocks, then rows).
+  `out` and `drafts[rows, column]`, in two launches (blocks, then rows); over a draft vocabulary's head, the index
+  mapped through its ids (`ids[best]`).
 """
 from __future__ import annotations
 
@@ -82,7 +83,7 @@ def _block_max(logits, vals, idx, V, NB, BV: tl.constexpr):
 
 
 @triton.jit
-def _row_max(vals, idx, out, drafts, rows, column, stride_d, NB, NBP: tl.constexpr):
+def _row_max(vals, idx, out, drafts, rows, column, stride_d, ids, NB, NBP: tl.constexpr, MAP: tl.constexpr):
     r = tl.program_id(0)
     b = tl.arange(0, NBP)
     ok = b < NB
@@ -90,6 +91,8 @@ def _row_max(vals, idx, out, drafts, rows, column, stride_d, NB, NBP: tl.constex
     at = tl.load(idx + r * NB + b, mask=ok, other=2147483647)
     _, best = _first_max(x, at, ok)                        # blocks in index order: the first block's first maximum
     best = best.to(tl.int64)
+    if MAP:                                                # a draft vocabulary's head: its row's token
+        best = tl.load(ids + best)
     tl.store(out + r, best)
     tl.store(drafts + tl.load(rows + r).to(tl.int64) * stride_d + column, best.to(drafts.dtype.element_ty))
 
@@ -118,8 +121,10 @@ def commit(hn: torch.Tensor, carry: torch.Tensor, carry_at: torch.Tensor, positi
                                                    num_warps=4)
 
 
-def argmax(logits: torch.Tensor, drafts: torch.Tensor, rows: torch.Tensor, column: int) -> torch.Tensor:
-    """`logits.argmax(-1)` [R] (int64) for logits [R, V] (contiguous), also stored at drafts[rows, column]."""
+def argmax(logits: torch.Tensor, drafts: torch.Tensor, rows: torch.Tensor, column: int,
+           ids: torch.Tensor | None = None) -> torch.Tensor:
+    """`logits.argmax(-1)` [R] (int64) for logits [R, V] (contiguous), or `ids[logits.argmax(-1)]` with `ids` [V]
+    (int64), also stored at drafts[rows, column]."""
     r, v = logits.shape
     if not logits.is_contiguous():
         raise ValueError("drafters.mtp argmax: logits need contiguous rows")
@@ -129,6 +134,6 @@ def argmax(logits: torch.Tensor, drafts: torch.Tensor, rows: torch.Tensor, colum
         vals = torch.empty(r, nb, dtype=torch.float32, device=logits.device)
         idx = torch.empty(r, nb, dtype=torch.int32, device=logits.device)
         _block_max[(r, nb)](logits, vals, idx, v, nb, BV, num_warps=8)
-        _row_max[(r,)](vals, idx, out, drafts, rows, column, drafts.stride(0), nb, triton.next_power_of_2(nb),
-                       num_warps=1)
+        _row_max[(r,)](vals, idx, out, drafts, rows, column, drafts.stride(0), out if ids is None else ids, nb,
+                       triton.next_power_of_2(nb), ids is not None, num_warps=1)
     return out

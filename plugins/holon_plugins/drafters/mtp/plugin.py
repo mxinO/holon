@@ -19,17 +19,34 @@ pack). After each step `run`:
 
 On CUDA the pairing, the carry and each draft's argmax with its store run as our Triton kernels (kernel.py), bitwise
 the torch ops they replace.
+
+A draft vocabulary (docs/dev/v1-draft-start.md D3; `mtp.vocab = "<sha16>"`, the file `vocab/<sha16>.json` the tools
+count from the target's own greedy emissions, and `mtp.vocab_min`): the drafts come from the file's ids counted at
+least `mtp.vocab_min` times. The drafter gathers the target head's rows for them from the checkpoint (the weight map's
+literal rule for `lm_head.weight`: every part whose first dimension is the vocabulary, one-element parts as they are)
+into a head of N rows of the target's own `lm_head` unit (float32 logits, the same kernel as the full head), and maps
+each draft's argmax back through the ids: ascending, so the first maximum is the full head's tie-break restricted to
+the subset. Lossless as the full head is (a draft only sets how many tokens a pass accepts); a token outside the set is
+never drafted. Unset: the full head.
 """
 from __future__ import annotations
 
+import hashlib
+import itertools
+import json
 import os
+import pathlib
 
 import torch
+from holon.api import QTensor
 
 from holon_plugins import host
 
 NAMESPACE = "mtp"
 HOW = ("pass --plugin-options mtp.path=<file> (`holon serve` names the file a lock needs), or --max-draft-tokens 0")
+VOCABS = pathlib.Path(__file__).with_name("vocab")            # the shipped draft vocabularies, `<sha16>.json`
+MAKE = ("count one with `python -m holon_tools draft-vocab <model>`, then ship it with `python -m holon_tools "
+        "draft-vocab <sha16>.json --ship`; or unset mtp.vocab (the full head)")
 
 
 class Plugin:
@@ -41,6 +58,7 @@ class Plugin:
         spec = target.draft_head(NAMESPACE)
         if spec is None:
             raise ValueError("drafters.mtp: the target's checkpoint declares no MTP draft head")
+        ids = subset(ctx.options.get("plugins", {}), target.spec.vocab)          # refused before the head loads
         path = ctx.options.get("plugins", {}).get("mtp.path")
         if path and not os.path.isfile(path):
             raise FileNotFoundError(f"drafters.mtp: no MTP pack {path} (mtp.path): {HOW}")
@@ -54,13 +72,78 @@ class Plugin:
             raise type(e)(f"drafters.mtp: the MTP head did not load from the model's files ({e}), and no pack of its "
                           f"own is named (mtp.path): a lock drafting from one records it under its [sources] as "
                           f"`mtp.path` (the lock `holon serve` named at start); {HOW}") from e
-        return MTPDrafter(ctx, target, head)
+        return MTPDrafter(ctx, target, head, ids)
+
+
+def subset(options, vocab: int) -> list[int] | None:
+    """The draft vocabulary's ids (ascending) the options select, or None (`mtp.vocab` unset: the full head)."""
+    digest = str(options.get("mtp.vocab", "")).strip()
+    if not digest:
+        return None
+    path = VOCABS / f"{digest}.json"
+    if not path.is_file():
+        raise ValueError(f"drafters.mtp: no draft vocabulary {digest} (mtp.vocab) in {VOCABS}: {MAKE}")
+    data = path.read_bytes()
+    if hashlib.sha256(data).hexdigest()[:16] != digest:
+        raise ValueError(f"drafters.mtp: {path.name} does not hash to its name (edited by hand?): {MAKE}")
+    d = json.loads(data)
+    if d["vocab"] != vocab:
+        raise ValueError(f"drafters.mtp: draft vocabulary {digest} was counted on {d['model']} over {d['vocab']} "
+                         f"tokens; this target has {vocab}: {MAKE}")
+    least = int(options.get("mtp.vocab_min", 1))
+    ids = [i for i, n in zip(d["ids"], d["counts"], strict=True) if n >= least]
+    if not ids or any(b <= a for a, b in itertools.pairwise(ids)) or ids[0] < 0 or ids[-1] >= vocab:
+        raise ValueError(f"drafters.mtp: draft vocabulary {digest} at mtp.vocab_min {least}: {len(ids)} ids, which "
+                         f"must be ascending, unique and below {vocab}: {MAKE}")
+    return ids
+
+
+def subset_head(ctx, target, ids: list[int]) -> torch.nn.Module:
+    """The target's own head over the rows `ids`: its `lm_head` unit built with N rows (on `meta`), the checkpoint's
+    rows gathered into it (a quantized tensor adopted, its parts by row, the extents dropped; a dense one in the
+    engine's dtype), its kernel bound. Its logits are the full head's at its rows bitwise where the kernel picks the
+    same path for N rows of output as for the full V at each activation row count: `kernels.ggml_cuda`'s `mmvq_rows`
+    is llama.cpp's threshold unless the class has a `CROSSOVER` entry for this shape, keyed on `out`, which an N-row
+    head would not share (lossless still: verification is greedy; only the bitwise equality goes)."""
+    spec, ref = target.spec, target.spec.lm_head
+    weights = spec.weights
+    rule = next((r for r in weights.rules if r.target == "lm_head.weight" and "{" not in r.pattern), None)
+    if dict(ref.params).get("tied") or rule is None or rule.transform:
+        raise ValueError("drafters.mtp: mtp.vocab needs an output head of the target's own, read as stored (a weight "
+                         f"rule for lm_head.weight without a transform; tied: {dict(ref.params).get('tied', False)})")
+    w = next((t for name, t in target.tensors() if name.removeprefix(weights.root) == rule.pattern), None)
+    if w is None:
+        raise ValueError(f"drafters.mtp: mtp.vocab: the checkpoint holds no {rule.pattern} (a tied head)")
+    at = torch.tensor(ids)
+    with torch.device("meta"):
+        head = ctx.unit(ref, vocab=len(ids), hidden=spec.hidden, embed=None)
+    if isinstance(w, QTensor):
+        parts = {}
+        for role, p in w.parts.items():
+            if p.dim() and p.shape[0] == spec.vocab:
+                parts[role] = p[at.to(p.device)]
+            elif p.numel() == 1:
+                parts[role] = p
+            else:
+                raise ValueError(f"drafters.mtp: mtp.vocab: {rule.pattern}'s part {role} {tuple(p.shape)} is neither "
+                                 f"per row of the {spec.vocab} nor one value")
+        if not head.adopt_weights(ctx, "weight", QTensor(w.layout, (len(ids), *w.logical_shape[1:]), parts)):
+            raise ValueError(f"drafters.mtp: mtp.vocab: the head cannot read {rule.pattern}'s layout {w.layout}")
+    else:
+        head.weight = torch.nn.Parameter(w[at.to(w.device)].to(ctx.device, ctx.dtype), requires_grad=False)
+    head.bind_kernels(ctx)
+    return head.eval()
 
 
 class MTPDrafter:
-    def __init__(self, ctx, target, head) -> None:
+    def __init__(self, ctx, target, head, ids: list[int] | None = None) -> None:
         self.head = head
         self.embed, self.norm, self.lm_head = (target.shared(n) for n in ("embed", "norm", "lm_head"))
+        self.ids = None                             # a draft vocabulary's ids: a draft is ids[the subset's argmax]
+        if ids is not None:
+            self.lm_head = subset_head(ctx, target, ids)
+            self.ids = ctx.static("drafter.mtp.vocab", (len(ids),), torch.int64)
+            self.ids.copy_(torch.tensor(ids))
         self.residual = getattr(head, "carries", "norm") == "residual"
         self.out = head.out if self.residual else (lambda x: x)
         if self.residual:
@@ -127,8 +210,8 @@ class MTPDrafter:
             x = self.head(self.embed(token), x, sub)
             logits = self.lm_head(self.out(x))
             if self.kernel is not None:                                  # (argmax and its store: two launches)
-                token = self.kernel.argmax(logits, table.draft_tokens, sampled, i)
+                token = self.kernel.argmax(logits, table.draft_tokens, sampled, i, self.ids)
             else:
-                token = logits.argmax(-1)
+                token = logits.argmax(-1) if self.ids is None else self.ids[logits.argmax(-1)]
                 table.draft_tokens[sampled, i] = token
         table.n_draft.index_fill_(0, sampled, k)

@@ -12,3 +12,5 @@ provides = ["drafter.mtp@1", "unit.drafters.mtp@1"]
 [options]   # the EngineConfig.plugin_options keys this plugin reads
 "mtp.path" = { help = "the head's weights in a file of their own (default: the target checkpoint's)" }
 "mtp.front" = { help = "the step's tokens through the head's state writes only where it has them (write_kv: no attention, FFN or output), else its whole forward: on or off", default = "on" }
+"mtp.vocab" = { help = "a draft vocabulary: the sha16 of a file in the drafter's vocab/ (holon_tools draft-vocab); drafts only its tokens, through a head of their rows (default: the full head)" }
+"mtp.vocab_min" = { help = "with mtp.vocab: the tokens the file counted at least this often (default 1: every counted token)", default = "1" }
