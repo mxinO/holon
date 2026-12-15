@@ -15,7 +15,13 @@
 - Two per-engine costs the suite pays hundreds of times, paid once: a GPU engine's start pins its units' code
   (`Engine._jit_marker`), parsing every source file (≈ 1 s an engine), so the parse is cached on each file's bytes; and
   what imports and collection made (≈ 0.44 M objects) is frozen out of the garbage collector, so plugins/tests'
-  per-test collection walks only what tests made since (≈ 0.12–0.25 s a test before)."""
+  per-test collection walks only what tests made since (≈ 0.12–0.25 s a test before).
+
+- A test engine leaves its warm-up marker even when some of its kernels loaded before its start, as every start did
+  before docs/dev/v1-draft-start.md D9 (iv), so later builds of its plan replay the recorded steps rather than each
+  warming up in full: a start now writes one only when every kernel it launched also loaded in it (else its loaded
+  bytes would be short), which a test process, loading kernels for earlier engines, never meets. The steps are still
+  every step that launched a kernel. A test marked `strict_warm_marker` (D9's own) keeps the rule."""
 import functools
 import gc
 import importlib
@@ -37,12 +43,43 @@ def pytest_configure(config: pytest.Config) -> None:
     from holon.core import plans
 
     plans._python = functools.lru_cache(maxsize=4096)(plans._python)  # on the bytes: an edited unit hashes anew
+    from holon.core.executor import Executor
+
+    Executor.state_memory = _test_marks(Executor.state_memory)
+    config.addinivalue_line("markers", "strict_warm_marker: a start writes its warm-up marker only when every "
+                            "kernel it launched loaded in it (D9 (iv)), as served")
     workers = getattr(config.option, "numprocesses", None)
     gpus = [g for g in os.environ.get("CUDA_VISIBLE_DEVICES", "").split(",") if g]
     if "PYTEST_XDIST_WORKER" not in os.environ and isinstance(workers, int) and workers > len(gpus):
         config.issue_config_time_warning(pytest.PytestConfigWarning(
             f"{workers} workers and {len(gpus) or 'no'} GPUs listed in CUDA_VISIBLE_DEVICES: workers share GPUs "
             "(list one idle GPU per worker)"), stacklevel=2)
+
+
+_STRICT = [False]        # a `strict_warm_marker` test running
+
+
+def _test_marks(state_memory):
+    @functools.wraps(state_memory)
+    def wrapper(self, ledger, fraction, steps=None, given=None):
+        recorded = []
+        warm_up = self.warm_up
+        self.warm_up = lambda *a: (warm_up(*a), recorded.append(self.warm_steps))[0]
+        try:
+            out = state_memory(self, ledger, fraction, steps, given)
+        finally:
+            del self.warm_up
+        if steps is None and self.warm_steps is None and recorded and not _STRICT[0]:
+            self.warm_steps = recorded[0]
+        return out
+    return wrapper
+
+
+@pytest.fixture(autouse=True)
+def _strict_warm_marker(request):
+    _STRICT[0] = request.node.get_closest_marker("strict_warm_marker") is not None
+    yield
+    _STRICT[0] = False
 
 
 @pytest.fixture(scope="session", autouse=True)

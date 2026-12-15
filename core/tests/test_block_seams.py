@@ -271,6 +271,7 @@ class _Chain(list):
             hook(*args)
 
 
+@pytest.mark.strict_warm_marker
 def test_a_cached_start_replays_the_steps_that_first_launch_a_kernel(tiny, streams, monkeypatch, tmp_path):
     """No module loads while serving (docs/dev/v1-draft-start.md D9 (iv)): the block's running sum stands for a JIT
     kernel launched through an injected source as Triton's hooks report it, a variant (its function) per key it is
