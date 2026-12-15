@@ -604,8 +604,10 @@ recorded first launch also loaded in that warm-up (D9 (iv); asserted in the two-
   `spec.cost`; bar 4 runs at a fixed k, so `spec.cost` does not enter it, and bars 1 and 5 (c) run the shipped,
   re-measured lock.
 - The A/B's prefill floor defaults to the lock being tuned (a general no-regression floor); step 5 passes
-  `--prefill-ref` with the card's 33,792-token lock on the offload cards, run in a748c69c's tree
-  (`--prefill-ref-python`), so the floor is D3's.
+  `--prefill-ref` with the card's 33,792-token lock on all four cards, run in a748c69c's tree
+  (`--prefill-ref-python`), so the floor is D3's. `offload_ctx` runs one `--model` for every arm, so the reference arm
+  serves the new build's shard under that lock in a748c69c's tree, not the old build: the floor is a748c69c's code at
+  its lock's settings, which is the regression D3 guards.
 - Step 4's count (D3; records `local/evidence/edge_draft_vocab_*.json`, local): 1,335,296 emissions on 163 prompts
   plus 327,680 held out on 40, on the RTX 5090, the new build, as the lock serves (CUDA graphs, the hybrid drafter).
   Deviations: the new build has no lock and `draft-vocab` takes no `--class`, so it ran `--no-lock` with the RTX
@@ -622,6 +624,9 @@ recorded first launch also loaded in that warm-up (D9 (iv); asserted in the two-
   (RTX 5090 208K tokens, RTX A5000 104K, MTP k = 2, eager): 63–66 % of reached drafts have p_top ≥ 0.9 and are accepted
   96–98 %; no depth-1 bucket is under the ≈ 12 % break-even, and at depth 2 only 0.0–0.1 (8.6 %, 9.8 %; 0.2–0.3 % of
   drafts), so a real skip would gain almost nothing.
+- The design does not name bar 5 (b)'s code corpus span. It is drawn from two pools held out of every count: the
+  code files at a748c69c with sha256(path) % 5 == 0 (150 files), and one whole public repo (LMCache). The repo's
+  cross-repo coverage is the code number that is judged (coordinator, 2026-12-15).
 - The A/B reads expert slots from `offload_ctx`'s per-run worker logs, because its record cuts lines at 240
   characters; follow-up for bench: record each arm's slots in its rows, and let the tools read the row.
 - D2's `check_locks` test lives in `tools/tests/test_propagate.py`.
