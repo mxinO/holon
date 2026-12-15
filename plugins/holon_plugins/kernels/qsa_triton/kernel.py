@@ -26,11 +26,14 @@ width (a caller narrows it to its rows); a row past it is flagged, never read or
 """
 from __future__ import annotations
 
+import functools
 import math
 
 import torch
 import triton
 import triton.language as tl
+
+from holon_plugins import _warm
 
 TOPK_TILE = 8192                   # a top-k program's blocks: a row of up to 8,192 (32K tokens) or a longer row's part
 SCORE_BLOCKS, SCORE_CHUNK = 64, 8  # one warp per program, 8 dims a chunk (a query's steps: fixed for every shape)
@@ -592,27 +595,38 @@ def _merge_tile(top: int, segs: int) -> int:
 
 
 def warm_select(q, pooled, table, seq, positions, ratio: int, budget: int, w: torch.Tensor | None = None) -> None:
-    """Compile (or load) now, launching nothing, every `qsa_select` variant a narrower cut of `table` may take. A step's
-    width follows its rows' reach, so a reach longer than the start's steps took would otherwise compile while serving:
-    `_topk`'s merge tile (CAND) for every segment count up to the full width's (a cut is a view: its row stride), at
-    either warp count (a step of at most FEW_QUERIES rows, or more); `_score`'s every shape at float32 queries, which a
-    long step's last sub-batch takes at any row count, and a short step's two at q's own dtype. The ints a width sets
-    are unspecialized or, the workspace's stride, padded to one key."""
+    """Compile (or load) now, launching nothing, every `qsa_select` variant a narrower cut of `table` may take, in
+    parallel (`holon_plugins._warm`). A step's width follows its rows' reach, so a reach longer than the start's steps
+    took would otherwise compile while serving: `_topk`'s merge tile (CAND) for every segment count up to the full
+    width's (a cut is a view: its row stride), at either warp count (a step of at most FEW_QUERIES rows, or more);
+    `_score`'s variants (`score_variants`). The ints a width sets are unspecialized or, the workspace's stride, padded
+    to one key."""
     top, blocks = budget // ratio, max(table.stride(0), table.shape[1]) * pooled.shape[1]
     ws, f32, t32 = _ws_width(blocks), torch.float32, torch.int32
-    for merge in {_merge_tile(top, s) for s in range(1, max(1, triton.cdiv(blocks, TOPK_TILE)) + 1)}:
-        for warps in (8, 16):
-            _topk.warmup(f32, seq.dtype, positions.dtype, t32, t32, t32, t32, blocks * ratio, ws, top + 1, top + 1,
-                         ratio, top, triton.next_power_of_2(top + 1), w is not None, TOPK_TILE, merge,
-                         num_warps=warps, grid=(1,))[(1, 1, 1)]
-    if blocks <= top or w is not None:
-        return                                            # nothing scored here, or by `_score_weighted` (no shapes)
-    _, heads, d = q.shape
-    for dtype, rows in ((f32, 1), (f32, FEW_QUERIES), (f32, FEW_QUERIES + 1), (q.dtype, 1), (q.dtype, 2)):
+    variants = [functools.partial(_topk.warmup, f32, seq.dtype, positions.dtype, t32, t32, t32, t32, blocks * ratio,
+                                  ws, top + 1, top + 1, ratio, top, triton.next_power_of_2(top + 1), w is not None,
+                                  TOPK_TILE, merge, num_warps=warps, grid=(1,))
+                for merge in sorted({_merge_tile(top, s) for s in range(1, max(1, triton.cdiv(blocks, TOPK_TILE)) + 1)})
+                for warps in (8, 16)]
+    if blocks > top and w is None:                    # else nothing scored here, or by `_score_weighted` (no shapes)
+        _, heads, d = q.shape
+        variants += score_variants(q.dtype, pooled.dtype, table.dtype, seq.dtype, positions.dtype, heads, d,
+                                   pooled.shape[1] * ratio, ratio, heads * d, table.stride(0), pooled.stride(0))
+    _warm.warm(variants)
+
+
+def score_variants(q_dtype, pooled_dtype, table_dtype, seq_dtype, pos_dtype, heads: int, d: int, page: int,
+                   ratio: int, stride_q: int, stride_table: int, stride_pooled: int) -> list:
+    """`_score`'s launch-free warm-ups for every shape at float32 queries, which a long step's last sub-batch takes at
+    any row count, and a short step's two at q's own dtype."""
+    f32, blocks = torch.float32, stride_table * (page // ratio)
+    out = []
+    for dtype, rows in ((f32, 1), (f32, FEW_QUERIES), (f32, FEW_QUERIES + 1), (q_dtype, 1), (q_dtype, 2)):
         queries, tile = _score_shape(rows)
-        _score.warmup(dtype, pooled.dtype, table.dtype, seq.dtype, positions.dtype, f32, rows, blocks * ratio,
-                      heads * d, table.stride(0), ws, pooled.stride(0), 1.0, heads, d, pooled.shape[1] * ratio, ratio,
-                      tile, SCORE_CHUNK, queries, num_warps=1, grid=(1,))[(1, 1, 1)]
+        out.append(functools.partial(_score.warmup, dtype, pooled_dtype, table_dtype, seq_dtype, pos_dtype, f32, rows,
+                                     blocks * ratio, stride_q, stride_table, _ws_width(blocks), stride_pooled, 1.0,
+                                     heads, d, page, ratio, tile, SCORE_CHUNK, queries, num_warps=1, grid=(1,)))
+    return out
 
 
 def qsa_attend(q, kv, blocks, table, seq, positions, gate, ratio: int) -> torch.Tensor:

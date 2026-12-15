@@ -1,0 +1,31 @@
+"""Triton kernel variants compiled in parallel at a start (docs/dev/v1-draft-start.md D9 P0): a kernel's warm-up names
+its variants as launch-free `.warmup` calls; these run under Triton's `AsyncCompileMode` over a pool of threads (its
+compiles run outside the interpreter's lock for the most part: the backend's passes and ptxas), and each compiled
+kernel's module is then loaded serially on the calling thread, before the start's free-memory read.
+
+A library of the plugins distribution outside every plugin's directory, so no unit's `src` hashes it: it only
+compiles what the kernels' own warm-ups name and shapes no output.
+"""
+from __future__ import annotations
+
+import os
+from collections.abc import Callable, Iterable
+from concurrent.futures import ThreadPoolExecutor
+
+import triton
+
+WIDTH = max(1, min(8, len(os.sched_getaffinity(0))))      # compile threads (a consumer desktop has 8 cores or more)
+
+
+def compile_all(warmups: Iterable[Callable[[], object]]) -> list:
+    """Compile every variant `warmups` name (each a launch-free `.warmup(…)` call), in parallel; their kernels."""
+    with ThreadPoolExecutor(WIDTH) as pool, triton.AsyncCompileMode(pool):
+        kernels = [w() for w in warmups]          # a FutureKernel each (or a cached kernel), finalized at the exit
+    return [k.result() if isinstance(k, triton.runtime._async_compile.FutureKernel) else k for k in kernels]
+
+
+def warm(warmups: Iterable[Callable[[], object]]) -> None:
+    """`compile_all`, then each kernel's module loaded (launching nothing)."""
+    for kernel in compile_all(warmups):
+        kernel[(1, 1, 1)]
+
