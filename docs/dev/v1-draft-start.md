@@ -43,7 +43,7 @@ read as the paired ratio pooled over ≥ 8 spans.
 | 1 | **MTP decode, the new lock against today's**, drafting as each lock ships it (the new lock's k and subset included; the attribution rows of bar 1b split it), decode tok/s ≥ 1.03 at 1K, 4K and 32K on all four cards | pass at 32K everywhere; narrow at 1K and 4K on the 16 and 24 GB cards. Per card from the spike: RTX 5080 at k = 2 +4.0 / +3.9 / +8.2%; RTX 5090 as shipped (hybrid, `cost_k`, ≈ 2 drafts a pass) ≈ +5–11% from its tokens-per-pass gain, plus the subset's ≈ 4% where adopted; RTX 3090/4090 not spiked, predicted as the RTX 5080 |
 | 1b | **Attribution (reported):** at the new lock's config, the old against the new shard 1 (K1 alone) and the subset on against off (K3 alone), decode at 1K/4K/32K | K1 alone as the spike; K3 alone per bar 4 |
 | 2 | **K1, the trunk unchanged:** the new build's first lock is written by `propagate --new-model --from <today's lock>` (D1: today's engine table and pins, no re-bench); its `[engine]` and `[sites]` equal today's lock's (model id aside), checked before L2 is read; then both builds are scored at the final head with that one config by `propagate --from <today's lock> --score-only <dir>` (D1: writes no lock), and the two saved candidate recordings compared bitwise | pass, bit-equal. **Any difference stops the round and goes to the coordinator** (attribution: the old build at the final head on one card). Greedy MTP digests on long prompts may differ by rounding (the `m04-spec.md` class) when L2 is bit-equal |
-| 3 | **The MTP-dependent claims re-measured on the new head:** acceptance 3's MTP decode row (RTX 5090 against Strata S-long, 64K/128K/256K, bar min(0.95, r32 − 0.05)); acceptance 4's MTP cells against the card's 33,792 lock, the per-pass cell replaced by MTP decode tok/s ≥ 0.98 (a k change moves ms a pass by construction) and the MTP prefill cells ≥ 0.97 as before; 5(a) on the RTX 5090 | pass, except where the card's arena shrinks: on the RTX 4090 the 1K prefill cell sat at 0.975 and 0.17 GiB of hold costs it ≈ 3% (K2 spike), so D3 adopts a subset or k = 3 only where the candidate itself passes bar 3's prefill cells (measured as served, before adopting) |
+| 3 | **The MTP-dependent claims re-measured on the new head:** acceptance 3's MTP decode row (RTX 5090 against Strata S-long, 64K/128K/256K, bar min(0.95, r32 − 0.05)); acceptance 4's MTP cells against the card's 33,792 lock, the per-pass cell replaced by MTP decode tok/s ≥ 0.98 of today's lock in each cell (a no-regression floor, separate from bar 1's ≥ 1.03 gain; a k change moves ms a pass by construction) and the MTP prefill cells ≥ 0.97 as before; 5(a) on the RTX 5090 | pass, except where the card's arena shrinks: on the RTX 4090 the 1K prefill cell sat at 0.975 and 0.17 GiB of hold costs it ≈ 3% (K2 spike), so D3 adopts a subset or k = 3 only where the candidate itself passes bar 3's prefill cells (measured as served, before adopting) |
 | 4 | **K3, the subset's saving per draft, on the RTX 5090** (resident: no expert slots move, so the saving is the GEMV's alone): on the named plan (acceptance 3's 32K shared-prefix plan at the lock's context), fixed k at the lock's k, the subset against the full head at one config: (Δms a pass) ÷ (drafts offered a pass, equal in both arms by construction) ≥ 0.8 × (the full head's lm_head ms a sub-step, from step 0's profile) × (1 − N/V). **The RTX 5090 must adopt the subset (D3's rule), or K3 fails.** Reported on every other adopting card, net of its arena | pass: the lm_head GEMV scales with its rows (the projection 0.254 ms a sub-step × (1 − N/V)); N is written here at step 4, before the A/B |
 | 5 | **K3, acceptance out of sample**, on every adopting card at its adopted cutoff: tokens per pass with the subset ≥ 0.99 × the full head's, paired over ≥ 8 spans, on (a) D11 natural-text spans excluded from the count, (b) a held-out domain (code: the hard set's coding items and a code corpus span), (c) on the RTX 5090, a copy-heavy cell (`bench/edit_trace.py`'s edit trace, where the hybrid's lookup drafts) — outputs equal per span | (a) ≥ 0.995; (b) ≥ 0.99, the margin least certain (Strata's subset costs it 1.7% at 32K); (c) ≥ 0.99 unless edits begin with tokens outside the set (then D3's hybrid note applies) |
 | 6 | **K3, exact:** CPU — drafter level, each draft equals `ids[argmax(full_logits[:, ids])]` with a subset that excludes the full argmax on some rows (asserted > 0), on the tiny Qwen4 GGUF with its `output.weight` written as Q8_0 (the fixture's tensors are f32 today; the vendored gguf-py quantizes Q8_0, and the gather is type-generic), the bigram rows kept so drafts are accepted; the engine's output equals plain greedy; an identity subset is bitwise the no-subset run (drafts, acceptance counts, snapshot trace). GPU — through `select_kernel` at real shapes (K 2,048, V 248,320, N ≈ 1e5, rows 1..max_seqs), the N-row head's logits equal the full head's at the subset's rows bitwise and the same implementation serves N and V | pass |
@@ -58,7 +58,7 @@ read as the paired ratio pooled over ≥ 8 spans.
 Owner-held bars: none changed. Bar 10's restatement (pre-read page cache), its no-load check and bar 3's
 re-measurement were set by the coordinator on 2026-12-15, before any measurement. Bars 3 (its per-pass cell → MTP
 decode), 4, 5 and 13's statistic were restated in rev 1–2 on the panel's findings, also before any measurement; bar 3's
-metric change alters a coordinator-set bar and **awaits the coordinator's acknowledgement** (asked with rev 2).
+metric change alters a coordinator-set bar and was acknowledged by the coordinator on 2026-12-15.
 
 ## 2. What the spikes found (local records `local/evidence/edge_*.json`)
 
@@ -288,8 +288,11 @@ pins it; AGENTS.md lists it with the shared code outside every `src` (`std/holon
 
 Bar 10's branches, fixed now: P0 = (i)–(iii) and (v); (iv) is taken regardless. If P0 misses 150 s, P1 (an additive warm-up hook: plugins return compile
 thunks, core runs them in a pool, naming no compiler; ≈ 15–20 core lines) is built only if §7's count with it stays ≤
-5,940. If P0 misses and P1 does not fit, the lead escalates with the measured start before building further (the
-options, priced at step 0: P1 with an offsetting core deletion, or bar 10 missed as measured). P2 (recorded
+5,940. If P0 misses and P1 does not fit (coordinator, 2026-12-15): P1 goes in with an offsetting core deletion only if that
+deletion is a genuine simplification a reviewer would accept on its own merits (dead code, duplicated logic, a superseded
+path; no line-golfing, joined statements or core logic moved into a plugin to save lines); otherwise bar 10 is recorded
+as missed with the measured start and P0's breakdown, and P1 waits for the core-budget discussion with bundle B. D9
+(iv)'s ≈ 4–6 s on warm starts is accepted (coordinator, 2026-12-15). P2 (recorded
 specializations replayed) is out of scope.
 
 **D10 — The opt-in long context on 16–24 GB cards is a measured statement, not a lock.** Bar 12's numbers go in the
@@ -431,14 +434,14 @@ noted), and the coordinator's first-use item.
 | 3 | A major, B minor | The relaxed hub refusal fetches dense models that can only fail, and refuses MoE the file tier could serve | D6 "Hub ids": refusal before fetching past VRAM + RAM, refusal right after resolution with no answer; both limits stated |
 | 4 | A major | Bar 2 has no write-nothing path | D1: `propagate --from … --score-only`; bar 2 |
 | 5 | B major | `qwen3_5` is dense; the hook cannot see the checkpoint; `vram` undefined | D6: `lockless(cfg, source, options, *, vram)`, `qwen3_5` out, `vram` = total VRAM |
-| 6 | B major, C major | Bar 10 and §7 collide; the `_score` gate likely fails (instruction-bound) and the 62 s compile then stays serial | D9: `loop_unroll_factor=4` variant, (iii) overlap at bind (plugins only), branches and the escalation fixed; options to the coordinator with rev 2 |
+| 6 | B major, C major | Bar 10 and §7 collide; the `_score` gate likely fails (instruction-bound) and the 62 s compile then stays serial | D9: `loop_unroll_factor=4` variant, (iii) overlap at bind (plugins only), branches fixed; the coordinator's ruling (2026-12-15) in D9 |
 | 7 | C major | D3's rules measured drafting off cannot see the subset's or k's cost; 0.99 relative cannot protect a 0.975 cell | D3: measured as served; adoption requires bar 3's prefill cells on the candidate |
 | 8 | C major | One process building two engines biases the A/B | D3: a fresh process per arm and round, slots recorded, a slot-skewed round rerun |
 | 9 | C major | Bar 4 compares net against gross on offload cards | Bar 4 gated on the RTX 5090, reported elsewhere |
 | 10 | B minor | §7: no cut order | §7: cuts fixed in order |
 | 11 | B minor, A minor | Auto-pick by tokenizer digest reaches Flash-Next and the 27B | D3: the file records its model; only same-model files auto-tried |
 | 12 | B minor | `_warm.py` outside every `src` | D9: shapes no output; AGENTS.md lists it |
-| 13 | B minor | Bar 3's metric change alters a coordinator-set bar | §1: awaiting the coordinator's acknowledgement |
+| 13 | B minor | Bar 3's metric change alters a coordinator-set bar | §1: acknowledged by the coordinator (2026-12-15): a no-regression floor against today's lock |
 | 14 | B minor | D6's entry order with a lock; current locks gain a fallback | D6 "The history": written out, the change stated and tested |
 | 15 | A minor | `AsyncCompileMode`'s `warmup` returns a `FutureKernel` | D9: futures loaded serially after the mode exits |
 | 16 | A minor | `host_budget` would log twice and read outside the pin lock | D6: `platform.host_ram` read silently once |
