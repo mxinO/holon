@@ -1,6 +1,6 @@
 # v1 — Arena tables: QSA's context tables inside the expert arena, 262K by default on every card
 
-Status: **design rev 5b** (2026-12-15). The challenge panel has done six rounds. Its three reviewers cover
+Status: **design rev 5b** (2026-12-15). The challenge panel has done six rounds and two delta checks; all three panels are clean. Its three reviewers cover
 correctness against the code (A), architecture and generality (B), and numerics, performance, memory and
 testability (C).
 
@@ -484,7 +484,7 @@ mean) and the RTX 4090's 1K rule. Bar 3b's 0.985 follows from the ruling on cros
   - **Call 0** (A-m1, round 6). S's lend runs inside `begin()`, after the `lent_call` reset (`ring.py:74`), as call
     0: S's prefix and the step's tail, where it lends one, form one pick mask and one `_unmap`, so the delta records
     follow `_give_back`'s (call, id) order. A lend before the reset would be wiped and leak.
-  - **Held, counted outside R and S** (A-M1, round 6). `begin()` counts each class's held slots with `_held` (the
+  - **Held, counted below `end`** (A-M1, round 6). `begin()` counts each class's held slots with `_held` (the
     empty slots below `end`) in every `Lent`, not only where a tail is lent: today a tail-less `Lent` counts the
     unfiltered `n_before` (`ring.py:80-83`). Where `end` is uncut the two counts are equal.
   - **Each round's picks, counted below `end`** (A-M1, round 6 delta). A round adds to `held` only the picks whose
