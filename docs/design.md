@@ -270,8 +270,9 @@ There is no separate database. The **Registry** is the git history of lockfiles 
 - **One linear history per (model, fingerprint class):** `plans/<model_id>/<class>/<n>.lock`. The newest lock is
   what the engine runs. A lock pins the code of its commit (`(commit, lock)`, §4.6): in the source tree, rolling back
   to an earlier lock means serving its commit. In an install, every older lock pins other code, so `holon serve`
-  serves the newest lock that pins the installed code, and its supervisor falls back to defaults, not to an earlier
-  lock, when a start fails (release design D2). With the optional layer (§10), a host's history is
+  serves the newest lock that pins the installed code (else an outdated one, unverified, below), and its supervisor
+  falls back to serving without a lock (defaults, or the model plugin's `lockless` answer), not to an earlier lock,
+  when a start fails (release design D2). With the optional layer (§10), a host's history is
   main's locks plus host-local promotion commits on top; when the host pulls a new main, the supervisor re-runs
   propagation from its own newest lock (so promotions are carried forward or dropped by the same checked
   transition), or a promotion is upstreamed to main by PR.

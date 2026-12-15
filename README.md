@@ -97,7 +97,9 @@ toolchain; then the same SM; then a class whose VRAM fits in this card's, the ne
 96 GB, borrows the RTX 5090's lock with every expert resident, not the RTX 5080's offload); then the same toolchain. A
 borrowed lock's settings apply as they are and its kernel pins become preferences (a provider that cannot run here falls
 back to the default choice, logged). It was not verified on this card. If it does not start with a plugin or memory
-error, the server falls back to defaults at once. A borrowed lock pins the host RAM of the lock it borrows (Host RAM
+error, the server falls back at once to serving without a lock (defaults; for a checkpoint larger than the card, its
+model plugin's `lockless` answer). A lock pinning other code than is installed (outdated) is served unverified, starting
+once: any failed start falls back the same way. A borrowed lock pins the host RAM of the lock it borrows (Host RAM
 above): on an RTX 4090, for example, the Qwen3.8-27B UD-IQ3_S borrows the RTX 5080's lock and its KV tier.
 
 **Served without a lock** (defaults, logged): every other checkpoint of these architectures, for example
@@ -362,9 +364,10 @@ lock's is warned about and that lock not used.
   `--host-memory BYTES` sets the budget. A start whose pools do not fit is refused once with the bytes they need and
   what to do. One `holon serve` of a user at a time reads the RAM and pins (`~/.cache/holon/pin.lock`): a second start
   waits for the first to be ready; two users' starts at the same moment are not serialized.
-- **Ignore the lock:** `holon serve <model> --no-lock` serves defaults (`plans/defaults.toml`: the grammar processor)
-  and your flags. Use it if a start hangs: the server tries a start that fails other than with a plugin or memory
-  error 4 times, each up to 600 s, before falling back to defaults.
+- **Ignore the lock:** `holon serve <model> --no-lock` serves without a lock: defaults (`plans/defaults.toml`: the
+  grammar processor) and your flags; a checkpoint larger than the card as its model plugin answers (`lockless`).
+  Use it if a start hangs: the server tries a start that fails other than with a plugin or memory error 4 times,
+  each up to 600 s, before falling back to serving without a lock.
 - **Change or delete one key of the lock:** dict flags merge per key, and `key=` (empty value) deletes the lock's
   setting: `holon serve <model> --plugin-options kv.format=` serves the default KV format, and
   `holon serve <model> --slots logits_processor=` deselects the grammar processor.
@@ -596,7 +599,7 @@ The Qwen3.8-27B locks of the RTX 5080 and RTX 5090 keep a host level under the p
 to 16 GiB of pinned host RAM, and a request whose prefix is there loads them back instead of recomputing that part of
 its prompt. The locks also checkpoint the hybrid's recurrent state at branch points and at the end of each answer
 (`recurrent.policy` `prompt_end,branch,answer:1`). On a host with less RAM free the level takes what is left (logged),
-down to its floor; below it the server falls back to defaults, without a tier.
+down to its floor; below it the server falls back to serving without a lock, without a tier.
 
 Qwen4-35B-A3B's locks keep one too, sized for an agent that runs subagents (`docs/dev/v1-qwen4-agents.md`): 8 GiB on the
 RTX 5080, 4090 and 3090 and on the RTX 5090, half of it for KV pages (the offload cards' VRAM holds about one context;
