@@ -441,11 +441,19 @@ naming `TMPDIR`). D9 (iv) and bar 10's check are the coordinator's requirement a
 - **R6 — start time:** P0 may miss if D9 (ii)'s gate fails and (iii)'s overlap does not hide the 62 s compile; P1
   depends on §7's margin (the escalation fixed in D9). D9 (iv) adds ≈ 4–6 s to every cached start, the price of no
   load while serving. The cold page cache is reported only.
-- **Deferred:** K2 and its two recorded terms (bundle B); **K3-k3 (bundle B):** a draft vocabulary that meets bar
-  5 (a) at k ≥ 3: a larger file (the K = 100K class), or a per-k file the tune chooses (§11: both k = 3 cards miss at
-  N = 85,457, both k = 2 cards pass); the first-use module load of `_paged_prefill` in a fresh
-  process's first request (K2 spike: 28–46 ms, a load, not a compile; for the first-use work); an index-gather GEMV
-  for the subset (0 extra bytes; if the offload cards decline); a re-quantized smaller subset head; P2.
+- **Deferred:** K2 and its two recorded terms (bundle B), with **the RTX 4090's 1K prefill/decode bimodality** folded
+  into its nsys work, starting from §11's per-span table of 2.lock (where the subset alone took 1K prefill to 0.899);
+  **K3-k3 (bundle B):** a draft vocabulary that meets bar 5 (a) on fresh out-of-sample spans at any k (§11: the k = 3
+  cards miss on 5 (a)'s spans, and the RTX 5090 at k = 2 misses on the two out-of-sample spans measured), chosen on
+  spans disjoint from those it is judged on: a larger file (the K = 100K class), or a per-k file the tune chooses.
+  With it, for the tools: D3's rule gains a tokens-per-pass floor (subset ÷ full head ≥ 0.995 per context; the A/B
+  rows carry it), which today's larger-gain rule lacks (it chose `caad4a71`); `draft-vocab --rank-below K` writes step
+  4c's rank prior and its `prior` field (built by an untracked script this time), and `vocab.cutoff` leaves the
+  prior's count-1 ids out of its emission share; **D3's guard on ≥ 8 spans (bundle B, tools):** the A/B's prefill
+  floor read 3 spans and passed the RTX 4090's subset that 8 spans overturned (§11); the first-use module load of
+  `_paged_prefill` in a fresh process's first request (K2 spike: 28–46 ms, a load, not a compile; for the first-use
+  work); an index-gather GEMV for the subset (0 extra bytes; if the offload cards decline); a re-quantized smaller
+  subset head; P2.
 
 ## 10. Review log
 
@@ -607,9 +615,10 @@ recorded first launch also loaded in that warm-up (D9 (iv); asserted in the two-
   re-measured lock.
 - The A/B's prefill floor defaults to the lock being tuned (a general no-regression floor); step 5 passes
   `--prefill-ref` with the card's 33,792-token lock on all four cards, run in a748c69c's tree
-  (`--prefill-ref-python`), so the floor is D3's. `offload_ctx` runs one `--model` for every arm, so the reference arm
-  serves the new build's shard under that lock in a748c69c's tree, not the old build: the floor is a748c69c's code at
-  its lock's settings, which is the regression D3 guards.
+  (`--prefill-ref-python`), so the floor is D3's. At step 5 `offload_ctx` ran one `--model` for every arm (95aecc23
+  later gave each arm its own), so the reference arm served the new build's shard under that lock in a748c69c's tree,
+  not the old build: the floor is a748c69c's code at its lock's settings, which is the regression D3 guards. Follow-up
+  for the tools: `tune --prefill-ref` could pass the reference lock's own build as its arm's `model`.
 - Step 4's count (D3; records `local/evidence/edge_draft_vocab_*.json`, local): 1,335,296 emissions on 163 prompts
   plus 327,680 held out on 40, on the RTX 5090, the new build, as the lock serves (CUDA graphs, the hybrid drafter).
   Deviations: the new build has no lock and `draft-vocab` takes no `--class`, so it ran `--no-lock` with the RTX
@@ -669,9 +678,15 @@ recorded first launch also loaded in that warm-up (D9 (iv); asserted in the two-
       | `62dfc2f6` | 85,457 | 0.997 / 0.997 / 0.997 | 1.059 | 27 / 27 |
       | `f70196fa` | 106,255 | 1.000 / 1.000 / 0.997 | 1.051 | 27 / 27 |
 
-      The prefill floor held in every arm (`62dfc2f6`: 1.003 / 1.003 / 1.001). The rule (the smallest file with
-      ≥ 0.995 at all three that gains decode) ships `62dfc2f6`, the only file in `vocab/`, so every card's tune A/Bs it
-      alone.
+      The prefill floor held in every arm (`62dfc2f6`: 1.003 / 1.003 / 1.001). Step 4c's rule (the smallest file
+      with ≥ 0.995 at all three that gains decode) ships `62dfc2f6`, the only file in `vocab/`, so every card's tune
+      A/Bs it alone.
+    - Accepted deviation: that rule is the coordinator's, not D3's. D3's (`ab.choose`, the larger decode gain) adopted
+      `caad4a71` in the same session, which misses bar 5 (a); D3's rule has no tokens-per-pass term, so a `vocab/`
+      holding several files could pick one under the bar (§9, K3-k3).
+    - The file was chosen on bar 5 (a)'s own spans: the A/B ran at `offload_ctx`'s defaults (spans 0–2), the spans
+      step 4 excluded from the count. K was chosen out of sample; the file was not. So 5 (a) on the k = 2 cards is
+      in-sample to the file choice, and `f70196fa`'s 1.000 / 1.000 / 0.997 is on the same spans (bar 5 (a) below).
   - Verification is greedy over the target's logits, so drafts change only how many tokens a verify pass carries. The
     differing outputs above are that width's numerics moving an argmax at a near-tie. Acceptance confirmed this at
     the logits; see the divergence entry below.
@@ -691,44 +706,141 @@ recorded first launch also loaded in that warm-up (D9 (iv); asserted in the two-
     | full head against `62dfc2f6` | span 4096/3, token 139 | 0.023 / 0.18 |
     | speculation off against on | three spans | 0.054, 0.075, 0.618 |
 
-    Every difference is a near-tie: the arms' logits differ because verify passes of other widths wrote the earlier
-    KV.
-- **Bar 5's "outputs equal per span" clause** (coordinator, 2026-12-15): kept as written. Each difference below is a
-  near-tie, and the evidence above shows speculation on and off differ without the subset.
+    Each vocabulary difference is a near-tie: one of its two arms' gaps is ≤ 0.04, the other ≤ 0.18. The
+    speculation-off gaps were measured under the speculating arm's verify width only, and 0.618 is not a
+    near-tie. The arms' logits differ because verify passes of other widths wrote the earlier KV.
+- **Bar 5's "outputs equal per span" clause** (coordinator, 2026-12-15): kept as written. The differences below were
+  not gap-measured; the evidence above shows speculation on and off differ without the subset.
   - 5 (a): met, 27 of 27 span-rounds on every card's tune A/B.
   - 5 (b) on the RTX 5090: **missed on 8 of 214 spans** (3.7 %), over all three held-out pools. Tokens per pass
-    passes at 0.9969; on the 58-span set the other cards run, it is 0.9971 with outputs equal on 58 of 58.
+    passes at 0.9969; on the RTX 4090/5080's 58-span set, it is 0.9971 with outputs equal on 58 of 58.
   - 5 (c) on the RTX 5090: **missed on 1 of 24 requests**. Tokens per pass passes at 0.9989.
   - On the 8 spans of 5 (b): both arms are deterministic, and plain greedy equals the subset on 1, follows the full
     head further on 2, and parts from both on 5.
 - Follow-up for future bars: per-span output equality across verify widths is not a test of drafting correctness; it
   measures numerics. A drafting change is judged by tokens per pass and the bounded judge (m04-spec's contract).
-- Bar 5 (a) is recorded as **missed on the RTX 4090 and the RTX 5080, each at its adopted k = 3** (coordinator,
-  2026-12-15). **The pattern: both k = 3 cards miss, and both k = 2 cards pass** (RTX 5090 0.9968, RTX 3090 0.9991).
+- Bar 5 (a) is recorded as **missed on the RTX 4090 (2.lock) and the RTX 5080, each at its adopted k = 3**
+  (coordinator, 2026-12-15). On bar 5 (a)'s 3-span set, both k = 3 cards miss and both k = 2 cards pass (RTX 5090
+  0.9968, RTX 3090 0.9991); that set also chose the file (step 4c), so the passes are in-sample to that choice.
 
   | card (k) | tokens per pass 1K / 4K / 32K | decode with the subset | equal outputs | expert slots |
   |---|---|---|---|---|
   | RTX 4090 (3) | 0.9942 / 1.0035 / **0.9862** (1K also under) | 1.088 (≥ 1.06 at 32K) | 27 / 27 | 130 fewer |
   | RTX 5080 (3) | 0.9967 / 1.0000 / **0.9910** | 1.079 (1.054 at 32K) | 27 / 27 | 146 fewer |
 
-  Both adoptions stand: decode gains in every round and context net of the subset head's arena, outputs are equal,
-  and prefill holds against the reference lock. Our reading, not measured: at k = 3 the third draft rides on two
-  earlier drafts, so an out-of-set token ends a longer chain and costs more of each pass. The bar is kept as written.
-  Changing it per (card, k) after the result would move it, and re-tuning the vocabulary at k = 2 would give up
-  k = 3's measured decode gain. The fix is bundle B's (§9, "K3-k3"). Such a file, `f70196fa` (N = 106,255), gave
-  1.000 / 1.000 / 0.997 on the RTX 5090 at k = 2.
+  Acceptance's wider spans (bar 1b's K3 rows, the subset against the full head, as served):
+
+  | card (k) | spans | tokens per pass 1K / 4K / 32K |
+  |---|---|---|
+  | RTX 5090 (2) | 0–5 | 0.9942 / **0.9921** / 0.9985 (1K also under 0.995) |
+  | RTX 3090 (2) | 0–7 | 1.0000 / 1.0000 / 1.0000 |
+  | RTX 5080 (3) | 0–7 | 0.9954 / 1.0000 / **0.9926** |
+  | RTX 4090 (3), 2.lock | 0–7 | **0.9862** / 0.9943 / **0.9774** |
+
+  On the RTX 5090 the shortfall is two spans, 1024/3 at 0.970 and 4096/3 at 0.967, the only spans measured that lie
+  wholly out of the count's sample (inside the excluded span 32768/2); 4096/3 is also its one span with unequal
+  outputs. Spans 3–5 are otherwise 58–93 % counted text, and spans 0–2 alone in that session give 0.9971 / 0.9971 /
+  0.9970. So out of sample the RTX 5090 at k = 2 falls short too, on two spans, and a k = 3 / k = 2 pattern is not
+  shown. Our reading, not measured: at k = 3 the third draft rides on two earlier drafts, so an out-of-set token ends
+  a longer chain and costs more of each pass.
+
+  The RTX 5080's adoption stands: decode gains in every round and context net of the subset head's arena, outputs are
+  equal, and prefill holds against the reference lock (bar 3b at acceptance below). The RTX 4090's subset was
+  withdrawn at acceptance (the next entry). The bar is kept as written: changing it per (card, k) after the result
+  would move it, and re-tuning the vocabulary at k = 2 would give up k = 3's measured decode gain. The fix is bundle
+  B's (§9, "K3-k3"). A larger file, `f70196fa` (N = 106,255), gave 1.000 / 1.000 / 0.997 on the RTX 5090 at k = 2, on
+  the selection spans.
+- **The RTX 4090's subset, overturned at acceptance** (coordinator, 2026-12-15). The tune adopted it on the A/B's
+  3-span prefill guard (spans 0–2: 1.074 of the reference lock), where only span 2 was slow. On acceptance's 8 spans,
+  2.lock's 1K MTP prefill was 0.877 of the reference lock's (bar 3b, under 0.97 in every round; 4K 0.979, 32K 0.983),
+  and the subset caused it: with the subset off (k = 3 alone) 1K prefill is 0.976 of the reference, and the subset's
+  own cost is 0.899 at 1K (1.000 / 0.998 at 4K / 32K), with outputs, routed experts and expert hits identical. The RTX
+  5080's subset costs no prefill (0.999 / 1.001 / 1.001). The RTX 4090 therefore ships lock 3: 2.lock's engine
+  settings at k = 3 without the subset, written with those settings as flags (`tune --from` and `--draft-options`
+  cannot unset a planned option; follow-up for the tools), its step cost re-measured, L2 passing as locks 1 and 2,
+  and `propagate --verify` identical over 3 runs. Lock 3 is the card's newest, so bar 5 no longer applies to it, and
+  2.lock is history.
+  - 2.lock's 1K MTP prefill per span (tok/s, acceptance's round 2; L under 4,250, H above; the starting evidence of
+    bundle B's bimodality item, §9):
+
+    | arm | expert slots | slow spans | spans 0–7 |
+    |---|---|---|---|
+    | today's lock (8.lock) | 17,066 | 2 / 8 | 4511H 4694H 3733L 4126L 4591H 4649H 4645H 4625H |
+    | the reference (6.lock, 33,792) | 17,076 | 3 / 8 | 4548H 4763H 3772L 4190L 4655H 4711H 4713H 4231L |
+    | 2.lock, subset off (k = 3 alone) | 16,932 | 2 / 8 | 4615H 3651L 4419H 4468H 4469H 4494H 3969L 4465H |
+    | 2.lock on the old shard (K1 alone) | 16,792 | 4 / 8 | 4527H 3936L 4311H 4374H 3939L 4241L 4424H 3596L |
+    | 2.lock | 16,792 | 6 / 8 | 4526H 3922L 3943L 4191L 4028L 4420H 3910L 4006L |
+
+    The levels cluster at about 3.6–3.7K, 3.9–4.0K, 4.1–4.25K, 4.3–4.5K and 4.6–4.8K tok/s, not two modes. Fewer
+    slots loosely means more slow spans but does not decide them: 2.lock and its old-shard arm have equal slots and
+    differ in which spans are slow, and on span 2 2.lock is slow (3,943) where k = 3 alone is not (4,419) at equal
+    routed experts, hit rate (0.997 / 0.998) and least free memory. The drop is deterministic per (config, span), and
+    only the RTX 4090 shows it.
 - The tune records a new lock's snapshot at its predecessor's stored state-pool bytes (same class), so traces stay
   comparable across a history. It does not re-measure them, or check headroom, when an adoption grows an arena: the
   MTP arena grew 312 → 328 slots on the RTX 4090, and the subset head took arena space on every adopting card.
   - Measured headroom, served start and under `--verify` at the stored pools: RTX 5090 1.92 / 1.39 GiB, RTX 4090
-    0.78 / 1.37 GiB, RTX 5080 0.55 / 0.85 GiB. On the RTX 4090 the engine child was the only CUDA process of a served
-    start.
+    (2.lock) 0.78 / 1.37 GiB, RTX 5080 0.55 / 0.85 GiB; RTX 3090 0.78 GiB served (pools 19.33 against the stored
+    19.461 GiB; under `--verify` not measured). On the RTX 4090, 5080 and 3090 the engine child was the only CUDA
+    process of a served start: the serving parent holds no CUDA context.
   - A served start sizes its own pools (free − peak − slack) and never reads the stored bytes, so the users' risk is
     the engine's own sizing.
   - Follow-up for the tools: re-measure the pools, or assert headroom, when an adoption changes an arena.
 - The A/B reads expert slots from `offload_ctx`'s per-run worker logs, because its record cuts lines at 240
   characters; follow-up for bench: record each arm's slots in its rows, and let the tools read the row.
 - D2's `check_locks` test lives in `tools/tests/test_propagate.py`.
+- The RTX 5090's 2.lock pins `mtp.vocab` `27e46ded`, removed by 46067af7, so `--from` or an explicit path to that lock
+  fails at the drafter's build. Serving reads only a history's newest lock (3.lock), and `check_locks --release`
+  checks only those.
 - The tiny Qwen4 has no GPU path (no gated-delta kernel at its head size), so bar 6's GPU half is the glue and N-row
   head tests at real shapes; end-to-end subset drafting on a GPU is run with the real model (step 4 and acceptance), as
   are the real-model `draft-vocab` count on two cards and the tune's A/B end to end.
+- **Acceptance (step 6, 2026-12-15).** Local records: `local/evidence/edge_accept_{rtx-5090,rtx-4090_rtx-5080,
+  rtx-3090_rtx-a5000}.md` and `edge_accept_suite.json`.
+  - Setup: the head at f8222385 (bench and a tools test then moved to 95aecc23, no unit or lock), against today's
+    locks at 4459d329 and the 33,792-token reference locks at a748c69c, each arm in its own tree and venv, as served
+    from its lock (`--auto`). Locks: RTX 5090 3.lock (k = 2 with the hybrid, the subset), RTX 5080 2.lock (k = 3, the
+    subset), RTX 3090 2.lock (k = 2, the subset), RTX 4090 2.lock (k = 3, the subset; superseded, above). Statistics as
+    §1: ABBA, 3 rounds, `--corpus qwen4`, spans 0–5 on the RTX 5090 and 0–7 elsewhere, clocks screened before and
+    after; no median fell within 0.003 of a bar. The reference arm ran the old build under its own lock, except on the
+    RTX 5090 (the new shard, as the tune's floor). The harness was the head's `bench/offload_ctx.py` with a per-arm
+    `model`, drafts offered per pass and the imported file recorded (local diffs; their function is a subset of
+    95aecc23's), and the tree's at 95aecc23 for bar 5 (b) on the RTX 3090 and 5090.
+  - Bars 1, 1b, 3a and 3b, medians of 3 rounds at 1K / 4K / 32K:
+
+    | card | 1: decode, new / today's lock (≥ 1.03) | 1b: K1 alone | 1b: K3 alone | 3b: prefill, new / reference (≥ 0.97) |
+    |---|---|---|---|---|
+    | RTX 5090 | 1.087 / 1.098 / 1.099 | 1.031 / 1.046 / 1.039 | 1.061 / 1.059 / 1.059 | 1.006 / 1.010 / 1.014 |
+    | RTX 5080 | 1.106 / 1.128 / 1.136 | 1.116 / 1.141 / 1.125 | 1.075 / 1.072 / 1.061 | 0.979 / 0.987 / 0.995 |
+    | RTX 3090 | 1.056 / 1.082 / 1.134 | 0.998 / 1.025 / 1.078 | 1.064 / 1.065 / 1.057 | 0.974 / 0.987 / 1.000 |
+    | RTX 4090, 2.lock | 1.120 / 1.231 / 1.240 | 1.085 / 1.196 / 1.206 | 1.082 / 1.083 / 1.079 | **0.877** / 0.979 / 0.983 |
+
+    K1 alone is the new shard against the old at the new lock's config; K3 alone the subset on against off. Bar 3a's
+    acceptance 4 cells are bar 1's ratios (≥ 0.98): met everywhere. The RTX 3090's 1K prefill is 0.0039 above its
+    bar. Absolute MTP decode at 1K / 4K / 32K, tok/s: RTX 5090 402 / 420 / 406, RTX 5080 240 / 240 / 235, RTX 3090
+    204 / 233 / 232.
+  - Bar 3a, acceptance 3's MTP decode row (RTX 5090 against Strata S-long, 32K-primed shared prefix, 8 tails): r32
+    1.005, so the bar is 0.95; 64K 1.137, 128K 1.152, 253,952 tokens 1.099. Met.
+  - Bar 2: met on all four cards in step 5 (both builds' recordings tensor-equal at one config; each lock 1's
+    `[engine]` and `[sites]` equal today's lock's).
+  - Bar 4: 0.165 ms a draft against 0.133 (predicted 0.167), on the named plan at fixed k = 2, `drafters.mtp` alone so
+    that 2.000 drafts are offered a pass in both arms; tokens per pass equal, outputs equal on 8 of 8. Met.
+  - Bar 5 (b), tokens per pass, subset ÷ full head (≥ 0.99): RTX 5090 0.9969 over 214 spans (LMCache 0.9952, the
+    reserved files 0.9992, the hard set's code items 0.9975), 0.9971 over the RTX 4090/5080's 58; RTX 5080 0.9960
+    over 58 (0.9935 / 1.0000 / 0.9939); RTX 3090 0.9983 over its own 62 (0.9964 / 0.9996 / 0.9985), outputs 62 of
+    62. Met; the outputs clause is above. Bar 5 (c) (RTX 5090): 0.9989. Met.
+  - Bars 7–9 (RTX A5000) and 11 (RTX 3090): met as predicted. 7: the hub id and the local path start lockless with no
+    failed load first, context 32,768, offloading logged; 7 (b) under a host-memory limit below the expert bytes is
+    refused once with kind "memory" and the spill entry serves, no OOM kill; lockless 1K decode 100.1 tok/s, 0.564
+    of the RTX 3090's lock on the same card. 8: one load of the stale lock, then its lockless fallback serves. 9: a
+    real CUDA OOM at load is one load and exits in 74 s. 11: a 134-byte `TMPDIR` and `--max-seqs 4` each start and
+    serve.
+  - Bar 12 (reported), the RTX 5080 at `--max-model-len 262144` against its lock as served (131,072): prefill 0.975 /
+    1.000 / 1.001 and decode 0.994 / 0.994 / 0.990 off; prefill 0.961 / 0.999 / 1.001 and decode 0.989 / 0.981 /
+    0.983 with MTP. It starts with no clamp and 557 MiB free, and serves a 253,952-token request: 40.3 s to the first
+    token, decode 170.5 tok/s.
+  - Bar 10's no-load check on the RTX 3090: no request loads a module after a full start or a cached one; the cached
+    start's replayed warm-up takes 4.1 s against the full 28.4 s; the first start is ready at 298 s.
+  - Bar 13: the suite ratio 0.9982 over 2,045 shared ids (4 ABAB rounds, at 7c9b94cc); the branch's 44 new tests take
+    13.27 s. Later commits add one test id (under a second) and extend two existing tests. Core 5,861 lines, ABI 1.13
+    (additive); `run_all.sh` and `check_locks --release` green. Met.

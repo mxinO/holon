@@ -488,11 +488,14 @@ unsloth's UD-Q4_K_XL quantization of Qwen4-35B-A3B (`unsloth/Qwen4-35B-A3B-GGUF`
 MTP head, and the PLE table), text only. `holon serve unsloth/Qwen4-35B-A3B-GGUF` picks the file and this card's lock:
 on the RTX 5080, RTX 4090 and RTX 3090 the experts are offloaded and the most used cached in VRAM, on the RTX 5090 they
 are all resident; every lock keeps the PLE table and the token embeddings in pinned host RAM, serves two sequences at
-once (four on the RTX 5090) at the context below, drafts two tokens a step with the head in the file (no separate pack;
-on the RTX 5090 a lookup into the request's own context takes over, up to six tokens, where a reply copies it), selects
-the grammar processor and keeps a host state tier ([KV tiers](#kv-tiers)), so that an agent's conversations resume where
-they left off instead of re-reading their prompts (`docs/dev/v1-qwen4-35b.md` §12, `docs/dev/v1-qwen4-agents.md`,
-`docs/dev/v1-qwen4-lookup.md`).
+once (four on the RTX 5090) at the context below, drafts with the head in the file (no separate pack), two tokens a step
+(three on the RTX 5080 and RTX 4090; on the RTX 5090 a lookup into the request's own context takes over, up to six
+tokens, where a reply copies it), on the RTX 5090, 5080 and 3090 from a draft vocabulary of 85,457 tokens (counted model
+output and the tokenizer's frequent ids; `mtp.vocab`: a smaller output head for the drafts, which changes only how many
+drafts a verify pass accepts; `--plugin-options mtp.vocab=` drafts over the full vocabulary;
+`docs/dev/v1-draft-start.md`), selects the grammar processor and keeps a host state tier ([KV tiers](#kv-tiers)), so
+that an agent's conversations resume where they left off instead of re-reading their prompts (`docs/dev/v1-qwen4-35b.md`
+§12, `docs/dev/v1-qwen4-agents.md`, `docs/dev/v1-qwen4-lookup.md`).
 
 - **Long context** (`docs/dev/v1-long-context.md`): the RTX 5090's lock serves the model's native 262,144 tokens with
   the KV in VRAM (`qsa.kv=device`), one 262K conversation at a time; `--plugin-options qsa.kv=host` streams the KV from
@@ -677,10 +680,11 @@ outside the HF cache is hashed once to find its lock; the hash is remembered in 
   Qwen3.8-27B snapshot traces at the same lock, both within the judge's L2 budget (`docs/dev/release.md` §19.1), and
   so did Qwen4-35B-A3B's (`docs/dev/v1-qwen4-35b.md` §12).
 - **Speculation is bounded, not bitwise:** a speculating lock emits only the model's own greedy choices, but the
-  width of a verify pass (how many drafts it checks) moves a logit's last bits. At a near-tie, its reply can part from
-  plain greedy decoding's, or from another drafter's. On the RTX 5090's Qwen4-35B-A3B lock, turning speculation off
-  changed the reply on all 18 raw-text spans measured, first at tokens 1–80. Every first difference examined was at
-  a top-2 logit gap of 0.02–0.62 (`docs/dev/v1-draft-start.md` §11). The judge checks speculation within bounds
+  width of a verify pass (how many drafts it checks) moves a logit's last bits. Where the top two logits are close,
+  its reply can part from plain greedy decoding's, or from another drafter's. On the RTX 5090's Qwen4-35B-A3B lock,
+  turning speculation off changed the reply on all 18 raw-text spans measured, first at tokens 1–80. Every first
+  difference examined was at a top-2 logit gap of 0.02–0.62 under the speculating arm's verify width
+  (`docs/dev/v1-draft-start.md` §11). The judge checks speculation within bounds
   (`holon_judge bounded`).
 - **No authentication:** the server checks no API key; do not expose it beyond a trusted network.
 - **Every start compiles FlashInfer's CuTe DSL norms** in memory (about 1 s; First start).
