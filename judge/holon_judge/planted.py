@@ -2985,22 +2985,24 @@ def readahead_wait_after_tiered() -> Iterator[collections.Counter]:
 
 @contextlib.contextmanager
 def readahead_slot_reused() -> Iterator[collections.Counter]:
-    """D8g: layer g + DEPTH's read-ahead set (layer g's set's rows) requested as layer g's lists come back, before its
-    hits' copies from those rows ran."""
+    """D8g: layer g + DEPTH's read-ahead set (layer g's set's rows) requested as layer g's lists come back, and waited
+    before its hits' copies from those rows run (on the control stream they follow): the rows are overwritten first on
+    any file system and load, not only where the I/O worker lands them within a copy's delay."""
     from holon_std.tiered import store as tiered
     from holon_std.tiered.resolver import _Beside
 
     fired, early = collections.Counter(), set()
 
-    def load(f):
-        def run(self):
-            fresh, parts = self.parts is None, f(self)
+    def start(f):
+        def run(self, p):
             s, g = self.store, self.resolver.group
-            if fresh and s._ahead and g + tiered.DEPTH < s.borrowing_groups and self.lists["n_hit"].max() > 0:
+            if (p == 0 and self.parts is None and s._ahead and g + tiered.DEPTH < s.borrowing_groups
+                    and self.lists["n_hit"].max() > 0):        # (a fresh call's first copies, `load`'s)
                 fired["calls"] += 1
                 s.read_ahead(g + tiered.DEPTH)
+                s.io.wait(s.ahead_slots[g + tiered.DEPTH])
                 early.add((s.step, g + tiered.DEPTH))
-            return parts
+            return f(self, p)
         return run
 
     def read_ahead(f):
@@ -3008,7 +3010,7 @@ def readahead_slot_reused() -> Iterator[collections.Counter]:
             if (self.step, g) not in early:
                 return f(self, g)
         return run
-    with _beside_patched({(_Beside, "load"): load, (tiered.TieredStore, "read_ahead"): read_ahead}, fired):
+    with _beside_patched({(_Beside, "start"): start, (tiered.TieredStore, "read_ahead"): read_ahead}, fired):
         yield fired
 
 
