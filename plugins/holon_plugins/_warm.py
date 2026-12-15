@@ -24,7 +24,7 @@ def compile_all(warmups: Iterable[Callable[[], object]]) -> list:
     # (ignore_errors: the mode's exit then always unsets it, where a failed compile left it set; `result` raises it)
     with ThreadPoolExecutor(WIDTH) as pool, triton.AsyncCompileMode(pool, ignore_errors=True):
         kernels = [w() for w in warmups]          # a FutureKernel each (or a cached kernel), finalized at the exit
-    return [k.result() if isinstance(k, triton.runtime._async_compile.FutureKernel) else k for k in kernels]
+    return [k.result() if hasattr(k, "result") else k for k in kernels]     # (a future's kernel; it raises a failure)
 
 
 def warm(warmups: Iterable[Callable[[], object]]) -> None:
@@ -39,13 +39,13 @@ class Background:
     (and raises)."""
 
     def __init__(self, device: torch.device, warmups: list[Callable[[], object]]) -> None:
-        index = device.index if device.index is not None else torch.cuda.current_device()
+        index = device.index if device.index is not None else triton.runtime.driver.active.get_current_device()
         self._thread = threading.Thread(target=self._run, args=(index, warmups), daemon=True)
         self._thread.start()
 
     @staticmethod
     def _run(device: int, warmups: list[Callable[[], object]]) -> None:
-        torch.cuda.set_device(device)           # (a new thread's current device is the first)
+        triton.runtime.driver.active.set_current_device(device)     # (a new thread's current device is the first)
         try:
             compile_all(warmups)
         except Exception:  # noqa: BLE001, S110 — the first-call warm compiles it again, and raises
@@ -53,3 +53,5 @@ class Background:
 
     def join(self) -> None:
         self._thread.join()
+
+    shutdown = join                             # (the engine's close: no compile outlives it, e.g. an in-process arm)
