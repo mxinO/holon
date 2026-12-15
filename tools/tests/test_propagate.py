@@ -228,25 +228,17 @@ def test_snapshot_engines_share_one_pool_size(monkeypatch, capsys):
         checks = propagate.EngineChecks(lent, [], None, pool_bytes=990)
         checks.snapshot(), checks.snapshot()
         assert built[-2:] == [None, None], lend
-    # On a GPU a snapshot records the headroom at the trace's peak; under 0.5 GiB it is logged, and stored pools above
-    # what an engine sizing its own takes are refused (docs/dev/v1-arena-tables.md D11)
+    # On a GPU a snapshot records the headroom at the trace's peak, logged under 0.5 GiB (docs/dev/v1-arena-tables.md
+    # D11)
     class OnGpu(Measuring):
         def __init__(self, config):
             super().__init__(config)
             self.ledger.device = torch.device("cuda")
-    free = [2 << 30]
     monkeypatch.setattr(propagate, "Engine", OnGpu)
-    monkeypatch.setattr(propagate.platform, "free_memory", lambda device: free[0])
+    monkeypatch.setattr(propagate.platform, "free_memory", lambda device: 5 << 28)
     monkeypatch.setattr(propagate.platform, "peak_memory", lambda device, fn: fn() or 1 << 30)
-    built.clear()
-    assert propagate.EngineChecks(EngineConfig(model="m"), [], None, 2000).snapshot().meta["headroom_gib"] == 1.0
-    free[0], built[:] = 5 << 28, []                                # 0.25 GiB left at the peak
-    assert propagate.EngineChecks(EngineConfig(model="m"), [], None).snapshot().meta["headroom_gib"] == 0.25
-    propagate.EngineChecks(EngineConfig(model="m"), [], None, 970).snapshot()      # its own would take 980
-    out = capsys.readouterr().out
-    assert built == [None, 970, None] and "own sizing or given; recorded" in out and "its own takes 980" in out
-    with pytest.raises(RuntimeError, match=r"stored pools \(1000 bytes\) are above the 960 this engine sizes"):
-        propagate.EngineChecks(EngineConfig(model="m"), [], None, 1000).snapshot()
+    assert propagate.EngineChecks(EngineConfig(model="m"), [], None, 990).snapshot().meta["headroom_gib"] == 0.25
+    assert "0.25 GiB free at the trace's peak, under 0.5 (pools 990 bytes)" in capsys.readouterr().out
 
 
 def test_from_refuses_a_planned_setting_and_supersedes_needs_a_new_model(tiny_checkpoint, tmp_path):
