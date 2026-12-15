@@ -229,12 +229,38 @@ def test_snapshot_engines_share_one_pool_size(monkeypatch):
 
 
 def test_from_refuses_a_planned_setting_and_supersedes_needs_a_new_model(tiny_checkpoint, tmp_path):
-    """D1: beside `--from` the lock's plan is the config, so a flag for a planned setting is refused (the not-planned
-    ones the procedure passes stay); D2: `--supersedes` marks an old build only from a new build's first lock."""
+    """D1: beside `--from` the lock's plan is the config, so a flag for a planned setting or a kernel pin is refused
+    (the not-planned ones the procedure passes stay), and the plan built must have the lock's engine settings and
+    sites before any snapshot or L2 runs (bar 2), else nothing is written; D2: `--supersedes` marks an old build only
+    from a new build's first lock."""
+    from holon_tools.__main__ import _Against
+
     lock = tmp_path / "1.lock"
     with pytest.raises(SystemExit, match="the lock's plan sets the engine; drop --max-step-tokens, --page-size"):
         main(["propagate", str(tiny_checkpoint), "--from", str(lock), "--memory-fraction", "0.5",
               "--max-step-tokens", "8", "--page-size", "4"])
+    with pytest.raises(SystemExit, match="drop --kernels$"):
+        main(["propagate", str(tiny_checkpoint), "--from", str(lock), "--kernels", "qlinear=kernels.ggml_cuda"])
+    plan = Plan("org/m@1", "cpu/x", "r", "c1", "none", {}, {"a/qlinear@2": Binding("p")},
+                {"page_size": 16})
+    lock = locks.append(tmp_path / "plans", Lock(plan))
+
+    class Checks:
+        def __init__(self, built):
+            self.built = built
+
+        def plan(self):
+            return self.built
+
+        def snapshot(self):
+            raise AssertionError("ran a snapshot")
+    with pytest.raises(SystemExit, match=r"differ at \['engine:page_size'\]; no lock written"):
+        propagate.decide(None, _Against(Checks(dataclasses.replace(plan, engine={"page_size": 32})), lock), FP)
+    with pytest.raises(SystemExit, match=r"differ at \['site:a/qlinear@2'\]"):
+        propagate.decide(None, _Against(Checks(dataclasses.replace(
+            plan, model_id="org/m@2", sites={"a/qlinear@2": Binding("q")})), lock), FP)
+    with pytest.raises(AssertionError, match="ran a snapshot"):     # another build, the same engine and sites
+        propagate.decide(None, _Against(Checks(dataclasses.replace(plan, model_id="org/m@2")), lock), FP)
     with pytest.raises(SystemExit, match=r"--supersedes: .*\(--new-model\)"):
         main(["propagate", str(tiny_checkpoint), "--supersedes", "org/old@1"])
 
@@ -367,6 +393,13 @@ def test_cli_first_lock_in_the_reference_form(tiny_checkpoint, tiny_prompts_file
              "--state-memory", str(4 << 20), "--from", str(lock), "--reference", str(ref)]
     assert main(["propagate", str(tiny_checkpoint), *flags, "--score-only", str(tmp_path / "scored")]) == 0
     assert (tmp_path / "scored" / ref.name).is_file() and len(list((tmp_path / "plans").rglob("*.lock"))) == 1
+    # Bar 2's comparison: a second run's recordings hold the same tensors (the metadata aside); a changed one differs.
+    assert main(["propagate", str(tiny_checkpoint), *flags, "--score-only", str(tmp_path / "again")]) == 0
+    assert main(["same-recordings", str(tmp_path / "scored"), str(tmp_path / "again")]) == 0
+    moved = reference.Recording.load(tmp_path / "again" / ref.name)
+    moved.target_lp[0] += 1e-6
+    moved.save(tmp_path / "again" / ref.name)
+    assert main(["same-recordings", str(tmp_path / "scored"), str(tmp_path / "again")]) == 1
     copy = tmp_path / "new_build"
     copy.mkdir()
     for f in tiny_checkpoint.iterdir():          # another build: the last weight's lowest mantissa bit flipped

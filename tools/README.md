@@ -78,10 +78,13 @@ python -m holon_tools profile <model file> [--prompts …] [--max-tokens 64] [--
 python -m holon_tools profile <profile.json> --ship
 
 # a new build's first lock from another build's lock: its engine settings and kernel pins, no re-bench (flags for
-# settings a plan records are refused beside --from); --supersedes marks the old build (its source.toml)
+# settings a plan records are refused beside --from, and a moved engine setting or site stops it before L2);
+# --supersedes marks the old build (its source.toml)
 ... propagate <model> --new-model --from <old build's n.lock> --supersedes <old model id> --reference … --approve
 # that config's L2 (reference form) on any checkpoint, its candidate recordings saved to <dir>; no lock written
 ... propagate <model> --from <n.lock> --score-only <dir> --reference …
+# two such runs' recordings, tensor by tensor (their metadata aside: hub revision, GPU class)
+python -m holon_tools same-recordings <dir> <other dir>
 
 # a draft vocabulary for drafters.mtp (mtp.vocab): the target's greedy emissions counted, held-out coverage and
 # Good–Turing mass in the record, a bench session's timed spans kept out (its requests.json, checked to be this

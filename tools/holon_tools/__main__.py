@@ -16,6 +16,7 @@
                                 [--spec-k none|<k>...] [--draft-vocab none|<sha16>]   # D3's draft A/B, as served
                                 [--prefill-ref <lock> [--prefill-ref-python <python>]] [--ab-gpu 0] [--ab-rounds 3]
                                 [--draft-ab-only | --draft-options spec.k=3 mtp.vocab=<sha16> ...]
+    python -m holon_tools same-recordings <dir or recording> <dir or recording>   # tensors equal, meta aside
     python -m holon_tools profile <model> [--prompts judge/prompts/v1.jsonl] [--max-tokens 64]
                                   [--name <stem>.profile.json] [engine flags: --host-memory ...]
     python -m holon_tools draft-vocab <model> [--prompts <set>...] [--corpus <set>...] [--span 1024]
@@ -32,10 +33,12 @@ are needed only when the trace moves.
 The lock's kernel pins carry over (they isolate a model from kernels installed since); engine settings come from the
 flags, so changing one is a visible plan change that goes through the checks. With `--from <lock>` (e.g. a new build's
 first lock from the old build's: docs/dev/v1-draft-start.md D1) the engine settings and kernel pins are that lock's,
-with no re-bench; a flag for a setting a plan records is refused beside it, the others (`--memory-fraction`,
-`--host-memory` …) stay. `--score-only <dir>` builds that config on any checkpoint, runs L2 in its reference form and
-saves the candidate recordings to `<dir>` (named as their references), writing no lock. `--supersedes <old model id>`
-marks the old build superseded by the new one once its first lock is written (`superseded_by` in its `source.toml`).
+with no re-bench; a flag for a setting a plan records (or a kernel pin) is refused beside it, the others
+(`--memory-fraction`, `--host-memory` …) stay, and `propagate` stops before any snapshot or L2 when the plan's engine
+settings and sites are not the lock's (bar 2), writing nothing. `--score-only <dir>` builds that config on any
+checkpoint, runs L2 in its reference form and saves the candidate recordings to `<dir>` (named as their references),
+writing no lock; `same-recordings` compares two such directories' tensors. `--supersedes <old model id>` marks the old
+build superseded by the new one once its first lock is written (`superseded_by` in its `source.toml`).
 
 `tune` runs D3's draft A/B first, while its process holds no CUDA context (each arm is a fresh process on the card):
 on a fixed-k card the k (`--spec-k`, default 2 and 3), then the draft vocabularies, each arm the config the lock is
@@ -54,14 +57,14 @@ import subprocess
 import sys
 
 import torch
-from holon.api import Lock, parse_versioned
+from holon.api import Lock, Plan, parse_versioned
 from holon.core import plans, platform
 from holon.core.assembly import resolve_model
 from holon.core.cli import engine_config, engine_flags, engine_settings, layered
 from holon.core.engine import Engine, EngineConfig
 from holon.core.plugins import PluginSet, discover
 from holon_judge.golden import resolve_model as checkpoint_dir
-from holon_judge.recording import PromptSet
+from holon_judge.recording import PromptSet, Recording
 from holon_judge.snapshot import Snapshot, trace
 
 from . import ab, impact, locks, profile, propagate, tune, vocab
@@ -88,7 +91,7 @@ def _config(a: argparse.Namespace) -> EngineConfig:
     model = str(checkpoint_dir(a.model))
     if a.from_lock is None:
         return engine_config(model, a)
-    if planned := sorted(k for k in a.given if k not in plans.NOT_PLANNED):
+    if planned := sorted(k for k in a.given if k not in plans.NOT_PLANNED or k in ("kernels", "kernel_preferences")):
         raise SystemExit(f"--from {a.from_lock}: the lock's plan sets the engine; drop "
                          + ", ".join("--" + k.replace("_", "-") for k in planned))
     lock = plans.read(a.from_lock)
@@ -136,8 +139,28 @@ def _pins(lock: Lock) -> dict[str, str]:
     return pins
 
 
-def _run(a: argparse.Namespace, start: Lock | None, config: EngineConfig, model_id: str) -> int:
-    """Check `config` against `start` and write the new lock if the outcome allows."""
+class _Against:
+    """D1's bar 2 on `checks`: the plan built must have the `--from` lock's engine settings and sites, checked as it is
+    built, before any snapshot or L2 runs; on a difference the run stops and writes no lock."""
+
+    def __init__(self, checks: propagate.Checks, lock: pathlib.Path) -> None:
+        self.checks, self.lock = checks, lock
+
+    def plan(self) -> Plan:
+        plan = self.checks.plan()
+        if moved := [k for k in plans.diff(plans.read(self.lock).plan, plan) if k.startswith(("engine:", "site:"))]:
+            raise SystemExit(f"against --from {self.lock}: engine and sites differ at {moved}; no lock written")
+        print(f"against --from {self.lock}: engine and sites equal")
+        return plan
+
+    def __getattr__(self, name: str):
+        return getattr(self.checks, name)
+
+
+def _run(a: argparse.Namespace, start: Lock | None, config: EngineConfig, model_id: str,
+         against: pathlib.Path | None = None) -> int:
+    """Check `config` against `start` (and, `against`, a `--from` lock's engine and sites first) and write the new
+    lock if the outcome allows."""
     prompts = PromptSet.load(a.prompts)
     if a.reference and (a.golden or a.floor):
         raise SystemExit("--reference replaces --golden and --floor (D15a)")
@@ -151,6 +174,7 @@ def _run(a: argparse.Namespace, start: Lock | None, config: EngineConfig, model_
     same = start is not None and start.plan.fingerprint_class == fp.cls
     pools = previous.meta.get("pool_bytes") if previous is not None and same else None
     checks = propagate.EngineChecks(config, trace(prompts), l2, pools, model_id)
+    checks = checks if against is None else _Against(checks, against)
     if getattr(a, "verify", False):            # propagate's (tune always measures)
         if start is None:
             raise SystemExit(f"{model_id}: --verify needs a lock to check")
@@ -159,11 +183,6 @@ def _run(a: argparse.Namespace, start: Lock | None, config: EngineConfig, model_
         return 0 if ok else 1
     outcome = propagate.decide(start, checks, fp, previous, a.snapshot_runs)
     print(propagate.report(outcome))
-    if a.from_lock is not None and outcome.lock is not None:       # D1: the config is the lock's (bar 2 reads it)
-        base = plans.read(a.from_lock).plan
-        moved = [k for k in plans.diff(base, outcome.lock.plan) if k.startswith(("engine:", "site:"))]
-        print(f"against --from {a.from_lock}: " + (f"engine and sites differ at {moved}" if moved else
-                                                    "engine and sites equal"))
     written = outcome.verdict == "advance" or (outcome.verdict == "approve" and a.approve)
     if written:
         found = start and plans.history(a.plans, start.plan.model_id, start.plan.fingerprint_class)
@@ -191,7 +210,8 @@ def _propagate(a: argparse.Namespace) -> int:
     start, pins, model_id = _start(a, config)
     if a.supersedes and (a.supersedes == model_id or a.supersedes not in plans.model_ids(a.plans)):
         raise SystemExit(f"--supersedes {a.supersedes}: no lock history of another build under {a.plans}")
-    done = _run(a, start, config if a.from_lock else dataclasses.replace(config, kernels=pins), model_id)
+    done = _run(a, start, config if a.from_lock else dataclasses.replace(config, kernels=pins), model_id,
+                a.from_lock)
     if done == 0 and a.supersedes:                       # the new build's first lock is written
         print(locks.supersede(a.plans, a.supersedes, model_id))
     return done
@@ -412,6 +432,21 @@ def _draft_ab(a: argparse.Namespace, start: Lock, config: EngineConfig) -> tuple
     return record, adopted
 
 
+def _same_recordings(a: argparse.Namespace) -> int:
+    """D1's bar 2: two runs' recordings (files, or directories of them matched by name) hold equal tensors, compared
+    with `torch.equal`; their metadata (the checkpoint's hub revision, the GPU class) aside."""
+    first, second = (sorted(p.iterdir()) if p.is_dir() else [p] for p in (a.first, a.second))
+    if a.first.is_dir() and [p.name for p in first] != [p.name for p in second]:
+        print(f"the recordings differ in name: {[p.name for p in first]} against {[p.name for p in second]}")
+        return 1
+    same = True
+    for x, y in zip(first, second, strict=True):
+        equal = Recording.load(x).same_tensors(Recording.load(y))
+        print(f"{x.name}: {'tensors equal' if equal else 'tensors differ'}")
+        same &= equal
+    return 0 if same else 1
+
+
 def _profile(a: argparse.Namespace) -> int:
     if a.ship:
         print(f"shipped {profile.ship(pathlib.Path(a.model))}")
@@ -481,7 +516,7 @@ def main(argv: list[str] | None = None) -> int:
                             "set, each judged by the budgets beside it")
         p.add_argument("--from", dest="from_lock", type=pathlib.Path,
                        help="a lock whose engine settings and kernel pins are the config, with no re-bench (flags for "
-                            "settings a plan records are refused beside it)")
+                            "settings a plan records, and kernel pins, are refused beside it)")
         engine_flags(p)
         p.set_defaults(run=run)
         if name == "propagate":
@@ -533,6 +568,12 @@ def main(argv: list[str] | None = None) -> int:
             p.add_argument("--ab-corpus", default="qwen4", help="the draft A/B's natural-text corpus (offload_ctx's)")
             p.add_argument("--ab-out", default=str(ab.BENCH.parent / ".out" / "tune-ab"),
                            help="the draft A/B's sessions and records")
+
+    r = sub.add_parser("same-recordings", help="whether two runs' recordings hold equal tensors, metadata aside "
+                                                "(docs/dev/v1-draft-start.md bar 2)")
+    r.add_argument("first", type=pathlib.Path, help="a recording, or a directory of them (e.g. --score-only's)")
+    r.add_argument("second", type=pathlib.Path, help="the other, matched by file name")
+    r.set_defaults(run=_same_recordings)
 
     f = sub.add_parser("profile", help="a routing profile for the offload store's warm start, beside the checkpoint")
     f.add_argument("model", help="checkpoint file or directory, or hub id")
