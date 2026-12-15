@@ -14,7 +14,7 @@
     python -m holon_tools tune <model> [--ops op ...] [--batch 8] [--tokens 64] [--cpu-split] [--no-lock]
                                 [--json record] [the flags of propagate]
                                 [--spec-k none|<k>...] [--draft-vocab none|<sha16>]   # D3's draft A/B, as served
-                                [--prefill-ref <lock> [--prefill-ref-python <python>]] [--ab-gpu 0] [--ab-rounds 3]
+                                [--prefill-ref <lock> [--prefill-ref-python <python>]] [--ab-rounds 3]
                                 [--draft-ab-only | --draft-options spec.k=3 mtp.vocab=<sha16> ...]
     python -m holon_tools same-recordings <dir or recording> <dir or recording>   # tensors equal, meta aside
     python -m holon_tools profile <model> [--prompts judge/prompts/v1.jsonl] [--max-tokens 64]
@@ -51,6 +51,7 @@ from __future__ import annotations
 import argparse
 import dataclasses
 import json
+import os
 import pathlib
 import statistics
 import subprocess
@@ -379,12 +380,17 @@ def _draft_ab(a: argparse.Namespace, start: Lock, config: EngineConfig) -> tuple
     if not config.max_draft_tokens or "drafter" not in config.slots:
         return None
     ks, files = _spec_ks(a, config), []
+    source, plugin = resolve_model(PluginSet(discover()), config)
+    tokenizer = source.tokenizer()
     if a.draft_vocab != "none":
-        source, plugin = resolve_model(PluginSet(discover()), config)
-        files = vocab.matching(start.plan.model_id.rpartition("@")[0], vocab.tokenizer_digest(source.tokenizer()),
+        files = vocab.matching(start.plan.model_id.rpartition("@")[0], vocab.tokenizer_digest(tokenizer),
                                plugin.recipe(source.config(), source.kind).vocab, a.draft_vocab)
     if not ks and not files:
         return None
+    cls = platform.fingerprint(torch.device(config.device)).gpu    # (device properties: no CUDA context)
+    gpu = ab.card(a.ab_gpu, cls)
+    ab.check_corpus(a.ab_corpus, tokenizer.get_vocab())
+    tag = f"{cls}-{os.getpid()}"                     # two tunes from one tree: their sessions apart
     lock = a.from_lock or plans.history(a.plans, start.plan.model_id, start.plan.fingerprint_class)[-1]
     served, given = plans.lock_overrides(plans.read(lock)), set(getattr(a, "given", ()))
     ref = []                                         # the prefill floor's reference: another lock, else `base`
@@ -392,7 +398,7 @@ def _draft_ab(a: argparse.Namespace, start: Lock, config: EngineConfig) -> tuple
         ref = [{"name": "ref", "engine": "holon", "lock": str(a.prefill_ref), "flags": "--auto",
                 "ctx": plans.read(a.prefill_ref).plan.engine["max_model_len"]}
                | ({"python": a.prefill_ref_python} if a.prefill_ref_python else {})]
-    out, adopted = pathlib.Path(a.ab_out), {"options": {}}
+    out, adopted = pathlib.Path(a.ab_out or ab.LOGS / f"tune-ab-{tag}"), {"options": {}}
     record = {"lock": str(lock), "prefill_ref": {"lock": str(a.prefill_ref) if ref else "base",
                                                  "tree": _tree(a.prefill_ref_python if ref else None)}}
 
@@ -404,8 +410,8 @@ def _draft_ab(a: argparse.Namespace, start: Lock, config: EngineConfig) -> tuple
 
     def decide(stage: str, candidates: dict[str, tuple[dict, int | None, int]]) -> str | None:
         arms = [arm("base", {}), *ref, *(arm(n, o, k) for n, (o, k, _) in candidates.items())]
-        rows = ab.session(f"tune-{stage}", arms, config.model, a.ab_gpu, a.ab_corpus, config.max_model_len, out,
-                          a.ab_rounds)
+        rows = ab.session(f"tune-{stage}-{tag}", arms, config.model, gpu, a.ab_corpus, config.max_model_len, out,
+                          a.ab_rounds, cls=cls)
         verdicts = {n: ab.verdict(rows, n, ref="ref" if ref else "base") for n in candidates}
         won = ab.choose(verdicts, lambda n: candidates[n][2])
         record[stage] = {"verdicts": verdicts, "adopted": won, "declined": sorted(set(candidates) - {won})}
@@ -438,6 +444,9 @@ def _same_recordings(a: argparse.Namespace) -> int:
     first, second = (sorted(p.iterdir()) if p.is_dir() else [p] for p in (a.first, a.second))
     if a.first.is_dir() and [p.name for p in first] != [p.name for p in second]:
         print(f"the recordings differ in name: {[p.name for p in first]} against {[p.name for p in second]}")
+        return 1
+    if not first:
+        print(f"no recordings in {a.first}: nothing compared")
         return 1
     same = True
     for x, y in zip(first, second, strict=True):
@@ -563,11 +572,12 @@ def main(argv: list[str] | None = None) -> int:
             p.add_argument("--draft-ab-only", action="store_true",
                            help="run the draft A/B and print what it adopts as --draft-options; nothing else")
             p.add_argument("--ab-rounds", type=int, default=ab.ROUNDS, help="the draft A/B's rounds")
-            p.add_argument("--ab-gpu", type=int, default=0, help="the draft A/B's GPU, its physical index "
-                                                                  "(bench/offload_ctx.py --gpu)")
-            p.add_argument("--ab-corpus", default="qwen4", help="the draft A/B's natural-text corpus (offload_ctx's)")
-            p.add_argument("--ab-out", default=str(ab.BENCH.parent / ".out" / "tune-ab"),
-                           help="the draft A/B's sessions and records")
+            p.add_argument("--ab-gpu", type=int, help="the draft A/B's GPU, its physical index (bench/offload_ctx.py "
+                                                       "--gpu; default: CUDA_VISIBLE_DEVICES's first, else 0)")
+            p.add_argument("--ab-corpus", default="qwen4",
+                           help="the draft A/B's natural-text corpus (offload_ctx's), of the model's tokenizer")
+            p.add_argument("--ab-out", help="the draft A/B's sessions and records (default: bench/.out/"
+                                            "tune-ab-<GPU class>-<pid>)")
 
     r = sub.add_parser("same-recordings", help="whether two runs' recordings hold equal tensors, metadata aside "
                                                 "(docs/dev/v1-draft-start.md bar 2)")

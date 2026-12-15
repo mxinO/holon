@@ -231,8 +231,8 @@ def test_snapshot_engines_share_one_pool_size(monkeypatch):
 def test_from_refuses_a_planned_setting_and_supersedes_needs_a_new_model(tiny_checkpoint, tmp_path):
     """D1: beside `--from` the lock's plan is the config, so a flag for a planned setting or a kernel pin is refused
     (the not-planned ones the procedure passes stay), and the plan built must have the lock's engine settings and
-    sites before any snapshot or L2 runs (bar 2), else nothing is written; D2: `--supersedes` marks an old build only
-    from a new build's first lock."""
+    sites before any snapshot or L2 runs (bar 2), else nothing is written, and `same-recordings` passes no comparison
+    of nothing; D2: `--supersedes` marks an old build only from a new build's first lock."""
     from holon_tools.__main__ import _Against
 
     lock = tmp_path / "1.lock"
@@ -261,6 +261,8 @@ def test_from_refuses_a_planned_setting_and_supersedes_needs_a_new_model(tiny_ch
             plan, model_id="org/m@2", sites={"a/qlinear@2": Binding("q")})), lock), FP)
     with pytest.raises(AssertionError, match="ran a snapshot"):     # another build, the same engine and sites
         propagate.decide(None, _Against(Checks(dataclasses.replace(plan, model_id="org/m@2")), lock), FP)
+    (tmp_path / "none").mkdir(), (tmp_path / "empty").mkdir()
+    assert main(["same-recordings", str(tmp_path / "none"), str(tmp_path / "empty")]) == 1
     with pytest.raises(SystemExit, match=r"--supersedes: .*\(--new-model\)"):
         main(["propagate", str(tiny_checkpoint), "--supersedes", "org/old@1"])
 

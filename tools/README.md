@@ -94,9 +94,10 @@ python -m holon_tools draft-vocab <model> [--prompts …] [--corpus …] [--excl
 python -m holon_tools draft-vocab <sha16>.json --ship
 # a tune first A/Bs, as served (bench/offload_ctx.py sessions, from a process holding no CUDA context), a fixed-k
 # card's k (default 2 and 3) and the shipped vocabularies counted on this model, adopted by docs/dev/v1-draft-start.md
-# D3's rules; then measures spec.cost, the clock, the CPU split and the kernels on the drafting adopted
+# D3's rules, on the card CUDA_VISIBLE_DEVICES names first (--ab-gpu: another); then measures spec.cost, the clock,
+# the CPU split and the kernels on the drafting adopted
 ... tune <model> --from <n.lock> [--spec-k none|<k>…] [--draft-vocab none|<sha16>] [--prefill-ref <lock>
-             [--prefill-ref-python <python>]] --ab-gpu <gpu> [--draft-ab-only | --draft-options spec.k=3 …]
+             [--prefill-ref-python <python>]] [--draft-ab-only | --draft-options spec.k=3 …]
 ```
 
 A superseded build's histories stay: `scripts/ci/check_locks.py` only re-reads them, and `--release` asks the

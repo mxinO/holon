@@ -9,7 +9,8 @@ lock's context; 3 rounds. The arms: `base`, the config the tune writes its lock 
 the settings it changes as flags: `flags`), the candidates (`base` with their options), and optionally `ref`, another
 lock (at its own context, in its own interpreter if given) whose prefill is the floor's reference; without one the
 floor's reference is `base`. No process holding a CUDA context on the card may live while an arm runs (`session`
-checks its own).
+checks its own); the arms run on the card tuned (`card`: CUDA_VISIBLE_DEVICES's first, of the tune's GPU class), on a
+corpus of the target's tokenizer (`check_corpus`), in sessions named by that class and the tune's process.
 
 Rules:
 - a round's value is the median over its spans of each context; a candidate is adopted only if its MTP decode gains
@@ -24,6 +25,8 @@ Rules:
 from __future__ import annotations
 
 import dataclasses
+import functools
+import importlib.util
 import json
 import os
 import pathlib
@@ -130,6 +133,44 @@ def choose(verdicts: dict[str, dict], size: Callable[[str], int]) -> str | None:
     return max((n for n in adopted if verdicts[n]["gain"] >= top - TIE), key=lambda n: (size(n), verdicts[n]["gain"]))
 
 
+@functools.cache
+def _bench():
+    """`bench/offload_ctx.py` as a module (its corpus tokenizers, and `bench/run.py`'s GPU class through it)."""
+    sys.path.insert(0, str(BENCH.parent))
+    spec = importlib.util.spec_from_file_location("offload_ctx", BENCH)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def card(gpu: int | None, cls: str) -> int:
+    """The physical GPU the arms run on: `gpu`, else the first of CUDA_VISIBLE_DEVICES (else 0), which must be a
+    `cls` card (the tune's own fingerprint GPU class)."""
+    visible = os.environ.get("CUDA_VISIBLE_DEVICES", "").split(",")[0].strip()
+    index = gpu if gpu is not None else int(visible) if visible.isdigit() else 0
+    if (found := _bench().run.gpu_class(index)) != cls:
+        raise SystemExit(f"the draft A/B's GPU {index} (physical) is a {found}, not this tune's {cls}: pass --ab-gpu "
+                         "<the physical index of the card tuned>")
+    return index
+
+
+def check_corpus(corpus: str, target: dict[str, int]) -> None:
+    """Refuse an A/B corpus whose token ids are not the target tokenizer's (`target`: its vocabulary, token -> id):
+    every (token, id) of the corpus's tokenizer must be the target's."""
+    bench = _bench()
+
+    def fits(name: str) -> bool:
+        name = bench.LONG.get(name, name)
+        try:
+            return name in bench.TOKENIZERS and bench.tokenizer(name).get_vocab().items() <= target.items()
+        except Exception:                                # (`tokenizers` raises a bare Exception: not cached here)
+            return False
+    if not fits(corpus):
+        found = [n for n in (*bench.TOKENIZERS, *bench.LONG) if fits(n)]
+        raise SystemExit(f"--ab-corpus {corpus}: its token ids are not this model's tokenizer's; pass --ab-corpus "
+                         + (" or ".join(found) if found else "<a bench/offload_ctx.py corpus of this tokenizer>"))
+
+
 def own_context(gpu: int) -> bool:
     """Whether this process holds a CUDA context on physical GPU `gpu` (nvidia-smi's compute processes)."""
     smi = subprocess.run(["nvidia-smi", "-i", str(gpu), "--query-compute-apps=pid", "--format=csv,noheader"],
@@ -138,10 +179,11 @@ def own_context(gpu: int) -> bool:
 
 
 def session(name: str, arms: list[dict], model: str, gpu: int, corpus: str, ctx: int, out: pathlib.Path,
-            rounds: int = ROUNDS, run: Callable[[list[str]], None] = lambda cmd: subprocess.run(cmd, check=True)
-            ) -> list[dict]:
-    """The arms' rows over `rounds` rounds, each with its expert cache slots (`slots`), each skewed round run again
-    (at most RERUNS times) in a session of one, its arms in the round's order (reversed on an odd one)."""
+            rounds: int = ROUNDS, run: Callable[[list[str]], None] = lambda cmd: subprocess.run(cmd, check=True),
+            cls: str | None = None) -> list[dict]:
+    """The arms' rows over `rounds` rounds, each with its expert cache slots (`slots`, also written into the
+    session's record), each skewed round run again (at most RERUNS times) in a session of one, its arms in the
+    round's order (reversed on an odd one); a record of another GPU class than `cls` refused."""
     if own_context(gpu):
         raise SystemExit(f"{name}: this process holds a CUDA context on GPU {gpu}: the arms would not run as served")
 
@@ -152,10 +194,14 @@ def session(name: str, arms: list[dict], model: str, gpu: int, corpus: str, ctx:
         run([sys.executable, str(BENCH), "run", "--name", tag, "--gpu", str(gpu), "--model", model, "--arms",
              str(arms_file), "--rounds", str(n), "--contexts", *map(str, CONTEXTS), "--ctx", str(ctx), "--corpus",
              corpus, "--holon-python", sys.executable, "--out", str(record)])
-        rows = json.loads(record.read_text())["rows"]
+        data = json.loads(record.read_text())
+        if cls is not None and data.get("gpu") != cls:
+            raise SystemExit(f"{tag}: the session ran on a {data.get('gpu')}, not this tune's {cls}")
+        rows = data["rows"]
         for r in rows:
             if (n := _layout(LOGS / tag / f"r{r['round']}_{r['arm']}.log")) is not None:
                 r["slots"] = n
+        record.write_text(json.dumps(data | {"rows": rows}, indent=1) + "\n")
         if errors := [f"round {r['round']} {r['arm']}: {r['error']}" for r in rows if "error" in r]:
             raise SystemExit(f"{tag}: arms failed: {errors}")
         return rows

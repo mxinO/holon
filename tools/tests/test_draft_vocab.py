@@ -129,7 +129,8 @@ def test_the_draft_ab_candidates_and_rerun(qwen4, tmp_path, monkeypatch, capsys)
     shipped file at vocab_min 1 and at its 99.9% cut over the adopted k; every arm the tune's config over the lock (a
     setting given on the command line kept, one not given left to `--auto`), the candidates its options; a slot-skewed
     odd round run again in its own order; the reference lock in its own interpreter and tree, else `base`; a table
-    `spec.k` skips the k stage; a failed arm, a rerun's too, named; never from a process holding a context."""
+    `spec.k` skips the k stage; a failed arm, a rerun's too, named; never from a process holding a context, on a card
+    of another class (a record's too) or on a corpus of another tokenizer."""
     path, _, source = qwen4
     monkeypatch.setattr(mtp, "VOCABS", tmp_path / "shipped")
     mtp.VOCABS.mkdir()
@@ -156,7 +157,13 @@ def test_the_draft_ab_candidates_and_rerun(qwen4, tmp_path, monkeypatch, capsys)
         skew = {(1, "k3"): 800} if len(runs) == 1 else {}                   # k's first session: round 1 skewed
         sessions.append(arms) if n == ab.ROUNDS else None
         open(cmd[cmd.index("--out") + 1], "w").write(json.dumps(
-            {"rows": _rows(speed, dict.fromkeys(speed, 1000.0), n, skew)}))
+            {"gpu": "rtx-a5000", "rows": _rows(speed, dict.fromkeys(speed, 1000.0), n, skew)}))
+    target = source.tokenizer().get_vocab()                               # offload_ctx's tokenizers and GPU class
+    bench = argparse.Namespace(TOKENIZERS={"glm": 0, "qwen4": 0}, LONG={"qwen4-long": "qwen4"}, tokenizer=lambda n: (
+        argparse.Namespace(get_vocab=lambda: target if n == "qwen4" else {"x": 0})),
+                               run=argparse.Namespace(gpu_class=lambda i: "rtx-a5000" if i == 0 else "rtx-5090"))
+    monkeypatch.setattr(ab, "_bench", lambda: bench)
+    monkeypatch.setattr(cli.platform, "fingerprint", lambda device: argparse.Namespace(gpu="rtx-a5000"))
     monkeypatch.setattr(ab.subprocess, "run", lambda cmd, check: run(cmd))
     monkeypatch.setattr(ab, "own_context", lambda gpu: False)
     monkeypatch.setattr(ab, "LOGS", tmp_path / "logs")                 # no worker logs: the scripted rows' slots
@@ -164,12 +171,17 @@ def test_the_draft_ab_candidates_and_rerun(qwen4, tmp_path, monkeypatch, capsys)
     a = argparse.Namespace(spec_k=[], draft_vocab=None, prefill_ref=ref, prefill_ref_python="frozen/python",
                            plans=tmp_path / "plans", from_lock=None, given={"host_memory": 1 << 30},
                            ab_out=tmp_path / "ab", ab_gpu=0, ab_corpus="qwen4", ab_rounds=ab.ROUNDS)
+    for bad, refused in (({"ab_gpu": 1}, "GPU 1 .physical. is a rtx-5090, not this tune's rtx-a5000: pass --ab-gpu"),
+                         ({"ab_corpus": "glm"}, "--ab-corpus glm: .* pass --ab-corpus qwen4 or qwen4-long")):
+        with pytest.raises(SystemExit, match=refused):
+            _draft_ab(argparse.Namespace(**vars(a) | bad), lock, config)
     record, adopted = _draft_ab(a, lock, config)
     assert adopted == {"options": {"spec.k": "3", "mtp.vocab": sha, "mtp.vocab_min": "1000"}, "max_draft_tokens": 3}
     assert record["k"]["adopted"] == "k3" and record["vocab"]["declined"] == [f"vocab-{sha}-1"]
     assert record["prefill_ref"] == {"lock": str(ref), "tree": "tree of frozen/python"}
-    assert runs == [("tune-k", 3, ["base", "ref", "k3"]), ("tune-k-r1-0", 1, ["k3", "ref", "base"]),
-                    ("tune-vocab", 3, ["base", "ref", f"vocab-{sha}-1", f"vocab-{sha}-1000"])]
+    tag = f"rtx-a5000-{os.getpid()}"
+    assert runs == [(f"tune-k-{tag}", 3, ["base", "ref", "k3"]), (f"tune-k-{tag}-r1-0", 1, ["k3", "ref", "base"]),
+                    (f"tune-vocab-{tag}", 3, ["base", "ref", f"vocab-{sha}-1", f"vocab-{sha}-1000"])]
     k, v = sessions
     assert k[0] == {"name": "base", "engine": "holon", "lock": str(written), "ctx": 4096,
                     "flags": f"--auto --host-memory {1 << 30}"}
@@ -200,6 +212,8 @@ def test_the_draft_ab_candidates_and_rerun(qwen4, tmp_path, monkeypatch, capsys)
     runs.clear()
     with pytest.raises(SystemExit, match=r"tune-k-r1-0: arms failed: \[.round 0 k3: out of memory"):
         ab.session("tune-k", k, str(path), 0, "qwen4", 4096, tmp_path / "ab", run=failing)
+    with pytest.raises(SystemExit, match="tune-k: the session ran on a rtx-a5000, not this tune's rtx-5090"):
+        ab.session("tune-k", k, str(path), 0, "qwen4", 4096, tmp_path / "ab", run=run, cls="rtx-5090")
     monkeypatch.setattr(ab, "own_context", lambda gpu: True)
     with pytest.raises(SystemExit, match="holds a CUDA context"):
         ab.session("tune-k", k, str(path), 0, "qwen4", 4096, tmp_path / "ab", run=failing)
@@ -265,19 +279,21 @@ def test_the_draft_ab_runs_as_served_on_a_card(tmp_path):
     if start.plan.engine["slots"].get("draft_policy") != "std.spec.fixed_k":
         pytest.skip(f"{cls}'s Qwen4 lock is not fixed-k")
     lock = plans.history(root / "plans", model_id, cls)[-1]
-    gpu = os.environ.get("CUDA_VISIBLE_DEVICES", "0").split(",")[0]
     k = 3 if start.plan.engine["plugin_options"].get("spec.k") != "3" else 2
     out = tmp_path / "ab"
     done = subprocess.run([sys.executable, "-m", "holon_tools", "tune", str(model), "--plans", str(root / "plans"),
                            "--from", str(lock), "--spec-k", str(k), "--draft-vocab", "none", "--draft-ab-only",
-                           "--ab-rounds", "1", "--ab-gpu", gpu, "--ab-out", str(out), "--json",
+                           "--ab-rounds", "1", "--ab-out", str(out), "--json",
                            str(tmp_path / "record.json")], cwd=root, env=os.environ | {"HF_HUB_OFFLINE": "1"})
     assert done.returncode == 0
     record = json.loads((tmp_path / "record.json").read_text())["drafts"]
     assert f"k{k}" in record["k"]["verdicts"] and record["prefill_ref"]["lock"] == "base"
-    session = json.loads((out / "tune-k.record.json").read_text())
-    arms = {x["name"]: x for x in json.loads((out / "tune-k.arms.json").read_text())}
+    tag = min(p.name.removesuffix(".record.json") for p in out.glob("tune-k-*.record.json"))   # not a rerun's
+    session = json.loads((out / f"{tag}.record.json").read_text())
+    arms = {x["name"]: x for x in json.loads((out / f"{tag}.arms.json").read_text())}
     assert arms["base"]["flags"] == "--auto" and arms["base"]["lock"] == str(lock)
     candidate = arms[f"k{k}"]["flags"]
     assert candidate.startswith("--auto") and candidate.endswith(f"--plugin-options spec.k={k}")
     assert all("error" not in r and r["results"] for r in session["rows"])
+    if start.plan.engine["plugin_options"].get("moe.store", "").partition("@")[0] == "std.moe.offload":
+        assert all(r.get("slots") for r in session["rows"])
