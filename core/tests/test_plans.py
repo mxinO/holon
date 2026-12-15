@@ -201,8 +201,9 @@ def test_serve_pins_the_revision_its_newest_lock_was_tuned_at(tmp_path, capsys, 
         assert cli.pinned(ref, rows, tmp_path) == (want[0], want[0].partition("@")[2] if want[1] else "", want[1])
     err = capsys.readouterr().err
     assert f"{q4}: revision {'3' * 40} (2026-01-01 00:00:00+00:00), {three}'s lock\n" in err
-    for ref, why in (("org/hf", f"org/hf@{'5' * 16}'s lock records none"), ("org/old", "its locks pin other code"),
-                     ("org/repo:Q8_0", "its locks pin other code"), ("org/repo:BF16", "no lock records one"),
+    gone = "its locks pin a unit not installed"
+    for ref, why in (("org/hf", f"org/hf@{'5' * 16}'s lock records none"), ("org/old", gone),
+                     ("org/repo:Q8_0", gone), ("org/repo:BF16", "no lock records one"),
                      ("org/new", "no lock records one")):
         assert f"{ref}: the hub's latest revision ({why})" in err
     assert cli.repo_ref(f"org/repo@{'4' * 40}", [rows[3]]) == f"{iq3}@{'4' * 40}"

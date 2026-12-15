@@ -5,6 +5,7 @@ import asyncio
 import contextlib
 import os
 import sys
+import threading
 import types
 from unittest import mock
 
@@ -270,7 +271,7 @@ class _Model:
     hook); its spill, asked with the card, adds RAM's share; its bundle is made in a thread."""
 
     def __init__(self, moe=True, bundle="bundle"):
-        self.asked, self.cards, self._bundle = [], [], bundle
+        self.asked, self.cards, self._bundle, self.made = [], [], bundle, []
         if moe:
             self.lockless = self._lockless
 
@@ -285,6 +286,7 @@ class _Model:
         return ({"toy.ram": "fit"}, "toy fit") if options.get("toy.store") == "offload" else None
 
     def bundle(self, source):
+        self.made.append(threading.current_thread() is threading.main_thread())
         if isinstance(self._bundle, Exception):
             raise self._bundle
         return self._bundle
@@ -299,7 +301,7 @@ class _Supervisor:
         _Supervisor.made.append(self)
 
     async def start(self):
-        if self.serves is None:
+        if self.refuse:
             raise RuntimeError("recorded")
 
     async def failed(self):
@@ -309,9 +311,11 @@ class _Supervisor:
         self.closed = True
 
 
-def _serve(tmp_path, monkeypatch, argv, model, lock=None, serves=None, ram=16 * GiB):
-    """`holon serve` on FP with `model` resolving a 30 GiB checkpoint (`<hub>`: a hub reference; else its path),
-    `lock`'s plugin options locked for its build here (`(options, stale)`); what the supervisor was given."""
+def _serve(tmp_path, monkeypatch, argv, model, lock=None, serves=None, refuse=None):
+    """`holon serve` on FP (16 GiB of RAM available) with `model` resolving a 30 GiB checkpoint (`<hub>`: a hub
+    reference; else its path), `lock`'s plugin options locked for its build here (`(options, stale)`), the frontend
+    serving with `serves`; the supervisor records what it was given and refuses to start (by default without
+    `serves`)."""
     path, plans_dir = tmp_path / "m.gguf", tmp_path / "plans"
     with open(path, "wb") as f:
         f.truncate(30 * GiB)                               # (sparse)
@@ -323,7 +327,7 @@ def _serve(tmp_path, monkeypatch, argv, model, lock=None, serves=None, ram=16 * 
         plan = Plan(f"org/repo/M@{BUILD}", FP.cls, "sha256:r", "c1", "none", units, {},
                     {"max_model_len": 4096, "max_seqs": 2, "plugin_options": lock[0]})
         locks.append(plans_dir, Lock(plan, sm=89, vram_gib=24))
-    source = types.SimpleNamespace(config=lambda: {}, kind="toy", identity=lambda: f"local@{BUILD}")
+    source = types.SimpleNamespace(config=lambda: {}, kind="toy", identity=lambda: f"org/repo/M@{BUILD}")
     frontend = types.SimpleNamespace(serve=serves)
 
     class Plugins(cli.PluginSet):
@@ -331,37 +335,39 @@ def _serve(tmp_path, monkeypatch, argv, model, lock=None, serves=None, ram=16 * 
             return frontend if name == "toy.front" else super().load(name)
     monkeypatch.setattr(cli, "PluginSet", Plugins)
     monkeypatch.setattr(cli, "Supervisor", _Supervisor)
-    monkeypatch.setattr(_Supervisor, "serves", serves, raising=False)
+    monkeypatch.setattr(_Supervisor, "refuse", serves is None if refuse is None else refuse, raising=False)
     monkeypatch.setattr(_Supervisor, "made", [])
     monkeypatch.setattr(cli, "CACHE", tmp_path / "cache")
     monkeypatch.setattr(torch.version, "cuda", "13.0")
     monkeypatch.setattr(platform, "fingerprint", lambda device: FP)
-    monkeypatch.setattr(platform, "host_ram", lambda: (ram, 64 * GiB, "meminfo"))
+    monkeypatch.setattr(platform, "host_ram", lambda: (16 * GiB, 64 * GiB, "meminfo"))
     monkeypatch.setattr(cli.plans, "current_srcs", lambda inst: installed)
     monkeypatch.setattr(cli, "claim_ref", lambda plugins, ref, kind: Resolved(ref, 30 * GiB, lambda: str(path)))
     monkeypatch.setattr(cli, "resolve_model", lambda plugins, cfg: (source, model))
-    monkeypatch.setattr(os, "fork", lambda: pytest.fail("forked"))
     argv = [str(path) if a == "<path>" else "org/repo:M" if a == "<hub>" else a for a in argv]
     cli.main(["serve", *argv, "--plans", str(plans_dir), "--frontend", "toy.front"])
 
 
-@pytest.mark.parametrize("case", ["hub", "dense hub", "dense path", "given hub", "given path", "lock", "stale lock"])
+@pytest.mark.parametrize("case", ["hub", "dense hub", "dense path", "given hub", "given path", "lock", "stale lock",
+                                  "host lock"])
 def test_a_checkpoint_larger_than_the_card_serves_as_its_model_plugin_answers(tmp_path, monkeypatch, capsys, case):
     """`lockless`, asked with the defaults' and flags' options and the card's VRAM: no lock, [answer + its spill
     (memory-only, asked with this card's class), answer], each starting once; below a big model's lock (current or
-    stale: then it starts once too) as its fallback, the defaults dropped. No answer: a hub checkpoint is refused at
-    once with today's message (no doomed load), a local path serves defaults; options already naming the store (the
-    K5 spike's `--no-lock --plugin-options …`) are answered `{}` and serve, never refused. Then the supervisor: a
-    stale lock refused ("plugin") falls back to the answer, which serves; an answer failing at build costs one load."""
+    stale: then it starts once too) as its fallback, in the defaults' place (under --host-memory too). No answer: a
+    hub checkpoint is refused at once with today's message (no doomed load), a local path serves defaults; options
+    already naming the store (the K5 spike's `--no-lock --plugin-options …`) are answered `{}` and serve, never
+    refused. Then the supervisor: a stale lock refused ("plugin") falls back to the answer, which serves; an answer
+    failing at build costs one load."""
     model = _Model(moe="dense" not in case)
     argv = ["<path>" if "path" in case or "lock" in case else "<hub>"]
     argv += ["--no-lock", "--plugin-options", "toy.store=offload"] if "given" in case else []
+    argv += ["--host-memory", str(40 * GiB)] if "host" in case else []
     lock = (OFFLOAD, case == "stale lock") if "lock" in case else None
     with pytest.raises(SystemExit) as stopped:
         _serve(tmp_path, monkeypatch, argv, model, lock)
     err = capsys.readouterr().err
     if case == "dense hub":
-        assert "org/repo:M is 30.0 GiB, more than this GPU's 24 GiB: it cannot fit" in str(stopped.value)
+        assert "org/repo/M is 30.0 GiB, more than this GPU's 24 GiB: it cannot fit" in str(stopped.value)
         assert not _Supervisor.made
         return
     assert str(stopped.value) == "holon: recorded"
@@ -384,7 +390,7 @@ def test_a_checkpoint_larger_than_the_card_serves_as_its_model_plugin_answers(tm
 
     async def start(config, target, lock):    # the lock refused; the answer serving, or failing (no retry: given up)
         started.append(sup.history.index((config, lock)))
-        if lock is not None or case == "lock":
+        if lock is not None or case != "stale lock":
             raise StartFailed("plugin" if lock else "error", "refused at build")
         return types.SimpleNamespace(client=types.SimpleNamespace(ready={}))
     monkeypatch.setattr(supervisor_module.EngineProcess, "start", start)
@@ -393,15 +399,18 @@ def test_a_checkpoint_larger_than_the_card_serves_as_its_model_plugin_answers(tm
     assert started == [3, 1] and (real._failure is None) == (case == "stale lock")
 
 
-@pytest.mark.parametrize("fails", [False, True])
-def test_the_bundle_is_made_while_the_engine_starts_and_joined_before_serving(tmp_path, monkeypatch, fails):
-    """The frontend's bundle is made in a thread beside the start (no fork) and served once joined; one that fails
-    fails the start with its own error, the engine stopped."""
+@pytest.mark.parametrize("case", ["serves", "bundle fails", "both fail"])
+def test_the_bundle_is_made_while_the_engine_starts_and_joined_before_serving(tmp_path, monkeypatch, case):
+    """The frontend's bundle is made in a thread beside the start and served once joined; one that fails fails the
+    start with its own error, the engine stopped; a refused start still collects the thread (once made)."""
     served = []
 
     async def serves(client, bundle, host, port, options):
         served.append(bundle)
-    model = _Model(moe=False, bundle=ValueError("no tokenizer here") if fails else "the bundle")
-    with pytest.raises(ValueError, match="no tokenizer here") if fails else contextlib.nullcontext():
-        _serve(tmp_path, monkeypatch, ["<path>"], model, serves=serves)
-    assert served == ([] if fails else ["the bundle"]) and _Supervisor.made[0].closed
+    model = _Model(moe=False, bundle=ValueError("no tokenizer here") if "fail" in case else "the bundle")
+    raises = {"serves": contextlib.nullcontext(), "bundle fails": pytest.raises(ValueError, match="no tokenizer here"),
+              "both fail": pytest.raises(SystemExit, match="recorded")}[case]
+    with raises:
+        _serve(tmp_path, monkeypatch, ["<path>"], model, serves=serves, refuse=case == "both fail")
+    assert model.made == [False] and served == (["the bundle"] if case == "serves" else [])
+    assert _Supervisor.made[0].closed == (case != "both fail")

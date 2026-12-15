@@ -294,7 +294,11 @@ def launch(config: Any, target: Callable[..., None] = engine_main, lock: str | N
     caller's thread must outlive the start: the event loop's, today."""
     endpoints = Endpoints.local()
     proc = multiprocessing.get_context("spawn").Process(target=target, args=(config, endpoints, lock), daemon=True)
-    proc.start()
+    try:
+        proc.start()
+    except BaseException:                         # no socket directory is left
+        shutil.rmtree(endpoints.directory, ignore_errors=True)
+        raise
     return proc, endpoints
 
 

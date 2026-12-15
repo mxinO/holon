@@ -116,13 +116,14 @@ def serve_defaults(directory: pathlib.Path) -> dict[str, object]:
 def serve_history(model: str, flags: dict[str, object], found: tuple | None, auto: int,
                   defaults: Mapping[str, object] | None = None, *, lock_extra: Mapping[str, object] | None = None,
                   spill: tuple[Mapping[str, str], list[str]] | None = None, keep_defaults: bool = True,
-                  answer: tuple[Mapping[str, str], tuple[Mapping[str, str], list[str]]] | None = None,
-                  stale: bool = False) -> list[tuple[EngineConfig, str | None, str | None, bool]]:
+                  answer: Mapping[str, str] | None = None,
+                  answer_spill: tuple[Mapping[str, str], list[str]] | None = None, stale: bool = False
+                  ) -> list[tuple[EngineConfig, str | None, str | None, bool]]:
     """The supervisor's history, oldest first, each entry (config, its lock or None, the note of a memory-only entry
     or None, whether it starts once): defaults (`serve_defaults`) + flags unless not `keep_defaults` — or, with the
-    model plugin's `answer` (its `lockless` options and their spill), defaults + those + flags in its place, starting
-    once —, then the lock (`plans.find`'s result) + `lock_extra` + flags, starting once if `stale` (it pins other
-    code). Each of the two is preceded by the same with its spill's options (`spill`: the lock's options and notes)
+    model plugin's `answer` (its `lockless` options), defaults + those + flags in its place, starting once —, then the
+    lock (`plans.find`'s result) + `lock_extra` + flags, starting once if `stale` (it pins other code). Each of the
+    two is preceded by the same with its spill's options (`answer_spill`, `spill`: the options and their notes)
     and no state tier if any (the supervisor's memory-only entry: the host RAM goes to the model's pools) — for a
     drafting config, preceded by that without speculation (memory-only too: a spill's start refused for memory may
     serve without the drafter's head). The requested
@@ -147,7 +148,7 @@ def serve_history(model: str, flags: dict[str, object], found: tuple | None, aut
         _say(f"{'the fallback' if found else 'defaults'} without a lock: max_seqs {SERVE_MAX_SEQS} (--max-seqs)")
     base = {"max_seqs": SERVE_MAX_SEQS} | dict(defaults or {})
     if answer is not None:
-        history = entries(layered(base, {"plugin_options": dict(answer[0])}), None, answer[1], True)
+        history = entries(layered(base, {"plugin_options": dict(answer)}), None, answer_spill, True)
     else:
         history = [(config(base), None, None, False)] if keep_defaults else []
     if found is not None:
@@ -276,8 +277,8 @@ def find_lock(directory: pathlib.Path, source: object, fp: Fingerprint, current:
     about, and defaults serve."""
     found = None
     if not directory.is_dir():
-        _say(f"WARNING: no lock directory {directory}: serving defaults (install holonlm for the locks, or name a "
-             f"directory with --plans)")
+        _say(f"WARNING: no lock directory {directory}: serving without a lock (install holonlm for the locks, or name "
+             f"a directory with --plans)")
         return None
     if plans.INSTALLED and plans.TREE != plans.INSTALLED:
         _say(f"WARNING: the locks of the checkout this core runs from, not the installed ones in {plans.INSTALLED}")
@@ -286,10 +287,10 @@ def find_lock(directory: pathlib.Path, source: object, fp: Fingerprint, current:
     try:
         found = plans.find(directory, source.identity(), fp, current)
     except ValueError as e:
-        _say(f"WARNING: unreadable lock history: {e}; serving defaults")
+        _say(f"WARNING: unreadable lock history: {e}; serving without a lock")
         return None
     if found is None:
-        _say(f"no current lock for {source.identity()} in {directory}: serving defaults")
+        _say(f"no current lock for {source.identity()} in {directory}: serving without a lock")
     else:
         _say(f"starting from {found[2]}" + (f" (unverified: {found[0].plan.fingerprint_class}'s)" if found[1] else ""))
         if stale := plans.outdated(found[0], current):
@@ -375,7 +376,8 @@ def pinned(ref: str, rows: list[tuple[str, object]], directory: pathlib.Path) ->
     top = max((m for m in under if m in usable), default=None, key=rank)
     rev = src[top].get("revision", "") if top else ""
     if not rev:
-        why = f"{top}'s lock records none" if top else "its locks pin other code" if under else "no lock records one"
+        why = f"{top}'s lock records none" if top else \
+            "its locks pin a unit not installed" if under else "no lock records one"
         _say(f"{ref}: the hub's latest revision ({why})")
         return name, "", None
     _say(f"{ref}: revision {rev} ({src[top].get('date', 'no date')}), {top}'s lock" + " (borrowed)" * usable[top])
@@ -440,7 +442,7 @@ def checked_options(history: list[tuple], declared: Mapping[str, Mapping[str, Op
     kept = []
     for cfg, lock, *marks in history:
         if lock is not None and (bad := outside_choices(cfg.plugin_options, declared)):
-            _say(f"WARNING: {lock}: {'; '.join(bad)}; serving defaults")
+            _say(f"WARNING: {lock}: {'; '.join(bad)}; serving without it")
         else:
             kept.append((cfg, lock, *marks))
     return kept
@@ -570,19 +572,21 @@ def _main(argv: list[str] | None) -> None:
     ask = getattr(model_plugin, "lockless", None) if big else None
     answer = ask(source.config(), source.kind, options, vram=fp.vram_gib * 2**30) if ask else None
     if answer is None and big and sized and not found and not os.path.exists(args.model) and "host_memory" not in flags:
-        raise too_big(ref, nbytes, fp)
+        raise too_big(source.identity().rpartition("@")[0], nbytes, fp)
+    answer_spill = None
     if answer is not None:
         _say(f"{nbytes / 2**30:.1f} GiB, more than this GPU's {fp.vram_gib} GiB" + (", the lock's fallback" if found
              else "") + ": " + "".join(f"{k}={v} " for k, v in answer[0].items()) + answer[1])
-        *fit, alternatives = spills(options | answer[0], flags.get("plugin_options", {}),
-                                    owners([*options, *answer[0]]), model, fp.cls)
-        answer, manual = (answer[0], fit), manual + alternatives
+        *answer_spill, alternatives = spills(options | answer[0], flags.get("plugin_options", {}),
+                                             owners([*options, *answer[0]]), model, fp.cls)
+        manual += alternatives
     pin = contextlib.ExitStack()
     pin.enter_context(pin_lock())
     budget = host_budget(flags)
     history = serve_history(model, flags | ({"host_memory": budget} if budget is not None else {}), found,
                             auto_context(model_plugin, source), defaults, lock_extra=extra, spill=(spill, notes),
-                            keep_defaults=not (found and big and "host_memory" not in flags), answer=answer,
+                            keep_defaults=not (found and big and "host_memory" not in flags),
+                            answer=None if answer is None else answer[0], answer_spill=answer_spill,
                             stale=bool(found and plans.outdated(found[0], current)))
     history = checked_options(history, declared)
     if not history:
