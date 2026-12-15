@@ -7,7 +7,7 @@ import sys
 import uvicorn
 from holon.api import EngineClient, FrontendBundle, Registries
 
-from .app import build_app, served_id
+from .app import WARM_PREFIX, build_app, served_id
 
 
 class Plugin:
@@ -17,11 +17,13 @@ class Plugin:
     async def serve(self, client: EngineClient, bundle: FrontendBundle, host: str, port: int,
                     options: dict[str, object]) -> None:
         """Options (declared in the manifest): `http.drop_billing_header` (default true; `false`, `0`, `no`, `off`
-        keep the block, D7) and `http.model_name` (the served id; default `served_id` of the checkpoint's name)."""
+        keep the block, D7), `http.model_name` (the served id; default `served_id` of the checkpoint's name) and
+        `http.warm_prefix` (the fewest tokens of a shared prefix warmed, `warm.py`; 0 turns warming off)."""
         drop = str(options.get("http.drop_billing_header", True)).lower() not in ("false", "0", "no", "off")
         model_id = str(options.get("http.model_name") or served_id(bundle.model_name))
-        config = uvicorn.Config(build_app(client, bundle, drop, model_id), host=host, port=port, lifespan="off",
-                                log_level="info")
+        warm = int(options.get("http.warm_prefix", WARM_PREFIX))  # type: ignore[call-overload]
+        config = uvicorn.Config(build_app(client, bundle, drop, model_id, warm), host=host, port=port,
+                                lifespan="off", log_level="info")
         await _Server(config, model_id).serve()
 
 

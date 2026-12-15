@@ -21,6 +21,7 @@ from pydantic import BaseModel, Field
 
 from .pipeline import Block, Blocks, Chat, Conversation, Efforts, pieces
 from .stream import Piece, cached
+from .warm import Warm
 from .web import BadRequest, EventStream, collect, failure, rejected, unless_disconnected
 
 BILLING = "x-anthropic-billing-header:"
@@ -52,7 +53,7 @@ def error_body(status: int, message: str) -> dict[str, Any]:
 
 
 def router(client: EngineClient, bundle: FrontendBundle, model_id: str, drop_billing_header: bool,
-           counters: dict[str, int], efforts: Efforts) -> APIRouter:
+           counters: dict[str, int], efforts: Efforts, warm: Warm) -> APIRouter:
     r = APIRouter()
 
     def prepare(req: CountRequest) -> Chat:
@@ -70,7 +71,7 @@ def router(client: EngineClient, bundle: FrontendBundle, model_id: str, drop_bil
         params = SamplingParams(temperature=req.temperature, top_p=req.top_p, top_k=req.top_k,
                                 max_tokens=req.max_tokens, ext=chat.ext)
         rid = f"msg_{uuid.uuid4().hex}"
-        gen = pieces(client, bundle, chat, params, rid, [s for s in req.stop_sequences or [] if s])
+        gen = pieces(client, bundle, chat, params, rid, [s for s in req.stop_sequences or [] if s], warm)
         message = {"id": rid, "type": "message", "role": "assistant", "model": model_id}
         if req.stream:
             first = await unless_disconnected(request, anext(gen))

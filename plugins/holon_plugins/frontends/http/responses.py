@@ -20,6 +20,7 @@ from pydantic import BaseModel, Field, field_validator, model_validator
 from .pipeline import Block, Blocks, Chat, Conversation, Efforts, pieces
 from .schemas import response_format, tool_choice
 from .stream import Piece, cached
+from .warm import Warm
 from .web import BadRequest, EventStream, collect, failure, rejected, unless_disconnected
 
 
@@ -57,7 +58,8 @@ class ResponsesRequest(BaseModel):
                             reasoning_effort=(self.reasoning or {}).get("effort"))
 
 
-def router(client: EngineClient, bundle: FrontendBundle, model_id: str, efforts: Efforts) -> APIRouter:
+def router(client: EngineClient, bundle: FrontendBundle, model_id: str, efforts: Efforts, warm: Warm
+           ) -> APIRouter:
     r = APIRouter()
 
     @r.post("/v1/responses")
@@ -70,7 +72,7 @@ def router(client: EngineClient, bundle: FrontendBundle, model_id: str, efforts:
         params = SamplingParams(temperature=req.temperature, top_p=req.top_p, max_tokens=req.max_output_tokens,
                                 ext=chat.ext)
         rid = f"resp_{uuid.uuid4().hex}"
-        gen = pieces(client, bundle, chat, params, rid, [])
+        gen = pieces(client, bundle, chat, params, rid, [], warm)
         head = {"id": rid, "object": "response", "created_at": int(time.time()), "model": model_id,
                 "error": None, "incomplete_details": None, "parallel_tool_calls": req.parallel_tool_calls}
         if req.stream:

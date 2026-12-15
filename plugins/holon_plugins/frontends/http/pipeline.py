@@ -5,6 +5,8 @@ reasoning, text and tool-call blocks the dialects return."""
 from __future__ import annotations
 
 import dataclasses
+import functools
+import os
 from collections.abc import AsyncIterator
 from contextlib import aclosing
 from typing import Any
@@ -23,6 +25,7 @@ from holon.api import (
 
 from . import formats
 from .stream import Piece, generate
+from .warm import Warm
 from .web import BadRequest
 
 KEY = "grammar.constraint@1"        # the constraint resource (D6), served by the selected logits processor
@@ -113,8 +116,10 @@ class Chat:
         elif conv.reasoning_effort is not None and "reasoning_effort" not in kwargs:     # the raw knob wins
             level = (efforts or Efforts(bundle)).resolve(conv.reasoning_effort)
             kwargs = kwargs | ({"reasoning_effort": level} if level else {})
+        self.messages = system_first(conv.messages)
+        self.render = functools.partial(bundle.render_chat, tools=tools or None, **kwargs)
         try:
-            self.ids = bundle.render_chat(system_first(conv.messages), tools=tools or None, **kwargs)
+            self.ids = self.render(self.messages)
         except Exception as e:  # noqa: BLE001 — a template that rejects the conversation is a client error
             raise BadRequest(f"chat template: {e}") from e
         self.tail = bundle.tokenizer.decode(self.ids[-_TAIL:])
@@ -139,6 +144,22 @@ class Chat:
         if body and self.reasoning is not None:
             body = self.reasoning.constraint(self.tail, body, self.ends, calls is not None)
         self.constraint = body
+
+    def prefix(self) -> list[int]:
+        """What a new conversation's first turn (system messages, then one user message) shares with its siblings
+        (`warm.py`): its prompt's tokens up to where the same request with another user message renders differently
+        — the system prompt and tools, as the template writes them, and the user turn's opening. Empty for a later
+        turn."""
+        *head, last = self.messages or [{}]
+        if last.get("role") != "user" or any(m.get("role") != "system" for m in head):
+            return []
+        content = last.get("content")
+        other = "B" if isinstance(content, str) and content.startswith("A") else "A"   # differs from its first token
+        try:
+            ids = self.render([*head, {**last, "content": other}])
+        except Exception:  # noqa: BLE001 — a template refusing the stand-in: nothing is warmed
+            return []
+        return self.ids[:len(os.path.commonprefix([self.ids, ids]))]
 
     @property
     def ext(self) -> dict[str, Any]:
@@ -198,14 +219,18 @@ class Parse:
 
 
 async def pieces(client: EngineClient, bundle: FrontendBundle, chat: Chat, params: SamplingParams, rid: str,
-                 stop: list[str]) -> AsyncIterator[Piece]:
+                 stop: list[str], warm: Warm | None = None) -> AsyncIterator[Piece]:
     """A chat's pieces (`stream.generate`), each with the parse events of its text and its reasoning tokens: all of
     its tokens when the reasoning was open as it began or as it ended — the reasoning's tokens and its markers count;
     an engine step of several drafted tokens that opens or closes the reasoning counts whole, as does the tool-call
-    opener that ends it, and stop strings' hold-back moves the boundary by their length at most."""
+    opener that ends it, and stop strings' hold-back moves the boundary by their length at most. With `warm`, a new
+    conversation's shared prefix is cached first (`warm.py`)."""
     parsers = [chat.parser() for _ in range(params.n)]
+    warmed = await warm.ready(chat) if warm is not None else None
     async with aclosing(generate(client, bundle.tokenizer, chat.ids, params, rid, stop)) as gen:
         async for p in gen:
+            if warmed is not None and p.index == 0 and p.cached_tokens is not None:
+                warm.report(warmed, p.cached_tokens)
             if p.finish_reason != "error":
                 parser = parsers[p.index]
                 began = parser.reasoning_open

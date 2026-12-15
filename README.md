@@ -308,6 +308,16 @@ holon: Claude Code:
 
 The server drops Claude Code's per-request billing-header system block, which would otherwise defeat prefix caching
 (`holon serve <model> --plugin-options http.drop_billing_header=false` keeps it; `/metrics` counts the drops).
+When subagents start together, each first turn opens with the same system prompt and tools, none of it cached yet: the
+server sends that shared prefix (the rendered prompt up to the user's text) once, alone, as a prefill-only request,
+and the first turns that arrive meanwhile wait for it and then read the prefix from the cache, so the GPU computes it
+once; the requests themselves are unchanged. A prefix is warmed if it is at least 4,096 tokens and not known to be
+cached already (`--plugin-options http.warm_prefix=N` sets the threshold, 0 turns it off; `/metrics` counts
+`prefix_warms`). On an RTX A5000 with Qwen4-35B-A3B (the RTX 3090's lock), four first turns sharing a 16K-token prefix
+get their first tokens in 6.9 s instead of 13.7 s, and the agent bench's trace runs 0.7–3.2% faster
+(`docs/dev/evidence/edge_k6_rtx-a5000_2026-12-15.json`). A reply that reads the warmed prefix is computed over a cache
+filled by another request, so a greedy reply may differ in its words as with any prefix-cache hit: bounded, not
+bit-identical (`holon_judge bounded` passes the warm on that card).
 Serve the Qwen3.8-27B for Claude Code: its locks serve 49,152 tokens of context (40,960 on the RTX 5080). Claude Code
 2.1.300 sends, besides its main loop, side requests of ≈ 31K input tokens (`docs/dev/release.md` §18.2), which a 32K
 context would fit with about 1K tokens to spare. Its auto-compaction assumes a far larger window than the served
