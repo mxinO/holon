@@ -1,6 +1,7 @@
 """`propagate`: the outcomes of design §4.6 with scripted checks, and the command line end to end on a CPU model."""
 import dataclasses
 import pathlib
+import weakref
 
 import pytest
 import torch
@@ -380,6 +381,16 @@ def test_cli_first_lock_in_the_reference_form(tiny_checkpoint, tiny_prompts_file
     flags = [f"--{k.replace('_', '-')}={str(v).removeprefix('torch.')}" for k, v in engine.items()]
     base = ["propagate", str(tiny_checkpoint), "--plans", str(tmp_path / "plans"), "--prompts",
             str(tiny_prompts_file), *flags, "--new-model", "--approve"]
+    # Every check engine is built once the previous one is collected, not only closed (what a closed engine still
+    # holds on the device would shrink the next one's measured budget): snapshot to L2, and set to set.
+    built = []
+
+    class Collected(Engine):
+        def __init__(self, config):
+            assert all(e() is None for e in built), "the previous check engine outlived its close"
+            super().__init__(config)
+            built.append(weakref.ref(self))
+    monkeypatch.setattr(propagate, "Engine", Collected)
     with pytest.raises(SystemExit, match="--reference replaces"):
         main([*base, "--reference", str(ref), "--golden", str(ref)])
     assert main([*base, "--reference", str(ref)]) == 0
@@ -393,7 +404,9 @@ def test_cli_first_lock_in_the_reference_form(tiny_checkpoint, tiny_prompts_file
     # build's first lock from it (its engine and sites equal), marking the old build superseded.
     flags = ["--plans", str(tmp_path / "plans"), "--prompts", str(tiny_prompts_file), "--device", "cpu",
              "--state-memory", str(4 << 20), "--from", str(lock), "--reference", str(ref)]
-    assert main(["propagate", str(tiny_checkpoint), *flags, "--score-only", str(tmp_path / "scored")]) == 0
+    # (the reference twice: two sets)
+    assert main(["propagate", str(tiny_checkpoint), *flags, str(ref), "--score-only", str(tmp_path / "scored")]) == 0
+    assert len(built) == 5                                   # the snapshot runs, L2's set; then the two sets
     assert (tmp_path / "scored" / ref.name).is_file() and len(list((tmp_path / "plans").rglob("*.lock"))) == 1
     # Bar 2's comparison: a second run's recordings hold the same tensors (the metadata aside); a changed one differs.
     assert main(["propagate", str(tiny_checkpoint), *flags, "--score-only", str(tmp_path / "again")]) == 0

@@ -265,11 +265,14 @@ class EngineChecks:
             _no_overflow(engine)
             passed &= result.passed
             reports.append(result.table())
+            del engine                                   # freed by the next set's `_fresh` (its docstring)
         return passed, "\n".join(reports)
 
     def _fresh(self, config: EngineConfig) -> Engine:
         """A new engine, the previous one closed first: its pinned host pools go now, not when the collector reaches
-        it (a store's helper threads keep it alive; two of a deployment's host pools need not fit at once)."""
+        it (a store's helper threads keep it alive; two of a deployment's host pools need not fit at once). Callers
+        drop their own reference first: a closed engine's other device tensors (weights, tables) go only when the
+        collector frees it, and the next engine measures its budget on what is left."""
         self._built = None
         if self._last is not None:
             getattr(self._last, "close", lambda: None)()
