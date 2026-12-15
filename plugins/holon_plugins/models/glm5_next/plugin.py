@@ -12,6 +12,7 @@ from .recipe import recipe
 class Plugin:
     recipe = staticmethod(recipe)
     spill = staticmethod(deploy.spill)                  # `holon serve` (docs/dev/v1-auto-config.md D1)
+    lockless = staticmethod(deploy.lockless)            # (v1-draft-start.md D6)
 
     @staticmethod
     def trained_context(cfg, source) -> int | None:
