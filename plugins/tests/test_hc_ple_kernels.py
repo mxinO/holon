@@ -151,7 +151,13 @@ def _q8_0(rows: int, cols: int, g: torch.Generator) -> tuple[torch.Tensor, torch
 
 @pytest.mark.parametrize("prefill, verify", [("sgemm", "gemv"), ("bf16x3", "gemv"), ("bf16x3", "tc")])
 def test_hc_q8_0(prefill, verify):
+    """sgemm-gemv also: a Q8_0 up's `_mix_rows` (its rows unrolled: a variant each row count) is compiled for every
+    row count, 2 to GEMV_ROWS, at a provider's first such call, per pending-combine case; later calls compile none."""
+    from holon_plugins.kernels.hc_triton import kernel as hc_kernel
     streams, hidden, rank = 4, 2048, 256                      # Qwen4-35B-A3B's
+    for c in hc_kernel._mix_rows.device_caches.values():      # earlier tests' variants out of memory
+        c[0].clear()
+    compiled = lambda: sum(len(c[0]) for c in hc_kernel._mix_rows.device_caches.values())    # noqa: E731
     g = torch.Generator().manual_seed(3)
     width = streams * hidden
     norm = (torch.randn(width, generator=g) * 0.1).bfloat16()
@@ -179,6 +185,8 @@ def test_hc_q8_0(prefill, verify):
                     ours = r.cuda()
                     runs.append((*mix(ours, *weights, *[e.cuda() if e is not None else None for e in extra]), ours))
                 assert all(a is b is None or torch.equal(a, b) for a, b in zip(*runs, strict=True))
+                if (prefill, verify, inject, t, extra[0]) == ("sgemm", "gemv", True, 3, None):
+                    assert compiled() == hc_kernel.GEMV_ROWS - 1               # the first call's: every row count
                 x, w, ours = runs[0]
                 r_ref = r.clone()
                 x_ref, w_ref = hc.hc_gr_mix(r_ref, *dense, *extra, streams, EPS, torch.bfloat16)
@@ -188,28 +196,8 @@ def test_hc_q8_0(prefill, verify):
                 _check(ours, r_ref, torch.float32, 1, f"mix r, {what}")
                 if inject:
                     _check(w, w_ref, torch.float32, width, f"mix w, {what}")
-
-
-def test_hc_mix_rows_warm():
-    """A Q8_0 up's `_mix_rows` (its rows unrolled: a variant each row count) is compiled for every row count, 2 to
-    16, at a provider's first such call (per pending-combine case; in parallel): later verify steps compile nothing."""
-    from holon_plugins.kernels.hc_triton import kernel
-    streams, hidden, rank = 4, 512, 32                         # small: cheap compiles, the gemv path's shapes
-    g = torch.Generator().manual_seed(4)
-    weights = [torch.ones(streams * hidden).bfloat16().cuda(),
-               *(tuple(t.cuda() for t in _q8_0(*shape, g)) for shape in ((rank, streams * hidden),
-                                                                           (streams * hidden, rank))), None]
-    facts = {"streams": streams, "hidden": hidden, "rank": rank, "eps": EPS, "dtype": "bfloat16", "inject": False,
-             "weight_dtype": "q8_0"}
-    mix = _kernel(hc_kernels.MIX, "kernels.hc_triton", **facts)
-    for c in kernel._mix_rows.device_caches.values():
-        c[0].clear()
-    compiled = lambda: sum(len(c[0]) for c in kernel._mix_rows.device_caches.values())     # noqa: E731
-    mix(torch.randn(2, streams * hidden).cuda(), *weights)
-    assert compiled() == 15
-    for t in range(3, 17):
-        mix(torch.randn(t, streams * hidden).cuda(), *weights)
-    assert compiled() == 15
+    if (prefill, verify) == ("sgemm", "gemv"):
+        assert compiled() == 2 * (hc_kernel.GEMV_ROWS - 1)                     # (and none past them)
 
 
 @pytest.mark.parametrize("warps, verify", [(4, "gemv"), (8, "gemv"), (4, "tc")])
