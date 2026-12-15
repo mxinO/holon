@@ -391,3 +391,17 @@ def test_a_checkpoint_larger_than_the_card_serves_as_its_model_plugin_answers(tm
     real = Supervisor(sup.history, memory_only=sup.memory_only, once=sup.once)
     asyncio.run(real._launch())
     assert started == [3, 1] and (real._failure is None) == (case == "stale lock")
+
+
+@pytest.mark.parametrize("fails", [False, True])
+def test_the_bundle_is_made_while_the_engine_starts_and_joined_before_serving(tmp_path, monkeypatch, fails):
+    """The frontend's bundle is made in a thread beside the start (no fork) and served once joined; one that fails
+    fails the start with its own error, the engine stopped."""
+    served = []
+
+    async def serves(client, bundle, host, port, options):
+        served.append(bundle)
+    model = _Model(moe=False, bundle=ValueError("no tokenizer here") if fails else "the bundle")
+    with pytest.raises(ValueError, match="no tokenizer here") if fails else contextlib.nullcontext():
+        _serve(tmp_path, monkeypatch, ["<path>"], model, serves=serves)
+    assert served == ([] if fails else ["the bundle"]) and _Supervisor.made[0].closed

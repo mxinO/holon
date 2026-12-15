@@ -595,7 +595,6 @@ def _main(argv: list[str] | None) -> None:
         hints = [*manual, "`holon models` lists the models locked for this card"] * ("host memory" in str(e))
         return SystemExit(f"holon: {e}" + "".join(f"\n  {h}" for h in hints))
 
-    bundle = model_plugin.bundle(source)
     names = [m.name for m in plugins.by_slot("frontend")]
     name = args.frontend or (names[0] if len(names) == 1 else None)
     if name is None:
@@ -607,11 +606,20 @@ def _main(argv: list[str] | None) -> None:
         # (with SIGINT ignored, as in a background job, KeyboardInterrupt does it).
         sigint = signal.getsignal(signal.SIGINT)
         signal.signal(signal.SIGTERM, sigint if callable(sigint) else signal.default_int_handler)
+        # The frontend's bundle (its tokenizer: seconds of imports) is made in a thread while the engine starts (a
+        # spawned process: nothing forks beside it), joined before serving and collected however the start ends.
+        bundle = asyncio.ensure_future(asyncio.to_thread(model_plugin.bundle, source))
+        try:
+            await start(bundle)
+        finally:
+            await asyncio.gather(bundle, return_exceptions=True)
+
+    async def start(bundle: asyncio.Future) -> None:
         if not args.supervised:
             try:
                 async with engine_process(config, lock=lock) as client:
                     pin.close()
-                    await frontend.serve(client, bundle, args.host, args.port, config.plugin_options)
+                    await frontend.serve(client, await bundle, args.host, args.port, config.plugin_options)
             except StartFailed as e:                          # a refusal ("host", "plugin", "memory"): its reason
                 if e.kind == "error":
                     raise
@@ -627,7 +635,7 @@ def _main(argv: list[str] | None) -> None:
         finally:
             pin.close()                                       # the first engine has pinned its host memory
         try:
-            serving = asyncio.ensure_future(frontend.serve(supervisor, bundle, args.host, args.port,
+            serving = asyncio.ensure_future(frontend.serve(supervisor, await bundle, args.host, args.port,
                                                            config.plugin_options))
             gave_up = asyncio.ensure_future(supervisor.failed())
             done, _ = await asyncio.wait({serving, gave_up}, return_when=asyncio.FIRST_COMPLETED)
