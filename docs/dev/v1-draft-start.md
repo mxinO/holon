@@ -46,7 +46,7 @@ read as the paired ratio pooled over ≥ 8 spans.
 | 2 | **K1, the trunk unchanged:** the new build's first lock is written by `propagate --new-model --from <today's lock>` (D1: today's engine table and pins, no re-bench); its `[engine]` and `[sites]` equal today's lock's (model id aside), checked before L2 is read; then both builds are scored at the final head with that one config by `propagate --from <today's lock> --score-only <dir>` (D1: writes no lock), and the two saved candidate recordings compared bitwise | pass, bit-equal. **Any difference stops the round and goes to the coordinator** (attribution: the old build at the final head on one card). Greedy MTP digests on long prompts may differ by rounding (the `m04-spec.md` class) when L2 is bit-equal |
 | 3a | **The MTP-dependent claims re-measured on the new head, decode:** acceptance 3's MTP decode row (RTX 5090 against Strata S-long, 64K/128K/256K, bar min(0.95, r32 − 0.05)); acceptance 4's per-pass cell replaced by MTP decode tok/s ≥ 0.98 of today's lock in each cell (a no-regression floor, separate from bar 1's ≥ 1.03 gain; a k change moves ms a pass by construction); 5(a) on the RTX 5090 | pass (bar 1 predicts gains) |
 | 3b | **Prefill:** acceptance 4's MTP prefill cells against the card's 33,792 lock (`a748c69c`'s) ≥ 0.97, as before | pass, except where the card's arena shrinks: on the RTX 4090 the 1K prefill cell sat at 0.975 and 0.17 GiB of hold costs it ≈ 3% (K2 spike), so D3 adopts a subset or k = 3 only where the candidate itself passes bar 3b's prefill cells (measured as served, before adopting) |
-| 4 | **K3, the subset's saving per draft, on the RTX 5090** (resident: no expert slots move, so the saving is the GEMV's alone): on the named plan (acceptance 3's 32K shared-prefix plan at the lock's context), fixed k at the lock's k, the subset against the full head at one config: (Δms a pass) ÷ (drafts offered a pass, equal in both arms by construction) ≥ 0.8 × (the full head's lm_head ms a sub-step, from step 0's profile) × (1 − N/V). **The RTX 5090 must adopt the subset (D3's rule), or K3 fails.** Reported on every other adopting card, net of its arena | pass: the lm_head GEMV scales with its rows (the projection 0.254 ms a sub-step × (1 − N/V)): **N = 18,437** (step 4's file `27e46ded0fdcc3b8`, written before the A/B), so 0.235 ms a draft against the bar's 0.188 (a Strata-sized N of 106,299 gave 0.145 against 0.116). Elsewhere (step 0's sub-step times, gross of the arena, at the shipped lock's k = 2): RTX 4090 0.506 ms a sub-step, so 0.468 ms a draft, ≈ 9.4% of its 32K pass; RTX 5080 0.464, 0.430, ≈ 8.6%; the subset head adds ≈ 13 MB (7.4% of the full head's 179 MB) to their arenas; RTX 3090 at the tune |
+| 4 | **K3, the subset's saving per draft, on the RTX 5090** (resident: no expert slots move, so the saving is the GEMV's alone): on the named plan (acceptance 3's 32K shared-prefix plan at the lock's context), fixed k at the lock's k, the subset against the full head at one config: (Δms a pass) ÷ (drafts offered a pass, equal in both arms by construction) ≥ 0.8 × (the full head's lm_head ms a sub-step, from step 0's profile) × (1 − N/V). **The RTX 5090 must adopt the subset (D3's rule), or K3 fails.** Reported on every other adopting card, net of its arena | pass: the lm_head GEMV scales with its rows (the projection 0.254 ms a sub-step × (1 − N/V)): **N = 85,457** (step 4c's file `62dfc2f64e37f005`, written before the tunes' A/Bs; §11), so 0.167 ms a draft against the bar's 0.133 (a Strata-sized N of 106,299 gave 0.145 against 0.116). Elsewhere (step 0's sub-step times, gross of the arena, at the shipped lock's k = 2): RTX 4090 0.506 ms a sub-step, so 0.332 ms a draft, ≈ 6.7% of its 32K pass; RTX 5080 0.464, 0.304, ≈ 6.1%; the subset head adds ≈ 62 MB (34.4% of the full head's 179 MB) to their arenas; RTX 3090 at the tune |
 | 5 | **K3, acceptance out of sample**, on every adopting card at its adopted cutoff: tokens per pass with the subset ≥ 0.99 × the full head's, paired over ≥ 8 spans, on (a) D11 natural-text spans excluded from the count, (b) a held-out domain (code: the hard set's coding items and a code corpus span), (c) on the RTX 5090, a copy-heavy cell (`bench/edit_trace.py`'s edit trace, where the hybrid's lookup drafts) — outputs equal per span | (a) ≥ 0.995; (b) ≥ 0.99, the margin least certain (Strata's subset costs it 1.7% at 32K); (c) ≥ 0.99 unless edits begin with tokens outside the set (then D3's hybrid note applies) |
 | 6 | **K3, exact:** CPU — drafter level, each draft equals `ids[argmax(full_logits[:, ids])]` with a subset that excludes the full argmax on some rows (asserted > 0), on the tiny Qwen4 GGUF with its `output.weight` written as Q8_0 (the fixture's tensors are f32 today; the vendored gguf-py quantizes Q8_0, and the gather is type-generic), the bigram rows kept so drafts are accepted; the engine's output equals plain greedy; an identity subset is bitwise the no-subset run (drafts, acceptance counts, snapshot trace). GPU — through `select_kernel` at real shapes (K 2,048, V 248,320, N ≈ 1e5, rows 1..max_seqs), the N-row head's logits equal the full head's at the subset's rows bitwise and the same implementation serves N and V | pass |
 | 7 | **K5, lockless:** Qwen4-35B-A3B UD-Q4_K_XL with no lock on a 24 GB card (RTX A5000), no flag, **both** as `holon serve unsloth/Qwen4-35B-A3B-GGUF:UD-Q4_K_XL` with a plans tree without the model and as a local path: it fetches (hub id), starts with no failed full load first, logs why it offloads, serves a chat request. (b) The local path under a host-memory limit below the expert bytes: the budget is read from the limit, the answer's entry is refused at start with kind "memory" (expected: the host budget refuses its pins), and the memory-only spill entry (`moe.ram=fit`) serves; an OOM kill fails 7(b). (c) A toy dense hub model larger than VRAM is refused right after resolution with today's message (CPU test). Reported: its 1K decode against the RTX 3090's lock on the same card | pass; context clamped to what fits (spike: 32,768), ≈ 2.6 min cold |
@@ -627,6 +627,53 @@ recorded first launch also loaded in that warm-up (D9 (iv); asserted in the two-
 - The design does not name bar 5 (b)'s code corpus span. It is drawn from two pools held out of every count: the
   code files at a748c69c with sha256(path) % 5 == 0 (150 files), and one whole public repo (LMCache). The repo's
   cross-repo coverage is the code number that is judged (coordinator, 2026-12-15).
+- Steps 4b and 4c (coordinator, 2026-12-15), because step 4's file failed bar 5 (a). On the RTX 5090's A/B spans, its
+  tokens per pass against the full head's were 0.958 / 0.922 / 0.976 at 1K / 4K / 32K. Its output also differed from
+  the full head's on 2 of 27 span-rounds (span 1024/1 at token 229 and span 4096/2 at token 129, the same in every
+  round), so it is removed. Step 4's count was narrow: 163 prompts of ≈ 90K corpus tokens, with 8,192-token greedy
+  outputs that loop ('0' alone is 5.3 % of its emissions, ' =' 2.7 %).
+  - Step 4b's recount (file `caad4a7105a70a3e`; record `local/evidence/edge_draft_vocab_count2_rtx-5090.json`, local):
+    3,433 prompts at 1,024 tokens, 2.81M emissions counted and 0.70M held out, on the RTX 5090 and the new build, with
+    flags as step 4's. The sources are public and permissive, no source is over 20 % of emissions (the largest
+    14.6 %), and the shares are 33.6 % natural text, 42.2 % code and 24.2 % tool calls:
+    - natural text: D11 less bar 5 (a)'s spans; PG-19 test books (`bench/offload_ctx.py`'s pinned file, after
+      `qwen4-long`'s first 2^21 tokens) as raw spans and chat tasks;
+    - code: this repo at a748c69c, llama.cpp, vLLM, SGLang, FreeToken and ollama, as raw spans and chat code tasks
+      (vendored and third-party paths skipped);
+    - tool calls: `bench/edit_trace.py`'s request kinds over counted files, and an agent's next turn after shell,
+      search or file results.
+
+    The result: N = 51,671, held-out coverage 0.986 (natural text 0.977, code 0.990, tool calls 0.992). Code across
+    repos is 0.981, on the whole repo held out (LMCache 32cbdcb, never counted). On the reserved file pool it is 0.993.
+    Tokens per pass on bar 5 (a)'s spans were 0.991 / 0.988 / 0.991, a miss.
+  - Step 4c's rank-union prior (file `62dfc2f64e37f005`, shipped): BPE ids run roughly in merge order, so the low ids
+    are the tokenizer's frequent tokens.
+    - Construction: the file is `caad4a71`'s ids and counts, plus every id below K that it did not count, at count 1
+      (the tokenizer's 33 special ids are all ≥ 248,044, so none falls below K). The file records this as
+      `"prior": {"rank_below": 72000, "ids_added": 33786, "base": "caad4a7105a70a3e", "note": ...}`, so its count-1 ids
+      are the prior's, not observations. The drafter and the tools read only `vocab`, `ids` and `counts`. JSON is as
+      `draft-vocab` writes it (sorted keys, no spaces), and the name is the sha256 of the bytes.
+    - K was chosen on the count's held-out set (the counted prompts with index % 5 == 4), never on bar 5's spans: the
+      smallest multiple of 1,000 with coverage ≥ 0.995, K = 72,000 (N = 85,457, held-out 0.99506), and K = 100,000 for
+      safety (N = 106,255, 0.99760). Of `caad4a71`'s misses on bar 5 (a)'s full-head emissions, 71 % fall below
+      72,000.
+    - Result: the RTX 5090's one `tune --draft-ab-only` session (from the new build's 1.lock, 3 rounds, `offload_ctx`
+      defaults) A/Bed all four files against the full head:
+
+      | file | N | tokens per pass 1K / 4K / 32K | decode | equal outputs |
+      |---|---|---|---|---|
+      | `27e46ded` | 18,437 | 0.958 / 0.922 / 0.976 | 1.041 | 21 / 27 |
+      | `caad4a71` | 51,671 | 0.991 / 0.988 / 0.991 | 1.063 | 27 / 27 |
+      | `62dfc2f6` | 85,457 | 0.997 / 0.997 / 0.997 | 1.059 | 27 / 27 |
+      | `f70196fa` | 106,255 | 1.000 / 1.000 / 0.997 | 1.051 | 27 / 27 |
+
+      The prefill floor held in every arm (`62dfc2f6`: 1.003 / 1.003 / 1.001). The rule (the smallest file with
+      ≥ 0.995 at all three that gains decode) ships `62dfc2f6`, the only file in `vocab/`, so every card's tune A/Bs it
+      alone.
+  - Verification is greedy over the target's logits, so drafts change only how many tokens a verify pass carries. The
+    differing outputs above are read as that width's numerics moving an argmax (deterministic, the same token in every
+    round, only in the arm whose drafts are rejected most). This is not proven at the logits. "Outputs equal" in
+    bar 5 is therefore measured, not guaranteed by construction.
 - The A/B reads expert slots from `offload_ctx`'s per-run worker logs, because its record cuts lines at 240
   characters; follow-up for bench: record each arm's slots in its rows, and let the tools read the row.
 - D2's `check_locks` test lives in `tools/tests/test_propagate.py`.
