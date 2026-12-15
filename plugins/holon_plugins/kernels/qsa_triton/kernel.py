@@ -180,7 +180,7 @@ def _blocks_seen(seq_ptr, pos_ptr, t, rows, s, limit, RATIO: tl.constexpr):
     return tl.where(mine, (tl.minimum(tl.load(pos_ptr + t, mask=mine, other=0), limit - 1) + 1) // RATIO, 0)
 
 
-@triton.jit(do_not_specialize=("rows", "limit"))
+@triton.jit(do_not_specialize=("rows", "limit", "stride_table"))   # (the ints a table width sets)
 def _score(q_ptr, pooled_ptr, table_ptr, seq_ptr, pos_ptr, ws_ptr, rows, limit, stride_q, stride_table, stride_ws,
            pooled_unit, scale, H: tl.constexpr, D: tl.constexpr, PAGE: tl.constexpr, RATIO: tl.constexpr,
            BB: tl.constexpr, DC: tl.constexpr, QUERIES: tl.constexpr):
@@ -619,8 +619,8 @@ def score_variants(q_dtype, pooled_dtype, table_dtype, seq_dtype, pos_dtype, hea
                    ratio: int, stride_q: int, stride_table: int, stride_pooled: int) -> list:
     """`_score`'s launch-free warm-ups for every shape at float32 queries, which a long step's last sub-batch takes at
     any row count, and a short step's two at q's own dtype. Its constexprs are build facts, and its ints take one Triton
-    key wherever the table's width and the strides are multiples of 16 (the workspace's is: `_ws_width`), so the
-    provider compiles these at bind (`plugin.Select`)."""
+    key at any table width (unspecialized) wherever the strides of q and the pooled keys are multiples of 16 (the
+    workspace's is: `_ws_width`), so the provider compiles these at bind (`plugin.Select`)."""
     f32, blocks = torch.float32, stride_table * (page // ratio)
     out = []
     for dtype, rows in ((f32, 1), (f32, FEW_QUERIES), (f32, FEW_QUERIES + 1), (q_dtype, 1), (q_dtype, 2)):

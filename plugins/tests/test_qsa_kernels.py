@@ -330,6 +330,8 @@ def test_select_warm(d8_table):
     assert compiled() == warmed
     step(262143, 3)                                                     # short steps: bfloat16 scores
     step(262143, 1)
+    seq, pos = (x.cuda() for x in _addresses([(1, 4000, 100)]))         # a width not a multiple of 16 (a drafter's)
+    kernel(torch.randn(100, HI, DK, device="cuda").bfloat16(), pooled, table[:, :-1].contiguous(), seq, pos)
     assert compiled() == warmed
 
 
