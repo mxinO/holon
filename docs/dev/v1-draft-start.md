@@ -565,4 +565,8 @@ recorded first launch also loaded in that warm-up (D9 (iv); asserted in the two-
 
 ## 11. Record
 
-(empty)
+**Build deviations accepted by the coordinator (2026-12-15).**
+- D3's build errors: the drafter does not compare the vocabulary file's tokenizer digest with the target's at build
+  (the target's view exposes no tokenizer, and adding one costs core lines). The tools check it where the file is
+  counted (`draft-vocab`) and chosen (`tune`, `--draft-vocab` included); the drafter keeps its V and id-range checks.
+  A mismatched file can only slow drafting: verification stays greedy, so every emitted token is still the target's.
