@@ -21,7 +21,8 @@ WIDTH = max(1, min(8, len(os.sched_getaffinity(0))))      # compile threads (a c
 
 def compile_all(warmups: Iterable[Callable[[], object]]) -> list:
     """Compile every variant `warmups` name (each a launch-free `.warmup(…)` call), in parallel; their kernels."""
-    with ThreadPoolExecutor(WIDTH) as pool, triton.AsyncCompileMode(pool):
+    # (ignore_errors: the mode's exit then always unsets it, where a failed compile left it set; `result` raises it)
+    with ThreadPoolExecutor(WIDTH) as pool, triton.AsyncCompileMode(pool, ignore_errors=True):
         kernels = [w() for w in warmups]          # a FutureKernel each (or a cached kernel), finalized at the exit
     return [k.result() if isinstance(k, triton.runtime._async_compile.FutureKernel) else k for k in kernels]
 
