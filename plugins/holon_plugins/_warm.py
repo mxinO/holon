@@ -16,7 +16,7 @@ from concurrent.futures import ThreadPoolExecutor
 import torch
 import triton
 
-WIDTH = max(1, min(8, len(os.sched_getaffinity(0))))      # compile threads (a consumer desktop has 8 cores or more)
+WIDTH = max(1, min(4, len(os.sched_getaffinity(0))))   # compile threads (8 were no faster, and held more host memory)
 
 
 def compile_all(warmups: Iterable[Callable[[], object]]) -> list:
