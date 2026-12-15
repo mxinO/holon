@@ -10,6 +10,7 @@ from holon.api import Binding, Fingerprint, Lock, Plan, UnitPin
 from holon.core import plans
 from holon.core.engine import EngineConfig
 from holon.core.memory import Ledger
+from holon.core.plugins import PluginSet
 from holon_judge import golden
 from holon_judge.snapshot import Snapshot
 from holon_tools import locks, propagate
@@ -238,7 +239,7 @@ def test_snapshot_engines_share_one_pool_size(monkeypatch, capsys):
     monkeypatch.setattr(propagate.platform, "free_memory", lambda device: 5 << 28)
     monkeypatch.setattr(propagate.platform, "peak_memory", lambda device, fn: fn() or 1 << 30)
     assert propagate.EngineChecks(EngineConfig(model="m"), [], None, 990).snapshot().meta["headroom_gib"] == 0.25
-    assert "0.25 GiB free at the trace's peak, under 0.5 (pools 990 bytes)" in capsys.readouterr().out
+    assert "0.25 GiB free at the trace's peak, under 0.5 (pools 0.00 GiB); recorded only" in capsys.readouterr().out
 
 
 def test_from_refuses_a_planned_setting_and_supersedes_needs_a_new_model(tiny_checkpoint, tmp_path):
@@ -381,6 +382,12 @@ def test_cli_on_cpu(tiny_checkpoint, tiny_prompts, tiny_prompts_file, cpu_flags,
     with pytest.raises(SystemExit, match="stopped"):
         run(home, plugin_options="mtp.vocab_min=2")             # the lock's class, another drafting: measured
     assert pools[-1] is None and "the drafting differs" in capsys.readouterr().out
+    by_slot = PluginSet.by_slot                                 # no draft policy installed: no drafting either way
+    monkeypatch.setattr(PluginSet, "by_slot", lambda self, slot: iter(()) if slot == "draft_policy" else
+                        by_slot(self, slot))
+    with pytest.raises(SystemExit, match="stopped"):
+        run(home, max_draft_tokens=3)
+    assert pools[-1] == 4 << 20
 
 
 @pytest.mark.slow

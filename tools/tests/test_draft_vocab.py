@@ -214,14 +214,16 @@ def test_the_draft_ab_candidates_and_rerun(qwen4, tmp_path, monkeypatch, capsys)
     old = locks.append(tmp_path / "old", Lock(dataclasses.replace(lock.plan, model_id=f"{name}@{'b' * 16}")))
     tuned = dataclasses.replace(config, model=str(hub / "snapshots" / "new" / path.name))
     other = argparse.Namespace(**vars(a) | {"prefill_ref": old, "spec_k": ["none"]})
-    for revision, refused in ((None, "records no hub revision"), ("gone", "not in the hub cache at revision gone"),
+    for revision, refused in ((None, "records no hub revision .*: give a reference lock of the tuned build"),
+                              ("gone", f"`hf download org/tiny {path.name} --revision gone` fetches it"),
                               ("new", f"at revision new .* is org/tiny/{path.stem}@{'a' * 16}")):
         if revision:
             (old.parents[2] / "source.toml").write_text(f'revision = "{revision}"\n')
         with pytest.raises(SystemExit, match=refused):
             _draft_ab(other, lock, tuned)
     (old.parents[2] / "source.toml").write_text('revision = "old"\n')
-    record, _ = _draft_ab(other, lock, tuned)
+    monkeypatch.chdir(old.parent)                                         # (a bare lock name: its plans tree found)
+    record, _ = _draft_ab(argparse.Namespace(**vars(other) | {"prefill_ref": pathlib.Path(old.name)}), lock, tuned)
     assert sessions[-1][1]["model"] == str(hub / "snapshots" / "old" / path.name)
     assert record["prefill_ref"]["model"] == f"org/tiny/{path.stem}@{'b' * 16}"
     # A per-rows spec.k: no k stage by default, refused when asked for.

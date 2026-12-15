@@ -222,8 +222,8 @@ class EngineChecks:
             peak = platform.peak_memory(device, lambda: runs.append(snapshot.record(engine, self.trace, meta)))
             snap = dataclasses.replace(runs[0], meta=runs[0].meta | {"headroom_gib": round((free - peak) / 2**30, 3)})
             if snap.meta["headroom_gib"] < HEADROOM:
-                print(f"snapshot: {snap.meta['headroom_gib']} GiB free at the trace's peak, under {HEADROOM} "
-                      f"(pools {self.pool_bytes} bytes)")
+                print(f"snapshot: {snap.meta['headroom_gib']} GiB free at the trace's peak, under {HEADROOM} (pools "
+                      f"{self.pool_bytes / 2**30:.2f} GiB); recorded only")
         _no_overflow(engine)
         return snap
 

@@ -56,7 +56,6 @@ import pathlib
 import statistics
 import subprocess
 import sys
-import tomllib
 
 import torch
 from holon.api import Lock, Plan, parse_versioned
@@ -179,7 +178,7 @@ def _run(a: argparse.Namespace, start: Lock | None, config: EngineConfig, model_
     # own class and drafting only: another class's card may not hold them (an RTX 4090's pools on an RTX 5080), and
     # another drafting sizes other arenas (k's graphs, a draft vocabulary's head), so it measures.
     same = start is not None and start.plan.fingerprint_class == fp.cls
-    if same and _drafting(start.plan.engine) != _drafting(vars(config)):
+    if same and _drafting(start.plan.engine) != _drafting(vars(config), requested=True):
         print("pools measured: the drafting differs from the lock's")
         same = False
     pools = previous.meta.get("pool_bytes") if previous is not None and same else None
@@ -211,10 +210,13 @@ def _run(a: argparse.Namespace, start: Lock | None, config: EngineConfig, model_
     return 0 if written else {"unchanged": 0, "approve": 2}.get(outcome.verdict, 1)
 
 
-def _drafting(engine: dict) -> tuple:
-    """An engine table's drafting: its draft tokens and the draft A/B's options."""
-    options = engine.get("plugin_options") or {}
-    return engine.get("max_draft_tokens"), [options.get(k) for k in DRAFT_OPTIONS]
+def _drafting(engine: dict, requested: bool = False) -> tuple:
+    """An engine table's drafting: its draft tokens and the draft A/B's options; a config's (`requested`) draft tokens
+    as an engine records them: 0 where no draft policy is installed (`Engine`'s drafting predicate)."""
+    options, k = engine.get("plugin_options") or {}, engine.get("max_draft_tokens")
+    if requested and not any(True for _ in PluginSet(discover()).by_slot("draft_policy")):
+        k = 0
+    return k, [options.get(o) for o in DRAFT_OPTIONS]
 
 
 def _propagate(a: argparse.Namespace) -> int:
@@ -259,8 +261,8 @@ def _tune(a: argparse.Namespace) -> int:
     else:
         adopted = None
     if adopted:
-        options = {k: v for k, v in (base.plugin_options | adopted["options"]).items() if v != ""}   # KEY=: unset
-        base = dataclasses.replace(base, plugin_options=options,
+        options = layered({"plugin_options": base.plugin_options}, {"plugin_options": adopted["options"]})
+        base = dataclasses.replace(base, plugin_options=options["plugin_options"],                # KEY=: unset
                                    max_draft_tokens=adopted.get("max_draft_tokens", base.max_draft_tokens))
     if a.draft_ab_only:
         given = " ".join(f"{k}={v}" for k, v in (adopted or {"options": {}})["options"].items())
@@ -391,22 +393,27 @@ def _ref_checkpoint(lock: pathlib.Path, config: EngineConfig, tuned: str) -> tup
     """The checkpoint `--prefill-ref`'s arm loads (None: the tuned one, of identity `tuned`, when the reference lock is
     of its build; else the lock's own build, from the hub cache at the revision its history's `source.toml` records)
     and its identity, checked to be the lock's build."""
-    want = plans.read(lock).plan.model_id
+    plan = plans.read(lock).plan
+    want = plan.model_id
     if want.rpartition("@")[2] == tuned.rpartition("@")[2]:
         return None, tuned
-    found = lock.parents[2] / "source.toml"          # (beside the lock's history, as `plans.source` reads it)
-    rev = tomllib.loads(found.read_text()).get("revision") if found.is_file() else None
-    if rev is None or (hub := locks.hub_snapshot(config.model)) is None:
+    root = lock.resolve().parents[len(pathlib.PurePath(want, plan.fingerprint_class).parts)]   # the plans tree
+    rev, hub = plans.source(root, want).get("revision"), locks.hub_snapshot(config.model)
+    if rev is None or hub is None:
         raise SystemExit(f"--prefill-ref {lock}: its build {want} is not the tuned {tuned}, and "
-                         + (f"its history records no hub revision ({found})" if rev is None else
-                            f"the tuned checkpoint is not in a hub cache to find it in ({config.model})"))
-    parts, at = hub
-    path = pathlib.Path(*parts[:at], rev, *parts[at + 1:])
+                         + ("its history records no hub revision (source.toml)" if rev is None else
+                            f"the tuned checkpoint is not in a hub cache ({config.model})")
+                         + ": give a reference lock of the tuned build, or none (`base`)"
+                         + ("" if hub else ", or tune a hub-cache checkpoint"))
+    repo, snapshot, below = hub
+    path = snapshot.with_name(rev) / below
     identity = path.exists() and resolve_model(PluginSet(discover()), dataclasses.replace(config, model=str(path))
                                                )[0].identity()
     if not identity or identity.rpartition("@")[2] != want.rpartition("@")[2]:
-        raise SystemExit(f"--prefill-ref {lock}: its build {want} is not in the hub cache at revision {rev} ({path}"
-                         + (f" is {identity}" if identity else "") + "); fetch it")
+        files = f" --include '{pathlib.PurePath(below).parent}/*'" if "/" in below else f" {below}" if below else ""
+        raise SystemExit(f"--prefill-ref {lock}: its build {want} is not in the hub cache at revision {rev}"
+                         + (f" ({path} is {identity})" if identity else "")
+                         + f" (`hf download {repo}{files} --revision {rev}` fetches it)")
     return str(path), identity
 
 

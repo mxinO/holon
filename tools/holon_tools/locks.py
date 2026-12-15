@@ -88,12 +88,15 @@ def append(plans: str | pathlib.Path, lock: Lock, judged: dict | None = None) ->
 SOURCE = "# Written by the holon tools; never edit by hand\n"
 
 
-def hub_snapshot(checkpoint: str | pathlib.Path) -> tuple[tuple[str, ...], int] | None:
-    """The parts of `checkpoint`'s absolute path and the index of its hub-cache commit among them
-    (`.../models--<org>--<repo>/snapshots/<commit>/...`); None outside a hub cache."""
+def hub_snapshot(checkpoint: str | pathlib.Path) -> tuple[str, pathlib.Path, str] | None:
+    """`checkpoint`'s hub repository, its snapshot directory (`.../models--<org>--<repo>/snapshots/<commit>`, named by
+    the commit) and its path below that ("" for the snapshot itself); None outside a hub cache."""
     parts = pathlib.Path(checkpoint).absolute().parts
     at = [i for i, p in enumerate(parts[:-2]) if p.startswith("models--") and parts[i + 1] == "snapshots"]
-    return (parts, at[-1] + 2) if at else None
+    if not at:
+        return None
+    return (parts[at[-1]].removeprefix("models--").replace("--", "/", 1), pathlib.Path(*parts[:at[-1] + 3]),
+            "/".join(parts[at[-1] + 3:]))
 
 
 def record_source(plans_dir: str | pathlib.Path, model_id: str, checkpoint: str | pathlib.Path, identity: str) -> str:
@@ -104,8 +107,7 @@ def record_source(plans_dir: str | pathlib.Path, model_id: str, checkpoint: str 
     path's repository is not the model id's (a mirror) or its build (`identity`'s) is not the lock's."""
     if (hub := hub_snapshot(checkpoint)) is None:
         return ""
-    parts, at = hub
-    repo, rev = parts[at - 2].removeprefix("models--").replace("--", "/", 1), parts[at]
+    repo, rev = hub[0], hub[1].name
     path, name = pathlib.Path(plans_dir, model_id, "source.toml"), model_id.rpartition("@")[0]
     if identity.rpartition("@")[2] != model_id.rpartition("@")[2]:
         return f"{path}: not written: the checkpoint at {repo}@{rev} is {identity}, not the lock's {model_id}"
