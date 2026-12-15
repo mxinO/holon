@@ -598,11 +598,14 @@ recorded first launch also loaded in that warm-up (D9 (iv); asserted in the two-
 - The draft A/B runs before `tune` builds any engine, its arms at the lock's previous `spec.cost`, `step_cost`, F5b
   and kernel preferences; these are re-measured after adoption, the only order that is not circular. No confirming
   round follows: `spec.cost` only picks the narrow width (k = 2) over the wide one for a single request copying
-  through the lookup, rare on the A/B's natural-text spans; both arms share it, and re-measured with the subset it
-  moves ≈ +0.9 % (1.22 → ≈ 1.231 on the RTX 5090), well under 0.1 % of decode against a ≈ 4 % predicted gain, and
-  towards understating the subset. The RTX 5090's A/B and bar 4 therefore run at the pre-adoption `spec.cost`.
+  through the lookup, rare on the A/B's natural-text spans; both arms share it. Re-measured with the subset it moves
+  ≈ +0.9 % (1.22 → ≈ 1.231 on the RTX 5090); the bias that leaves is well under 0.1 % of decode against a ≈ 4 %
+  predicted gain, and towards understating the subset. The RTX 5090's A/B therefore runs at the pre-adoption
+  `spec.cost`; bar 4 runs at a fixed k, so `spec.cost` does not enter it, and bars 1 and 5 (c) run the shipped,
+  re-measured lock.
 - The A/B's prefill floor defaults to the lock being tuned (a general no-regression floor); step 5 passes
-  `--prefill-ref` with the card's 33,792-token lock on the offload cards, so the floor is D3's.
+  `--prefill-ref` with the card's 33,792-token lock on the offload cards, run in a748c69c's tree
+  (`--prefill-ref-python`), so the floor is D3's.
 - The A/B reads expert slots from `offload_ctx`'s per-run worker logs, because its record cuts lines at 240
   characters; follow-up for bench: record each arm's slots in its rows, and let the tools read the row.
 - D2's `check_locks` test lives in `tools/tests/test_propagate.py`.
