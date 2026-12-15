@@ -112,19 +112,21 @@ def test_prebuild_runs_each_build_module_once_per_sm(tmp_path, monkeypatch):
 
 def test_failed_kinds_tell_resolver_errors_from_a_plugin_failing_to_load(tmp_path, monkeypatch):
     """A start failing in the resolver fails every retry ("plugin": roll back at once); a plugin's own import error
-    may be transient ("error": retried)."""
+    may be transient ("error": retried); a device allocation that does not fit is "memory" (no retry: the memory-only
+    entries are tried next; docs/dev/v1-draft-start.md D7)."""
     from holon.core.ipc import _DECODE, _failed
 
     monkeypatch.syspath_prepend(str(tmp_path))
     plugins = PluginSet({"toy_broken": _package(tmp_path, "toy_broken", plugin="import not_a_module_anywhere\n"),
-                         "toy_host": _package(tmp_path, "toy_host", plugin=HOST)})
+                         "toy_host": _package(tmp_path, "toy_host", plugin=HOST),
+                         "toy_oom": _package(tmp_path, "toy_oom", plugin=OOM)})
     kinds = []
     for fails in (lambda: plugins.load("toy_broken"), lambda: plugins.load("not.installed"),
-                  lambda: plugins.load("toy_host")):
+                  lambda: plugins.load("toy_host"), lambda: plugins.load("toy_oom")):
         with pytest.raises(PluginError) as e:
             fails()
         kinds.append(_DECODE[b"failed"].decode(_failed(e.value)[1])[0])
-    assert kinds == ["error", "plugin", "host"]          # a HostError under the load's generic wrapper: "host"
+    assert kinds == ["error", "plugin", "host", "memory"]   # under the load's generic wrapper: its own kind
 
 
 def test_a_failed_kind_is_the_outermost_refusal_along_the_causes():
@@ -148,6 +150,12 @@ def test_a_failed_kind_is_the_outermost_refusal_along_the_causes():
     assert _kind(raised(OutOfUnits("full"), HostError("no gcc"))) == "memory"
     assert _kind(raised(PluginError("no provider"), HostError("no gcc"))) == "plugin"
     assert _kind(raised(RuntimeError("wrap"), HostError("no gcc"), cause=False)) == "error"
+    assert _kind(raised(RuntimeError("the allocator's probe"), torch.OutOfMemoryError("CUDA"))) == "memory"   # (D7)
+
+
+OOM = """import torch
+raise torch.OutOfMemoryError("CUDA out of memory. Tried to allocate 10.73 GiB")
+"""
 
 
 HOST = """from holon.api import HostError

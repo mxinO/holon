@@ -46,12 +46,15 @@ _DECODE = {b"submit": msgspec.msgpack.Decoder(EngineRequest), b"abort": msgspec.
            b"stats": msgspec.msgpack.Decoder(dict[str, Any]), b"ready": msgspec.msgpack.Decoder(dict[str, Any]),
            b"failed": msgspec.msgpack.Decoder(tuple[str, str])}
 _POLL_MS = 1000
+_SOCKET_PATH = 107         # the longest path of a Unix socket (sockaddr_un's 108 bytes less the NUL)
 _PR_SET_PDEATHSIG = 1      # prctl(2)
 # Kinds of `failed` messages, the first type that matches: "plugin" and "memory" fail every start of that configuration
-# alike (the resolver's errors — no provider, another plugin ABI, an unknown slot — and state that does not fit);
+# alike (the resolver's errors — no provider, another plugin ABI, an unknown slot — and state or a device allocation
+# that does not fit; a CUDA failure surfacing as a plain RuntimeError stays "error");
 # "host" every start on this host (a plugin's `HostError`: a missing C compiler, a torch build its binaries do not
 # fit); "error" is anything else, a plugin's own import or registration failure included (it may be transient).
-FAILED_KINDS = {PluginLoadFailed: "error", PluginError: "plugin", OutOfUnits: "memory", HostError: "host"}
+FAILED_KINDS = {PluginLoadFailed: "error", PluginError: "plugin", OutOfUnits: "memory", platform.OutOfMemory: "memory",
+                HostError: "host"}
 
 
 def _kind(e: BaseException | None) -> str:
