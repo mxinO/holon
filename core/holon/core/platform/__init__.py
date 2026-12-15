@@ -22,6 +22,7 @@ CPU_TIERS = {"x86_64": (("x86-avx512", frozenset({"avx512f", "avx512bw", "avx512
                         ("x86-avx2", frozenset({"avx2", "fma", "f16c"})),
                         ("x86", frozenset())),
              "aarch64": (("arm64", frozenset()),)}
+OutOfMemory = torch.OutOfMemoryError     # a device allocation that does not fit (a start failing so: kind "memory")
 
 
 def fingerprint(device: torch.device) -> Fingerprint:

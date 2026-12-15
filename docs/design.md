@@ -270,8 +270,9 @@ There is no separate database. The **Registry** is the git history of lockfiles 
 - **One linear history per (model, fingerprint class):** `plans/<model_id>/<class>/<n>.lock`. The newest lock is
   what the engine runs. A lock pins the code of its commit (`(commit, lock)`, §4.6): in the source tree, rolling back
   to an earlier lock means serving its commit. In an install, every older lock pins other code, so `holon serve`
-  serves the newest lock that pins the installed code, and its supervisor falls back to defaults, not to an earlier
-  lock, when a start fails (release design D2). With the optional layer (§10), a host's history is
+  serves the newest lock that pins the installed code (else an outdated one, unverified, below), and its supervisor
+  falls back to serving without a lock (defaults, or the model plugin's `lockless` answer), not to an earlier lock,
+  when a start fails (release design D2). With the optional layer (§10), a host's history is
   main's locks plus host-local promotion commits on top; when the host pulls a new main, the supervisor re-runs
   propagation from its own newest lock (so promotions are carried forward or dropped by the same checked
   transition), or a promotion is upstreamed to main by PR.
@@ -290,16 +291,23 @@ There is no separate database. The **Registry** is the git history of lockfiles 
   borrows the nearest one (below). Evidence is produced on these cards (plan §1).
 - **Missing or outdated lock for a class** (an outdated lock pins unit `src`s that the deployed commit does not
   contain) → the nearest class's current lock (same SM preferred, then a class whose VRAM fits, the nearest VRAM) is
-  used, flagged `unverified`, with an alert. The engine **never refuses to serve** for lack of a lock; `holon tune`
-  on the host produces a verified lock for its class.
+  used, flagged `unverified`, with an alert. With no current lock of any class, an outdated one is **served
+  unverified** (this class's first): the log names the units that differ and the engine settings this core no longer
+  has, which are dropped, and a failed start of it rolls back after one try (a current lock of another card outranks
+  this card's outdated one: its plan was judged on the code that runs, and what differs with the card is refitted at
+  start). A lock pinning a unit that is not installed is never served. A checkpoint larger than the card's VRAM with
+  no lock serves as its model plugin answers (`lockless`, e.g. its experts offloaded; also kept below such a model's
+  lock as its fallback; `docs/dev/v1-draft-start.md` D5, D6). The engine **never refuses to serve** for lack of a
+  lock; `holon tune` on the host produces a verified lock for its class.
 - Evidence records (command, fingerprint, plan_id, raw numbers) point at lock hashes and are written after the
   lock commit.
 
 **Implemented (M0).** The core reads locks (`holon.core.plans`: `read`/`loads`, `history`/`newest`,
 `nearest_class(plans, model_id, fingerprint, current_srcs)` → `(lock, unverified)` — own class, then same GPU, same
-SM, a class whose VRAM (`Lock.vram_gib`) fits and the nearest VRAM, same toolchain; with `current_srcs`, locks
-pinning other code are skipped — and `lock_overrides(lock)` → EngineConfig overrides: the engine settings and a
-kernel preference per op, as per-site pins are not expressible yet). `plan_of(engine)` (`holon.core.plans`, shared
+SM, a class whose VRAM (`Lock.vram_gib`) fits and the nearest VRAM, same toolchain; with `current_srcs`, a lock
+pinning the installed code before one pinning other code (`outdated`, served unverified), and a lock pinning a unit
+that is not installed skipped — and `lock_overrides(lock)` → EngineConfig overrides: the engine settings this core
+has and a kernel preference per op, as per-site pins are not expressible yet). `plan_of(engine)` (`holon.core.plans`, shared
 by `holon serve` and the tools, which write locks with `holon_tools.locks`) reads the Plan off a built engine —
 `model_id` from the weight source (`<hub id or directory name>@<16 hex of config + weight file hashes>`), the class from
 `platform.fingerprint`, `recipe = canonical_hash(spec)`, `commit`, `uv_lock`, a `[units]` pin for the core (unit
@@ -423,7 +431,7 @@ The development lock classes (`rtx-5080`, `rtx-4090`, §4.4) are refreshed by `i
 consumer desktop machines — a scheduled (renewable) allocation per class that starts the pinned container image
 and runs the queued checks inside it (D7 working method); the image digest is recorded in evidence as part of the toolchain —
 on shared-change PRs where capacity allows, and nightly at least; a release commit requires
-every development and release class refreshed. Until refreshed, an outdated lock is treated as missing (§4.4).
+every development and release class refreshed. Until refreshed, an outdated lock is served unverified (§4.4).
 
 **Deferred machinery, each added only when its trigger fires:**
 

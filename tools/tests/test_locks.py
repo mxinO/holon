@@ -120,14 +120,18 @@ def test_nearest_class_prefers_the_cpu_tier_then_no_tier_then_another_tier(tmp_p
                     ("rtx-5080+x86-avx2/cu130-torch2.11", False)]
 
 
-def test_outdated_locks_are_treated_as_missing(tmp_path):
+def test_outdated_locks_are_served_unverified_after_current_ones(tmp_path):
+    """Design §4.4: a lock pinning the installed code first, from any class; then one pinning other code, unverified
+    even on its own class; never one pinning a unit that is not installed."""
     fp = Fingerprint(gpu="rtx-a5000", sm=86, vram_gib=24, toolchain="cu130-torch2.11")
     locks.append(tmp_path, Lock(_plan(src="old"), sm=86))
     locks.append(tmp_path, Lock(_plan(cls="rtx-3090/cu130-torch2.11", src="new"), sm=86))
     current = {"holon": "core", "std.ops": "new", "kernels.fast": "ffff"}
     lock, unverified, _ = plans.nearest_class(tmp_path, MODEL, fp, current)
     assert lock.plan.fingerprint_class == "rtx-3090/cu130-torch2.11" and unverified
-    assert plans.nearest_class(tmp_path, MODEL, fp, current | {"std.ops": "newer"}) is None
+    lock, unverified, _ = plans.nearest_class(tmp_path, MODEL, fp, current | {"std.ops": "newer"})
+    assert lock.plan.fingerprint_class == fp.cls and unverified and plans.outdated(lock, current) == ["std.ops"]
+    assert plans.nearest_class(tmp_path, MODEL, fp, {"holon": "core", "std.ops": "new"}) is None
 
 
 def test_diff_lists_changed_units_and_sites():

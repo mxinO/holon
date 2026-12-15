@@ -2,11 +2,15 @@
 serve` after a start refused for host memory: `spill`, mode (ii) as measured on the lock's card (docs/dev/v1-glm.md
 §13 step 7) — RAM holds the share of the experts the host budget fits (`moe.ram=fit`, std's: docs/dev/v1-glm-ram.md
 D1), the rest read from the checkpoint's file (exclusive tiers), with the store's settings that mode was measured at.
-On a card it was not measured on it offers nothing: std's generic spill (the tiers and `fit` alone) applies."""
+On a card it was not measured on it offers nothing: std's generic spill (the tiers and `fit` alone) applies. And
+`lockless`, how a checkpoint larger than the card serves without a lock (its experts offloaded,
+docs/dev/v1-draft-start.md D6)."""
 from __future__ import annotations
 
 from collections.abc import Mapping
+from typing import Any
 
+OFFLOAD = "std.moe.offload@1"     # the expert store that offloads to host memory (std.moe's)
 # Mode (ii) by the lock's card (its fingerprint class's GPU), as measured on an RTX 5090 with a 64 GiB host (the
 # evidence `glm_step7_mode2_d8x_2026-10-30.json`): RAM's share sized to the host; F10 with D8t's budget; split calls;
 # the read-ahead rows; 8,192-row passes; the loan's rule as measured there
@@ -39,3 +43,15 @@ def spill(options: Mapping[str, object], checkpoint: str, *, card: str) -> tuple
         "local NVMe drive); with 64 GiB of RAM 1K-4K prefill ≈ 2.5–2.8×, decode ≈ 1.7–1.9× and 32K prefill ≈ 1.1× "
         f"slower than the lock, faster with more (docs/dev/v1-glm.md); below ≈ {ram} GiB 32K decode falls under ≈ "
         f"{rate} tok/s; {floor} (docs/dev/v1-glm-ram.md)")
+
+
+def lockless(cfg: Mapping[str, Any], source: str, options: Mapping[str, object], *, vram: int
+             ) -> tuple[dict[str, str], str] | None:
+    """`holon serve` of a checkpoint larger than the card's VRAM with no lock (or below its lock, as the fallback):
+    the routed experts offloaded to host memory (`std.moe.offload@1`, which serves GGUF files' experts), unless the
+    options already name that store; None for another store, a checkpoint without experts or another format."""
+    if source != "gguf" or not cfg.get("gguf", {}).get("expert_count") or options.get("moe.store", OFFLOAD) != OFFLOAD:
+        return None
+    return {} if "moe.store" in options else {"moe.store": OFFLOAD}, (
+        f"the routed experts in host memory, the GPU's {vram / 2**30:.0f} GiB caching the ones in use (slower than "
+        "a lock tuned for this card: `holon_tools tune` makes one)")

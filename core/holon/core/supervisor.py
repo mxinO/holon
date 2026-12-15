@@ -19,7 +19,8 @@ any request can stall.
 
 Rollback. Every crash no quarantine explains is charged to the configuration. `rollback_crashes` charges, or as many
 failed starts in a row — or one start failing in a way every retry would (a missing plugin, another plugin ABI,
-state that does not fit: `ipc.FAILED_KINDS`) — restart the engine on the previous entry of its config history. With
+state that does not fit: `ipc.FAILED_KINDS`), or any failed start of an entry marked to start once — restart the
+engine on the previous entry of its config history. With
 no previous entry the engine keeps restarting on the oldest one — requests stay bounded by `max_crashes` — unless it
 cannot even start: then the supervisor gives up, every request fails and `failed()` returns, so the server exits and
 its process manager decides what next.
@@ -28,7 +29,8 @@ Strikes and charges are forgotten once an engine has served `stable_s` without c
 not wall time, so slow restarts and hang timeouts cannot make repeated crashes look unrelated.
 
 The history is a list of (engine config, the lock it was configured from or None), oldest first: `holon serve` gives
-[defaults + flags, lock + flags] (release design D2); the engine reports its plan against that lock.
+[defaults + flags, lock + flags] (release design D2), with its marks (`cli.serve_history`); the engine reports its
+plan against that lock.
 """
 from __future__ import annotations
 
@@ -40,7 +42,7 @@ import secrets
 import sys
 import time
 import uuid
-from collections.abc import AsyncIterator, Callable, Coroutine, Mapping, Sequence
+from collections.abc import AsyncIterator, Callable, Collection, Coroutine, Mapping, Sequence
 from typing import Any
 
 from holon.api import SamplingParams, TokenDelta, sequence_seed
@@ -108,14 +110,16 @@ class Supervisor:
 
     def __init__(self, history: Sequence[Any], policy: Policy | None = None,
                  target: Callable[..., None] = engine_main, memory_only: Mapping[int, str] | None = None,
-                 admit: Callable[[Any, dict | None], contextlib.AbstractContextManager] | None = None) -> None:
+                 admit: Callable[[Any, dict | None], contextlib.AbstractContextManager] | None = None,
+                 once: Collection[int] = ()) -> None:
         """`memory_only`: history entries rolled back to only after a start fails for memory (a spill), with what to
         say then. `admit(config, the entry's last ready report or None)`: the context each restart runs in, yielding
-        the config to start (a StartFailed refuses it)."""
+        the config to start (a StartFailed refuses it). `once`: entries rolled back from after one failed start (a
+        lock pinning other code, a model plugin's answer without a lock: a start failing there is not retried)."""
         if not history:
             raise ValueError("the config history is empty")
         self.history, self.policy, self._target = list(history), policy or Policy(), target
-        self.memory_only, self._admit, self._reports = memory_only or {}, admit, {}
+        self.memory_only, self._admit, self._reports, self.once = memory_only or {}, admit, {}, once
         self.version = len(self.history) - 1            # the history entry the engine runs
         self._engine: EngineProcess | None = None       # None while (re)starting
         self._ready = asyncio.Event()                   # set while an engine serves, or once given up
@@ -367,7 +371,7 @@ class Supervisor:
                 failed += 1
                 kind = e.kind if isinstance(e, StartFailed) else "error"
                 _say(f"start failed ({kind}): {str(e) or 'start timed out'}")
-                if failed == self.policy.rollback_crashes or kind != "error":
+                if failed == self.policy.rollback_crashes or kind != "error" or self.version in self.once:
                     failed = 0
                     if not self._roll_back(kind):
                         self._give_up(f"the engine fails to start on every configuration in its history "

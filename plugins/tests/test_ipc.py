@@ -2,17 +2,22 @@
 import asyncio
 import contextlib
 import dataclasses
+import errno
 import multiprocessing
 import os
 import pathlib
+import shutil
 import signal
+import tempfile
 import time
 
 import pytest
 import torch
+import zmq
 from holon.api import SamplingParams
+from holon.core import ipc
 from holon.core.engine import BLOCKED_POLL_S, EngineConfig
-from holon.core.ipc import EngineProcess, StartFailed, engine_process
+from holon.core.ipc import Endpoints, EngineProcess, StartFailed, engine_process
 
 from .test_engine import GREEDY, tiny_case, tiny_checkpoint  # noqa: F401 — fixtures
 
@@ -203,3 +208,45 @@ def test_an_engine_killed_while_starting_by_the_oom_killer_is_a_memory_failure(m
     with pytest.raises(RuntimeError, match="SIGKILL") as got:
         asyncio.run(EngineProcess.start(None, _killed_engine))
     assert isinstance(got.value, StartFailed) == oom and ("not by the OOM killer" in str(got.value)) != oom
+
+
+def _sleeping_engine(config, endpoints, lock=None):
+    time.sleep(600)
+
+
+def test_sockets_fit_under_a_long_tmpdir_and_a_failed_client_leaves_nothing(tmp_path, monkeypatch):
+    """docs/dev/v1-draft-start.md D8 (a): under a TMPDIR too long for a socket's path, the socket directory is made
+    under /tmp instead (0700), and a ZeroMQ pair works on it; a client that cannot connect leaves no engine process
+    or directory (the engine is spawned, never forked)."""
+    long = tmp_path / ("x" * max(1, 101 - len(str(tmp_path))))
+    long.mkdir()
+    monkeypatch.setenv("TMPDIR", str(long))
+    monkeypatch.setattr(tempfile, "tempdir", None)                 # (read again from TMPDIR)
+    ends = Endpoints.local()
+    try:
+        paths = [e.removeprefix("ipc://") for e in (ends.requests, ends.results)]
+        assert len(str(long)) > 100 and all(len(os.fsencode(p)) <= 107 for p in paths)
+        assert os.stat(ends.directory).st_mode & 0o777 == 0o700 and not ends.directory.startswith(str(long))
+        ctx = zmq.Context()
+        pull, push = ctx.socket(zmq.PULL), ctx.socket(zmq.PUSH)
+        pull.bind(ends.requests)
+        push.connect(ends.requests)
+        push.send(b"one")
+        assert pull.recv() == b"one"
+        ctx.destroy(linger=0)
+    finally:
+        shutil.rmtree(ends.directory)
+    made, local = [], Endpoints.local
+
+    def recorded():
+        made.append(local())
+        return made[-1]
+
+    def refused(*args, **kwargs):
+        raise zmq.ZMQError(errno.ENAMETOOLONG)
+    monkeypatch.setattr(Endpoints, "local", recorded)
+    monkeypatch.setattr(ipc, "Client", refused)
+    monkeypatch.setattr(os, "fork", lambda: pytest.fail("forked"))
+    with pytest.raises(zmq.ZMQError):
+        asyncio.run(EngineProcess.start(None, _sleeping_engine))
+    assert len(made) == 1 and not os.path.exists(made[0].directory) and not multiprocessing.active_children()

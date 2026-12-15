@@ -46,12 +46,15 @@ _DECODE = {b"submit": msgspec.msgpack.Decoder(EngineRequest), b"abort": msgspec.
            b"stats": msgspec.msgpack.Decoder(dict[str, Any]), b"ready": msgspec.msgpack.Decoder(dict[str, Any]),
            b"failed": msgspec.msgpack.Decoder(tuple[str, str])}
 _POLL_MS = 1000
+_SOCKET_PATH = 107         # the longest path of a Unix socket (sockaddr_un's 108 bytes less the NUL)
 _PR_SET_PDEATHSIG = 1      # prctl(2)
 # Kinds of `failed` messages, the first type that matches: "plugin" and "memory" fail every start of that configuration
-# alike (the resolver's errors — no provider, another plugin ABI, an unknown slot — and state that does not fit);
+# alike (the resolver's errors — no provider, another plugin ABI, an unknown slot — and state or a device allocation
+# that does not fit; a CUDA failure surfacing as a plain RuntimeError stays "error");
 # "host" every start on this host (a plugin's `HostError`: a missing C compiler, a torch build its binaries do not
 # fit); "error" is anything else, a plugin's own import or registration failure included (it may be transient).
-FAILED_KINDS = {PluginLoadFailed: "error", PluginError: "plugin", OutOfUnits: "memory", HostError: "host"}
+FAILED_KINDS = {PluginLoadFailed: "error", PluginError: "plugin", OutOfUnits: "memory", platform.OutOfMemory: "memory",
+                HostError: "host"}
 
 
 def _kind(e: BaseException | None) -> str:
@@ -82,7 +85,11 @@ class Endpoints:
 
     @classmethod
     def local(cls) -> Endpoints:
+        """In a new directory (mode 0700) under TMPDIR, or under /tmp where TMPDIR is too long for a socket's path."""
         base = pathlib.Path(tempfile.mkdtemp(prefix="holon-"))
+        if len(os.fsencode(base / "requests")) > _SOCKET_PATH:
+            base.rmdir()
+            base = pathlib.Path(tempfile.mkdtemp(prefix="holon-", dir="/tmp"))
         return cls(f"ipc://{base / 'requests'}", f"ipc://{base / 'results'}", str(base))
 
 
@@ -287,7 +294,11 @@ def launch(config: Any, target: Callable[..., None] = engine_main, lock: str | N
     caller's thread must outlive the start: the event loop's, today."""
     endpoints = Endpoints.local()
     proc = multiprocessing.get_context("spawn").Process(target=target, args=(config, endpoints, lock), daemon=True)
-    proc.start()
+    try:
+        proc.start()
+    except BaseException:                         # no socket directory is left
+        shutil.rmtree(endpoints.directory, ignore_errors=True)
+        raise
     return proc, endpoints
 
 
@@ -307,7 +318,13 @@ class EngineProcess:
         to start. `target` runs in the child (tests substitute engines that fail on purpose)."""
         kills = platform.oom_kills()
         proc, endpoints = launch(config, target, lock)
-        engine = cls(proc, endpoints, Client(endpoints, alive=proc.is_alive))
+        try:
+            engine = cls(proc, endpoints, Client(endpoints, alive=proc.is_alive))
+        except BaseException:                     # (a socket ZeroMQ refuses): no child or socket directory is left
+            proc.kill()
+            shutil.rmtree(endpoints.directory, ignore_errors=True)
+            await asyncio.to_thread(proc.join)
+            raise
         try:
             await engine.client.wait_ready()
         except BaseException as e:
