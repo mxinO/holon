@@ -74,9 +74,10 @@ INSTALLED = {"holon": "core", "std.ops": "s1"}
 BUILD = "120307ba529eb243"
 
 
-def _lock(root, model_id, cls="rtx-4090/cu130-torch2.11", src="s1", sm=89):
-    units = {"holon": UnitPin("0.0.1", "core"), "std.ops": UnitPin("1", src)}
-    engine = {"dtype": "bfloat16", "max_model_len": 4096, "max_seqs": 8, "plugin_options": {"a": "1", "b": "2"}}
+def _lock(root, model_id, cls="rtx-4090/cu130-torch2.11", src="s1", sm=89, unit="std.ops", engine=None):
+    units = {"holon": UnitPin("0.0.1", "core"), unit: UnitPin("1", src)}
+    engine = {"dtype": "bfloat16", "max_model_len": 4096, "max_seqs": 8, "plugin_options": {"a": "1", "b": "2"},
+              **(engine or {})}
     plan = Plan(model_id, cls, "sha256:r", "c1", "none", units, {"s/rmsnorm@1": Binding("kernels.fast")}, engine)
     return locks.append(root, Lock(plan, sm=sm))
 
@@ -93,7 +94,7 @@ def test_serve_starts_from_the_lock_of_its_build(tmp_path, capsys, monkeypatch, 
     (tmp_path / "defaults.toml").write_text('slots = { logits_processor = "toy" }\nmax_seqs = 2\n')
     if case != "none":
         written = _lock(tmp_path, f"org/repo/Qwen3-8B-Q4_K_M@{BUILD}", **{
-            "borrowed": {"cls": "rtx-5080/cu130-torch2.11", "sm": 120}, "outdated": {"src": "s0"}}.get(case, {}))
+            "borrowed": {"cls": "rtx-5080/cu130-torch2.11", "sm": 120}, "outdated": {"unit": "std.gone"}}.get(case, {}))
     if case == "two ids":
         _lock(tmp_path, f"Qwen3-8B-Q4_K_M@{BUILD}")
     if case == "flags":                                    # a second file of the repository, also locked here
@@ -103,7 +104,8 @@ def test_serve_starts_from_the_lock_of_its_build(tmp_path, capsys, monkeypatch, 
     listed = cli.locked_models(tmp_path, FP, INSTALLED)
     rows = dict(row.split(maxsplit=1) for row in cli.models_table(listed))
     want = {"lock": "this card's lock 1; context 4096, 8 sequences", "flags": "this card's lock 1",
-            "borrowed": "rtx-5080's lock 1, unverified", "outdated": "outdated", "corrupt": "unreadable",
+            "borrowed": "rtx-5080's lock 1, unverified", "outdated": "outdated (pins a unit not installed)",
+            "corrupt": "unreadable",
             "two ids": "unreadable: "}.get(case)                  # as `holon serve` reads it: two ids, one build
     assert rows["org/repo/Qwen3-8B-Q4_K_M"].startswith(want) if want else rows == {}
     assert rows.get("Qwen3-8B-Q4_K_M", "not servable by name").endswith("not servable by name")
@@ -111,7 +113,9 @@ def test_serve_starts_from_the_lock_of_its_build(tmp_path, capsys, monkeypatch, 
         with pytest.raises(SystemExit, match="several models have a lock for this GPU, name one: org/repo/Qwen3-8B-Q"):
             cli.repo_ref("org/repo", listed)
     else:
-        assert cli.repo_ref("org/repo/", listed) == ("org/repo/Qwen3-8B-Q4_K_M" if case == "lock" else "org/repo")
+        mapped = case in ("lock", "borrowed")             # (with no lock of this card's, an unverified one maps it)
+        assert cli.repo_ref("org/repo/", listed) == ("org/repo/Qwen3-8B-Q4_K_M" if mapped else "org/repo")
+        assert ("Qwen3-8B-Q4_K_M, an unverified lock" in capsys.readouterr().err) == (case == "borrowed")
     assert cli.repo_ref("org/rep", listed) == "org/rep"                         # whole path segments only
     assert cli.repo_ref("org", listed) == "org"                                 # a repository, not an organisation
     monkeypatch.chdir(tmp_path)
@@ -131,15 +135,39 @@ def test_serve_starts_from_the_lock_of_its_build(tmp_path, capsys, monkeypatch, 
     assert history[0][1] is None and defaults.clamp_context and defaults.kernel_preferences == {}
     assert defaults.max_model_len == (1000 if case == "none" else cli.AUTO_CONTEXT)
     assert defaults.max_seqs == (4 if case == "flags" else 2) and defaults.slots == {"logits_processor": "toy"}
-    if case in ("outdated", "none"):                            # an outdated lock is a missing one (design §4.4)
+    if case in ("outdated", "none"):                            # one pinning a unit not installed is missing
         assert found is None and len(history) == 1
         return
-    config, path = history[1]
+    config, path, memory_only, once = history[1]
     assert path == str(written) and found[1] == (case == "borrowed")    # borrowed: unverified, the same otherwise
+    assert (memory_only, once) == (None, False)
     assert (config.max_model_len, config.dtype, config.kernel_preferences) == (4096, torch.bfloat16,
                                                                             {"rmsnorm": "kernels.fast"})
     assert (config.max_seqs, config.kernels, config.plugin_options) == (
         (4, {"rope": "x"}, {"a": "1", "c": "3"}) if case == "flags" else (8, {}, {"a": "1", "b": "2"}))
+
+
+def test_a_lock_pinning_other_code_is_served_unverified(tmp_path, capsys):
+    """Design §4.4 (docs/dev/v1-draft-start.md D5): a lock whose units are all installed but at other `src`s is served
+    like a borrowed one — unverified, naming the units that differ, starting once — rather than ignored for
+    defaults; an engine setting this core no longer has is dropped with a line; with no lock of this card's, it maps a
+    repository reference, and two such models under one are an error. (The ranking: tools/tests/test_locks.py.)"""
+    source = types.SimpleNamespace(config=lambda: {}, kind="toy", identity=lambda: f"local@{BUILD}")
+    stale = _lock(tmp_path, f"org/repo/M@{BUILD}", src="s0", engine={"gone_setting": 1})
+    listed = cli.locked_models(tmp_path, FP, INSTALLED)
+    assert cli.models_table(listed)[0].split(maxsplit=1)[1].startswith("rtx-4090's lock 1, unverified; context 4096")
+    assert cli.repo_ref("org/repo", listed) == "org/repo/M"
+    found = cli.find_lock(tmp_path, source, FP, INSTALLED)
+    assert found is not None and found[1] and found[2] == stale
+    err = capsys.readouterr().err
+    assert "pins other code than is installed (std.ops): served unverified, starting once" in err
+    assert "settings this core has no field for, dropped: gone_setting" in err and "M, an unverified lock" in err
+    history = cli.serve_history("m", {}, found, 64, stale=True)
+    assert [(p, once) for _, p, _, once in history] == [(None, False), (str(stale), True)]
+    assert history[1][0].plugin_options == {"a": "1", "b": "2"}
+    _lock(tmp_path, f"org/repo/N@{'0' * 16}", src="s0")
+    with pytest.raises(SystemExit, match="several models have an unverified lock for this GPU, name one: org/repo/M"):
+        cli.repo_ref("org/repo", cli.locked_models(tmp_path, FP, INSTALLED))
 
 
 def test_serve_pins_the_revision_its_newest_lock_was_tuned_at(tmp_path, capsys, monkeypatch):
@@ -181,7 +209,7 @@ def test_serve_pins_the_revision_its_newest_lock_was_tuned_at(tmp_path, capsys, 
 
     fetched = []
     monkeypatch.setattr(cli, "locked_models", lambda *a: rows)
-    monkeypatch.setattr(cli, "local_model", lambda ref, *a: fetched.append((ref, a[-1])) or "/m")
+    monkeypatch.setattr(cli, "local_model", lambda ref, *a: fetched.append((ref, a[5])) or "/m")
     monkeypatch.setattr(cli, "find_lock", lambda *a: None)                  # (its files match no lock here)
     monkeypatch.setattr(cli, "fit_lock", lambda *a: pytest.fail("served"))
     for ref, ident, error in ((q4, f"{q4}@{'9' * 16}", f"are {q4}@{'9' * 16}, not {three}'s, whose lock pinned"),

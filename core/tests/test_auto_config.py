@@ -10,7 +10,7 @@ from unittest import mock
 
 import pytest
 import torch
-from holon.api import OutOfUnits
+from holon.api import OutOfUnits, Resolved
 from holon.core import build, cli, platform
 from holon.core import supervisor as supervisor_module
 from holon.core.executor import Executor
@@ -166,12 +166,13 @@ def test_the_lock_is_fitted_with_its_files_a_spill_and_manual_notes(tmp_path, mo
         cli.source_file("../x@0123456789abcdef", owners)
     monkeypatch.setattr(cli.plans, "lock_overrides", lambda lock: dict(lock.plan.engine))
     history = cli.serve_history("m", {"host_memory": 7}, found, 64, lock_extra={"max_draft_tokens": 0},
-                                spill=spill, keep_defaults=False)
-    assert [(c.plugin_options, c.max_draft_tokens, c.host_memory, c.memory_fraction) for c, _ in history] == [
+                                spill=(spill, notes), keep_defaults=False)
+    assert [(c.plugin_options, c.max_draft_tokens, c.host_memory, c.memory_fraction) for c, *_ in history] == [
         (spill, 0, 7, 0.0), ({"rows.place": "t:host"}, 0, 7, 0.0)]
+    assert [m for _, _, m, _ in history] == ["(spilled: " + "; ".join(notes) + ")", None]       # memory-only, noted
     slots = found[0].plan.engine["slots"] = {"tier": "std.state_tier", "drafter": "d"}
-    history = cli.serve_history("m", {}, found, 64, spill=spill, keep_defaults=False)          # (drafting)
-    assert [(c.plugin_options, c.max_draft_tokens, c.slots) for c, _ in history] == [   # a spill has no state tier
+    history = cli.serve_history("m", {}, found, 64, spill=(spill, notes), keep_defaults=False)   # (drafting)
+    assert [(c.plugin_options, c.max_draft_tokens, c.slots) for c, *_ in history] == [  # a spill has no state tier
         (spill, 0, {"drafter": "d"}), (spill, 3, {"drafter": "d"}), ({"rows.place": "t:host"}, 3, slots)]
 
 
@@ -241,15 +242,152 @@ def test_a_spill_entry_is_rolled_back_to_only_for_memory_and_restarts_are_admitt
     assert asked == [("lock", {"host_bytes": 9 * GiB}), ("spill", None)] and "a restart needs 9 GiB" in sup._failure
 
 
-def test_a_host_failure_is_tried_once_per_configuration_then_given_up(monkeypatch):
+@pytest.mark.parametrize("kind", ["host", "once"])
+def test_a_host_failure_is_tried_once_per_configuration_then_given_up(monkeypatch, kind):
     """A "host" refusal (a plugin's HostError: no C compiler) takes the refusals' path: no retry, roll back at once,
-    so each configuration starts once and the supervisor gives up naming it (docs/dev/v1-pip.md D-H)."""
+    so each configuration starts once and the supervisor gives up naming it (docs/dev/v1-pip.md D-H). An entry marked
+    to start once (a lock pinning other code, a model plugin's lockless answer: docs/dev/v1-draft-start.md D5) rolls
+    back after one failed start of any kind; the others are retried as before."""
     started = []
 
     async def start(config, target, lock):
         started.append(config)
-        raise StartFailed("host", "HostError: this host has no C compiler")
+        raise StartFailed(kind if kind == "host" else "error", "HostError: this host has no C compiler")
     monkeypatch.setattr(supervisor_module.EngineProcess, "start", start)
-    sup = Supervisor([("defaults", None), ("lock", "l")])
+    sup = Supervisor([("defaults", None), ("lock", "l")], once={1} if kind == "once" else ())
     asyncio.run(sup._launch())
-    assert started == ["lock", "defaults"] and "no C compiler" in sup._failure
+    assert started == ["lock"] + ["defaults"] * (1 if kind == "host" else 4) and "no C compiler" in sup._failure
+
+
+# -- serving a checkpoint larger than the card (docs/dev/v1-draft-start.md D6) ----------------------------------------
+FP = platform.Fingerprint("rtx-4090", 89, 24, "cu130-torch2.11")
+BUILD = "120307ba529eb243"
+OFFLOAD = {"toy.store": "offload"}
+
+
+class _Model:
+    """A toy model plugin: an MoE (`lockless` answers the offload store unless another is given) or a dense one (no
+    hook); its spill, asked with the card, adds RAM's share; its bundle is made in a thread."""
+
+    def __init__(self, moe=True, bundle="bundle"):
+        self.asked, self.cards, self._bundle = [], [], bundle
+        if moe:
+            self.lockless = self._lockless
+
+    def _lockless(self, cfg, source, options, *, vram):
+        self.asked.append((dict(options), vram))
+        if options.get("toy.store", "offload") != "offload":
+            return None
+        return ({} if "toy.store" in options else OFFLOAD), "toy offload"
+
+    def spill(self, options, checkpoint, *, card):
+        self.cards.append(card)
+        return ({"toy.ram": "fit"}, "toy fit") if options.get("toy.store") == "offload" else None
+
+    def bundle(self, source):
+        if isinstance(self._bundle, Exception):
+            raise self._bundle
+        return self._bundle
+
+
+class _Supervisor:
+    """Records what `holon serve` hands the supervisor; `start` refuses (the test reads the record) or serves."""
+    made: list = []
+
+    def __init__(self, history, admit, memory_only, once):
+        self.history, self.memory_only, self.once, self.closed = history, memory_only, once, False
+        _Supervisor.made.append(self)
+
+    async def start(self):
+        if self.serves is None:
+            raise RuntimeError("recorded")
+
+    async def failed(self):
+        await asyncio.Event().wait()
+
+    async def close(self):
+        self.closed = True
+
+
+def _serve(tmp_path, monkeypatch, argv, model, lock=None, serves=None, ram=16 * GiB):
+    """`holon serve` on FP with `model` resolving a 30 GiB checkpoint (`<hub>`: a hub reference; else its path),
+    `lock`'s plugin options locked for its build here (`(options, stale)`); what the supervisor was given."""
+    path, plans_dir = tmp_path / "m.gguf", tmp_path / "plans"
+    with open(path, "wb") as f:
+        f.truncate(30 * GiB)                               # (sparse)
+    installed = {"holon": "core", "std.ops": "s1"}
+    if lock is not None:
+        from holon.api import Lock, Plan, UnitPin
+        from holon_tools import locks
+        units = {"holon": UnitPin("0.0.1", "core"), "std.ops": UnitPin("1", "s0" if lock[1] else "s1")}
+        plan = Plan(f"org/repo/M@{BUILD}", FP.cls, "sha256:r", "c1", "none", units, {},
+                    {"max_model_len": 4096, "max_seqs": 2, "plugin_options": lock[0]})
+        locks.append(plans_dir, Lock(plan, sm=89, vram_gib=24))
+    source = types.SimpleNamespace(config=lambda: {}, kind="toy", identity=lambda: f"local@{BUILD}")
+    frontend = types.SimpleNamespace(serve=serves)
+
+    class Plugins(cli.PluginSet):
+        def load(self, name):
+            return frontend if name == "toy.front" else super().load(name)
+    monkeypatch.setattr(cli, "PluginSet", Plugins)
+    monkeypatch.setattr(cli, "Supervisor", _Supervisor)
+    monkeypatch.setattr(_Supervisor, "serves", serves, raising=False)
+    monkeypatch.setattr(_Supervisor, "made", [])
+    monkeypatch.setattr(cli, "CACHE", tmp_path / "cache")
+    monkeypatch.setattr(torch.version, "cuda", "13.0")
+    monkeypatch.setattr(platform, "fingerprint", lambda device: FP)
+    monkeypatch.setattr(platform, "host_ram", lambda: (ram, 64 * GiB, "meminfo"))
+    monkeypatch.setattr(cli.plans, "current_srcs", lambda inst: installed)
+    monkeypatch.setattr(cli, "claim_ref", lambda plugins, ref, kind: Resolved(ref, 30 * GiB, lambda: str(path)))
+    monkeypatch.setattr(cli, "resolve_model", lambda plugins, cfg: (source, model))
+    monkeypatch.setattr(os, "fork", lambda: pytest.fail("forked"))
+    argv = [str(path) if a == "<path>" else "org/repo:M" if a == "<hub>" else a for a in argv]
+    cli.main(["serve", *argv, "--plans", str(plans_dir), "--frontend", "toy.front"])
+
+
+@pytest.mark.parametrize("case", ["hub", "dense hub", "dense path", "given hub", "given path", "lock", "stale lock"])
+def test_a_checkpoint_larger_than_the_card_serves_as_its_model_plugin_answers(tmp_path, monkeypatch, capsys, case):
+    """`lockless`, asked with the defaults' and flags' options and the card's VRAM: no lock, [answer + its spill
+    (memory-only, asked with this card's class), answer], each starting once; below a big model's lock (current or
+    stale: then it starts once too) as its fallback, the defaults dropped. No answer: a hub checkpoint is refused at
+    once with today's message (no doomed load), a local path serves defaults; options already naming the store (the
+    K5 spike's `--no-lock --plugin-options …`) are answered `{}` and serve, never refused. Then the supervisor: a
+    stale lock refused ("plugin") falls back to the answer, which serves; an answer failing at build costs one load."""
+    model = _Model(moe="dense" not in case)
+    argv = ["<path>" if "path" in case or "lock" in case else "<hub>"]
+    argv += ["--no-lock", "--plugin-options", "toy.store=offload"] if "given" in case else []
+    lock = (OFFLOAD, case == "stale lock") if "lock" in case else None
+    with pytest.raises(SystemExit) as stopped:
+        _serve(tmp_path, monkeypatch, argv, model, lock)
+    err = capsys.readouterr().err
+    if case == "dense hub":
+        assert "org/repo:M is 30.0 GiB, more than this GPU's 24 GiB: it cannot fit" in str(stopped.value)
+        assert not _Supervisor.made
+        return
+    assert str(stopped.value) == "holon: recorded"
+    sup = _Supervisor.made[0]
+    plain = {**OFFLOAD, "toy.ram": "fit"}
+    got = [(c.plugin_options, lock is not None) for c, lock in sup.history]
+    if case == "dense path":
+        assert got == [({}, False)] and not sup.memory_only and not sup.once
+        return
+    assert model.asked == [({**OFFLOAD} if "given" in case else {}, 24 * GiB)] and model.cards[-1] == FP.cls
+    assert "30.0 GiB, more than this GPU's 24 GiB" + (", the lock's fallback" if lock else "") in err
+    assert ("toy.store=offload toy offload" if "given" not in case else "GiB: toy offload") in err
+    answer = [(plain, False), (OFFLOAD, False)]
+    if lock is None:
+        assert got == answer and sup.memory_only == {0: "(spilled: toy.ram=fit toy fit)"} and sup.once == {0, 1}
+        return
+    assert got == answer + [(plain, True), (OFFLOAD, True)] and set(sup.memory_only) == {0, 2}
+    assert sup.once == ({0, 1, 2, 3} if case == "stale lock" else {0, 1})
+    started = []
+
+    async def start(config, target, lock):    # the lock refused; the answer serving, or failing (no retry: given up)
+        started.append(sup.history.index((config, lock)))
+        if lock is not None or case == "lock":
+            raise StartFailed("plugin" if lock else "error", "refused at build")
+        return types.SimpleNamespace(client=types.SimpleNamespace(ready={}))
+    monkeypatch.setattr(supervisor_module.EngineProcess, "start", start)
+    real = Supervisor(sup.history, memory_only=sup.memory_only, once=sup.once)
+    asyncio.run(real._launch())
+    assert started == [3, 1] and (real._failure is None) == (case == "stale lock")

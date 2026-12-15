@@ -190,7 +190,8 @@ GPU = Fingerprint("rtx-4090", 89, 24, "cu130-torch2.11")
 @pytest.mark.parametrize("ref, kind, fp, want", [
     ("<path>", None, GPU, "<path>"),                       # an existing path: no plugin is asked
     ("a/m", None, GPU, "/fetched/a"),
-    ("a/big", None, GPU, "--no-size-check"),               # 1 TiB on a 24 GiB card: refused before the fetch
+    ("a/big", None, GPU, "and the 1.0 GiB of RAM available: it cannot fit"),   # 1 TiB: refused before the fetch
+    ("a/big+ram", None, GPU, "/fetched/a"),                # 1 TiB within VRAM + RAM: the model plugin may offload
     ("a/big", None, None, "/fetched/a"),                   # --no-size-check
     ("a/big", None, Fingerprint("cpu", 0, 0, "cu130-torch2.11"), "/fetched/a"),    # a CPU device: no check
     ("a/big+host", None, GPU, "/fetched/a"),               # --host-memory > 0: the build's per-pool report judges
@@ -208,12 +209,13 @@ def test_model_references_resolve_through_one_weight_source(tmp_path, monkeypatc
     monkeypatch.syspath_prepend(str(tmp_path))
     plugins = PluginSet({name: _package(tmp_path, name, f'[resources]\nprovides=["weight_source.{name}@1"]\n',
                                         "weight_source", plugin=RESOLVES.replace("{name}", name)) for name in "ab"})
-    ref, host, pin = ref.replace("<path>", str(tmp_path)).split("+")[0], int(ref.endswith("+host")) << 30, "+pin" in ref
+    ref, host, pin, ram = (ref.replace("<path>", str(tmp_path)).split("+")[0], int(ref.endswith("+host")) << 30,
+                           "+pin" in ref, int(ref.endswith("+ram")) << 40)
     if want.startswith("/") or want == "<path>":
-        assert cli.local_model(ref, plugins, kind, [], fp, host, pin) == want.replace("<path>", str(tmp_path))
+        assert cli.local_model(ref, plugins, kind, [], fp, host, pin, ram) == want.replace("<path>", str(tmp_path))
     else:
         with pytest.raises((SystemExit, PluginError), match=want):
-            cli.local_model(ref, plugins, kind, [], fp, host)
+            cli.local_model(ref, plugins, kind, [], fp, host, ram=1 << 30)
     asked = {name: plugins.load(name).asked for name in plugins.loaded}
     assert asked == ({} if want == "<path>" else {"b": [ref]} if kind else {"a": [ref], "b": [ref]})
     assert sum(plugins.load(name).fetched for name in asked) == want.startswith("/")

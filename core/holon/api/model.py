@@ -236,4 +236,4 @@ class ModelPlugin(Protocol):
     def bundle(self, source: WeightSource) -> FrontendBundle:
         """Tokenizer, chat template and parsers for the checkpoint `source` reads."""
 
-    # Optional hooks (`holon.api.hooks`): DeclaresDraftHead, TrainedContext, Spills, HintsSources.
+    # Optional hooks (`holon.api.hooks`): DeclaresDraftHead, TrainedContext, Spills, HintsSources, Lockless.
