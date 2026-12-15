@@ -108,6 +108,22 @@ def record_source(plans_dir: str | pathlib.Path, model_id: str, checkpoint: str 
     return f"{path}: wrote {rev} of {date}"
 
 
+def supersede(plans_dir: str | pathlib.Path, old: str, new: str) -> str:
+    """Mark the build `old` superseded by `new` (docs/dev/v1-draft-start.md D2): `superseded_by` in `old`'s
+    `source.toml`, added to what it records; what was done, as a line. `old` must have lock histories; a mark naming
+    another successor is refused."""
+    if old == new or old not in plans.model_ids(plans_dir):
+        raise ValueError(f"--supersedes {old}: no lock history of another build under {plans_dir}")
+    path, found = pathlib.Path(plans_dir, old, "source.toml"), plans.source(plans_dir, old).get("superseded_by")
+    if found is not None:
+        if found != new:
+            raise ValueError(f"{path}: superseded by {found} already, not {new}")
+        return f"{path}: kept (superseded by {new})"
+    text = path.read_text() if path.is_file() else SOURCE
+    path.write_text(f'{text}superseded_by = "{new}"\n')
+    return f"{path}: superseded by {new}"
+
+
 def _commit_date(repo: str, rev: str) -> str | None:
     """The commit's date (UTC, TOML), or None: offline, or the hub unreachable."""
     try:

@@ -4,6 +4,9 @@
     python -m holon_tools impact <unit | path | A..B>... [--plans plans]
     python -m holon_tools propagate <model> [--class C] [--new-model] [--approve] [--allow-approx] [--plans plans]
                                     [--verify]   # the lock checked from this install (a pip install's), no writes
+                                    [--from <lock>]  # its engine settings and kernel pins are the config
+                                    [--supersedes <old model id>]   # with --new-model: the build it replaces
+                                    [--score-only <dir>]   # with --from and --reference: L2 only, recordings saved
                                     [--snapshot-runs 2] [--golden <fp32 golden> --floor <floor>...]
                                     [--reference <bf16 GPU reference>...]   # instead of the golden (D15a)
                                     [--prompts judge/prompts/v1.jsonl]
@@ -20,7 +23,12 @@ floor
 are needed only when the trace moves.
 
 The lock's kernel pins carry over (they isolate a model from kernels installed since); engine settings come from the
-flags, so changing one is a visible plan change that goes through the checks.
+flags, so changing one is a visible plan change that goes through the checks. With `--from <lock>` (e.g. a new build's
+first lock from the old build's: docs/dev/v1-draft-start.md D1) the engine settings and kernel pins are that lock's,
+with no re-bench; a flag for a setting a plan records is refused beside it, the others (`--memory-fraction`,
+`--host-memory` …) stay. `--score-only <dir>` builds that config on any checkpoint, runs L2 in its reference form and
+saves the candidate recordings to `<dir>` (named as their references), writing no lock. `--supersedes <old model id>`
+marks the old build superseded by the new one once its first lock is written (`superseded_by` in its `source.toml`).
 """
 from __future__ import annotations
 
@@ -56,6 +64,21 @@ def _impact(a: argparse.Namespace) -> int:
     for lock, hit in impact.impact(locks.heads(a.plans), units):
         print(f"{lock.plan.model_id}  {lock.plan.fingerprint_class}: {', '.join(hit)}")
     return 0
+
+
+def _config(a: argparse.Namespace) -> EngineConfig:
+    """The engine config of `a.model`: the flags', or with `--from` the lock's settings and kernel pins under the
+    flags given, none of them a setting a plan records."""
+    model = str(checkpoint_dir(a.model))
+    if a.from_lock is None:
+        return engine_config(model, a)
+    if planned := sorted(k for k in a.given if k not in plans.NOT_PLANNED):
+        raise SystemExit(f"--from {a.from_lock}: the lock's plan sets the engine; drop "
+                         + ", ".join("--" + k.replace("_", "-") for k in planned))
+    lock = plans.read(a.from_lock)
+    settings = plans.lock_overrides(lock)
+    del settings["kernel_preferences"]                  # rebuilt as hard pins
+    return EngineConfig(model=model, **layered(settings, a.given) | {"kernels": _pins(lock)})
 
 
 def _start(a: argparse.Namespace, config: EngineConfig) -> tuple[Lock | None, dict[str, str], str]:
@@ -120,6 +143,11 @@ def _run(a: argparse.Namespace, start: Lock | None, config: EngineConfig, model_
         return 0 if ok else 1
     outcome = propagate.decide(start, checks, fp, previous, a.snapshot_runs)
     print(propagate.report(outcome))
+    if a.from_lock is not None and outcome.lock is not None:       # D1: the config is the lock's (bar 2 reads it)
+        base = plans.read(a.from_lock).plan
+        moved = [k for k in plans.diff(base, outcome.lock.plan) if k.startswith(("engine:", "site:"))]
+        print(f"against --from {a.from_lock}: " + (f"engine and sites differ at {moved}" if moved else
+                                                    "engine and sites equal"))
     written = outcome.verdict == "advance" or (outcome.verdict == "approve" and a.approve)
     if written:
         found = start and plans.history(a.plans, start.plan.model_id, start.plan.fingerprint_class)
@@ -139,15 +167,36 @@ def _run(a: argparse.Namespace, start: Lock | None, config: EngineConfig, model_
 
 
 def _propagate(a: argparse.Namespace) -> int:
-    config = engine_config(str(checkpoint_dir(a.model)), a)
+    config = _config(a)
+    if a.score_only is not None:
+        return _score_only(a, config)
+    if a.supersedes and not a.new_model:
+        raise SystemExit("--supersedes: a new build's first lock supersedes the old one (--new-model)")
     start, pins, model_id = _start(a, config)
-    return _run(a, start, dataclasses.replace(config, kernels=pins), model_id)
+    if a.supersedes and (a.supersedes == model_id or a.supersedes not in plans.model_ids(a.plans)):
+        raise SystemExit(f"--supersedes {a.supersedes}: no lock history of another build under {a.plans}")
+    done = _run(a, start, config if a.from_lock else dataclasses.replace(config, kernels=pins), model_id)
+    if done == 0 and a.supersedes:                       # the new build's first lock is written
+        print(locks.supersede(a.plans, a.supersedes, model_id))
+    return done
+
+
+def _score_only(a: argparse.Namespace, config: EngineConfig) -> int:
+    """L2 in its reference form on `config` (the `--from` lock's), each candidate recording saved; no lock."""
+    if a.from_lock is None or not a.reference:
+        raise SystemExit("--score-only needs --from <lock> and --reference <recording>...")
+    checks = propagate.EngineChecks(config, [], propagate.L2Inputs(PromptSet.load(a.prompts),
+                                                                   references=tuple(a.reference)),
+                                    recordings=a.score_only)
+    passed, report = checks.l2()
+    print(f"{report}\ncandidate recordings in {a.score_only}")
+    return 0 if passed else 1
 
 
 def _tune(a: argparse.Namespace) -> int:
-    config = engine_config(str(checkpoint_dir(a.model)), a)
+    config = _config(a)
     start, pins, model_id = (None, {}, None) if a.no_lock else _start(a, config)
-    base = dataclasses.replace(config, kernels=pins)
+    base = config if a.from_lock else dataclasses.replace(config, kernels=pins)
     engine = Engine(base)
     resolved = _pins(Lock(locks.plan_of(engine)))  # every tuned op starts pinned to what the base resolves to
     ops = tune.candidates(engine, tuple(a.ops))
@@ -260,12 +309,21 @@ def main(argv: list[str] | None = None) -> int:
         p.add_argument("--reference", type=pathlib.Path, nargs="+",
                        help="L2's reference form instead (D15a): bf16 GPU reference recording(s), one per prompt "
                             "set, each judged by the budgets beside it")
+        p.add_argument("--from", dest="from_lock", type=pathlib.Path,
+                       help="a lock whose engine settings and kernel pins are the config, with no re-bench (flags for "
+                            "settings a plan records are refused beside it)")
         engine_flags(p)
         p.set_defaults(run=run)
         if name == "propagate":
             p.add_argument("--verify", action="store_true",
                            help="check the newest lock from this install: the same plan and a byte-identical snapshot "
                                 "trace (exit 0), else exit 1; writes nothing")
+            p.add_argument("--score-only", type=pathlib.Path, metavar="DIR",
+                           help="with --from and --reference: run L2 on the lock's config and save the candidate "
+                                "recordings to DIR; writes no lock")
+            p.add_argument("--supersedes", metavar="MODEL_ID",
+                           help="with --new-model: once its first lock is written, mark this older build superseded "
+                                "by the new one (superseded_by in its source.toml)")
         if name == "tune":
             p.add_argument("--ops", nargs="+", default=list(tune.OPS))
             p.add_argument("--batch", type=int, default=8)
@@ -299,6 +357,10 @@ def main(argv: list[str] | None = None) -> int:
     f.set_defaults(run=_profile)
 
     a = ap.parse_args(argv)
+    if getattr(a, "from_lock", None) is not None:      # the engine flags given, not their defaults (`--from`)
+        given = argparse.ArgumentParser(add_help=False)
+        engine_flags(given, given_only=True)
+        a.given = engine_settings(given.parse_known_args(sys.argv[1:] if argv is None else argv)[0])
     return a.run(a)
 
 
