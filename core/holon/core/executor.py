@@ -460,6 +460,7 @@ class Executor:
                 run(["step", i, start, bool(publishes), n_decode],
                     functools.partial(eager, i, n, start, list(publishes), n_decode))
         width, dtype = self.model.residual
+        self.sampler.admit(pad, _VARIANTS[0])           # (whichever eager steps ran: a replay's are the recorded)
         for n in warm_counts(min(PROMPT_LOGPROB_CHUNK, cfg.max_step_tokens)):   # prompt logprobs' head chunks
             run(["head", n], lambda n=n: self.model.head(torch.zeros(n, width, dtype=dtype, device=self.device)))
         for width in self.widths:
