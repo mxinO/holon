@@ -693,8 +693,9 @@ recorded first launch also loaded in that warm-up (D9 (iv); asserted in the two-
 - The tune records a new lock's snapshot at its predecessor's stored state-pool bytes (same class), so traces stay
   comparable across a history. It does not re-measure them, or check headroom, when an adoption grows an arena: the
   MTP arena grew 312 → 328 slots on the RTX 4090, and the subset head took arena space on every adopting card.
-  - Measured headroom, served start and under `--verify` at the stored pools: RTX 5090 1.92 / 1.39 GiB, RTX 5080
-    0.55 / 0.85 GiB.
+  - Measured headroom, served start and under `--verify` at the stored pools: RTX 5090 1.92 / 1.39 GiB, RTX 4090
+    0.78 / 1.37 GiB, RTX 5080 0.55 / 0.85 GiB. On the RTX 4090 the engine child was the only CUDA process of a served
+    start.
   - A served start sizes its own pools (free − peak − slack) and never reads the stored bytes, so the users' risk is
     the engine's own sizing.
   - Follow-up for the tools: re-measure the pools, or assert headroom, when an adoption changes an arena.
