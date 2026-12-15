@@ -1,10 +1,12 @@
 """The GGUF weight source on the cached unsloth Qwen3-8B files, checked against the HF checkpoint they were made
 from (M0.1 design §4.2): the reader, the configuration, the self-contained tokenizer, the stop set, the template. And
 the hub references both weight sources resolve (release design §14.3), on listings faked here: no network."""
+import itertools
 import json
 import pathlib
 
 import gguf
+import numpy as np
 import pytest
 from holon.core.assembly import detect_source
 from holon.core.plugins import PluginSet, discover
@@ -163,6 +165,90 @@ def test_a_files_digest_is_read_once_until_the_file_changes(tmp_path, monkeypatc
     path.write_bytes(b"b" * 100)                         # same size: the change times tell (a coarse clock aside)
     os.utime(path, ns=(mtime + 10**9, mtime + 10**9))
     assert gguf_source._file_digest(path) == hashlib.sha256(b"b" * 100).hexdigest() and len(reads) == 2
+
+
+def _numpy_read(path):
+    """The reader before its header parse moved to `struct` (kept here, not in std, as the fast path's reference):
+    numpy slices of a memory map of the whole file; its metadata, tensor table (name, type, dims, offset) and end."""
+    buf, at = np.memmap(path, dtype=np.uint8, mode="r"), 0
+
+    def take(n):
+        nonlocal at
+        if at + n > len(buf):
+            raise ValueError(f"{path}: truncated GGUF header")
+        at += n
+        return buf[at - n:at]
+
+    def scalar(dtype):
+        return take(np.dtype(dtype).itemsize).view(dtype)[0].item()
+
+    def string():
+        return take(scalar(np.uint64)).tobytes().decode("utf-8", errors="replace")
+
+    def value(kind):
+        if kind == 8:
+            return string()
+        if kind != 9:
+            return scalar(reader._SCALARS[kind])
+        elem, n = scalar(np.uint32), scalar(np.uint64)
+        if elem == 8:
+            return [string() for _ in range(n)]
+        return take(n * np.dtype(reader._SCALARS[elem]).itemsize).view(reader._SCALARS[elem]).tolist()
+
+    assert take(4).tobytes() == b"GGUF" and scalar(np.uint32) in (2, 3)
+    n_tensors, n_fields = scalar(np.uint64), scalar(np.uint64)
+    fields = {string(): value(scalar(np.uint32)) for _ in range(n_fields)}
+    table = []
+    for _ in range(n_tensors):
+        name = string()
+        dims = [scalar(np.uint64) for _ in range(scalar(np.uint32))]
+        table.append((name, scalar(np.uint32), dims, scalar(np.uint64)))
+    return fields, table, at
+
+
+@pytest.mark.parametrize("which", ["tiny", pytest.param("qwen4", marks=pytest.mark.model)])
+def test_the_header_parse_equals_the_numpy_one(tmp_path, monkeypatch, which):
+    """`reader.read`'s header, parsed from the file's bytes in growing chunks, equals the memory-map parse it
+    replaced (`_numpy_read`), values and types: on a file holding every value type (read in 7-byte first chunks, so
+    strings and arrays straddle them), and on Qwen4's first shard (a 248K vocabulary and its merges); a header cut
+    short, or a length past the file's end, fails as it did (that length never read)."""
+    if which == "qwen4":
+        if not QWEN4:
+            pytest.skip("needs the cached Qwen4-35B-A3B GGUF")
+        path = QWEN4[0]
+    else:
+        monkeypatch.setattr(reader, "CHUNK", 7)
+        w = gguf.GGUFWriter(path := tmp_path / "t.gguf", "llama")
+        for i, kind in enumerate(gguf.GGUFValueType):
+            if kind == gguf.GGUFValueType.ARRAY:
+                w.add_array("a.strings", ["", "é", "x" * 40])
+            else:
+                one = {"STRING": "Ünï", "BOOL": True}.get(kind.name, 3.5 if "FLOAT" in kind.name else 7 + i)
+                w.add_key_value(f"s.{kind.name}", one, kind)
+                if kind != gguf.GGUFValueType.STRING:
+                    w.add_key_value(f"a.{kind.name}", [one, one], gguf.GGUFValueType.ARRAY, sub_type=kind)
+        w.add_tensor("t", np.arange(64, dtype=np.float32).reshape(2, 32))
+        w.write_header_to_file()
+        w.write_kv_data_to_file()
+        w.write_tensors_to_file()
+        w.close()
+    fields, infos = reader.read(path)
+    want, table, end = _numpy_read(path)
+    assert [(k, v, type(v)) for k, v in fields.items()] == [(k, v, type(v)) for k, v in want.items()]
+    lists = [k for k, v in fields.items() if isinstance(v, list)]
+    assert all(type(a) is type(b) for k in lists for a, b in zip(fields[k], want[k], strict=True))
+    align = fields.get("general.alignment", 32)
+    start = -(-end // align) * align
+    assert [(t.name, t.type, list(reversed(t.shape)), t.offset - start) for t in infos] == table
+    if which == "tiny":
+        cut = tmp_path / "cut.gguf"
+        cut.write_bytes(path.read_bytes()[:end - 3])
+        data = path.read_bytes()
+        corrupt = tmp_path / "corrupt.gguf"                       # the first key's length: 2^40 bytes, never read
+        corrupt.write_bytes(data[:24] + (1 << 40).to_bytes(8, "little") + data[32:])
+        for parse, bad in itertools.product((reader.read, _numpy_read), (cut, corrupt)):
+            with pytest.raises(ValueError, match="truncated GGUF header"):
+                parse(bad)
 
 
 REPOS = {"o/gguf": {"Qwen3-8B-Q4_K_M.gguf": 5, "Qwen3-8B-UD-Q4_K_M.gguf": 6, "Qwen3-8B-UD-IQ3_XXS.gguf": 4,
