@@ -41,7 +41,9 @@ width's last bits move an argmax). An arm's flags are the engine's
 own command-line flags (FreeToken's parsed by its `parse_args`, so its CLI defaults apply; Holon's by `holon serve`'s,
 with `--auto` the values `holon serve` derives where no flag gives them: the host budget, the GPU slack, a tier fitted
 to the RAM, though no pin lock; without it the engine's own defaults), an arm's `env` its environment, its `python` the
-interpreter its worker runs in (e.g. a Holon arm on another checkout's venv, for an A/B against `main`), and its `wrap`
+interpreter its worker runs in (e.g. a Holon arm on another checkout's venv, for an A/B against `main`; a Holon row
+records the commit of the `holon` it imported), its `model` the checkpoint it loads in place of `--model` (another
+build of the model, e.g. the lock's own beside a newer one, in one session), and its `wrap`
 a command prefix for the server (Holon's: the worker). Arms are interleaved: every round runs each arm once, in reverse
 order on odd rounds, each after checking that the GPU is idle; peak VRAM is sampled with nvidia-smi. An arm's
 `ctx` and `seqs` override `--ctx` and `--seqs` for it (one session may hold two locks at two contexts); a Holon arm's
@@ -569,6 +571,9 @@ def holon_worker(a: argparse.Namespace, corpus: list[int] | None) -> dict:
             by[acc] += n
         return sum(n for _, n in rows), sum((acc + 1) * n for acc, n in rows), by
 
+    def offered() -> int:                    # drafts offered so far: k a row (`spec_rows_k<k>_accepting_<a>`)
+        return sum(int(k.split("_")[2][1:]) * n for k, n in engine.stats().items() if k.startswith("spec_rows_k"))
+
     io = getattr(getattr(getattr(store, "io", None), "service", None), "native", None)    # exclusive tiers' I/O
 
     def read() -> int:                       # the SSD bytes the store's I/O worker read so far (0: no SSD tier)
@@ -583,6 +588,7 @@ def holon_worker(a: argparse.Namespace, corpus: list[int] | None) -> dict:
         torch.cuda.synchronize()
         seen.update(hits=0, routed=0)
         rows0, tokens0, by0 = passes()
+        offered0 = offered()
         b0 = b1 = b32 = read()
         moved = moves()
         least, retries = torch.cuda.mem_get_info()[0], torch.cuda.memory_stats()["num_alloc_retries"]
@@ -607,7 +613,8 @@ def holon_worker(a: argparse.Namespace, corpus: list[int] | None) -> dict:
         res = {"prefill_tps": len(ids) / (stamps[0] - t0), "decode_tps": (n - 1) / (stamps[-1] - stamps[0]),
                "reused": reused or 0}
         if rows > rows0:
-            res |= {"tokens_per_pass": (tokens - tokens0) / (rows - rows0), "verify_passes": rows - rows0}
+            res |= {"tokens_per_pass": (tokens - tokens0) / (rows - rows0), "verify_passes": rows - rows0,
+                    "drafts_offered_per_pass": (offered() - offered0) / (rows - rows0)}
             for d in range(1, 1 + max(by, default=0)):   # draft d accepted, given d - 1 were (Strata's spec depth)
                 tested = sum(n - by0[a] for a, n in by.items() if a >= d - 1)
                 res[f"accept_d{d}"] = sum(n - by0[a] for a, n in by.items() if a >= d) / max(tested, 1)
@@ -631,7 +638,17 @@ def holon_worker(a: argparse.Namespace, corpus: list[int] | None) -> dict:
             engine.generate([r["ids"]], SamplingParams(temperature=0.0, max_tokens=1, ignore_eos=True))
             results[r["key"]].setdefault("prompt_ms", []).append(round(1e3 * (time.perf_counter() - t0), 2))
     engine.close()
-    return {"results": results, "max_model_len": ctx}
+    return {"results": results, "max_model_len": ctx, "holon": imported_tree()}
+
+
+def imported_tree() -> str:
+    """The commit of the checkout the worker's `holon` came from (an arm may run another tree's venv), else its
+    directory's name (no git in the container)."""
+    tree = pathlib.Path(sys.modules["holon"].__file__).resolve().parents[2]       # <tree>/core/holon/__init__.py
+    try:
+        return run.git("rev-parse", "HEAD", cwd=tree)
+    except (OSError, subprocess.CalledProcessError):
+        return tree.name
 
 
 WORKERS = {"llama": llama_worker, "freetoken": freetoken_worker, "strata": strata_worker, "maya": maya_worker,
@@ -672,8 +689,8 @@ def run_arm(arm: dict, a: argparse.Namespace, log: pathlib.Path) -> dict:
     else:
         raise SystemExit(f"GPU {a.gpu} stayed busy: {busy}")
     py = arm.get("python") or {"freetoken": a.python, "holon": a.holon_python}.get(arm["engine"], sys.executable)
-    cmd = [py, str(pathlib.Path(__file__)), "worker", "--engine", arm["engine"], "--model", a.model, "--ctx",
-           str(arm.get("ctx", a.ctx)), "--seqs", str(arm.get("seqs", a.seqs)), "--prompt-repeats",
+    cmd = [py, str(pathlib.Path(__file__)), "worker", "--engine", arm["engine"], "--model", arm.get("model", a.model),
+           "--ctx", str(arm.get("ctx", a.ctx)), "--seqs", str(arm.get("seqs", a.seqs)), "--prompt-repeats",
            str(a.prompt_repeats),
            f"--flags={arm['flags']}",      # (the flags: one '-'-led value)
            "--requests", str(log.parent / "requests.json"), *(["--allow-clamp"] if arm.get("allow_clamp") else [])]
@@ -805,7 +822,8 @@ def orchestrate(a: argparse.Namespace) -> None:
         "warmup": {"tokens": len(p["warmup"]["ids"]), "output": p["warmup"]["output"]},
         "requests": [{k: r[k] for k in ("key", "context", "start", "prefix", "prime") if k in r}
                      for r in p["requests"]],
-        "arms": [arm | {"flags": run.public_flags(arm["flags"], a.model)} for arm in arms],
+        "arms": [arm | {"flags": run.public_flags(arm["flags"], a.model)} | ({"model": run.model_id(arm["model"])}
+                 if "model" in arm else {}) for arm in arms],
         "summary": summary(rows), "rows": rows}
     out = pathlib.Path(a.out or outdir / "record.json")
     out.write_text(json.dumps(record, indent=1) + "\n")
