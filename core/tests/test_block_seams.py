@@ -279,7 +279,7 @@ def test_a_cached_start_replays_the_steps_that_first_launch_a_kernel(tiny, strea
     launched one, by content, decode and verify steps among them; a cached start's warm-up replays only those and
     launches every variant the full one did, and serving launches none new. A second engine of the plan in the process
     keeps the same steps but loaded none of their kernels, so it keeps no list (no marker: its loaded bytes would be
-    short). The marker's name tells a given budget from a measured one."""
+    short). The marker the start leaves reads back as its steps; its name tells a given budget from a measured one."""
     forward, source, functions, launches = toy.RunningSum.forward, types.SimpleNamespace(), {}, []
     source.launch_enter_hook, source.kernel_load_end_hook = _Chain(), _Chain()
 
@@ -308,8 +308,11 @@ def test_a_cached_start_replays_the_steps_that_first_launch_a_kernel(tiny, strea
         engine.state.reset_padding()
         return set(launches)
     full = start(None)
-    steps = ex.warm_steps
-    assert ex.loaded == 3 and {s[0] for s in steps} == {"step", "decode"}
+    monkeypatch.setattr(platform, "jit_cache", lambda: (tmp_path, "toy"))
+    marker = engine._jit_marker()[0]
+    engine._mark(marker)                                # what the start leaves, read back
+    steps = engine._jit_marker()[1]
+    assert ex.loaded == 3 and steps == ex.warm_steps and {s[0] for s in steps} == {"step", "decode"}
     assert start(steps) == full and ex.warm_steps == steps          # a cached start: the full one's variants
     with kernels(source) as (launched, _):
         ex.warm_up(None, launched)
@@ -321,10 +324,8 @@ def test_a_cached_start_replays_the_steps_that_first_launch_a_kernel(tiny, strea
     for n in (1, 99, 230):
         engine.generate([torch.randint(1, 128, (n,), generator=g).tolist()], dataclasses.replace(GREEDY, max_tokens=3))
     assert set(launches[serving:]) <= full
-    monkeypatch.setattr(platform, "jit_cache", lambda: (tmp_path, "toy"))
-    measured = engine._jit_marker()
     engine.cfg = dataclasses.replace(cfg, state_memory=None)
-    assert engine._jit_marker()[0] != measured[0] and measured[1] is None
+    assert engine._jit_marker()[0] != marker and engine._jit_marker()[1] is None
     engine.close()
 
 

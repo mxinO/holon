@@ -304,7 +304,7 @@ class Executor:
         with platform.jit_kernels() as (launched, loaded):          # (the profile's loads are this start's too)
             peak = self._peak() if given is None else 0
             launched.clear()
-            took = platform.loaded_memory(self.device, lambda: self.warm_up(steps, launched))
+            took = platform.loaded_memory(self.device, lambda: self.warm_up(steps, launched, loaded))
         if steps is None:
             self.loaded, self.warm_steps = took, self.warm_steps if launched <= loaded else None
         ledger.free()
@@ -411,7 +411,7 @@ class Executor:
                                  torch.arange(r, device=self.device))
 
     @torch.no_grad()
-    def warm_up(self, steps: list[list] | None = None, launched: Collection = ()) -> None:
+    def warm_up(self, steps: list[list] | None = None, launched: Collection = (), loaded: Collection = ()) -> None:
         """Run at start the eager steps whose kernels serving would otherwise compile on first use (design §7.4), on
         the padding slot: the steps `warm_shapes` names, each like a step that ends prompts — its rows sampled,
         drafting after themselves at the widest k, masked where a logits processor is selected, its last row filling a
@@ -420,24 +420,26 @@ class Executor:
         steps also with its leading rows decoding where its last row is a chunk such steps take —; the head alone on
         the row counts prompt logprobs' chunks take; then decode and verify steps of each width at every row count
         (eager ones — with logprobs — take any). Each step runs in every reach regime it fits (`_regimes`), planned
-        from a page-aligned start there and run from 0, as graph padding runs. `launched` (the JIT kernels launched so
-        far, `platform.jit_kernels`): a step that launches one no earlier step did is kept in `warm_steps`, by what it
-        runs (its shape's index, start, publishes and decoding rows; the head's rows; decode's rows, width and start),
-        not its place in the loop. `steps` (a full warm-up's `warm_steps`: `Engine`'s marker, the JIT cache holding
-        every kernel they take): only those, so every module the full warm-up loaded loads before serving."""
+        from a page-aligned start there and run from 0, as graph padding runs. `launched`, `loaded` (the JIT kernels
+        launched and loaded so far, `platform.jit_kernels`): the first step, and a step that launches or loads one no
+        earlier step did, are kept in `warm_steps`, by what they run (a shape's index, start, publishes and decoding
+        rows; the head's rows; decode's rows, width and start), not their place in the loop. `steps` (a full warm-up's
+        `warm_steps`: `Engine`'s marker, the JIT cache holding every kernel they take): only those, so every module the
+        full warm-up loaded loads before serving, and what a first step makes once (a library's workspace) is made."""
         pad, cfg = self.state.padding_slot, self.cfg
         k = max(self.widths) - 1 if self.drafter is not None else 0
         mixing = cfg.chunk_with_decode and self.drafter is None
         grids = [(b.spec.name, b.spec.in_step, b.pool.name, pad * (1 + b.spec.shape.draft_slots))
                  for b in self.state.bound if b.spec.in_step and isinstance(b.spec.shape, Slot)]
         self.sampler.admit(pad, _VARIANTS[0])           # (a key `_regimes` plans reads a variant)
-        regimes, self.warm_steps = self._regimes(), []
+        regimes = self._regimes()
+        self.warm_steps = []
 
         def run(key: list, step: Callable[[], object]) -> None:
             if steps is None or key in steps:
-                seen = len(launched)
+                seen = len(launched) + len(loaded)
                 step()
-                if len(launched) > seen:
+                if len(launched) + len(loaded) > seen or not self.warm_steps:     # (and the first step run)
                     self.warm_steps.append(key)
 
         def eager(i: int, n: np.ndarray, start: int, publishes: list, n_decode: int) -> None:
@@ -459,10 +461,10 @@ class Executor:
                                                                  {(), tuple(publish)}, mixed):
                 run(["step", i, start, bool(publishes), n_decode],
                     functools.partial(eager, i, n, start, list(publishes), n_decode))
-        width, dtype = self.model.residual
+        hidden, dtype = self.model.residual
         self.sampler.admit(pad, _VARIANTS[0])           # (whichever eager steps ran: a replay's are the recorded)
         for n in warm_counts(min(PROMPT_LOGPROB_CHUNK, cfg.max_step_tokens)):   # prompt logprobs' head chunks
-            run(["head", n], lambda n=n: self.model.head(torch.zeros(n, width, dtype=dtype, device=self.device)))
+            run(["head", n], lambda n=n: self.model.head(torch.zeros(n, hidden, dtype=dtype, device=self.device)))
         for width in self.widths:
             for rows in range(1, min(cfg.max_seqs, self.verify_tokens // width) + 1):
                 for start in self._starts(regimes, width):

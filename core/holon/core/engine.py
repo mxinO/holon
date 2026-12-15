@@ -311,12 +311,8 @@ class Engine:
         if self.tier is not None:                        # after the final materialize, before graph capture
             self.state.index.restore(self.tier.attach(self._tier_ctx()))
             self.state.index.tier = self.tier
-        if known is not None and platform.jit_entries(marker.parent) == known and self.executor.warm_steps is not None:
-            with contextlib.suppress(OSError):           # (a read-only cache: every start warms up)
-                marker.parent.mkdir(parents=True, exist_ok=True)
-                marker.write_text(f"{self.executor.loaded} bytes of kernels loaded; a start of this plan compiled "
-                                  f"nothing; the warm-up's steps that first launched one:\n"
-                                  f"{json.dumps(self.executor.warm_steps)}\n")
+        if known is not None and platform.jit_entries(marker.parent) == known and self.executor.warm_steps:
+            self._mark(marker)                           # (None: some kernel loaded before this start)
         self.executor.capture_graphs()
         if cfg.loop_core is not None:
             platform.pin_loop(cfg.loop_core)
@@ -330,6 +326,13 @@ class Engine:
         self._blocked: dict[str, None] = {}                # constrained requests until their processor is ready
         # What a request's `SamplingParams.ext` may name: the resources of the plugins this engine runs.
         self._served = {str(r) for name in p.loaded for r in p.installed[name].manifest.provides}
+
+    def _mark(self, marker: pathlib.Path) -> None:
+        """Leave the marker `_jit_marker` reads: the bytes the warm-up's kernels took, then its recorded steps."""
+        with contextlib.suppress(OSError):               # (a read-only cache: every start warms up)
+            marker.parent.mkdir(parents=True, exist_ok=True)
+            marker.write_text(f"{self.executor.loaded} bytes of kernels loaded; the warm-up's steps that first "
+                              f"launched or loaded one:\n{json.dumps(self.executor.warm_steps)}\n")
 
     def _jit_marker(self) -> tuple[pathlib.Path | None, list[list] | None]:
         """The file a start that compiled nothing leaves in the kernels' JIT cache (so clearing the cache clears it),
