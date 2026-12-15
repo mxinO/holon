@@ -1,6 +1,6 @@
 # v1 — Drafts and starts: the upstream MTP head, a draft vocabulary, serving without a current lock, faster first starts
 
-Status: **design rev 4** (2026-12-15), after the challenge panel's fourth round (A correctness against the code, B
+Status: **design rev 4, clean** (2026-12-15), after the challenge panel's fifth round (A correctness against the code, B
 architecture and generality, C numerics, performance and testability; §10). §1–§9 are the design and its
 predictions, fixed before any bar is measured; §10 the review log; §11 the record. Spike records are local until a
 section cites them, then go to `docs/dev/evidence/` under the names used here.
@@ -308,13 +308,17 @@ pins it; AGENTS.md lists it with the shared code outside every `src` (`std/holon
   chain) only around a full warm-up and removes it in `finally`, so engines in one process never stack hooks and
   serving launches pay nothing; the marker path runs on CUDA only, so the CPU proof unit-tests record and replay with
   an injected launch source the toy kernel feeds at a later shape (and two engines of one plan in one process write
-  equal lists), and the Triton binding itself is proved by bar 10's GPU check. With every module loaded in the
-  warm-up, `Executor.warm`'s hold-back of the modules a cached start has not loaded yet (`max(0, loaded - took)`,
-  `executor.py:406-414`) is ≈ 0 by construction and is deleted, a superseded path spent once, here (`loaded`, which
-  the slack uses, stays). ≈ 15–25 core lines added (content keys, both phases, the key's `state_memory`, the launch
-  context), ≈ 4–6 deleted. The marker's new name means one full warm-up (≈ 33 s on the RTX 3090's lock) on each user's
-  first start after upgrading; the README's start-time note says so. torch's own lazily loaded CUDA modules are
-  outside the count (the first-use milestone's `CUDA_MODULE_LOADING=EAGER` finding stands).
+  equal lists). The marker's `loaded` bytes (`engine.py:315`) have the same process-history dependence (a process
+  already holding the kernels would write an underestimate, and the slack would then reserve up to ≈ 128 MiB more on
+  every later cached start, costing expert slots): the marker is written only when every recorded first launch also
+  loaded in this warm-up, asserted in the two-engines test. Launches are recorded by the kernel's function handle, not
+  its name (one name has many variants), and the Triton binding itself is proved by bar 10's GPU check. With every
+  module loaded in the warm-up, `Executor.warm`'s hold-back of the modules a cached start has not loaded yet (`max(0,
+  loaded - took)`, `executor.py:406-414`) is ≈ 0 by construction and is deleted, a superseded path spent once, here
+  (`loaded`, which the slack uses, stays). ≈ 15–25 core lines added (content keys, both phases, the key's
+  `state_memory`, the launch context), ≈ 4–6 deleted. The marker's new name means one full warm-up (≈ 33 s on the RTX
+  3090's lock) on each user's first start after upgrading; the README's start-time note says so. torch's own lazily
+  loaded CUDA modules are outside the count (the first-use milestone's `CUDA_MODULE_LOADING=EAGER` finding stands).
 - (v) `hc_triton`'s `_mix_rows` variants (t = 2..16; ≈ 85 of 139 s on an RTX A5000 with the RTX 3090's lock,
   `v1-first-use-jit.md:155-158`) enumerated and warmed through the helper, if step 0 shows them on the RTX 5090's path
   (its lock runs `hc.verify = tc`).
@@ -531,6 +535,10 @@ Clean in round 3: B (major-free; 088dde82 clean); the rollback walk with per-ent
 | 7 | C minor | `qsa_scores.py`'s provenance and its four cells | D9 (ii) |
 
 Clean in round 4: B and C (no majors; C ready to build once its two lines were written); A's rev-2 resolutions.
+
+**Rev 4** (panel round 5; reports `local/tmp/edge/panel{A,B,C}_rev4.md`): A and B clean; C clean with one minor,
+taken: the marker's `loaded` bytes depend on process history as the list did, so the marker is written only when every
+recorded first launch also loaded in that warm-up (D9 (iv); asserted in the two-engines test). The design is clean.
 
 ## 11. Record
 
