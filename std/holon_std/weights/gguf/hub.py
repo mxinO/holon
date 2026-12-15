@@ -36,7 +36,7 @@ def resolve(ref: str) -> Resolved | None:
                 if snapshot is not None:              # the hub unreachable: say what the cache lacks
                     raise ValueError(f"{repo}: its cached snapshot holds no GGUF file")
                 return None                           # not a GGUF repository: another source's
-            paths = pick(sorted(files), tag, stem, repo)
+            paths = pick(dict(sorted(files.items())), tag, stem, repo)
             break
         except ValueError:
             if hub or snapshot != rev:
@@ -53,12 +53,13 @@ def resolve(ref: str) -> Resolved | None:
     return Resolved(what + uncached(repo, {p: files[p] for p in paths}, blobs), sum(files[p] for p in paths), fetch)
 
 
-def pick(files: list[str], tag: str | None, stem: str, repo: str) -> list[str]:
-    """The file a reference names among the repository's model files (paths in it), as its paths (a split file's
-    shards, in order): with `tag`, of the files whose stem ends in `-TAG` or `.TAG` (any case), the shortest stem
-    (`Q4_K_M` takes `X-Q4_K_M` over `X-UD-Q4_K_M`); with `stem`, the file of that stem; else the only file. Failing,
-    it lists the stems, and as tags what follows the name most of them start with (none chosen: a quant is the
-    user's pick), each a tag that picks its file."""
+def pick(files: dict[str, int | None], tag: str | None, stem: str, repo: str) -> list[str]:
+    """The file a reference names among the repository's model files (path in it -> size, None if not known), as its
+    paths (a split file's shards, in order): with `tag`, of the files whose stem ends in `-TAG` or `.TAG` (any case),
+    the shortest stem (`Q4_K_M` takes `X-Q4_K_M` over `X-UD-Q4_K_M`); with `stem`, the file of that stem; else the
+    only file. Failing, it lists the stems, and as tags what follows the name most of them start with, each a tag
+    that picks its file, with that file's size (all its shards; none where one is not known). The example command
+    keeps `<TAG>`: no quant is chosen for the user (std reads no lock, so none is marked as locked)."""
     whole = {p: SPLIT.sub("", pathlib.PurePosixPath(p).stem) for p in files}      # the stem without a split suffix
     if tag is not None:
         found = tagged(whole, tag)
@@ -80,9 +81,21 @@ def pick(files: list[str], tag: str | None, stem: str, repo: str) -> list[str]:
     head = max(heads, key=lambda h: (heads[h], len(h)), default="")     # the model's name: most files', to a - or .
     tags = [s[len(head):] for s in stems if heads[head] > 1 and s.startswith(head)
             and {whole[p] for p in tagged(whole, s[len(head):])} == {s}]           # (a draft file's is not a tag)
-    named = f" ({', '.join(tags)}; e.g. `holon serve {repo}:{tags[0]}`)" if tags else ""
-    raise ValueError(f"{what} in {repo}; name one as {repo}:<TAG>{named} or {repo}/<name>: "
-                     + (", ".join(stems) or "it has none"))
+    if not tags:
+        raise ValueError(f"{what} in {repo}; name one as {repo}:<TAG> or {repo}/<name>: "
+                         + (", ".join(stems) or "it has none"))
+    raise ValueError(f"{what} in {repo}; name one by its tag, `holon serve {repo}:<TAG>` with <TAG> one of "
+                     + ", ".join(t + _size(files, t, repo) for t in tags) + f"; or as {repo}/<name>: "
+                     + ", ".join(stems))
+
+
+def _size(files: dict[str, int | None], tag: str, repo: str) -> str:
+    """` (<GiB>)`: the size of the file `tag` picks, all its shards; "" if one's is not known (or a shard missing)."""
+    try:
+        sizes = [files[p] for p in pick(files, tag, "", repo)]
+    except ValueError:
+        return ""
+    return "" if None in sizes else f" ({sum(sizes) / 2**30:.1f} GiB)"
 
 
 def tagged(whole: dict[str, str], tag: str) -> list[str]:

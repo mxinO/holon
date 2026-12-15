@@ -258,7 +258,7 @@ REPOS = {"o/gguf": {"Qwen3-8B-Q4_K_M.gguf": 5, "Qwen3-8B-UD-Q4_K_M.gguf": 6, "Qw
                     "F16/Qwen3-8B-F16-00002-of-00002.gguf": 2},
          "o/one": {"Qwen3-8B-Q4_K_M.gguf": 5}, "o/half": {"BF16/Qwen3-8B-BF16-00001-of-00002.gguf": 9},
          "o/two": {"Qwen3-8B-Q2_K.gguf": 1, "BF16/Qwen3-8B-BF16-00001-of-00002.gguf": 2,
-                   "BF16/Qwen3-8B-BF16-00002-of-00002.gguf": 2, "mtp-Qwen3-8B-Q8_0.gguf": 1},
+                   "BF16/Qwen3-8B-BF16-00002-of-00002.gguf": 2},
          "o/hf": {"config.json": 1, "model-00001-of-00002.safetensors": 7, "model-00002-of-00002.safetensors": 7,
                   "model.safetensors.index.json": 1, "tokenizer.json": 2, "original/consolidated.safetensors": 99,
                   "consolidated.safetensors": 99, "README.md": 1}}
@@ -276,13 +276,11 @@ UNREACHABLE = "the hub is unreachable (ConnectError; offline, HF_HUB_OFFLINE=1 s
     ("o/gguf:BF16", {G: ("o/gguf/BF16/Qwen3-8B-BF16-00001-of-00002.gguf (2 files)", 18)}),   # a split file (D14)
     ("o/half", {G: "o/half: Qwen3-8B-BF16 is split into 2 files, of which it has 1"}),
     ("o/gguf:F16", {G: ("o/gguf/Qwen3-8B-F16.gguf", 3)}),                    # the single file beside a split set
-    ("o/gguf:Q2_K", {G: "no GGUF file tagged Q2_K in o/gguf; name one as o/gguf:<TAG> (BF16, F16, Q4_K_M, UD-IQ3_XXS"
-                        ", UD-Q4_K_M, UD-Q8_K_XL; e.g. `holon serve o/gguf:BF16`) or o/gguf/<name>: Qwen3-8B-BF16, "}),
+    ("o/gguf:Q2_K", {G: "no GGUF file tagged Q2_K in o/gguf; name one by its tag, `holon serve o/gguf:<TAG>` with "
+                        "<TAG> one of BF16 ("}),          # (the tags, their sizes: test_a_failed_pick_lists_the_tags)
     ("o/gguf", {G: "several GGUF files"}),               # its config.json does not make it the HF source's
     ("o/one", {G: ("o/one/Qwen3-8B-Q4_K_M.gguf", 5)}),
-    ("o/two", {G: "several GGUF files in o/two; name one as o/two:<TAG> (BF16, Q2_K; e.g. `holon serve o/two:BF16`) "
-                  "or o/two/<name>: Qwen3-8B-BF16, Qwen3-8B-Q2_K, mtp-Qwen3-8B-Q8_0"}),   # a split set is a file too:
-                                                         # not "the only one"; the tags are the model's files'
+    ("o/two", {G: "several GGUF files in o/two"}),       # a split set is a file too: not "the only one"
     ("o/hf", {H: ("o/hf (5 files)", 18)}),               # top-level files the index names: not original/, README.md,
                                                          # or a consolidated copy beside the shards
     ("o/hf-unindexed", {H: ("o/hf-unindexed (6 files)", 117)}),
@@ -355,6 +353,24 @@ def test_hub_references_are_claimed_by_one_source(tmp_path, monkeypatch, ref, wa
                      "model.safetensors.index.json", "tokenizer.json"]
             files = sorted(files + ["consolidated.safetensors"]) if ref.endswith("unindexed") else files
             assert claim.fetch() == f"fetched {files}"
+
+
+def test_a_failed_pick_lists_the_tags():
+    """A reference naming no single file lists the tags that pick each of the model's files (a draft file's name is
+    none), with the file's size (a split file's shards summed; left out where a shard's is not known), and an example
+    command that keeps `<TAG>` (no quant chosen); without a name the files share, the stems alone."""
+    from holon_std.weights.gguf import hub as gguf_hub
+
+    files = {"M-Q8_0.gguf": 9 * 2**30, "mtp-M-Q8_0.gguf": 1, "M-UD-Q4_K_XL.gguf": None,
+                         "BF16/M-BF16-00001-of-00002.gguf": 3 * 2**29, "BF16/M-BF16-00002-of-00002.gguf": 2**29}
+    with pytest.raises(ValueError) as e:
+        gguf_hub.pick(files, None, "", "o/m")
+    assert str(e.value) == ("several GGUF files in o/m; name one by its tag, `holon serve o/m:<TAG>` with <TAG> one "
+                            "of BF16 (2.0 GiB), Q8_0 (9.0 GiB), UD-Q4_K_XL; or as o/m/<name>: M-BF16, M-Q8_0, "
+                            "M-UD-Q4_K_XL, mtp-M-Q8_0")
+    no_name = "^no GGUF file tagged Q2_K in o/x; name one as o/x:<TAG> or o/x/<name>: A, B$"
+    with pytest.raises(ValueError, match=no_name):
+        gguf_hub.pick({"A.gguf": 1, "B.gguf": 1}, "Q2_K", "", "o/x")
 
 
 def test_hub_revisions(tmp_path, monkeypatch, capsys):
