@@ -1,12 +1,13 @@
 """std.tiered's host-side pieces (docs/dev/v1-offload.md D4, D10): extents read back into host memory exactly, through
 aligned windows (O_DIRECT where the filesystem has it), and residency-map edits applied at launch c + 2, entry by
-entry."""
+entry; the tenant registry with no host (`std.tenants@1`, docs/dev/v1-arena-tables.md D2)."""
 import os
 
 import numpy as np
 import pytest
 import torch
 from holon.api import Extent
+from holon_std import tenants
 from holon_std.tiered import files
 from holon_std.tiered.residency import ResidencyMap
 
@@ -87,3 +88,31 @@ def test_map_edits_apply_at_launch_c_plus_2_only_where_they_name_and_hold():
         dst.copy_(torch.from_numpy(values))
     m.apply(errors)
     assert m.device[0, 1, 1] == 3 and not errors.any()
+
+
+def test_a_registry_no_host_claimed_serves_each_tenant_from_its_own_pools():
+    """Whoever asks first makes the registry; a tenant registers once; with no host's claim, the registry's own
+    `before_materialize` requests every tenant's fallback pools, which are then its home. A claimed registry leaves
+    the homes to its host, and a second host is refused."""
+    from holon.core.build import BuildContext
+    from holon.core.memory import Ledger
+    from holon.core.plugins import PluginSet, discover
+
+    ledger = Ledger(torch.device("cpu"))
+    ctx = BuildContext(PluginSet(discover()), torch.device("cpu"), ledger=ledger)
+    reg = tenants.registry(ctx)
+    own = {"toy.own": {"unit_bytes": 64, "min_units": 4, "pref_units": 4}}
+    toy = reg.register("toy", lambda plan: None, 64, 2, 256, own, lend_unit=32, lend_bytes=128)
+    with pytest.raises(ValueError, match="registered twice"):
+        tenants.registry(ctx).register("toy", lambda plan: None, 64, 2, 256, own)
+    reg.before_materialize(ctx)
+    ledger.materialize(None)
+    assert toy.home[0] == "pool" and toy.home[1]["toy.own"].capacity == 4
+    claimed = tenants.Registry()
+    claimed.register("toy", lambda plan: None, 64, 2, 256, {"toy.other": own["toy.own"]})
+    claimed.claim(host := object())
+    claimed.claim(host)
+    claimed.before_materialize(ctx)
+    assert claimed.tenants[0].home is None and "plugin.toy.other" not in ledger.pools
+    with pytest.raises(ValueError, match="two hosts"):
+        claimed.claim(object())

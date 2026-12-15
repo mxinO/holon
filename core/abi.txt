@@ -1,4 +1,4 @@
-abi 1.13
+abi 1.14
 
 ## The version rule (scripts/ci/check_abi.py): a removal or change, a member added to a required Protocol
 ## plugins implement, or a dataclass field without a default is major; any other addition minor — a
@@ -242,6 +242,8 @@ dataclass Pages
   #3 lens: torch.Tensor
   #4 write_index: torch.Tensor
   #5 epoch: torch.Tensor | None = None
+  #6 generations: np.ndarray | None = None
+  #7 epochs: np.ndarray | None = None
 const ParseEvent = holon.api.frontend.Text | holon.api.frontend.Reasoning | holon.api.frontend.ToolCallStart | holon.api.frontend.ToolArgsDelta | holon.api.frontend.ToolCallEnd
 dataclass Payload frozen
   #0 units: tuple[int, ...]

@@ -59,6 +59,12 @@ class BlockTable:
             self._changed.clear()
 
 
+def _readonly(a: np.ndarray) -> np.ndarray:
+    view = a.view()
+    view.flags.writeable = False
+    return view
+
+
 class _View:
     """The SeqView a StateKind sees: a read-only window on the request (no copies; this runs per request per step)."""
 
@@ -163,6 +169,7 @@ class StateManager:
         self.dropped_publishes = 0                             # publishes that found no payload unit
         self.tables: dict[str, BlockTable] = {}
         self._table_of: dict[str, BlockTable] = {}            # paged spec name -> its group's table
+        self._gens: dict[str, Pool] = {}                       # page group -> its pool (`Pages.generations`)
         self.epochs = np.zeros(max_seqs + 1, dtype=np.int32)  # per slot, the padding slot's too (`bump`)
         self.epoch = torch.zeros(max_seqs + 1, dtype=torch.int32, device=device)    # its device copy (`Pages.epoch`)
         self._bumped = False
@@ -175,6 +182,7 @@ class StateManager:
             table = BlockTable(page, max_seqs + 1, -(-(max_tokens + overflow) // page), device,
                                real_pages=-(-max_tokens // page))
             self.tables[b.spec.group] = self._table_of[b.spec.name] = table
+            self._gens[b.spec.group] = b.pool
 
     def limit(self, tokens: int) -> None:
         """Hold at most `tokens` per request from now on (the engine's clamp): later columns hold only the null unit."""
@@ -455,6 +463,8 @@ class StateManager:
                 if key in idx.lower:           # only the tier holds it: into this request's own units (D7)
                     idx.promote([e], {name: list(us) for name, us in mine.items()}, idx.after())
                     self.bump(seq.slot)
+                    for name, us in mine.items():                    # new bytes in units it keeps
+                        self._pool(name).gen[list(us)] += 1
                 for name, units in e.units.items():
                     self._swap(seq.slot, name, self._span(name, i), units)
                 if e.loading is not None:
@@ -574,5 +584,5 @@ class StateManager:
                 unit = t.host[slot_of_token, positions // t.page].astype(np.int64)
                 up.put(f"{group}.write", unit * t.page + positions % t.page)
             out[group] = Pages(t.page, t.dev, t.host, up.dev["pages.lens"][:rows], up.dev[f"{group}.write"][:tokens],
-                               self.epoch)
+                               self.epoch, _readonly(self._gens[group].gen), _readonly(self.epochs))
         return out

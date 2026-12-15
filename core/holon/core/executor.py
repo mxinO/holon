@@ -25,7 +25,6 @@ from holon.api import (
     InStepPublish,
     Logprobs,
     MaskRow,
-    Pages,
     Payload,
     SamplingParams,
     SeqTable,
@@ -843,8 +842,8 @@ class Executor:
             logits_index=up.put(f + "logits", np.arange(tokens)),
             logits_rows=up.put(f + "rows", np.repeat(np.arange(rows), q))))
         lens = up.dev[f + "lens"][:rows]
-        sub_pages = {g: Pages(pages[g].page, pages[g].table, pages[g].host_table, lens,
-                              up.dev[f"{f}{g}.write"][:tokens], pages[g].epoch) for g in self.sub_planners}
+        sub_pages = {g: dataclasses.replace(pages[g], lens=lens, write_index=up.dev[f"{f}{g}.write"][:tokens])
+                     for g in self.sub_planners}
         prep = _SubPrep(up.put(f + "offset", np.tile(np.arange(q), rows)),
                         up.put(f + "slot_of_token", np.repeat(slots.astype(np.int64), q)), lens)
         return StepContext(batch, {}, seq_table=self.seq_table, pages=sub_pages, prep=prep, pools=self.pools,
