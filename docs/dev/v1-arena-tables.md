@@ -116,7 +116,7 @@ using its own build's model.
 | # | Bar | Predicted |
 |---|---|---|
 | 1 | **262K by default:** `holon serve unsloth/Qwen4-35B-A3B-GGUF` with no flag serves 262,144 tokens unclamped on each card's desktop (the context line), answers a chat request, and serves one 253,952-token request. Free VRAM after the start and after the long request recorded | pass on all four cards |
-| 2 | **No slowdown on short prompts:** the new lock against today's lock, as served, at 1K / 4K / 32K. Prefill and decode, MTP off and as shipped (the lock's k and subset), on the RTX 4090, 5080 and 3090, by the statistics above. On the RTX 5090 (no expert arena; relocked for D7): ≥ 0.985 at 1K / 4K / 32K against today's lock | Gains from S6b's slopes reversed (`v1-long-context.md` §11), for a rest arena larger by ≈ 0.28 GiB (RTX 4090, 5080) and ≈ 0.67 GiB (RTX 3090), §7. **1K prefill:** RTX 4090 +5–8 % (± the lottery's 6 %); RTX 5080 +1.2–3 % off, +0.5–1 % MTP; RTX 3090 +0.5 % off, +2 % MTP. **4K and 32K prefill:** +0–0.3 % (RTX 4090); 1.000–1.002 elsewhere. **Decode:** 0.999–1.004, where the grant kernels in every graph cost ≈ 10–20 µs a step and a 4K or 32K row holds 16 or 55 MiB at 1×. **RTX 5090:** 1.000 |
+| 2 | **No slowdown on short prompts:** the new lock against today's lock, as served, at 1K / 4K / 32K. Prefill and decode, MTP off and as shipped (the lock's k and subset), on the RTX 4090, 5080 and 3090, by the statistics above. On the RTX 5090 (no expert arena; relocked for D7): ≥ 0.985 at 1K / 4K / 32K against today's lock | Gains from S6b's slopes reversed (`v1-long-context.md` §11), for a rest arena larger by ≈ 0.28 GiB (RTX 4090, 5080) and ≈ 0.67 GiB (RTX 3090), §7. **1K prefill:** RTX 4090 **+7–12 %**: +5–8 % from slots plus D12's fix of the over-lend, which lifts today's slow spans (2 of 8 in today's 3.lock at 3.6–4.0K) to the fast level, ≈ +2–4 % on the median (a recorded win, if step 0's capture confirms it; ± the lottery's 6 % otherwise); RTX 5080 +1.2–3 % off, +0.5–1 % MTP; RTX 3090 +0.5 % off, +2 % MTP. **4K and 32K prefill:** +0–0.3 % (RTX 4090); 1.000–1.002 elsewhere. **Decode:** 0.999–1.004, where the grant kernels in every graph cost ≈ 10–20 µs a step and a 4K or 32K row holds 16 or 55 MiB at 1×. **RTX 5090:** 1.000 |
 | 2b | **Against the 33,792-token reference locks** (`a748c69c`'s; bundle A's bar 3b floor): prefill at 1K / 4K / 32K with MTP, reported | Today's 3b values plus bar 2's gains: RTX 4090 ≈ 1.04 / 0.98 / 0.985; RTX 5080 ≈ 0.99 / 0.99 / 0.995; RTX 3090 ≈ 0.99 / 0.99 / 1.00 |
 | 3 | **Long requests:** on the RTX 4090 and 5080, the new lock against the opt-in. `--corpus qwen4-long`; one 131,072-token and one 253,952-token prompt (span 0 each); 256 generated tokens; MTP off and on; 3 ABBA rounds in a session of its own. TTFT ratio ≥ 0.97 and decode ≥ 0.98. Per request: held bytes, grows, staging lent, refilled pages | TTFT 0.99–1.01: the mirror holds 352 MiB at 1×, staging lends ≤ 259 MiB at 1× in staged steps, and the opt-in fixes 764 MiB; the late chunks run ≥ 57 MiB above it. Decode 1.00–1.02 (the arena ≈ 316 MiB larger than the opt-in's) |
 | 3b | **Follow-up turns at depth:** `offload_ctx --shared-prefix --corpus qwen4-long` on the RTX 4090 and 5080. A primed C-token prefix, then 1,024-token tails generating 256: C = 129,792 against today's lock, and C = 253,952 against the opt-in. 8 tails a round, 6 rounds. TTFT ratio **≥ 0.985**. Recorded: refilled pages (0 expected after the first tail), held bytes, and the first tail after a short request (a returned hold: regrow + refill), reported beside | **0.995–1.01:** each tail resumes the parked partition (D4: no refill, no regrow). At 129,792: new rest 96 + mirror 187 + staging ≤ 130 MiB = 413 MiB against today's fixed 382, ≥ −31 MiB at worst. At 253,952: 707 against 764 MiB. The first tail after a short request: ≈ 0.95–0.97 |
@@ -124,7 +124,7 @@ using its own build's model.
 | 4 | **Agent work:** the long phase of `bench/agent_bench.py` (one conversation to ≥ 180K, side requests, a subagent) on the RTX 4090 and 5080, the new lock against the opt-in, 3 ABBA rounds. TTFT-sum ratio ≥ 0.95 and decode ≥ 0.98. Counted per phase: grows, parks, resumes, returns and refilled pages | TTFT-sum 0.99–1.02: main turns resume their parked partition. Only a turn after a short side request refills (≤ 250 MB, 0.6–0.8 % of a 4–8K turn). Decode 1.00–1.02 |
 | 5 | **Exact.** (a) CPU, one module (§8), three engines over one trace, compared pairwise and bitwise (logits every step, drafts, outputs): device KV (`qsa.kv=device`); host KV with the own-pool mirror (`qsa.mirror=pool`); host KV with the arena mirror (the offload store on the CPU providers, a small arena, a small `qsa.hold_window`). The trace is listed below the table, with §6's invariants every step and the counters > 0. (b) GPU, RTX A5000: Qwen4 with the RTX 5080's lock options (`moe.lend_peak` on, `moe.loan_fixed_mib` 386) at a memory fraction where holds unmap mapped experts with admissions in flight. Arena mirror against own pool, graphs and overlap on, bitwise: `prompt_logprobs` of a 65,536-token prompt, a second request resuming its prefix (a parked partition), a third after a short request (a GPU refill), a 512-token greedy decode at `qsa.hold_window` 64. The same invariants and counters. (c) A GPU std test: a toy tenant on the `test_moe_engine_loan.py` fixtures (loan on) writes a pattern into its held and lent ranges and checks both after every step against an unchanged resident output. (d) L0 for `qsa_index@3`, `qsa_select@2` and the store's `lend_range` and grant kernels, on sm_86, sm_89 and sm_120, plus `compute-sanitizer` memcheck. (e) The plants of §6 each fail (a) at their first bad step | pass |
 | 6 | **Memory accounting:** the start logs each class's bytes and R's and S's ranges in it (§7). Held bytes and per-class slots recorded at rest, after a 253,952-token request's start, parked, and after its return. The rest arena of the new lock against today's lock's matches §7 within 32 MiB on all three offload cards | pass |
-| 7 | **The bimodality** (step 0): the cause of the RTX 4090's per-span 1K levels named with an nsys capture of a slow and a fast span of one arm; the fix's home and cost stated. If the fix lands in this bundle, the RTX 4090's 1K cells revert to §1's own statistic on spans 0–7 before measuring | §2: the ring's last lending call (preliminary) |
+| 7 | **The bimodality** (step 0): the cause of the RTX 4090's per-span 1K levels named with an nsys capture of a slow and a fast span of one arm; the fix's home and cost stated. If the fix lands in this bundle (D12), the RTX 4090's 1K cells revert to §1's own statistic on spans 0–7 before measuring, and the per-span table shows no slow span in the new lock | §2: the ring's last lending call (preliminary); D12 a win, folded into bar 2 |
 | 8 | **Follow-ups (D11):** each with a test that fails without it | pass |
 | 9 | **Generality and size:** core gains only general mechanisms (`check_core_denylist`), each proven on a toy plugin. Core ends ≤ 5,940 lines (§8); ABI changes additive; `run_all.sh` and `check_locks.py --release` green. **Suite time:** the default run, 4 ABAB rounds against `main` after a cool-down. The ratio of the sums of per-test-id medians over the ids both arms run must be ≤ 1.01; a call over 3× its id's median across all arms is excluded as a stall. New test ids add ≤ 15 s to the default run | pass |
 | 10 | **Against Strata (reported, not gated):** on the RTX 4090, Holon's new lock as served against Strata as served, at its default (131,072, `--kv-resident` 32,768) and at `--max-context 262144`. 1K and 32K TTFT and decode; the 253,952-token request's TTFT and decode where Strata starts; bar 3b's tails at 129,792 | Holon ahead at 1K prefill and on tails at depth (Strata keeps ≈ 0.71 GiB of full-context tables at 262K and trims its K/V growth at the next request, §3) |
@@ -326,6 +326,20 @@ every graph.**
   `max_model_len` tokens: 1,408 B a token over both groups' QSA layers, 352 MiB at 262,144. Where R cannot hold k
   partitions, the store refuses (D2) and the own pool serves. A selecting row therefore always has a mirror, and
   rev 1's host fallback is unreachable and deleted (rejected alternative D).
+- **"A hold cannot fail to grow": guaranteed by construction at materialize** (the coordinator's condition,
+  2026-12-15).
+  - At every materialize, the store either places R at k = `max_seqs` full partitions inside the arena's minimum
+    (`least`, the floors and D2's check), or it refuses and the own pool, unit-keyed for H tokens, serves.
+  - No layout exists in which a selecting row can lack its pages. A partition's hold never exceeds its partition,
+    and a partition is always free for a selecting row: there are k = `max_seqs` partitions, and a row holds at most
+    one.
+  - At run time, three cases are **assertions with a message naming the row, the partition and the bytes**, never a
+    silent read:
+    - a grant the store cannot apply (its range is not R's, or an entry in it is not an R entry);
+    - a selecting row without a partition;
+    - a mirror-table entry outside its partition.
+  - The grant kernels report a failed grant through the store's `errors` word (`RANGE`), and the host raises on it
+    at the step's commit, as for the store's other error bits. The planner asserts before launch.
 - **Tags.** Each mirror page carries (host unit, that unit's generation when its bytes were stored) in host arrays
   [mirror pages] × 2. The generations are the core's (D9 b). At every step, for each row whose end passes the dense
   limit, QSA's planner compares its pages against its partition's tags: a vector compare of ≤ 16,384 pages, tens of
@@ -464,6 +478,11 @@ holds until the next request, whose first launch returns them if it is short. No
 **D12 — The bimodality's fix** (bar 7; confirmed by step 0's nsys capture before it is built). `Lent.begin`'s last
 call lends the classes' remaining shortfall, not `buffers × experts`. The change is in `std.tiered`, bit-exact, and
 within the propagation round.
+- **A recorded RTX 4090 win** (the coordinator, 2026-12-15). Today's slow spans (≈ 3.6–4.0K tok/s against the fast
+  ≈ 4.4–4.8K) come from the over-lend. With it gone, every span runs at its fast level. Bar 2 predicts this on top of
+  the slot gain.
+- The other cards share the code. On the RTX 5080 and 3090 the predicted effect is ≥ 1.000, with a small gain where
+  a class runs short, recorded per span.
 
 **Rejected alternatives.**
 - **(A) A core elastic pool inside the fill pool, with a limit** (rk2 §4). It would save `qsa_index@3`, the mirror's
@@ -474,9 +493,10 @@ within the propagation round.
   with compaction for give-back. Partitions cost floor bytes, not resident bytes, and parking gives the reuse. The own
   pool is unit-keyed, because there it is free.
 - **(D) Rev 1's host fallback** (a row without a partition reads the host through mapped memory). It became
-  unreachable once R refuses below k = `max_seqs` and the own pool is unit-keyed, so it is deleted. The coordinator's
-  "a hold that cannot grow" case does not arise: R's maximum is in the floor (D2). An assertion counts it in every
-  test.
+  unreachable once R refuses below k = `max_seqs` and the own pool is unit-keyed, so it is deleted (accepted by the
+  coordinator on D4's condition). The coordinator's "a hold that cannot grow" case cannot arise: R's maximum is in the
+  floor at materialize (D2, D4). A broken invariant at run time is an assertion with a clear message, never a
+  silent wrong read; every test exercises the assertion's path through a plant (§6).
 
 ## 5. Seams
 
@@ -505,14 +525,15 @@ within the propagation round.
   - every R and S entry has all its slots in R or S, and no residency entry maps into a held or lent slot;
   - no held entry is on an empty stack, and every return goes to its own group;
   - the grant kernels' records leave the host mirror equal to the device map and stacks;
-  - the host-fallback count is 0.
+  - no partition-less selecting row and no failed grant: D4's assertions never fire.
 - **Plants** (`judge/holon_judge/planted.py`; each fails 5(a) at its first bad step):
   - `arena_hold_keeps_expert`: a grown hold leaves one occupant mapped;
   - `mirror_tag_ignores_generation`: tags compare ids only (the ABA case);
   - `mirror_write_host_only`: write-through skips the mirror;
   - `staging_lend_unborrowed`: a mode-None staging lend without `Lent`;
   - `staging_over_r`: S overlaps R by one unit;
-  - `mirror_window_short`: a selecting row's hold one page short.
+  - `mirror_window_short`: a selecting row's hold one page short;
+  - `partition_missing`: a selecting row left without a partition, which must raise D4's assertion (not read).
 - **Locks.**
   - The RTX 4090 and 5080 are new at 262,144: tune; L2 in the reference form on `v1-qwen3_5` and `v1-long`; snapshot
     ×3; approval delegated for a passing verdict.
