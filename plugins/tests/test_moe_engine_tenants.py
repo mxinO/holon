@@ -11,7 +11,7 @@ from holon_std.moe.offload import KEY
 from holon_std.tiered import tenancy
 from holon_std.tiered.ring import ROUNDS, Lent
 from holon_std.tiered.store import TieredStore
-from holon_std.tiered.tenancy import Tenancy
+from holon_std.tiered.tenancy import Tenancy, _spare_owners
 from holon_testing.gguf_files import write
 from transformers import Qwen3MoeConfig, Qwen3MoeForCausalLM
 
@@ -77,6 +77,17 @@ def test_a_tenant_holds_and_borrows_arena_entries_and_the_outputs_stay_bitwise(p
             assert _served(engine, prompts) == want
             assert _served(engine, fresh) == _served(_engine(file, state_memory=1 << 24), fresh)
     assert (trace.mirrored or policy == "placement.promote@1") and _stacks_mirrored(store)
+    # only a spare's owner may be mapped on the host alone: under F11 such an item is a mismatch (a lost record)
+    owned = [np.flatnonzero(_spare_owners({"spare": store.state["spare"].cpu()} if "spare" in store.state else {},
+                                          g, store.residency.host[g], store.residency.device[g].cpu().numpy()))
+             for g in range(len(store.residency.host))]
+    assert any(map(len, owned)) == (policy == "placement.promote@1")
+    host, device = store.residency.host, store.residency.device.cpu().numpy()
+    g, i = next((g, int(i)) for g in range(len(host)) for i in np.flatnonzero((device[g] < 0).all(-1))
+                if i not in owned[g])
+    host[g, i] = 0
+    assert not _stacks_mirrored(store)
+    host[g, i] = -1
     assert all(toy.steps[k] for k in ("grow", "return", "lend prompt", "lend decode")), toy.steps
     assert toys[0].steps["grow"] and toys[0].steps["return"], toys[0].steps
     assert store.borrowed["ring"] and store.borrowed["stage"], store.borrowed
@@ -159,26 +170,33 @@ def test_a_host_that_cannot_take_tenants_serves_them_from_their_own_pools(paired
 
 @pytest.mark.parametrize("model", ["paired", "staging=prefill"])
 def test_a_layout_that_cannot_lend_keeps_its_tenants_in_its_own_tail(paired_moe, tiny_moe_deep, tmp_path, model):
-    """A layout that cannot lend (its cache too small) keeps R unit-keyed (a page for each unit the tenant keys,
-    `units`) and all of S in its own tail, below the passes' buffers — also where a pass's staging is the graphed
-    steps' (the seed tried first with the entries prepaid, then re-sized with R and S in the tail, none prepaid)."""
+    """A layout that cannot lend (its cache too small) keeps R unit-keyed and all of S in its own tail, below the
+    passes' buffers — also where a pass's staging is the graphed steps' (the seed tried first with the entries
+    prepaid, then re-sized with R and S in the tail, none prepaid). R keyed as QSA keys its host pool (a partition a
+    sequence, a page per `page_size` tokens), `max_seqs × max_model_len` not a multiple of the page: a page for each
+    unit that pool holds (rounded up to the prefix block, here the page) and its null unit."""
+    page, mml = 8, 41
     if model == "paired":
         file, _, _ = paired_moe
-        toy, kw = (12_000, 9_000, 17), dict(state_memory=1 << 22, paged_min_tokens=3200,
-                                            plugin_options={k: v for k, v in TAIL.items() if k != "moe.cache"})
+        unit, lend, kw = 2048, 9_000, dict(max_seqs=2, state_memory=1 << 22, paged_min_tokens=3200,
+                                           plugin_options={k: v for k, v in TAIL.items() if k != "moe.cache"})
     else:
         checkpoint, _ = tiny_moe_deep
         file, _ = _gguf_and_dense(checkpoint, tmp_path, Q.Q8_0)
-        toy, kw = (2_000, 1_500, 5), dict(max_seqs=4, state_memory=400_000, plugin_options={
+        unit, lend, kw = 64, 1_500, dict(max_seqs=4, state_memory=415_000, plugin_options={
             "moe.store": "std.moe.offload@1", "moe.ring_tokens": 10, "moe.ring_lend": "tail"})
-    with _toy_tenant(*toy[:2], units=toy[2]) as toys:
-        engine = _engine(file, host_memory=1 << 26, **kw)
+    seqs = kw["max_seqs"]
+    with _toy_tenant(-(-mml // page) * unit, lend, unit=unit, parts=seqs) as toys:
+        engine = _engine(file, host_memory=1 << 26, page_size=page, max_model_len=mml, **kw)
     store, home = engine.ctx.shared_objects[KEY], toys[-1].tenant.home
     assert not store.lending and not store.tenancy.lending and store._own_tail is not None
     assert (store.staging == store.prefill) == (model == "staging=prefill")
+    block = engine.ledger.block
+    assert block == page and seqs * mml % page                      # (the case the slack is for)
     at, keep = store._own_tail
-    unit, s_unit = toys[-1].unit, toys[-1].s_unit
-    assert isinstance(home[2], np.ndarray) and len(home[2]) == toy[2] and len(home[3]) * s_unit >= toy[1]
+    s_unit = toys[-1].s_unit
+    assert isinstance(home[2], np.ndarray) and len(home[3]) * s_unit >= lend
+    assert len(home[2]) == seqs * -(-mml // page) + 2 >= -(-seqs * mml // block) * block // page + 1
     assert at <= home[2][0] * unit and (home[3][-1] + 1) * s_unit <= at + store.tenancy.own
     view = store.tail_view()
     base = store.arena.view(torch.uint8, (store.arena.capacity * store.granule,))

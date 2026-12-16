@@ -7,7 +7,7 @@ tenant of its own (its pages are its host units' size):
 - **partitions** (an arena that lends): `max_seqs` partitions, each a list of mirror pages; a row whose end passes the
   dense limit takes one and holds its first pages, grown per chunk and every `qsa.hold_window` tokens in decode;
 - **unit-keyed**: mirror page = map[host unit] (the own pool, `qsa.mirror=pool` or a refusing / absent host:
-  the identity; a layout that cannot lend: the arena's list, `max_seqs × max_model_len` tokens' pages and a block,
+  the identity; a layout that cannot lend: the arena's list, `max_seqs × max_model_len` tokens' pages and two more,
   checked at the first sync to give every host unit, the null one too, a page), held for the layout's life.
 
 **Tags.** Every mirror page carries (host unit, that unit's generation when its bytes were placed). At every eager step

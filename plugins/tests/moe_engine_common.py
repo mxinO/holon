@@ -362,14 +362,13 @@ class _Toy:
     each page a hold gains and each S unit the step borrows. It gives no graph key to a step its `need` answered
     (`answered`, read by `_toy_tenant`'s `_graph_key`)."""
 
-    def __init__(self, ctx, part: int, lend: int, unit: int = 2048, name: str = "toy", units: int = 0) -> None:
+    def __init__(self, ctx, part: int, lend: int, unit: int = 2048, name: str = "toy", parts: int = 2) -> None:
         from holon_std import tenants
         self.part, self.lend, self.unit, self.s_unit = part, lend, unit, 1088
-        pools = {f"{name}.r": dict(unit_bytes=self.unit, min_units=2 * -(-part // self.unit)),
+        pools = {f"{name}.r": dict(unit_bytes=self.unit, min_units=parts * -(-part // self.unit)),
                  f"{name}.s": dict(unit_bytes=self.s_unit, min_units=max(1, -(-lend // self.s_unit)))}
-        self.tenant = tenants.registry(ctx).register(name, self.need, self.unit, 2, part, pools,
-                                                     lend_unit=self.s_unit * bool(lend), lend_bytes=lend,
-                                                     units=units)
+        self.tenant = tenants.registry(ctx).register(name, self.need, self.unit, parts, part, pools,
+                                                     lend_unit=self.s_unit * bool(lend), lend_bytes=lend)
         self.answered: set[int] = set()
         self.holds, self.written, self.lent, self.home = [0, 0], {}, {}, None
         self.steps = collections.Counter()
@@ -422,7 +421,7 @@ class _Toy:
 
 
 @contextlib.contextmanager
-def _toy_tenant(part: int, lend: int, also: tuple[int, int, int] | None = None, units: int = 0):
+def _toy_tenant(part: int, lend: int, also: tuple[int, int, int] | None = None, unit: int = 2048, parts: int = 2):
     """Engines built inside host a `_Toy` (registered as their tiered store is made; `also`: another first, of (part,
     lend, unit) — QSA's shape, R tenants of their own units beside the one lending S); a step one answered has no graph
     key (the tenant's planner's obligation, `std.tenants@1`). Yields the toys made (the last: the first kind's)."""
@@ -435,7 +434,7 @@ def _toy_tenant(part: int, lend: int, also: tuple[int, int, int] | None = None, 
         init(self, ctx, **kw)
         if also is not None:
             toys.append(_Toy(ctx, *also, name="toy.also"))
-        toys.append(_Toy(ctx, part, lend, units=units))
+        toys.append(_Toy(ctx, part, lend, unit, parts=parts))
 
     def keyed(self, ctx, width):
         if any(int(ctx.batch.plan.step) in toy.answered for toy in toys):
@@ -448,9 +447,12 @@ def _toy_tenant(part: int, lend: int, also: tuple[int, int, int] | None = None, 
 def _stacks_mirrored(store) -> bool:
     """The host mirror's empty stacks and map are the device's (an idle engine; F10's spares' owners, unmapped on the
     device, stay mapped on the host)."""
+    from holon_std.tiered.tenancy import _spare_owners
+
     n_empty, empty = store.n_empty.cpu().numpy(), store.empty.cpu().numpy()
     mirror, device = store.residency, store.residency.device.cpu().numpy()
-    spare = (device < 0).all(-1) & (mirror.host >= 0).all(-1)
+    state = {"spare": store.state["spare"].cpu()} if "spare" in store.state else {}
+    spare = np.stack([_spare_owners(state, g, mirror.host[g], device[g]) for g in range(len(device))])
     return np.array_equal(mirror.host[~spare], device[~spare]) and all(
         len(mirror.empty[g]) == n_empty[g] and all((x == empty[g, :, j]).all() for j, x in enumerate(mirror.empty[g]))
         for g in range(len(n_empty)))

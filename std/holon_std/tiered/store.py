@@ -396,8 +396,9 @@ class TieredStore:
             self.n_empty = self.ctx.static(f"{self.name}.n_empty", shape[:1], torch.int32)
             if self.exclusive:                   # the step's empty stacks too: a whole-expert tail's compaction
                 self.telemetry |= {"empty": self.empty, "n_empty": self.n_empty}     # swaps slots between layers
-            if self.tenancy.debug:               # (§6's invariants: the mirror is the step's map and stacks)
-                self.telemetry |= {"map": self.residency.device, "empty": self.empty, "n_empty": self.n_empty}
+            if self.tenancy.debug:               # (§6's invariants: the mirror is the step's map and stacks; a
+                self.telemetry |= {"map": self.residency.device, "empty": self.empty, "n_empty": self.n_empty} | (
+                    {"spare": self.state["spare"]} if "spare" in self.state else {})    # policy's spares, F10's)
             # A borrowing step's tables (`Lent`, on the device): the empty slots it found, the lent experts' slots and
             # `lend` call, each call's need per class, each class's pool of lent slots, the ring's copies, the stage
             # lists, and whether the ring held (else the step staged) with the stage width its misses had.
