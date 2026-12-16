@@ -5,8 +5,9 @@ live in host memory (`idx`, unit-major) and a device mirror of the selecting row
 **Home** (`std.tenants@1`, read at the first launch after each materialize). Each streamed `idx` page group is a
 tenant of its own (its pages are its host units' size):
 - **partitions** (an arena that lends): `max_seqs` partitions, each a list of at least `max_model_len`'s pages
-  (checked at the first sync); a row whose end passes the dense limit takes one and holds its first pages, grown per
-  chunk and every `qsa.hold_window` tokens in decode, never past `max_model_len`'s pages;
+  (the hosting store's layout checks it at start; the first sync asserts it again); a row whose end passes the dense
+  limit takes one and holds its first pages, grown per chunk and every `qsa.hold_window` tokens in decode, never past
+  `max_model_len`'s pages;
 - **unit-keyed**: mirror page = map[host unit] (the own pool, `qsa.mirror=pool` or a refusing / absent host:
   the identity; a layout that cannot lend: the arena's list, `max_seqs × max_model_len` tokens' pages and two more,
   checked at the first sync to give every host unit, the null one too, a page), held for the layout's life.
@@ -26,7 +27,8 @@ through `qsa_index@3`, which writes the mirror too.
 
 **Parking** (partitions). A row whose epoch moved (released, or its columns re-pointed) parks its partition: tags kept,
 its hold trimmed to the pages it wrote at the next eager step. A row takes a parked partition whose first page's tag
-matches its own (the most matching first), else a free one, else the least recently used parked one. A short
+matches its own (the most matching first), else a free one, else the least recently used parked one (`taken`: its
+stale hold returned first). A short
 request's admission (a prefill row that samples, ending within the dense limit) returns every parked hold.
 
 **The obligation** (`std.tenants@1`): `need` records the steps it answered, and the group's planner gives them, and
@@ -100,7 +102,7 @@ class Mirror:
                                                          self.cols * self.unit, pool)
         self.answered: set[int] = set()        # the steps `need` answered (no graph key)
         self.stream = torch.Stream(device=ctx.device) if ctx.device.type != "cpu" else None
-        self.counts = dict(grows=0, parks=0, resumes=0, returns=0, reused=0, refilled=0)
+        self.counts = dict(grows=0, parks=0, resumes=0, taken=0, returns=0, reused=0, refilled=0)
         self.after_materialize(ctx)
 
     # -- the home and the core's live arrays
@@ -229,6 +231,7 @@ class Mirror:
             self.counts["resumes"] += 1
         elif self.parts[best].held:             # another conversation's parked pages: all stale
             holds[best] = self._resize(best, 0)
+            self.counts["taken"] += 1
         return best
 
     # -- the planner's half (`MirrorPlanner.plan_bounds`)
@@ -274,9 +277,9 @@ class Mirror:
         """Row `slot`'s mirror columns up to position `end`: at most `max_model_len`'s, and none from its first null
         unit on (the module's Columns)."""
         cols = min(-(-end // self.page), self.cols)
-        if self.live is not None and (null := np.flatnonzero(self.live[0][slot, :cols] == self.null)).size:
-            cols = int(null[0])
-        return cols
+        if self.live is None or not cols or self.live[0][slot, cols - 1] != self.null:    # (nulls are a suffix)
+            return cols
+        return int(np.flatnonzero(self.live[0][slot, :cols] == self.null)[0])
 
     def pages_of(self, slot: int, cols: int) -> np.ndarray:
         """Row `slot`'s mirror pages of its first `cols` columns (D4's assertions: a selecting row has its pages)."""
