@@ -443,16 +443,19 @@ def refill_unjoined() -> Iterator[None]:
     """Streamed QSA's mirror on a GPU (docs/dev/v1-arena-tables.md D4): a refill's copies issued behind a spin on the
     copy stream, and its event dropped, so the group's first `qsa_index` waits for nothing and the step reads mirror
     pages before they land. Bites only where nothing synchronizes the device between the planner and the forward (a
-    run with the §6 hook off). Reports how often it fired (steps with a refill)."""
+    run with the §6 hook off). Reports how often it fired (refills of pages whose bytes differ from the host's)."""
     from holon_std.mixers.qsa import mirror
 
     fired, refill = collections.Counter(), mirror.Mirror.refill
 
     def planted(self, pairs):
         if self.stream is not None and len(pairs):
-            fired["refills"] += 1
+            host = self.ctx.state(self.spec.name, self.spec.layers[0])[1]
+            host = host.view(torch.uint8, (host.capacity, self.unit))
+            units, pages = torch.as_tensor(pairs[:, 0]), torch.as_tensor(pairs[:, 1])
+            fired["refills"] += not torch.equal(self.view[pages].cpu(), host[units].cpu())
             with self.stream:
-                torch.cuda._sleep(2_000_000_000)            # ≈ 1 s at the A5000's clock: past the first select
+                torch.cuda._sleep(10_000_000_000)           # ≈ 6 s at the A5000's clock: past a 4K chunk's forward
             refill(self, pairs)
             return None
         return refill(self, pairs)
