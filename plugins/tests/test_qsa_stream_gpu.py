@@ -29,7 +29,6 @@ from unittest import mock
 import pytest
 import torch
 from holon.core.engine import Engine, EngineConfig
-from holon_std import tenants
 from holon_std.mixers.qsa import units
 from holon_std.moe.offload import KEY
 from holon_std.tiered import tenancy
@@ -111,15 +110,6 @@ def _mirrors(engine: Engine) -> dict:
     return {g: p for g, p in engine.executor.planners.items() if isinstance(p, units.MirrorPlanner)}
 
 
-def _held_agree(m) -> None:
-    """§6: a hosted mirror's partitions hold, by the store's count, the entries their pages need (`need`'s answers
-    granted whole)."""
-    host = m.tenant.home is not None and m.tenant.home[0] == "arena" and tenants.registry(m.ctx).host
-    for b in host.tenancy.blocks if host else ():
-        if b.tenant is m.tenant and b.part is not None:
-            assert b.held == b.entries(m.parts[b.part].held * m.unit), (b.label, b.held, m.parts[b.part].held)
-
-
 def _hooks(engine: Engine, counts: collections.Counter) -> None:
     """§6's mirror check before each step reads: an eager step's after its planner's refill has landed (a device
     sync), a graphed step's at its replay (no refill and no answered `need` either); a hosted mirror's holds the
@@ -131,7 +121,7 @@ def _hooks(engine: Engine, counts: collections.Counter) -> None:
         def hooked(meta, ctx, planner=planner, prepare=prepare):
             prepare(meta, ctx)
             torch.cuda.synchronize()
-            _held_agree(planner.mirror)
+            cpu._held_agree(planner.mirror)
             counts["eager_pages"] += cpu._mirror_ok(planner.mirror, ctx.batch.plan)
         planner.prepare_device = hooked
     context, replay, seen = ex._context, ex.graphs.replay, {"ctx": None, "step": None}
@@ -150,7 +140,7 @@ def _hooks(engine: Engine, counts: collections.Counter) -> None:
             for group, planner in _mirrors(engine).items():
                 meta, m = ctx.metas[group], planner.mirror
                 assert (meta.refill is None or not len(meta.refill)) and plan.step not in m.answered, plan.step
-                _held_agree(m)
+                cpu._held_agree(m)
                 selecting += cpu._mirror_ok(m, plan)
             counts["graphed_steps"] += 1
             counts["graphed_selecting"] += selecting > 0

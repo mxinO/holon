@@ -43,6 +43,7 @@ from holon.core import executor as executor_mod
 from holon.core import state as state_mod
 from holon.core.engine import Engine, EngineConfig
 from holon.core.plugins import PluginError
+from holon_std import tenants
 from holon_std.mixers.qsa import mirror, stream, units
 from holon_std.moe.offload import KEY
 from holon_std.tiered import tenancy
@@ -220,6 +221,7 @@ class _Recorder:
     def _mirror_checked(self, planner, prepare):
         def checked(meta, ctx):
             prepare(meta, ctx)
+            _held_agree(planner.mirror)
             self.pages += _mirror_ok(planner.mirror, ctx.batch.plan)
         return checked
 
@@ -315,6 +317,15 @@ def _stale(mixer, state, layer: int, blocks, seq, positions) -> int:
     units = state.table.long()[rows[t, w], cols[t, w]]
     view = mixer.attn.kv_view
     return int(_differ_upto(view(state.cache[layer][s[t, w]]), view(state.host[layer][units]), upto).sum())
+
+
+def _held_agree(m) -> None:
+    """§6: a hosted mirror's partitions hold, by the store's count, the entries their pages need (`need`'s answers
+    granted whole)."""
+    host = m.tenant.home is not None and m.tenant.home[0] == "arena" and tenants.registry(m.ctx).host
+    for b in host.tenancy.blocks if host else ():
+        if b.tenant is m.tenant and b.part is not None:
+            assert b.held == b.entries(m.parts[b.part].held * m.unit), (b.label, b.held, m.parts[b.part].held)
 
 
 def _mirror_ok(m, plan) -> int:
@@ -484,15 +495,17 @@ def test_a_streamed_start_mixing_row_kinds_is_refused(model):
 
 
 def test_a_unit_keyed_arena_home_short_of_the_host_units_is_refused(model):
-    """A layout that cannot lend (the profile's) keys the mirror by host unit in the store's own tail: a home with a
-    page fewer than the host units raises at the mirror's first sync, naming `qsa.mirror=pool`."""
-    homes = tenancy.Tenancy._own_homes
+    """A layout that cannot lend (`moe.cache` *=0.5 here) keys the mirror by host unit in the store's own tail: a home
+    with a page fewer than the host units raises at the mirror's first sync, naming `qsa.mirror=pool`."""
+    homes, (mode, plugins, over) = tenancy.Tenancy._own_homes, ENGINES["arena"]
 
     def short(self, base, at):
         homes(self, base, at)
         for t in self.hosted:
             if t.parts:
                 t.home = (*t.home[:2], t.home[2][:1], t.home[3])
-    with mock.patch.object(tenancy.Tenancy, "_own_homes", short), pytest.raises(RuntimeError, match="qsa.mirror=pool"):
+    small = (mode, plugins | {"moe.cache": "*=0.5"}, over)
+    with mock.patch.object(tenancy.Tenancy, "_own_homes", short), mock.patch.dict(ENGINES, arena=small), \
+            pytest.raises(RuntimeError, match="qsa.mirror=pool"):
         _build(model, "arena")
 

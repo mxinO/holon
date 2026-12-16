@@ -378,9 +378,9 @@ def qsa_mirror(name: str) -> Iterator[None]:
     """Streamed QSA's pooled-key mirror (docs/dev/v1-arena-tables.md D4, §6): `mirror_tag_ignores_generation` (a tag
     whose unit matches passes whatever its generation: the ABA case, a unit reused, promoted or loaded keeps the
     mirror's old bytes); `mirror_write_host_only` (`qsa_index@3` writes the host's pooled keys only, so the pages a
-    step begins are tagged but hold what they held); `mirror_window_short` (a grown partition asks its host for one
-    page less than it uses, so its last page is the host's to hand out; harmful, and counted, where that page is a
-    hosting store's entry fewer). Reports how often it fired."""
+    step begins are tagged but hold what they held); `mirror_window_short` (a grown partition asks its hosting store
+    for an entry less than its pages need, so its last pages are the store's to hand out). Reports how often it
+    fired."""
     from holon_std import tenants
     from holon_std.mixers.qsa import mirror, units
 
@@ -424,11 +424,14 @@ def qsa_mirror(name: str) -> Iterator[None]:
             out = need(self, plan)
             grown = [i for i, p in enumerate(self.parts) if p.row is not None and out and i in out["hold"]
                      and out["hold"][i]]
-            if grown:
-                blocks = {b.part: b for b in tenants.registry(self.ctx).host.tenancy.blocks if b.tenant is self.tenant}
-                fired["holds"] += sum(blocks[i].entries(out["hold"][i] - self.unit) < blocks[i].entries(out["hold"][i])
-                                      for i in grown)
-                out["hold"] |= {i: out["hold"][i] - self.unit for i in grown}
+            host = tenants.registry(self.ctx).host if grown else None
+            blocks = {b.part: b for b in host.tenancy.blocks if b.tenant is self.tenant} if host else {}
+            for i in grown:
+                full, nbytes = blocks[i].entries(out["hold"][i]), out["hold"][i]
+                while nbytes > 0 and blocks[i].entries(nbytes) == full:
+                    nbytes -= self.unit
+                fired["holds"] += 1
+                out["hold"][i] = nbytes
             return out
     with mock.patch.object(target, method, planted):
         yield
