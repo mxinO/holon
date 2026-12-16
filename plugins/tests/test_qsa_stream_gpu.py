@@ -20,14 +20,22 @@ Plants (judge/holon_judge/planted.py) run once each in their arm: each must be c
 or the compare) at the step where it first fired harmfully, by its own counter (`test_qsa_stream._Steps`, which the
 CPU's plants share).
 
+The RTX 5080 2.lock's arm (`LOCK_5080`): its engine and plugin options — the activation loan (`moe.lend_peak` on,
+`moe.loan_fixed_mib` 386), MTP k 3 with its draft vocabulary, max_seqs 2 at 131,072 — with `qsa.hold_window` 64 at a
+memory fraction that sizes the pools near the RTX 5080's: the arena mirror against the own pool, bitwise, over a
+long prompt's prompt logprobs, its resumed turns, a short request and a refilled turn, §6's checks every step.
+
 Needs `QWEN4_GGUF=<Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf>` and a GPU of 24 GB."""
 import collections
 import contextlib
 import os
+import pathlib
+import tomllib
 from unittest import mock
 
 import pytest
 import torch
+from holon.api import SamplingParams
 from holon.core.engine import Engine, EngineConfig
 from holon_std.mixers.qsa import units
 from holon_std.moe.offload import KEY
@@ -105,7 +113,8 @@ def _mirrors(engine: Engine) -> dict:
 def _hooks(engine: Engine, counts: collections.Counter) -> None:
     """§6's mirror check before each step reads: an eager step's after its planner's refill has landed (a device
     sync), a graphed step's at its replay (no refill and no answered `need` either); a hosted mirror's holds the
-    store's."""
+    store's. The step's context it keeps for the replay goes with the step (kept into the next, it would keep what a
+    step lent the activation loan allocated past the loan)."""
     ex = engine.executor
     for planner in _mirrors(engine).values():
         prepare = planner.prepare_device
@@ -138,7 +147,12 @@ def _hooks(engine: Engine, counts: collections.Counter) -> None:
             counts["graphed_selecting"] += selecting > 0
             counts["graphed_pages"] += selecting
         return replay(key)
-    ex._context, ex.graphs.replay = keep, replayed
+    def stepped(step=engine.step):
+        try:
+            return step()
+        finally:
+            seen["ctx"] = None
+    ex._context, ex.graphs.replay, engine.step = keep, replayed, stepped
 
 
 def _run(home: str, arm: str, reference: list | None, plant: str | None = None) -> dict:
@@ -227,3 +241,69 @@ def test_plants_are_caught_at_their_first_harmful_step(references, plant):
     brief = (r["caught"], r["steps"].first, r["counts"])
     assert r["caught"] is not None, brief
     assert r["caught"][0] == r["steps"].harmful(plant, r["caught"][0]) is not None, brief
+
+
+LOCK_5080 = (pathlib.Path(__file__).resolve().parents[2] / "plans/unsloth/Qwen4-35B-A3B-GGUF"
+             / "Qwen4-35B-A3B-UD-Q4_K_XL@b0d5080f9d920c25/rtx-5080/cu130-torch2.11/2.lock")
+
+
+def _lock_run(home: str) -> dict:
+    """One engine on the RTX 5080 2.lock's options (`home`: arena or pool) through R1 a 16,384-token prompt's prompt
+    logprobs (top 3), R2 and R3 its turns of 1,024 more (32 greedy each; R3 resumes R2's partition), R4 a 40-token
+    short request (it returns the parked hold), R5 1,024 more (a refill; 64 greedy); §6's checks every step."""
+    cfg = tomllib.loads(LOCK_5080.read_text())["engine"]
+    opts = cfg.pop("plugin_options") | {"qsa.hold_window": "64"} | ({"qsa.mirror": "pool"} if home == "pool" else {})
+    cfg = cfg | {"dtype": getattr(torch, cfg["dtype"]), "plugin_options": opts, "memory_fraction": 0.55,
+                 "host_memory": 48 << 30}
+    g = torch.Generator().manual_seed(7)
+    ids = lambda n: torch.randint(1000, 100_000, (n,), generator=g).tolist()   # noqa: E731
+    p1 = ids(16_384)
+    p2 = p1 + ids(1024)
+    p3 = p2 + ids(1024)
+    short, p5 = ids(40), p3 + ids(1024)
+    greedy = lambda n: SamplingParams(temperature=0.0, max_tokens=n, ignore_eos=True)   # noqa: E731
+    steps, counts, out = cpu._Steps(), collections.Counter(), {}
+    with mock.patch.object(tenancy, "DEBUG", True), steps.counting(), \
+            contextlib.closing(Engine(EngineConfig(model=GGUF, **cfg))) as engine:
+        store = engine.ctx.shared_objects[KEY]
+        steps.attach(engine)
+        _hooks(engine, counts)
+        stepped = engine.step
+
+        def step():
+            got = stepped()
+            counts["loaned steps"] += store._step_loan > 0
+            return got
+        engine.step = step
+        rid = engine.add(p1, SamplingParams(temperature=0.0, max_tokens=1, prompt_logprobs=3))
+        while engine.has_work():
+            for d in engine.step():
+                if d.rid == rid and d.prompt_logprobs is not None:
+                    out["r1"] = (d.prompt_logprobs.token, d.prompt_logprobs.top_ids, d.prompt_logprobs.top)
+        for name, prompt, n in (("r2", p2, 32), ("r3", p3, 32), ("r4", short, 16), ("r5", p5, 64)):
+            out[name] = engine.generate([prompt], greedy(n))[0]
+        mirror = collections.Counter()
+        for k, v in engine.stats().items():
+            if k.startswith("std.mixers.qsa.mirror["):
+                mirror[k.rsplit(".", 1)[1]] += v
+        return {"out": out, "mirror": mirror, "counts": counts | {f"lends {m}": n for m, n in steps.lends.items()},
+                "loan": store._loan is not None, "lending": store.tenancy.lending,
+                "stacks_mirrored": cpu._stacks_mirrored(store)}
+
+
+def test_the_rtx_5080_locks_loan_keeps_the_arena_mirror_the_own_pools():
+    """The RTX 5080 2.lock's arm: the outputs of the arena mirror's engine are the own pool's, bit for bit; the
+    activation loan is granted in both, S lent and §6's mirror checks run in eager and graphed steps; the arena's
+    holds grow, park, resume and return, and the refill after the short request reads the host."""
+    runs = {}
+    for home in ("arena", "pool"):
+        runs[home] = _lock_run(home)
+        torch.cuda.empty_cache()
+    arena, pool = runs["arena"], runs["pool"]
+    assert arena["out"] == pool["out"]
+    for r in runs.values():
+        c = r["counts"]
+        assert r["loan"] and c["loaned steps"] > 0 and sum(n for k, n in c.items() if k.startswith("lends ")), c
+        assert c["eager_pages"] > 0 and c["graphed_selecting"] > 0, c
+    assert arena["lending"] and arena["stacks_mirrored"], arena
+    assert all(arena["mirror"][k] for k in ("grows", "parks", "resumes", "returns", "refilled")), arena["mirror"]
