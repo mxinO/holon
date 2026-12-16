@@ -489,7 +489,7 @@ TENANT_PLANTS = {"arena_hold_keeps_expert": "a grant left an expert mapped",
                  "staging_lend_unborrowed": "host mirror is not its device map and stack|page lost its bytes",
                  "staging_down_pooled": "pool holds a held or lent tenant slot",
                  "held_unfiltered": "its pool holds \\[",
-                 "lend_past_end": "past its class's end",
+                 "lend_hidden": "one its class does not lend",
                  "need_graphed": "pending tenant ranges it never applied"}
 
 

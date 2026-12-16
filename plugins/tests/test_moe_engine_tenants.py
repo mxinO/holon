@@ -10,7 +10,7 @@ import torch
 from holon_std.moe.offload import KEY
 from holon_std.tiered import tenancy
 from holon_std.tiered.ring import ROUNDS, Lent
-from holon_std.tiered.store import TieredStore
+from holon_std.tiered.store import TieredStore, lend_room
 from holon_std.tiered.tenancy import Tenancy, _spare_owners
 from holon_testing.gguf_files import write
 from transformers import Qwen3MoeConfig, Qwen3MoeForCausalLM
@@ -94,31 +94,42 @@ def test_a_tenant_holds_and_borrows_arena_entries_and_the_outputs_stay_bitwise(p
     assert all(store.tenancy.counts.values()), store.tenancy.counts
 
 
-@pytest.mark.parametrize("policy, memory, lends", [
-    ("lfu", 1 << 24, True), ("lfu", 1_100_000, False), ("lfu", 1_105_000, True),
-    ("promote", 1_170_000, False), ("promote", 1_180_000, True)])
-def test_a_step_lending_s_stages_a_pass_whatever_the_policy_ranks_coldest(paired_moe, policy, memory, lends):
-    """D6's term: in a step lending S, `end` is S's base and the residents past it (S's unlent entries, the tail
-    class's cache above S) stay mapped; a round's `lend` picks only below it, so each pick counts and a stage step's
+@pytest.mark.parametrize("policy, memory, tokens, lends", [
+    ("lfu", 1 << 24, 10, True), ("promote", 1_180_000, 10, True), ("lfu", 1_550_000, 256, False),
+    ("lfu", 1_555_000, 256, True)])
+def test_a_step_lending_s_stages_a_pass_whatever_the_policy_ranks_coldest(paired_moe, policy, memory, tokens, lends):
+    """D6's term: in a step lending S, S's range is a hole in each class's lendable slots and its residents (S's
+    unlent entries') stay mapped; a round's `lend` is shown them absent, so every pick is lendable and a stage step's
     one ask fills a pass's staging. A budget-bound seed (no empty slot), a lone 9-token turn (a stage step, S lent)
-    and the residents past `end` ranked coldest (an order the policy's heat can reach under overlap): without the
-    term they were picked, evicted and not counted, the step stopped short (SHORT). The materialize check makes the
-    ask fillable at the most holds — the tail class's cache less its tail and the policy's spares, each paired down
-    class's less the experts the tail can hold and its spares, a pass each —: a layout just below that floor (one the
-    earlier checks lent) stages (its own tail, no stop), one at it lends (both policies)."""
+    and S's residents ranked coldest (an order the policy's heat can reach under overlap), §6 checked every step:
+    without the term they are picked and counted but not pooled — the pool short of the count, its staging past it —,
+    and §6 names the pick. The ask is fillable where the layout lends (`lend_room`: the cache, R and S never in it,
+    less the spares or the tail): 256-token steps (a 151-slot tail) at the tail's class's room a slot short of a
+    pass's staging stage (their own tail), and at it lend, their tail steps lending S."""
     from holon_judge import planted
 
-    file, prompts, want = paired_moe
+    file, prompts, _ = paired_moe
     turn = torch.randint(0, 512, (9,), generator=torch.Generator().manual_seed(5)).tolist()
-    alone = _served(_engine(file, state_memory=1 << 24), [turn])
+    resident = _engine(file, state_memory=1 << 24, max_step_tokens=tokens)
+    alone, want = _served(resident, [turn]), _served(resident, prompts)
     opts = {k: v for k, v in TAIL.items() if k != "moe.cache"} | {"moe.placement": f"placement.{policy}@1"}
-    with _toy_tenant(part=12_000, lend=9_000), planted.coldest_past_end() as order:
-        engine = _engine(file, state_memory=memory, host_memory=1 << 26, plugin_options=opts)
+    with _toy_tenant(part=12_000, lend=9_000), planted.coldest_hidden() as order, \
+            mock.patch.object(tenancy, "DEBUG", True):
+        engine = _engine(file, state_memory=memory, host_memory=1 << 26, max_step_tokens=tokens, plugin_options=opts)
         store = engine.ctx.shared_objects[KEY]
         assert store.lending == store.tenancy.lending == lends and (store._own_tail is None) == lends
         assert not store.n_empty.any()
         assert _served(engine, [turn]) == alone and _served(engine, prompts) == want
-    assert not lends or store.borrowed["stage"] and order["steps"], (store.borrowed, order)
+    assert not lends or store.borrowed["stage"] and order["steps"] and (tokens < 256 or order["tail steps"]), \
+        (store.borrowed, order)
+
+
+def test_a_class_lends_its_cache_less_its_spares_or_its_tail_whichever_is_more():
+    """D5's floor (`lend_room`): a step without a tail keeps the policy's spares, a tail step lends past them but not
+    its tail, so the fewest a class's steps lend is its cache less the larger of the two (R and S, never in the cache,
+    a hole in what a step lending S lends)."""
+    assert lend_room({"t": 100, "d": 100}, {"t": 40, "d": 40}, {"t": 30}) == {"t": 60, "d": 60}
+    assert lend_room({"t": 100, "d": 100}, {"t": 3, "d": 3}, {"t": 36}) == {"t": 64, "d": 97}
 
 
 def _lending(file, prompts, tenant: tuple[int, int] | None, **kw) -> dict:
