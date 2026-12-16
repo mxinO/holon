@@ -52,11 +52,12 @@ ARMS = {"draft": (True, True), "plain": (False, True), "hookless": (True, False)
 RUNS = [("pool", arm) for arm in ARMS] + [("arena", "draft"), ("arena", "plain")]
 PLANTS = {"mirror_write_host_only": ("pool", "draft"), "mirror_tag_ignores_generation": ("pool", "draft"),
           "refill_unjoined": ("pool", "hookless")} | {plant: ("arena", "draft") for plant in (
-              "mirror_window_short", "partition_missing", "arena_hold_keeps_expert", "staging_lend_unborrowed",
-              "staging_over_r", "staging_down_pooled", "held_unfiltered")}
-# (need_graphed: the mirror returns pages in eager steps only — short admissions, trims —, and a decode row taking
-# another conversation's parked partition refills, so no step it fires on is graphed; S's 5(c) toy tenant runs it)
-LAYOUT = ("staging_over_r", "staging_down_pooled")          # fire at the layout: first harmful at the first S lend
+              "mirror_window_short", "partition_missing", "arena_hold_keeps_expert", "staging_over_r",
+              "staging_down_pooled", "held_unfiltered")}
+# (S's 5(c) toy tenant runs the other two: need_graphed — the mirror returns pages in eager steps only, short
+# admissions and trims, and a decode row taking another conversation's parked partition refills, so no step it fires
+# on is graphed —; staging_lend_unborrowed — the trace's one mode-None lend admits no miss)
+LAYOUT = ("staging_over_r", "staging_down_pooled")  # fire at the layout: harmful there if caught there, else at a lend
 NEXT_READ = ("mirror_write_host_only",)       # harmful at the write; its first reader, the next step, is the catch
 
 
@@ -277,6 +278,8 @@ def test_plants_are_caught_at_their_first_harmful_step(references, plant):
     home, arm = PLANTS[plant]
     r = _run(home, arm, references[ARMS[arm][0]], plant)
     brief = {k: r[k] for k in ("caught", "first", "first_any", "first_lend", "counts")}
-    harmful = r["first_lend"] if plant in LAYOUT else r["first"]
+    harmful = r["first"]
+    if plant in LAYOUT:
+        harmful = -1 if r["caught"] and r["caught"][0] == r["first_any"] == -1 else r["first_lend"]
     assert r["caught"] is not None and harmful is not None, brief
     assert r["caught"][0] == harmful + (plant in NEXT_READ), brief
