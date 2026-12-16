@@ -175,8 +175,8 @@ class Mirror:
                 self.parts[i].row, self.parts[i].epoch = slot, -1 if epochs is None else int(epochs[slot])
             p, cols = self.parts[i], -(-e // self.page)
             p.used, p.wrote = plan.step, max(p.wrote, cols)
-            if cols > p.held:
-                holds[i] = self._resize(i, min(cols + self.window, len(p.pages)))
+            if cols > p.held:              # (the window never past a request's columns: a partition is whole entries)
+                holds[i] = self._resize(i, min(cols + self.window, max(cols, self.cols), len(p.pages)))
                 self.counts["grows"] += 1
         if eager:                               # parked holds trimmed to what their row wrote
             for i, p in enumerate(self.parts):
@@ -296,6 +296,9 @@ class Mirror:
                 want[slot] = np.where(units < len(self.map), self.map[np.minimum(units, len(self.map) - 1)], -1)
         else:
             for p in self.parts:
+                if p.row is not None and p.held > want.shape[1]:      # (`need` grows a hold to its row's columns)
+                    raise RuntimeError(f"std.mixers.qsa: row {p.row}'s mirror partition of {self.group!r} holds "
+                                       f"{p.held} pages, past its row's {want.shape[1]} columns")
                 if p.row is not None:
                     want[p.row, :p.held] = p.pages[:p.held]
         if (diff := np.flatnonzero(want != self.shadow)).size:

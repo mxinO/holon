@@ -663,21 +663,52 @@ def test_a_unit_keyed_arena_home_short_of_the_host_units_is_refused(model):
 
 def test_the_mirror_table_follows_its_partitions_rows():
     """D4: the mirror table maps each row to its partition's held pages and nothing else — a partition parked, or
-    taken by another row at the same hold (the trace's parks and takes all change a hold too), or its hold resized."""
+    taken by another row at the same hold (the trace's parks and takes all change a hold too), or its hold resized;
+    a hold grows past a row's columns by the hold window, but never past the columns a request reaches (a partition
+    is whole arena entries, so it may have more pages than the table has columns)."""
     m = object.__new__(mirror.Mirror)
     m.slots, m.group, m.map, m.table, m.built, m.rows = 2, "idx", None, None, None, {}
-    m.counts, m.tags = collections.Counter(), np.full((8, 2), -1)
-    m.live = (np.zeros((3, 4), dtype=np.int32), None, None)
+    m.counts, m.tags, m.answered = collections.Counter(), np.full((12, 2), -1), set()
+    m.live = (np.zeros((3, 4), dtype=np.int32), None, np.zeros(3, dtype=np.int32))    # (3 columns and an overflow)
     m.ctx = types.SimpleNamespace(static=lambda name, shape, dtype: torch.empty(shape, dtype=dtype))
-    m.parts = [mirror._Part(np.arange(4) + 4 * i, held=2) for i in range(2)]
+    m.home, m.limit, m.page, m.unit, m.cols, m.window = ("arena",), 0, 16, 1, 3, 2
+    m.parts = [mirror._Part(np.arange(6) + 6 * i, held=2) for i in range(2)]
     m.parts[0].row = 0
     assert m.mirror_table(None)[:2].tolist() == [[0, 1, -1, -1], [-1] * 4]
     m._park(0)
     assert m.mirror_table(None)[:2].tolist() == [[-1] * 4] * 2
     m.parts[1].row = 0
-    assert m.mirror_table(None)[:2].tolist() == [[4, 5, -1, -1], [-1] * 4]
+    assert m.mirror_table(None)[:2].tolist() == [[6, 7, -1, -1], [-1] * 4]
     m._resize(1, 3)
-    assert m.mirror_table(None)[:2].tolist() == [[4, 5, 6, -1], [-1] * 4]
+    assert m.mirror_table(None)[:2].tolist() == [[6, 7, 8, -1], [-1] * 4]
+    m._resize(1, 2)
+    plan = types.SimpleNamespace(slots=np.array([0]), start_upper=np.array([40]), n_query=np.array([1]), n_decode=1,
+                                 n_logits=np.array([1]), row_kind=None, step=1)         # its third column
+    assert m.need(plan) == {"hold": {0: 0, 1: 3}}
+    assert m.mirror_table(plan)[:2].tolist() == [[6, 7, 8, -1], [-1] * 4]
+
+
+@pytest.mark.parametrize("prompt", [250, 160, 60])
+def test_a_partition_never_holds_past_its_rows_columns(model, prompt):
+    """A request whose prompt and output reach `max_model_len` exactly — its hold growing over prompt chunks (250: to
+    the end in prefill; 160: then decode) or over decode steps (60: from its fourth column on), across the arena
+    entries a partition is made of (25 pages here, the table 17 columns) — never holds more pages than its row has
+    columns, and serves to the end."""
+    mode, plugins, over = ENGINES["arena"]
+    engine = Engine(_config(model, mode, 64 << 20, plugins, **over))
+    table, widest = mirror.Mirror.mirror_table, []
+
+    def checked(self, plan):                    # each step's holds against the host table's columns
+        widest.append((max((p.held for p in self.parts if p.row is not None), default=0), self.live[0].shape[1]))
+        return table(self, plan)
+    try:
+        with mock.patch.object(mirror.Mirror, "mirror_table", checked):
+            ids = torch.randint(1, 1000, (prompt,), generator=torch.Generator().manual_seed(prompt)).tolist()
+            out = engine.generate([ids], SamplingParams(temperature=0.0, max_tokens=256 - prompt, ignore_eos=True))
+    finally:
+        engine.close()
+    assert len(out[0]) == 256 - prompt
+    assert all(held <= width for held, width in widest) and max(held for held, _ in widest) >= 16, widest
 
 
 def test_a_named_rope_table_left_unfilled_is_refused(model):
