@@ -16,6 +16,9 @@ testability (C).
 - Rev 5 reverts that simplification. Round 5 found four majors in it (that tail code anchors at each class's top and
   was built for exclusive tiers). Under the coordinator's guardrail it is cut, not patched: staging keeps rev 3's
   fixed range S, which round 4 found free of majors, with round 4's fixes.
+- Rev 5b as built (step 1, 2026-12-16): D6 restated for S's range as a hole in the lendable slots and the rounds'
+  term (the fix for step 1's intermittent SHORT); D2's non-lending R and its block note; D11's F2 and F5; §7 and
+  bars 3 and 3b for S's size; §9 for the bimodality's evidence. §4 ends with the deviations as built.
 
 §10 maps every finding to its change. §1–§9 hold the design and its predictions, fixed before any bar is measured.
 §10 is the review log and §11 the record. Spike records stay local until a section cites them; they then go to
@@ -57,7 +60,7 @@ Out of scope: K3-k3, the larger or per-k draft vocabulary (the next bundle, §9)
 - **Tags apply in every home**, the unit-keyed own pool included.
 - **Short rows** never read pooled keys (`qsa_select@2`), so a short request never holds anything.
 - **Staging** keeps a small fixed slab. Steps that need more borrow just enough of S's first entries, as borrowing
-  steps, with every class's lendable end below S in those steps only.
+  steps, with S's range withheld from those steps' lending only.
 - **QSA's rotary table** is the shared `rope.cos_sin`.
 - **Core** gains the paged-floor bound, per-unit generations and read-only host epochs: 8–12 lines.
 
@@ -128,8 +131,8 @@ using its own build's model.
 | 1 | **262K by default:** `holon serve unsloth/Qwen4-35B-A3B-GGUF` with no flag serves 262,144 tokens unclamped on each card's desktop (the context line), answers a chat request, and serves one 253,952-token request. Free VRAM after the start and after the long request recorded | pass on all four cards |
 | 2 | **No slowdown on short prompts:** the new lock against today's lock, as served, at 1K / 4K / 32K. Prefill and decode, MTP off and as shipped (the lock's k and subset), on the RTX 4090, 5080 and 3090, by the statistics above. On the RTX 5090 (no expert arena; relocked for D7): ≥ 0.985 at 1K / 4K / 32K against today's lock | Gains from S6b's slopes reversed (`v1-long-context.md` §11), for a rest arena larger by ≈ 0.28 GiB (RTX 4090, 5080) and ≈ 0.67 GiB (RTX 3090), §7. **1K prefill:** RTX 4090 **+5–8.5 %** on the gated median, mostly from slots: the slow spans D12 lifts do not enter a median of 8 with 2 slow (C-M1). D12's win is recorded on the mean over spans (+2.6–4.1 %) and the 1K TTFT sum (+3.2–4.7 %), reported beside (C-m1, round 4); RTX 5080 +1.2–3 % off, +0.5–1 % MTP; RTX 3090 +0.5 % off, +2 % MTP. **4K and 32K prefill:** +0–0.3 % (RTX 4090); 1.000–1.002 elsewhere. **Decode:** 1.000–1.005: graphed steps run no grant work (D3), and a 4K or 32K row holds 16 or 55 MiB at 1×. **RTX 5090:** 1.000 |
 | 2b | **Against the 33,792-token reference locks** (`a748c69c`'s; bundle A's bar 3b floor): prefill at 1K / 4K / 32K with MTP, reported | Today's 3b values plus bar 2's gains: RTX 4090 ≈ 1.04 / 0.98 / 0.985; RTX 5080 ≈ 0.99 / 0.99 / 0.995; RTX 3090 ≈ 0.99 / 0.99 / 1.00 |
-| 3 | **Long requests:** on the RTX 4090 and 5080, the new lock against the opt-in. `--corpus qwen4-long`; one 131,072-token and one 253,952-token prompt (span 0 each); 256 generated tokens; MTP off and on; 3 ABBA rounds in a session of its own. TTFT ratio ≥ 0.97 and decode ≥ 0.98. Per request: held bytes, grows, staging lent, refilled pages | TTFT 0.99–1.01: the mirror holds 352 MiB at 1×, staging lends ≤ 260 MiB at 1× in staged steps (whole entries), and the opt-in fixes 764 MiB; the late chunks run ≥ 56 MiB above it. Decode 1.00–1.02 (the arena ≈ 316 MiB larger than the opt-in's) |
-| 3b | **Follow-up turns at depth:** `offload_ctx --shared-prefix --corpus qwen4-long` on the RTX 4090 and 5080. A primed C-token prefix, then 1,024-token tails generating 256: C = 129,792 against today's lock, and C = 253,952 against the opt-in. 8 tails a round, 6 rounds. TTFT ratio **≥ 0.985**. Recorded: refilled pages (0 expected after the first tail), held bytes, and the first tail after a short request (a returned hold: regrow + refill), reported beside | **0.995–1.01:** each tail resumes the parked partition (D4: no refill, no regrow). At 129,792: new rest 96 + mirror 187 + staging ≤ 132 MiB = 415 MiB against today's fixed 382, ≥ −33 MiB at worst. At 253,952: 708 against 764 MiB. The first tail after a short request: ≈ 0.95–0.97 |
+| 3 | **Long requests:** on the RTX 4090 and 5080, the new lock against the opt-in. `--corpus qwen4-long`; one 131,072-token and one 253,952-token prompt (span 0 each); 256 generated tokens; MTP off and on; 3 ABBA rounds in a session of its own. TTFT ratio ≥ 0.97 and decode ≥ 0.98. Per request: held bytes, grows, staging lent, refilled pages | TTFT 0.99–1.01: the mirror holds 352 MiB at 1×, staging lends ≤ 266 MiB at 1× in staged steps (whole entries, wholly in S: Q's deviation 2), and the opt-in fixes 764 MiB; the late chunks run ≥ 50 MiB above it. Decode 1.00–1.02 (the arena ≈ 316 MiB larger than the opt-in's) |
+| 3b | **Follow-up turns at depth:** `offload_ctx --shared-prefix --corpus qwen4-long` on the RTX 4090 and 5080. A primed C-token prefix, then 1,024-token tails generating 256: C = 129,792 against today's lock, and C = 253,952 against the opt-in. 8 tails a round, 6 rounds. TTFT ratio **≥ 0.985**. Recorded: refilled pages (0 expected after the first tail), held bytes, and the first tail after a short request (a returned hold: regrow + refill), reported beside | **0.995–1.01:** each tail resumes the parked partition (D4: no refill, no regrow). At 129,792: new rest 96 + mirror 187 + staging ≤ 138 MiB (wholly in S: Q's deviation 2) = 421 MiB against today's fixed 382, ≥ −39 MiB at worst. At 253,952: 714 against 764 MiB. The first tail after a short request: ≈ 0.95–0.97 |
 | 3c | **A short prompt right after a long request** (reported): a 1K prompt after a 129,792-token request, the new lock against today's lock | 1.00–1.02: the parked hold returns at the 1K request's first launch (D4), leaving ≈ 187 MiB of empty slots that its misses fill. The new rest arena is still ≈ 100 MiB above today's lock |
 | 4 | **Agent work:** the long phase of `bench/agent_bench.py` (one conversation to ≥ 180K, side requests, a subagent) on the RTX 4090 and 5080, the new lock against the opt-in, 3 ABBA rounds. TTFT-sum ratio ≥ 0.95 and decode ≥ 0.98. Counted per phase: grows, parks, resumes, returns and refilled pages | TTFT-sum 0.99–1.02: main turns resume their parked partition. Only a turn after a short side request refills (≤ 250 MB, 0.6–0.8 % of a 4–8K turn). Decode 1.00–1.02 |
 | 5 | **Exact.** (a) CPU, one module (§8), three engines over one trace, compared pairwise and bitwise (logits every step, drafts, outputs): device KV (`qsa.kv=device`); host KV with the own-pool mirror (`qsa.mirror=pool`); host KV with the arena mirror (the offload store on the CPU providers, a small arena, a small `qsa.hold_window`). The trace is listed below the table, with §6's invariants every step and the counters > 0. (b) GPU, RTX A5000: Qwen4 with the RTX 5080's lock options (`moe.lend_peak` on, `moe.loan_fixed_mib` 386) at a memory fraction where holds unmap mapped experts with admissions in flight. Arena mirror against own pool, graphs and overlap on, bitwise: `prompt_logprobs` of a 65,536-token prompt, a second request resuming its prefix (a parked partition), a third after a short request (a GPU refill), a 512-token greedy decode at `qsa.hold_window` 64. The same invariants and counters. (c) A GPU std test: a toy tenant on the `test_moe_engine_loan.py` fixtures (loan on) writes a pattern into its held and lent ranges and checks both after every step against an unchanged resident output. (d) L0 for `qsa_index@3`, `qsa_select@2` and the store's `lend_range` and grant kernels, on sm_86, sm_89 and sm_120, plus `compute-sanitizer` memcheck. (e) The plants of §6 each fail (a) at their first bad step | pass |
@@ -336,7 +339,16 @@ mean) and the RTX 4090's 1K rule. Bar 3b's 0.985 follows from the ruling on cros
   - `_own_bytes` (`store.py:1837-1849`) grows by both. `tail_view` returns only the buffers' part, and the refusal
     message (`store.py:762-766`) counts them (A-m5).
   - They are held for the layout's life: today's bytes, and every long row stages (B-P3, A17).
-- **Logged at start:** each class's bytes and R's and S's ranges in it (bar 6).
+  - **As built** (S's deviation 19, Q's 13). A tenant cannot see H when it registers (the ledger fixes it at
+    materialize), so a unit-keyed R there is `parts × part_bytes` in pages plus two: a page of slack and the host
+    pool's null unit. H rounds up to the core block, which on Qwen4 is **64 tokens** (the lcm of GDN's chunk and the
+    PLE spec's alignment), not the 16-token page. The shipped locks stay safe: max_seqs × max_model_len is a multiple
+    of 64 on all four cards, so the rounding adds no unit. Elsewhere it can leave up to two pages short, and QSA's
+    first sync stops, naming `qsa.mirror=pool` (a test checks every shipped lock keys every host unit).
+  - **Its price** (Q's 13, panel C): +352 MiB (R at max_seqs × what H needs), only for layouts that host tenants but
+    cannot lend. It is transient at start (the startup profile's minimum), and no shipped lock's final layout is one.
+- **Logged at start:** each class's bytes and R's and S's ranges in it, and each class's lend room (cache, spares,
+  tail) and whether the layout lends (`store.lend_room`, D6) (bar 6).
 
 **D3 — Grants, returns and lends: decided on the host before launch, applied in eager steps' first resolve.**
 - **Deciding (host).** The store's `before_launch(plan)` calls every tenant's `need(plan)` (pull; B-P1), nets
@@ -377,8 +389,8 @@ mean) and the RTX 4090's 1K rule. Bar 3b's 0.985 follows from the ruling on cros
   range. Refills join the compute stream before their step's first `qsa_index` (D4), so a later return follows them.
 - **Keep.** A held entry is on no stack and maps no expert (the grant evicted it in every role), so no admission,
   lend, ring piece or prefetch can reach it: an admission pops a stack, a lend picks a resident, and `_pool` takes
-  lent experts' slots and the hidden stacks' entries. Held entries need no `end` cut. S, which a staging step lends
-  and writes, does (D6).
+  lent experts' slots and the hidden stacks' entries. Held entries need no hole in the lendable slots. S, which a
+  staging step lends and writes, does (D6).
 - **Bits.** Experts are an inclusive cache over host RAM, and an entry's bits do not depend on its slot
   (`linear_experts_arena@1`). A hold changes only which experts hit: bit-exact under D2's preconditions.
 
@@ -484,30 +496,38 @@ mean) and the RTX 4090's 1K rule. Bar 3b's 0.985 follows from the ruling on cros
   - **Call 0** (A-m1, round 6). S's lend runs inside `begin()`, after the `lent_call` reset (`ring.py:74`), as call
     0: S's prefix and the step's tail, where it lends one, form one pick mask and one `_unmap`, so the delta records
     follow `_give_back`'s (call, id) order. A lend before the reset would be wiped and leak.
-  - **Held, counted below `end`** (A-M1, round 6). `begin()` counts each class's held slots with `_held` (the
-    empty slots below `end`) in every `Lent`, not only where a tail is lent: today a tail-less `Lent` counts the
-    unfiltered `n_before` (`ring.py:80-83`). Where `end` is uncut the two counts are equal.
-  - **Each round's picks, counted below `end`** (A-M1, round 6 delta). A round adds to `held` only the picks whose
-    slot in each role lies below its class's `end`: `(lent_call == k) & (lent_slots[..., r] < end[cls])`, on the
-    device, no host sync. The policy's `lend` picks the coldest residents anywhere, and above a cut `end` sit S's
-    unlent entries, the alignment gaps and the cache between S and the step's tail; their picks are evicted but
-    never pooled. Without both counts, a staging step counts slots it cannot pool, SHORT passes, and its stage entries
-    past `_pool` collapse onto the last graphed slot (`ring.py:124`): wrong outputs, no error. `ring.py:86-88`'s
-    comment is corrected. §6 checks "held = what `_pool` holds", and the plant `held_unfiltered` covers both the
-    initial count and a round that picks a resident above `end`. Such picks are wasted evictions, bounded by S's
-    unlent residents, and occur only in steps lending S (long rows).
+  - **Held, counted where lendable** (A-M1, round 6; as built). `begin()` counts each class's held slots with `_held`
+    (the empty slots it may lend) in every `Lent` with a tail or S. A ring step lending neither keeps today's count
+    of `n_before`, which there is the same (S's deviation 18).
+  - **Only in a step that lends S, S's range is a hole in the lendable slots** (as built: option 4 and fix (A), S's
+    deviation 20; it replaces rev 5b's cut of `end` at S's base). `Lent.lendable`: a slot is lendable below its
+    class's `end` (today's: the class size, less the step's tail) and outside [S's base, S's top) (`s_ends`,
+    `s_tops`). The tail class lends [0, S base) ∪ [S top, size − n_step); a down class's S sits at its top, so its
+    hole ends the class. `_lent`, `_pool` and the rounds all read it, so no S slot reaches the ring or expert
+    staging, and the cache between S and the step's tail lends as today. (Rev 5b's cut hid that cache too, and the
+    floor it then needed would have refused the RTX 5080's lock, whose tail holds the step-peak loan: panel C.)
+    Every other step keeps today's lending: held R entries are protected by D3's "Keep", and unheld R entries are
+    ordinary cache.
+  - **The rounds pick only lendable residents** (D6's term, the fix for step 1's SHORT). In a step lending S, a
+    round's `lend` (calls 1…ROUNDS) sees every resident holding an unlendable slot as absent (`Lent._hidden`,
+    computed once a step: S's unlent entries' residents, the only ones under D2's pairing; after call 0 nothing is
+    mapped past `end`). They stay mapped and keep hitting. Every pick is lendable in every role, so each counts once
+    per role, and a stage step's one ask (a ring step's last, D12) fills a pass's staging. Call 0 (`lend_range`,
+    `lend_tail`) is unchanged, and no contract changes: `store.lend` picks from that view and unmaps on the real
+    map. (Before it, the policy's `lend` picked S's residents; they were evicted but not counted, and a stage step
+    whose one ask fell short raised SHORT, an engine stop.)
+  - **The floor** (`store.lend_room`). A layout lends where each lending class's cache less max(the policy's spares,
+    its tail) holds a pass's staging. A step without a tail keeps the spares; a tail step lends past them (it
+    releases its lending layers' spares) but not its tail; the cache never holds R or S. These are today's two
+    checks, factored and tested; the start logs each class's terms (bar 6).
   - **Stacks** (A-m3, round 4). A lend of S's entries lends the experts holding them (`lend_range` and `_unmap`;
     A-n1, round 6), and leaves
     S's empty entries on their stacks: `begin()` hides every stack for the step (`n_before = n_empty; n_empty = 0`,
     `ring.py:72-73`), and `_give_back` restores them with the lent experts' slots. Every borrowing step, mode None's
     included, goes through `begin()` and `_give_back`. Only holds take entries off stacks (D2).
-  - **Only in a step that lends S** (round 6 delta), `Lent.__init__` sets the tail class's lendable `end` to
-    min(S_gu's base, size − n), not S_gu's base less the tail again (B-n1, round 6), and each paired down class's
-    `end` to its S_d's base (A-M1: `Lent.__init__` cuts only the tail's class today, `ring.py:60-65`). `_lent` and
-    `_pool` therefore never hand an S slot to the ring or to expert staging. Every other step, every short prompt's
-    included, keeps today's `end`, so its lending is today's: held R entries are protected by D3's "Keep", and unheld
-    R entries are ordinary cache. §6's invariant ("no S slot in a lending step's `pool` or `ring`") and a plant check
-    it.
+  - §6 checks "held = what `_pool` holds" and "no round's pick has an unlendable slot". Plants: `held_unfiltered`
+    (`_held` counting past `end` and in S's range), `lend_hidden` (the term dropped) and `staging_down_pooled` (the
+    down classes' holes emptied).
   - At the step's end, `_give_back` returns S's lent experts' slots whole to their groups.
   - The store's whole-expert tail (D8w) stays an exclusive-tier mechanism; staging does not use it (rev 5).
 - **Graphed steps** stage nothing.
@@ -580,14 +600,17 @@ parked holds until the next request; if that request is short, its admission ret
 - **F1.** `ab.SPANS = range(8)` is passed as `--spans` (`tools/holon_tools/ab.py`); the verdict refuses a context
   with fewer spans. The tune's A/B spans must be disjoint from any judged later, which is recorded for K3-k3 (§9).
 - **F2.** `tune` carries the stored pools only when the class and the drafting (`max_draft_tokens`, `spec.k`,
-  `mtp.vocab`, `mtp.vocab_min`) equal the start lock's; otherwise it measures them. Every snapshot records
-  `headroom_gib` (free − the trace's peak) in its meta, not hashed. A check under 0.5 GiB is logged, and refuses only
-  where the pools are pinned above what the engine sizes for itself.
+  `mtp.vocab`, `mtp.vocab_min`) equal the start lock's; otherwise it measures them. Every snapshot on a CUDA device
+  records `headroom_gib` (free − the trace's peak) in its meta, not hashed, and logs it under 0.5 GiB. Nothing
+  refuses (as built): after the first rule the carried pools are the engine's own sizing for the same class and
+  drafting, so the extra engine build that refused pools above it was removed.
 - **F3.** `--draft-options KEY=` deletes the lock's key (core `cli.layered`'s rule, `cli.py:104-109`).
 - **F4.** The plant `readahead_slot_reused` forces the bad order (request and wait the read-ahead before the hits'
   copies), so it is caught on any file system. One GPU run with `TMPDIR` on a network file system.
 - **F5.** `tune --prefill-ref`'s arm loads the reference lock's own build: the hub cache at its `source.toml`
-  revision, identity-checked and recorded. No new flag.
+  revision, identity-checked and recorded. No new flag. A refusal names the way out: `hf download <repo> <file>
+  --revision <rev>` fetches it; for a checkpoint in a subdirectory of the snapshot (a split GGUF's shards),
+  `hf download <repo> --include '<dir>/*' --revision <rev>`, so every shard comes.
 
 **D12 — The bimodality's fix** (bar 7; confirmed by step 0's nsys capture before it is built).
 - **What changes.** `Lent.begin`'s last call stops asking `buffers × experts` for a class that is still short. In ring
@@ -632,6 +655,42 @@ parked holds until the next request; if that request is short, its admission ret
   floor at materialize (D2, D4). A broken invariant at run time is an assertion with a clear message, never a
   silent wrong read; every test exercises the assertion's path through a plant (§6).
 
+**As built (step 1).** The builders' deviations, in full: the store's side `local/tmp/bundle-b/bstore/deviations.md`
+(S 1–20), QSA's `local/tmp/bundle-b/bqsa/deviations.md` (Q 1–21). Those that change the design:
+- **S 1.** `register` also takes S's unit and bytes (`lend_unit`, `lend_bytes`); `pool` is a mapping of fallback
+  pools; a non-lending layout's home is one unit-keyed page array.
+- **S 2.** `std.tenants@1` is a std library module (`std/holon_std/tenants.py`), outside every unit; a host claims
+  the registry at build.
+- **S 3, Q 1.** Several tenants a store: QSA registers a mirror tenant per streamed `idx` page group and a staging
+  tenant. R is per tenant (k partitions each, back to back), S from at most one lender; a second lender is refused.
+- **S 4, S 5.** Entries round-robin over the tail class's groups across blocks; holds are keyed by (tenant, part).
+- **S 6.** The entries hold each group's next coldest seeded items (their bytes prepaid in the seed's budget), so an
+  idle tenant leaves the seed and every step's lending as without tenants (tested).
+- **S 7–10.** The pull's state is host ints; the pending-range assertion fires at the step's commit; GRANT (error
+  bit 16) names the tenant, not the row; `need` is not called in a layout that cannot lend.
+- **S 12.** §6's hook is `tenancy.DEBUG`; only a policy's spare owners may be unmapped on the device and mapped on
+  the host.
+- **S 13.** A pinned arena's size counts the experts only; `pref_units` adds R and S.
+- **S 15.** `Pages.epochs` is `Pages.host_epoch`.
+- **S 18.** A ring step lending no S keeps today's cheap counts.
+- **S 19, Q 13.** A non-lending layout's unit-keyed R is pages plus two, with a stop at QSA's first sync where the
+  core block leaves it short (D2: 64-token blocks on Qwen4, safe on the shipped locks).
+- **S 20.** D6's S range is a hole in the lendable slots, and the rounds pick only lendable residents; the floor is
+  `store.lend_room` (D6).
+- **Q 2.** A step past the slab stages wholly in S, so S is 272 MiB at 262,144 tokens (§7; bars 3, 3b).
+- **Q 3.** Unit-keyed homes write through for every row, the mirror table being the host table.
+- **Q 4.** A staged DMA step's pooled keys go through a scratch, as the raw keys do.
+- **Q 5, Q 6.** `qsa.mirror=pool` bypasses the registry; options `qsa.mirror` and `qsa.hold_window` declared.
+- **Q 7.** The refill rule: a mismatched page is refilled unless the step writes it first; a graphed step checks
+  only rows whose epoch moved.
+- **Q 8.** `kernel.qsa_index@2` is dropped from the providers.
+- **Q 14.** Unit-keyed homes keep no planner state in `need`; in lending layouts `need` runs every step.
+- **Q 19.** Core `_pin_paged` rounds only real device paged pools' minimum down to the block; a device bound below
+  the paged floor raises `OutOfUnits`.
+- **Q 20, Q 21.** An unfilled named rope table is refused; mirror and staging read the tenant's `lending` fact.
+
+The rest (S 11, 14, 16, 17; Q 9–12, 15–18) are tests, plants and helpers.
+
 ## 5. Seams
 
 | Seam | Where | ABI | Proof |
@@ -661,7 +720,8 @@ parked holds until the next request; if that request is short, its admission ret
     no S slot in an S-lending step's;
   - no held entry is on an empty stack, and every return goes to its own group;
   - every borrowing step's `_give_back` leaves each group's stack as `begin()` found it, plus the lent experts' slots;
-  - every `Lent`'s held count per class equals the slots `_pool` holds for it;
+  - every `Lent`'s held count per class equals the slots `_pool` holds for it, and no round's pick (calls 1…ROUNDS)
+    has a slot its step does not lend (D6's term);
   - no step with pending ranges or a refill has a graph key;
   - the grant kernels' records leave the host mirror equal to the device map and stacks;
   - no partition-less selecting row and no failed grant: D4's assertions never fire.
@@ -671,11 +731,13 @@ parked holds until the next request; if that request is short, its admission ret
   - `mirror_write_host_only`: write-through skips the mirror;
   - `staging_lend_unborrowed`: a mode-None staging lend without `begin()`'s stack hiding;
   - `staging_over_r`: S overlaps R by one unit;
-  - `staging_down_pooled`: an S-lending step leaves a down class's `end` above S_d's base;
+  - `staging_down_pooled`: an S-lending step leaves a down class's S range lendable;
   - `mirror_window_short`: a selecting row's hold one page short;
   - `partition_missing`: a selecting row left without a partition, which must raise D4's assertion (not read);
-  - `held_unfiltered`: an S-lending step counts held from the unfiltered `n_before`, or counts a round's pick above
-    `end`;
+  - `held_unfiltered`: an S-lending step counts held past `end` and in S's range (S's call-0 lent entries, the
+    step's tail), more than its pool holds;
+  - `lend_hidden`: an S-lending step's rounds see S's residents (D6's term dropped), under `coldest_hidden` (S's
+    residents ranked coldest, an order the policy's heat can reach), so a round picks one;
   - `need_graphed`: a step whose `need` returned a return keeps its graph key (the store's pending-range assertion
     must fire).
 - **Locks.**
@@ -697,19 +759,21 @@ parked holds until the next request; if that request is short, its admission ret
 
 **During one 253,952-token request:**
 - The mirror holds 352 MiB (1×).
-- Staging lends ≤ 260 MiB in staged steps (1×, rounded to whole entries).
-- Against the opt-in's fixed 764 MiB, the arena runs 316 − s MiB larger, s being the step's staging: ≥ +56 MiB in
+- Staging lends ≤ 266 MiB in staged steps (1×, rounded to whole entries; a step past the slab stages wholly in S,
+  Q's deviation 2).
+- Against the opt-in's fixed 764 MiB, the arena runs 316 − s MiB larger, s being the step's staging: ≥ +50 MiB in
   the deepest chunk, +316 in decode.
 - Parked between turns, the partition keeps the conversation's pages only.
 
 **The floor.**
-- R's maximum is k × 352 = 704 MiB and S's 265 MiB: 969 MiB, split by the paired ranges across the tail class and
-  its down classes in proportion to their slot bytes.
+- R's maximum is k × 352 = 704 MiB and S's 272 MiB (Q's deviation 2: 65,536 units of 4,352 B at 262,144 tokens,
+  the slab's staging included): 976 MiB, split by the paired ranges across the tail class and its down classes in
+  proportion to their slot bytes.
   - Gate/up Q4_K is 1,179,648 B a slot; its down partners are 720,896 B (Q5_K) and 860,160 B (Q6_K).
   - By the tail class's groups (16 of 24 paired with Q5_K, 8 with Q6_K: A-n1), 0.606 of the bytes sit in the tail
-    class (≈ 587 MiB) and the rest in the down classes (≈ 382 MiB).
+    class (≈ 591 MiB) and the rest in the down classes (≈ 385 MiB).
   - The straddling loss (< 1 page a range at a hold's frontier and a partition's ends) stays within bar 6's 32 MiB.
-- On the RTX 5080 the tail class's 3.7 GiB leaves 3.7 − 0.57 = 3.13 GiB. The activation loan takes 386 MiB +
+- On the RTX 5080 the tail class's 3.7 GiB leaves 3.7 − 0.58 = 3.12 GiB. The activation loan takes 386 MiB +
   1.6 × the 4K step's peak (`LOAN_MARGIN`, `store.py:69, 1182`; peak ≈ 0.62–0.74 GiB) ≈ 1.35–1.55 GiB. That leaves
   **≈ 1.6–1.8 GiB** (C-m3) for the pass buffers and a prefill pass's staging outside: 256 slots ≈ 0.28 GiB, so it
   fits. Bar 6 logs each figure from the start log and asserts the loan is granted.
@@ -775,6 +839,21 @@ by ≈ 8 s (the third engine and the longer trace): ≈ 0.65 % of bar 9's 1 %. N
   cost.
 - **R3 — the bimodality fix** may move the RTX 4090's levels both ways. The 1K statistic reverts to §1's only once
   step 0's capture confirms the cause.
+  - **The evidence so far is emulated** (every steady RTX 4090 was held or throttled): the RTX 4090's lock on an RTX
+    3090 at the RTX 4090's layout, reproduced to the slot by holding the difference in VRAM. Its 1K prefill is then
+    copy-bound as on the RTX 4090.
+  - **The cause, confirmed there.** Every span whose ring step reached the last call's worst-case ask (290–590
+    experts lent) is slow, and every other span is fast, over 6 arm-rounds and under nsys. The slow spans copy
+    500–800 MiB more experts host → device at the same rate (22.7–22.8 GiB/s), with equal kernel time, equal GPU idle
+    and no allocator, loan or staging event: the allocator, the loan, the link, the pinned pages and the clocks are
+    out.
+  - **A spike** (the last call asking the shortfall with a margin, not the worst case) lent 6–18 experts there
+    instead, removed every slow span with the outputs token-identical, and moved pooled 1K prefill ×1.030–1.035 (as
+    served) and ×1.030–1.032 (262K); the slowest/fastest span spread fell from 1.10–1.17 to 1.06. 4K and 32K were
+    neutral (0.998–1.002), decode unchanged. D12, as built, asks max(want, a pass's staging) instead, so a short class
+    can always stage; its expected win is D12's.
+  - **Pending: the RTX 4090 nsys capture**, which runs when a steady card frees. Until it is read, the 1K statistic
+    stays as §1 fixes it.
 - **R4 — the rest-arena prediction** rests on S6b's linear slot model.
 - **Deferred:**
   - **K3-k3** (the next bundle): a vocabulary meeting bar 5 (a) out of sample at any k. F1 interacts with it: the
@@ -945,6 +1024,17 @@ short prompts included, lends as today.
 | Finding | Panel | Change |
 |---|---|---|
 | A-M1 (delta) each round counts picks above `end` | A major | D6: `end` cut at S's base only in S-lending steps; each round counts its picks below `end`; D3 "Keep" restated; §6; plant `held_unfiltered` extended |
+
+**Rev 5b → as built** (step 1; panels A and C on the builds). Rev 5b's cut left S's residents mapped above `end`,
+where the policy's `lend` picked them uncounted: an intermittent SHORT (an engine stop) on the GPU harness. The
+rounds now see them absent. The cut itself then hid the tail class's cache above S, so it became a hole: S's range
+only. The floor is today's two checks, factored.
+
+| Finding | Panel | Change |
+|---|---|---|
+| Q's GPU harness: an intermittent SHORT in a stage step lending S | builder | D6: the rounds pick only lendable residents (`Lent._hidden`); §6 and the plant `lend_hidden` |
+| C-M1 the cut's floor refuses the RTX 5080's lock (its tail holds the loan) | C major | D6: S's range a hole in the lendable slots (`Lent.lendable`), not a cut |
+| A-m1 the restated floor not exact | A minor | D6: the floor is `store.lend_room` = cache − max(spares, tail), unit-tested |
 
 ## 11. Record
 
