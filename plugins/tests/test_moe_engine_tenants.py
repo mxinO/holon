@@ -94,6 +94,33 @@ def test_a_tenant_holds_and_borrows_arena_entries_and_the_outputs_stay_bitwise(p
     assert all(store.tenancy.counts.values()), store.tenancy.counts
 
 
+@pytest.mark.parametrize("policy, memory, lends", [
+    ("lfu", 1 << 24, True), ("lfu", 1_100_000, False), ("lfu", 1_105_000, True),
+    ("promote", 1_170_000, False), ("promote", 1_180_000, True)])
+def test_a_step_lending_s_stages_a_pass_whatever_the_policy_ranks_coldest(paired_moe, policy, memory, lends):
+    """D6's term: in a step lending S, `end` is S's base and the residents past it (S's unlent entries, the tail
+    class's cache above S) stay mapped; a round's `lend` picks only below it, so each pick counts and a stage step's
+    one ask fills a pass's staging. A budget-bound seed (no empty slot), a lone 9-token turn (a stage step, S lent)
+    and the residents past `end` ranked coldest (an order the policy's heat can reach under overlap): without the
+    term they were picked, evicted and not counted, the step stopped short (SHORT). The materialize check makes the
+    ask fillable at the most holds — the tail class's cache less its tail and the policy's spares, each paired down
+    class's less the experts the tail can hold and its spares, a pass each —: a layout just below that floor (one the
+    earlier checks lent) stages (its own tail, no stop), one at it lends (both policies)."""
+    from holon_judge import planted
+
+    file, prompts, want = paired_moe
+    turn = torch.randint(0, 512, (9,), generator=torch.Generator().manual_seed(5)).tolist()
+    alone = _served(_engine(file, state_memory=1 << 24), [turn])
+    opts = {k: v for k, v in TAIL.items() if k != "moe.cache"} | {"moe.placement": f"placement.{policy}@1"}
+    with _toy_tenant(part=12_000, lend=9_000), planted.coldest_past_end() as order:
+        engine = _engine(file, state_memory=memory, host_memory=1 << 26, plugin_options=opts)
+        store = engine.ctx.shared_objects[KEY]
+        assert store.lending == store.tenancy.lending == lends and (store._own_tail is None) == lends
+        assert not store.n_empty.any()
+        assert _served(engine, [turn]) == alone and _served(engine, prompts) == want
+    assert not lends or store.borrowed["stage"] and order["steps"], (store.borrowed, order)
+
+
 def _lending(file, prompts, tenant: tuple[int, int] | None, **kw) -> dict:
     """An engine's seed (each class's slots, the experts cached, the empty entries) and every borrowing step's asks
     per call and `ring_ok`, serving `prompts`; `tenant`: a toy of (part, lend) bytes hosted that needs nothing."""
@@ -216,15 +243,15 @@ def _rounds_short(stage_only: bool):
             steps.append({"held": out.clone(), "want": self._want(self.store.residency.device, classes)})
         return out
 
-    def short_lend(self, need, call=1):
+    def short_lend(self, need, call=1, residency=None):
         if self.lent is None or self.lent.mode != "ring":
-            return lend(self, need, call)
+            return lend(self, need, call, residency)
         if call < ROUNDS:
-            return lend(self, torch.zeros_like(need), call)
+            return lend(self, torch.zeros_like(need), call, residency)
         steps[-1]["ask"] = need.clone()
         stage = torch.where(self.lending_classes, self.prefill, 0)
         return lend(self, torch.minimum(need, (stage - steps[-1]["held"]).clamp_min(0)) if stage_only else need,
-                    call)
+                    call, residency)
 
     def after(self, lent, now):
         check(self, lent, now)

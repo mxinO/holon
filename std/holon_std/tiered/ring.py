@@ -99,9 +99,9 @@ class Lent:
             s.stage_width.fill_(s.staging)
             return
         # Held slots per class: the slots below `end` among the empty ones found (its recount once, after call 0),
-        # then each round's picks below it (no resident holds a range slot after call 0). Counted as they come: this
-        # runs host-bound at the step's first resolve, so a recount per round would cost the step its launches. (A
-        # step lending no S: every pick counts; with no tail either, every empty slot found.)
+        # then each round's picks, all below it (`_pickable`; no resident holds a range slot after call 0). Counted as
+        # they come: this runs host-bound at the step's first resolve, so a recount per round would cost the step its
+        # launches. (With no tail and no S lent: every empty slot found.)
         if self.tail is None and self.lends is None:
             held = torch.zeros(len(s.classes), dtype=torch.int64, device=res.device)
             held.index_add_(0, classes.reshape(-1), s.n_before.long().repeat_interleave(roles))
@@ -124,12 +124,9 @@ class Lent:
             if self.parts > 1 or single:                                     # (a pass's worth: no ring needed)
                 want = want.clamp(max=s.prefill)
             s.lend_needs[k] = (want - held).clamp_min(0)
-            picked = s.lend(s.lend_needs[k], k)
-            if self.lends is None:
-                for r in range(roles):
-                    held.index_add_(0, classes[:, r], picked.long().sum(1))
-            else:
-                held += self._counted(picked, classes)
+            picked = s.lend(s.lend_needs[k], k, self._pickable(res, classes))
+            for r in range(roles):                  # every pick below `end` (`_pickable`): each counts
+                held.index_add_(0, classes[:, r], picked.long().sum(1))
         want = fixed if self.rounds else self._want(res, classes, buffers) if sized else stage
         if self.parts > 1 or single:
             want = want.clamp(max=s.prefill)
@@ -189,12 +186,13 @@ class Lent:
         ok = torch.cat([empty.expand(groups, roles, experts), lent.expand(groups, roles, experts)], 2)
         return slots, ok & (slots < self.end[classes][:, :, None])
 
-    def _counted(self, picked: torch.Tensor, classes: torch.Tensor) -> torch.Tensor:
-        """Per class, the slots below `end` of a round's picks [G, E] (each in its role's class)."""
-        s = self.store
-        below = picked[..., None] & (s.lent_slots < self.end[classes][:, None, :])         # [G, E, R]
-        counted = torch.zeros(len(s.classes), dtype=torch.int64, device=picked.device)
-        return counted.index_add_(0, classes.reshape(-1), below.sum(1).reshape(-1).long())
+    def _pickable(self, res: torch.Tensor, classes: torch.Tensor) -> torch.Tensor:
+        """The map a round's `lend` picks from: in a step lending S, every resident with a slot at or past its class's
+        `end` shown absent (S's unlent entries, the tail class's cache above S), so each pick counts in every class it
+        holds and one ask fills the pass's staging; they stay mapped and keep hitting (D6's term). Uncut, the map."""
+        if self.lends is None:
+            return res
+        return torch.where((res >= self.end[classes][:, None, :]).any(-1, keepdim=True), -1, res)
 
     def _held(self, classes: torch.Tensor) -> torch.Tensor:
         """Per class, the lent slots serving the step's ring and staging."""
