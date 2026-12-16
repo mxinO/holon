@@ -196,7 +196,8 @@ def test_lend_tail_releases_the_lending_layers_spares(plugins, device):  # noqa:
     """`lend_tail` (docs/dev/v1-glm.md D8a; step 1's review S1-M1): every spare of a layer with a role of the tail's
     class is released — absent, its owner mapped back to its slots and picked with the range's holders, so the caller
     lends it and returns its slots at the step's end (none leaks, none held from the step's staging) —, the other
-    layers' kept; each provider as the oracle (kernels.promote's own device ops, no host sync)."""
+    layers' kept; each provider as the oracle (kernels.promote's own device ops, no host sync). `lend_range` over the
+    same slots releases only the spares with a slot in them: `lend_tail` less the other spares' release."""
     resolve = kernel(plugins, device, OP, PROVIDERS[device], experts=E, top_k=K, roles=ROLES, staging=E)
     g = torch.Generator().manual_seed(4)
     limits = torch.full((6, ROLES), K + E + 200, dtype=torch.int32)
@@ -207,6 +208,7 @@ def test_lend_tail_releases_the_lending_layers_spares(plugins, device):  # noqa:
     spare[:, :, 0] = torch.arange(1, 1 + reference.SPARES)
     spare[:, :, 1:] = torch.tensor([K + E + 195, K + E + 190, K + E + 199])[None, :, None]   # in, out, in the tail
     want_res, want_spare, held = residency.clone(), spare.clone(), spare[..., 1].clone()
+    before = residency.clone(), spare.clone()                       # (the CPU provider edits its arguments)
     want = reference.release_tail(1, 8, want_res, classes, limits, want_spare)
     dev = {n: t.to(device) for n, t in (("residency", residency), ("classes", classes), ("limits", limits),
                                         ("spare", spare))}
@@ -226,6 +228,27 @@ def test_lend_tail_releases_the_lending_layers_spares(plugins, device):  # noqa:
     assert torch.equal(want_res[lending, :reference.SPARES, 0], held[lending])     # owners on their slots
     tail = ((classes[:, None] == 1) & (want_res >= (limits - 8)[:, None])).any(-1)
     assert torch.equal(want, tail | (lending[:, None] & (torch.arange(E) < reference.SPARES)))
+    # `lend_range` (docs/dev/v1-arena-tables.md D3) over the same slots: `lend_tail` less the release of the lending
+    # layers' other spares (spare 1's slots lie below the range: kept, its owner unpicked)
+    residency, spare = before
+    want_res, want_spare = residency.clone(), spare.clone()
+    lo, hi = K + E + 192, K + E + 200
+    ranged = reference.release_range(1, lo, hi, want_res, classes, limits, want_spare)
+    other = torch.zeros_like(want)
+    other[lending, 1] = True
+    assert torch.equal(ranged, want & ~other) and (want_spare[lending, 1, 0] > 0).all()
+    dev = {n: t.to(device) for n, t in (("residency", residency), ("classes", classes), ("limits", limits),
+                                        ("spare", spare.clone()))}
+    if device == "cuda":
+        torch.cuda.set_sync_debug_mode("error")
+    try:
+        got = resolve.lend_range(1, lo, hi, dev["residency"], dev["classes"], dev["limits"], spare=dev["spare"],
+                                 last=torch.zeros(6, E, dtype=torch.int32, device=device))
+    finally:
+        if device == "cuda":
+            torch.cuda.set_sync_debug_mode("default")
+    assert torch.equal(got.cpu(), ranged) and torch.equal(dev["spare"].cpu(), want_spare)
+    assert torch.equal(dev["residency"].cpu(), want_res)
 
 
 @contextlib.contextmanager

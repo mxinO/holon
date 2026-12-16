@@ -18,6 +18,8 @@ LAG = 2                       # launches between the commit deciding an edit and
 OWNER = 1                     # the edit error word's bit: a precondition failed
 RETURN = -3                   # a delta record's `a` marking where a step's lent slots came back
 SPARE, OWN = -4, -5           # exclusive tiers' records for `moe_tiers@2` (std.moe.kernels): the map adopts the step's
+HOLD, TAKE, UNHOLD = -6, -7, -8   # a tenant's holds (docs/dev/v1-arena-tables.md D3), by slot value: an item's slots
+#                                   held, an empty entry held (its first role's slot), a held entry back on its stack
 
 
 class ResidencyMap:
@@ -30,12 +32,15 @@ class ResidencyMap:
         self._edits: dict[int, dict[int, tuple[int, int]]] = {}    # launch -> flat index -> (expected, value)
         self._launched: dict[int, np.ndarray] = {}                # launch -> its triples, until a commit mirrors them
         self.empty: list[list[np.ndarray]] = [[] for _ in range(shape[0])]   # per group: its empty slots (a stack)
+        self.held: list[dict[int, np.ndarray]] = [{} for _ in range(shape[0])]   # per group: held entries' slots, by
+        #                                                                          their first role's
 
     def seed(self) -> None:
         """The host mirror to the device now (after a materialize, before any step), dropping pending edits."""
         self._edits.clear()
         self._launched.clear()
         self.empty = [[] for _ in self.empty]
+        self.held = [{} for _ in self.held]
         self.device.copy_(torch.from_numpy(self.host))
         self._flat[-1] = 0
         self._clear()
@@ -72,7 +77,9 @@ class ResidencyMap:
                empty: tuple[np.ndarray, np.ndarray] | None = None) -> None:
         """The host mirror after step `step`: the host edits launched by it, then the step's delta log `records`
         ((group, a, b): a took b's slots, b unmapped; (group, a, −2 − j): a took the group's empty slots j, popped;
-        (group, −1, b): b unmapped, lent; (group, RETURN, 0): the lent slots returned there), then — a step that
+        (group, −1, b): b unmapped, lent; (group, RETURN, 0): the lent slots returned there; a tenant's holds by slot
+        value — (group, HOLD, b): b unmapped, its slots held; (group, TAKE, s): the empty entry whose first role's
+        slot is s held, off the stack; (group, UNHOLD, s): that held entry on top of the stack), then — a step that
         `returned` its lent slots without a marker — every lent item's slots on top of its group's empty stack, in the
         order of their records; given the step's `device` map (as it stood after the step), the mirror is that; given
         its `empty` stacks ([groups, roles, items] slots, [groups] counts: exclusive tiers, whose whole-expert tail
@@ -88,6 +95,9 @@ class ResidencyMap:
             if a == RETURN:                      # the lent slots came back here (`Lent`'s marker), before what follows
                 self.empty[g] += back[g]
                 back[g] = []
+                continue
+            if a in (HOLD, TAKE, UNHOLD):
+                self._hold(g, a, b)
                 continue
             if b <= -2:
                 self.host[g, a] = self.empty[g][-2 - b]
@@ -105,6 +115,17 @@ class ResidencyMap:
         if empty is not None:
             slots, counts = empty
             self.empty = [[slots[g, :, j].copy() for j in range(int(counts[g]))] for g in range(len(self.empty))]
+
+    def _hold(self, g: int, a: int, b: int) -> None:
+        held, stack = self.held[g], self.empty[g]
+        if a == HOLD:
+            held[int(self.host[g, b, 0])] = self.host[g, b].copy()
+            self.host[g, b] = -1
+        elif a == TAKE:
+            j = next(j for j, slots in enumerate(stack) if slots[0] == b)
+            held[b] = stack.pop(j)
+        else:
+            stack.append(held.pop(b))
 
     def _clear(self) -> None:
         self._list[0].fill_(len(self._flat) - 1)

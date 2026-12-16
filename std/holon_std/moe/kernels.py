@@ -136,7 +136,15 @@ then `staging` slots, then cache slots.
   passes (D10's `out` and `scratch`), and the experts' other slots and the layer's empty slots outside it to the
   step's ring and staging, until the step's end. Its class is the store's choice, the same under every policy: the
   largest class arena — the class of the first role (gate/up) that the most layers have, ties to the lower class
-  index. A policy without `lend_tail` cannot lend a tail (the store refuses `moe.ring_lend = tail` under it).
+  index. A policy without `lend_tail` cannot lend a tail (the store refuses `moe.ring_lend = tail` under it). Its
+  instance may also have (a minor addition, docs/dev/v1-arena-tables.md D3) `lend_range(cls: int, lo: int, hi: int,
+  residency [G, E, R] int32, classes [G, R] int64, limits [G, R] int32, **state of every group) -> picked [G, E]
+  bool`, on the device without a host sync: the experts holding a slot of class `cls` in [lo, hi) (a role r of class
+  `cls` at such a slot), whole, after the policy has released those of its spares with a slot of class `cls` in that
+  range only; so `lend_tail(cls, n)` is `lend_range(cls, size − n, size)` (size: the class's arena, `limits`) plus the
+  release of the lending layers' other spares (none under a policy without spares). The caller takes the range for a
+  tenant (`std.tenants@1`: held between steps, or lent in one step) and evicts the experts picked in every role. A
+  policy without it hosts no tenant (the store refuses them).
 - `moe_route_transform@1` (signature only; `approx`, bound by the explicit option `moe.route_transform = <name>`,
   never by kernel priority): instance `(ids [T, k] int32, weights [T, k] f32, residency [E, R] int32) -> (ids, weights)`
   between `moe_topk@1` and the resolve, with the layer's map as the resolve reads it (after the step's lending, its

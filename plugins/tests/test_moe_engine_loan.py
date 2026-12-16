@@ -22,14 +22,19 @@ from holon_std.moe.offload import KEY
 
 from .moe_engine_common import (
     GREEDY,
+    TENANT_PLANTS,
     Q,
     _bytes_exact,
     _gpu_engine,
     _held_once,
     _loan_free,
+    _planted_tenancy,
     _served,
     _slots_held,
     _slots_once,
+    _stacks_mirrored,
+    _tenant_layout,
+    _toy_tenant,
     _wide,
 )
 
@@ -217,6 +222,41 @@ def test_a_loan_the_layout_cannot_lend_stays_reserved(gpu_moe, capsys, cache, ke
     engine.close()
 
 
+@GPU
+@pytest.mark.parametrize("plant", [None, "need_graphed"] + [pytest.param(p, marks=pytest.mark.slow)
+                                                             for p in TENANT_PLANTS if p != "need_graphed"])
+def test_a_tenant_holds_and_borrows_arena_entries_on_the_gpu(gpu_moe, plant):
+    """docs/dev/v1-arena-tables.md 5(c): a toy tenant (`_Toy`) on the GPU, CUDA graphs and overlap on, its holds and S
+    lent in ring, staging and decode steps under the activation loan: every page it held and S unit a step borrowed
+    keeps its bytes, the experts theirs (the prompt logprobs and the greedy streams are the resident store's), §6's
+    invariants hold every step and the host mirror is the device's; a layout that cannot lend (staging every layer's
+experts: none prepaid) keeps R and S in its own tail. A step its `need` answered with a return but given
+    a graph key (`need_graphed`) stops at its commit (the store's pending-range assertion), and §6's other plants are
+    caught as on the CPU (`slow`)."""
+    file, prompts, want = gpu_moe
+    opts = {"moe.store": "std.moe.offload@1", "moe.ring_tokens": 32, "moe.ring_lend": "tail", "moe.lend_peak": "on"}
+    resident = _gpu_engine(file)
+    streams = resident.generate(prompts, GREEDY)
+    resident.close()
+    with _toy_tenant(part=12_000, lend=9_000) as toys, _planted_tenancy(plant), \
+            contextlib.closing(_gpu_engine(file, host_memory=1 << 27, plugin_options=opts)) as engine:
+        store = engine.ctx.shared_objects[KEY]
+        assert store.tenancy.lending and toys[-1].tenant.home[0] == "arena"
+        if plant is None:
+            _tenant_layout(store)
+        assert _served(engine, prompts) == want and engine.generate(prompts, GREEDY) == streams
+        graphs = engine.executor.graphs
+    if plant is None:
+        assert _stacks_mirrored(store) and graphs
+        assert all(toys[-1].steps[k] for k in ("grow", "return", "lend prompt", "lend decode")), toys[-1].steps
+        assert store.borrowed["ring"] + store.borrowed["stage"] and all(store.tenancy.counts.values())
+        small = dict(state_memory=64 << 20, paged_min_tokens=2048, plugin_options=opts | {"moe.lend_peak": "off"})
+        with _toy_tenant(part=12_000, lend=9_000) as toys, \
+                contextlib.closing(_gpu_engine(file, host_memory=1 << 27, **small)) as engine:
+            assert not engine.ctx.shared_objects[KEY].lending        # (a pass's staging every layer's experts)
+            assert isinstance(toys[-1].tenant.home[2], np.ndarray) and _served(engine, prompts) == want
+
+
 @pytest.fixture(scope="module")
 def glm_shaped(tmp_path_factory):
     """`gpu_moe_wide`'s model in GLM's shape — gate/up Q4_0, down Q8_0 (layers 0-1) and Q5_0 (2-3): down pieces near a
@@ -315,9 +355,9 @@ def test_a_whole_expert_tail_lends_its_experts_whole(gpu_moe, policy, plant):
         checks, lend_tail, ranges, use = [], store.lend_tail, [], store._loan.use_ranges
         store._loan.use_ranges = lambda rs: (ranges.append([r.numel() for r in rs]), use(rs))[1]
 
-        def watched(cls, n):
+        def watched(cls, n, lends=None):
             before = store.residency.device.clone()
-            picked = lend_tail(cls, n)
+            picked = lend_tail(cls, n, lends)
             kept = (before >= 0) & (store.residency.device >= 0)
             checks.append((_loan_free(store), int((kept & (before != store.residency.device)).sum())))
             return picked
@@ -585,8 +625,8 @@ def test_a_tail_steps_loan_experts_are_parked_before_the_forward_writes_the_loan
         store, to_ssd = engine.ctx.shared_objects[KEY], []
         lend_tail = store.lend_tail
 
-        def counted(cls, n):                     # the tail's experts the step sent to the SSD (read at the end)
-            picked = lend_tail(cls, n)
+        def counted(cls, n, lends=None):         # the tail's experts the step sent to the SSD (read at the end)
+            picked = lend_tail(cls, n, lends)
             to_ssd.append((picked.sum(), ((store.residency.device == -2).all(-1) & picked).sum()))
             return picked
         store.lend_tail = counted

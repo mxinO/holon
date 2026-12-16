@@ -28,6 +28,18 @@ and is not counted as held; the experts' other slots and the empty slots outside
 resident holds a slot of the range, so the rounds' picks lie outside it and no admission of the step maps one (its
 victims are residents; the empty slots are the step's).
 
+A step lending a tenant's staging (`std.tenants@1`'s S, docs/dev/v1-arena-tables.md D6) lends the first entries of S
+in call 0 too — the experts holding them (the policy's `lend_range`), one pick mask with the tail's, one unmap —, in
+any mode: a ring or staging step, or a step that would borrow nothing (mode None: call 0 only, its staging the graphed
+steps'). Each class's lendable `end` is then cut at its S range's base, so nothing of S (its lent entries, its unlent
+ones' residents, the empty entries on the hidden stacks) is pooled, ringed or staged: what a class holds counts only
+slots below `end` — the empty ones found and each round's picks —, so a pick above it (a resident of S's unlent
+entries, of an alignment gap) is evicted for nothing, never counted.
+
+The last round asks the worst case only where a staging ring of parts or a single buffer clamps it to a pass's
+staging; in a ring step a class still short asks max(its want, a pass's staging) (D12: the worst case lent up to 2E
+experts for a class short by one slot, the next span starting with them empty), so it still stages, never short.
+
 Each class's lent slots are pooled (`pool`), the empty slots first; a layer's role takes its ring slots from the pool
 of its class at its half's offset, its pieces in expert order; its stage list is the pool's first `prefill` slots (a
 staging ring of parts: its first `want`, over and over)."""
@@ -47,10 +59,12 @@ PSEUDO = -(1 << 20)                           # D8s: a rounds step's stage entry
 
 
 class Lent:
-    def __init__(self, store, mode: str, tail: tuple[int, int] | None = None, parts: int = 1) -> None:
+    def __init__(self, store, mode: str | None, tail: tuple[int, int] | None = None, parts: int = 1,
+                 lends: tuple[int, int, int] | None = None) -> None:
         # `tail`: (the class, its last n slots) a tail step lends first; each class's slots from `end` on are not lent
-        # to the ring and staging (its arena's end, the tail's start); `parts`: a staging step's ring of parts
-        self.store, self.mode, self.tail, self.parts = store, mode, tail, parts
+        # to the ring and staging (its arena's end, the tail's start); `parts`: a staging step's ring of parts;
+        # `lends`: (the class, lo, hi) of S's first entries this step lends a tenant (its slots of that class)
+        self.store, self.mode, self.tail, self.parts, self.lends = store, mode, tail, parts, lends
         self.width: torch.Tensor | None = None      # a staging ring's slots per class (its `want`), once lent
         # D8s: a staging step under exclusive tiers whose misses go in rounds through a fixed set of slots a class —
         # ROUND_SLOTS for the RAM misses and read-ahead hits, the landing rows' for the SSD reads (`rounds_q`,
@@ -63,6 +77,8 @@ class Lent:
             self.end[tail[0]] -= tail[1]
             for c, m in store._step_down.items():       # a whole-expert tail's other classes (D8w): their tails
                 self.end[c] -= m
+        if lends is not None:               # S's base in every class it pairs (the tail's below the tail's start)
+            self.end = torch.minimum(self.end, store.s_ends)
 
     # -- at the step's first resolve -----------------------------------------------------------------------------------
     def begin(self) -> None:
@@ -72,18 +88,20 @@ class Lent:
         s.n_before.copy_(s.n_empty)                                          # the empty slots serve the step first
         s.n_empty.zero_()
         s.lent_call.fill_(-1)
-        if self.tail is not None:                                            # call 0: the tail's holders, whole
-            cls, n = self.tail
-            s.lend_needs[0, cls].fill_(n)                                     # (a fill: no host sync)
-            s.lend_tail(cls, n)
-        # Held slots per class: the empty slots found, outside the tail (its recount once, after call 0), then each
-        # round's picks, which lie outside it (no resident holds a range slot after call 0). Counted as they come:
-        # this runs host-bound at the step's first resolve, so a recount per round would cost the step its launches.
-        if self.tail is None:
-            held = torch.zeros(len(s.classes), dtype=torch.int64, device=res.device)
-            held.index_add_(0, classes.reshape(-1), s.n_before.long().repeat_interleave(roles))
-        else:
-            held = self._held(classes)
+        if self.tail is not None or self.lends is not None:       # call 0: the tail's holders and S's, whole
+            if self.tail is not None:
+                s.lend_needs[0, self.tail[0]].fill_(self.tail[1])            # (a fill: no host sync)
+            s.lend_tail(*(self.tail or (0, 0)), self.lends)
+        if self.mode is None:                       # lending S only: no rounds, the graphed steps' staging
+            graphed = torch.cat([s.stage, s.stage[:, -1:].expand(roles, s.prefill - s.stage.shape[1])], 1)
+            s.stage_tab.copy_(graphed[None].expand_as(s.stage_tab))
+            s.ring_ok.zero_()
+            s.stage_width.fill_(s.staging)
+            return
+        # Held slots per class: the slots below `end` among the empty ones found (its recount once, after call 0),
+        # then each round's picks below it (no resident holds a range slot after call 0). Counted as they come: this
+        # runs host-bound at the step's first resolve, so a recount per round would cost the step its launches.
+        held = self._held(classes)
         # an auxiliary model's classes are not lent to (their layers never borrow: `done`)
         # a ring's halves, or a staging ring's two parts, follow the misses lending makes: `ROUNDS` rounds; so does a
         # staging step's single buffer under exclusive tiers (step 7: a layer's most missing pieces, not a pass of
@@ -95,14 +113,13 @@ class Lent:
         fixed = torch.where(s.lending_classes, s.rounds_q + s.landing_rows, 0) if self.rounds else None
         for k in range(1, 1 + (ROUNDS if sized and not self.rounds else 1)):
             want = fixed if self.rounds else self._want(res, classes, buffers) if sized else stage
-            if k == ROUNDS:                                                  # the last: the worst case
-                want = torch.where(held < want, buffers * -(-experts // self.parts), want)
+            if k == ROUNDS:                         # the last: a ring's short class a pass's staging at least (D12)
+                worst = torch.maximum(want, stage) if self.mode == "ring" else buffers * -(-experts // self.parts)
+                want = torch.where(held < want, worst, want)
             if self.parts > 1 or single:                                     # (a pass's worth: no ring needed)
                 want = want.clamp(max=s.prefill)
             s.lend_needs[k] = (want - held).clamp_min(0)
-            picked = s.lend(s.lend_needs[k], k).long()
-            for r in range(roles):
-                held.index_add_(0, classes[:, r], picked.sum(1))
+            held += self._counted(s.lend(s.lend_needs[k], k), classes)
         want = fixed if self.rounds else self._want(res, classes, buffers) if sized else stage
         if self.parts > 1 or single:
             want = want.clamp(max=s.prefill)
@@ -113,6 +130,8 @@ class Lent:
         s.ring_ok.copy_((ok.all().int() + (ok.any() & ~ok.all()).int() * 2).view(1))
         s.errors.bitwise_or_(((~ok) & (held < (want if self.parts > 1 or single else stage))).any().int() * SHORT)
         self._pool(res, classes)
+        if s.tenancy.debug:                 # §6 (docs/dev/v1-arena-tables.md): held = the pool, no tenant slot in it
+            s.tenancy.check_lent(self, held)
         # a pass's misses past the ring (an earlier pass's admissions unmapped them) go to the graphed steps' staging
         # slots; a staged class's to its pool's first ones (a ring of parts: its first `want`, over and over)
         graphed = torch.cat([s.stage, s.stage[:, -1:].expand(roles, s.prefill - s.stage.shape[1])], 1)
@@ -159,6 +178,13 @@ class Lent:
         slots = torch.cat([s.empty, s.lent_slots.permute(0, 2, 1)], 2)                     # [G, R, 2E]
         ok = torch.cat([empty.expand(groups, roles, experts), lent.expand(groups, roles, experts)], 2)
         return slots, ok & (slots < self.end[classes][:, :, None])
+
+    def _counted(self, picked: torch.Tensor, classes: torch.Tensor) -> torch.Tensor:
+        """Per class, the slots below `end` of a round's picks [G, E] (each in its role's class)."""
+        s = self.store
+        below = picked[..., None] & (s.lent_slots < self.end[classes][:, None, :])         # [G, E, R]
+        counted = torch.zeros(len(s.classes), dtype=torch.int64, device=picked.device)
+        return counted.index_add_(0, classes.reshape(-1), below.sum(1).reshape(-1).long())
 
     def _held(self, classes: torch.Tensor) -> torch.Tensor:
         """Per class, the lent slots serving the step's ring and staging."""
