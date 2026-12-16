@@ -379,8 +379,7 @@ def qsa_mirror(name: str) -> Iterator[None]:
     whose unit matches passes whatever its generation: the ABA case, a unit reused, promoted or loaded keeps the
     mirror's old bytes); `mirror_write_host_only` (`qsa_index@3` writes the host's pooled keys only, so the pages a
     step begins are tagged but hold what they held); `mirror_window_short` (a grown partition asks its host for one
-    page less than it uses, so its last page is the host's to hand out); `partition_missing` (a selecting row's
-    partition dropped after `need`: D4's assertion must raise rather than read). Reports how often it fired."""
+    page less than it uses, so its last page is the host's to hand out). Reports how often it fired."""
     from holon_std.mixers.qsa import mirror, units
 
     fired = collections.Counter()
@@ -390,14 +389,16 @@ def qsa_mirror(name: str) -> Iterator[None]:
 
         def planted(self, slot, start, end, table, gens, *a):
             kept = self.tags.copy(), dict(self.rows), dict(self.counts)
-            due = len(check(self, slot, start, end, table, gens, *a))       # the refills the rule finds …
+            due = check(self, slot, start, end, table, gens, *a)            # the refills the rule finds …
             self.tags[:], self.rows, self.counts = kept
             now = gens[np.maximum(self.tags[:, 0], 0)].astype(np.int64)
             stale = (self.tags[:, 0] >= 0) & (self.tags[:, 1] != now)
             self.tags[stale, 1] = now[stale]                                 # … skipped, ids compared only
             out = check(self, slot, start, end, table, gens, *a)
-            if due > len(out):
-                fired["pages"] += due - len(out)
+            host = self.ctx.state(self.spec.name, self.spec.layers[0])[1]
+            host = host.view(torch.uint8, (host.capacity, self.unit))
+            for unit, page in {tuple(p) for p in due.tolist()} - {tuple(p) for p in out.tolist()}:
+                fired["pages"] += not torch.equal(self.view[page].cpu(), host[unit].cpu())   # harmful ones only
             return out
     elif name == "mirror_write_host_only":
         target, method = units.QSA, "_write_index"
@@ -421,16 +422,36 @@ def qsa_mirror(name: str) -> Iterator[None]:
             out = need(self, plan)
             grown = [i for i, p in enumerate(self.parts) if p.row is not None and out and i in out["hold"]
                      and out["hold"][i]]
-            if grown and name == "mirror_window_short":
+            if grown:
                 fired["holds"] += len(grown)
                 out["hold"] |= {i: out["hold"][i] - self.unit for i in grown}
-            elif grown:
-                fired["rows"] += 1
-                self.parts[grown[0]].row = None
             return out
     with mock.patch.object(target, method, planted):
         yield
     print(f"plant {name} fired: {dict(fired)}", file=sys.stderr)
+
+
+@contextlib.contextmanager
+def refill_unjoined() -> Iterator[None]:
+    """Streamed QSA's mirror on a GPU (docs/dev/v1-arena-tables.md D4): a refill's copies issued behind a spin on the
+    copy stream, and its event dropped, so the group's first `qsa_index` waits for nothing and the step reads mirror
+    pages before they land. Bites only where nothing synchronizes the device between the planner and the forward (a
+    run with the §6 hook off). Reports how often it fired (steps with a refill)."""
+    from holon_std.mixers.qsa import mirror
+
+    fired, refill = collections.Counter(), mirror.Mirror.refill
+
+    def planted(self, pairs):
+        if self.stream is not None and len(pairs):
+            fired["refills"] += 1
+            with self.stream:
+                torch.cuda._sleep(200_000_000)              # ≈ 0.1 s at the A5000's clock: the race is certain
+            refill(self, pairs)
+            return None
+        return refill(self, pairs)
+    with mock.patch.object(mirror.Mirror, "refill", planted):
+        yield
+    print(f"plant refill_unjoined fired: {dict(fired)}", file=sys.stderr)
 
 
 @contextlib.contextmanager
@@ -3801,8 +3822,8 @@ PLANTS: dict[str, Callable[[], contextlib.AbstractContextManager[None]]] = {
     **{name: functools.partial(qsa_dma, name) for name in ("dma_last_run_kv", "dma_last_run_raw", "dma_no_part",
                                                          "dma_no_raw_gather")},
     **{name: functools.partial(qsa_mirror, name) for name in ("mirror_tag_ignores_generation",
-                                                            "mirror_write_host_only", "mirror_window_short",
-                                                            "partition_missing")},
+                                                            "mirror_write_host_only", "mirror_window_short")},
+    "refill_unjoined": refill_unjoined,
     # Qwen4-35B-A3B's merged layouts (docs/dev/v1-qwen4-35b.md §4): the LCm tiny model's CPU tests
     "gdn_ba_swapped": gdn_ba_swapped, "gdn_z_heads_untiled": gdn_z_heads_untiled,
     "mtp_eh_halves_swapped": mtp_eh_halves_swapped,

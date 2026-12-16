@@ -22,6 +22,7 @@ then stays resident.
 """
 import contextlib
 import gc
+import hashlib
 import itertools
 import pathlib
 import types
@@ -34,7 +35,7 @@ from holon.core import executor as executor_mod
 from holon.core import state as state_mod
 from holon.core.engine import Engine, EngineConfig
 from holon.core.plugins import PluginError
-from holon_std.mixers.qsa import stream, units
+from holon_std.mixers.qsa import mirror, stream, units
 from holon_testing import qwen4exp_files as q
 from torch.multiprocessing.reductions import StorageWeakRef
 
@@ -132,12 +133,21 @@ def _build(model: pathlib.Path, name: str, budget: int | None = None) -> tuple[E
             assert (p.capacity - p.has_null) * p.tokens_per_unit == TOKENS, (p.name, p.capacity)
     if mode == "host":
         assert seen["tags"] > 0 and seen["kept"] == 0               # the profile left tags on real rows …
-        for cache in _caches(engine):
-            tags = cache._state[1]
-            real = (tags[:, 0] >= 0) & (tags[:, 0] < engine.cfg.max_seqs)
-            live = torch.as_tensor(engine.state.epochs)[tags[:, 0].clamp(min=0).long()]
-            assert not (real & (tags[:, 2] == live)).any()          # … none of them current after start
+        _tags_cleared(engine)                                       # … none of them current after start
     return engine, budget
+
+
+def _tags_cleared(engine: Engine) -> None:
+    """After start: no block cache tag of a real row carries its live epoch, and no mirror keeps a tag or a hold (the
+    profile's are dropped at the final materialize; a GPU's graph captures after it plan padding rows only)."""
+    for cache in _caches(engine):
+        tags = cache._state[1]
+        real = (tags[:, 0] >= 0) & (tags[:, 0] < engine.cfg.max_seqs)
+        live = torch.as_tensor(engine.state.epochs, device=tags.device)[tags[:, 0].clamp(min=0).long()]
+        assert not (real & (tags[:, 2] == live)).any()
+    for m in engine.shared:
+        if isinstance(m, mirror.Mirror):
+            assert (m.tags is None or (m.tags[:, 0] < 0).all()) and not any(p.held for p in m.parts), m.group
 
 
 class _Recorder:
@@ -148,8 +158,10 @@ class _Recorder:
     computed length as the engine holds them (`_held`: the host's when streamed), every QSA layer's and the head's,
     so a host write a staged step skipped (a partial unit's, a DMA run's) differs from the resident engine's."""
 
-    def __init__(self, engine: Engine) -> None:
+    def __init__(self, engine: Engine, gpu: bool = False) -> None:
         self.engine, self.log, self.rids, self.done, self.stale, self.at, self.swaps = engine, [], {}, set(), 0, {}, 0
+        self.gpu = gpu                  # (a GPU harness's: no logits, whose graphed steps log none; `held` digested;
+        #                                 the mirror check its own, after the refill's copies land)
         self.states, self.mirrored, self.dense, self.dma0 = {}, 0, 0, _dma(engine)   # (the profile's DMA counts)
         ex, swap = engine.executor, engine.state._swap
 
@@ -157,18 +169,20 @@ class _Recorder:
             self.swaps += 1
             return swap(*a)
         engine.state._swap = counted
-        head, lm_head = ex._head, ex.drafter.lm_head
-        ex._head = lambda ctx, h: self._keep("logits", head(ctx, h))
-        ex.drafter.lm_head = lambda x: self._keep("draft", lm_head(x))
-        for m in [*ex.model.modules(), *ex.drafter.head.modules()]:
+        modules = [*ex.model.modules(), *(ex.drafter.head.modules() if ex.drafter is not None else ())]
+        if not gpu:
+            head, lm_head = ex._head, ex.drafter.lm_head
+            ex._head = lambda ctx, h: self._keep("logits", head(ctx, h))
+            ex.drafter.lm_head = lambda x: self._keep("draft", lm_head(x))
+        for m in modules:
             if isinstance(m, units.QSA) and m.streamed:
                 m._streamed = self._noting(m, m._streamed)
         for cache in _caches(engine):
             cache.kernel.resolve = self._checking(cache.kernel.resolve)
             cache.state = self._keeping(cache, cache.state)
-        self.qsa = [m for m in [*ex.model.modules(), *ex.drafter.head.modules()] if isinstance(m, units.QSA)]
+        self.qsa = [m for m in modules if isinstance(m, units.QSA)]
         self.pages = 0                                  # mirror pages checked against the host (§6's invariant)
-        for planner in ex.planners.values():
+        for planner in ex.planners.values() if not gpu else ():
             if isinstance(planner, units.MirrorPlanner):
                 planner.prepare_device = self._mirror_checked(planner, planner.prepare_device)
         self.views = {id(m.attn._kv[0]): m.attn.kv_view for m in self.qsa if m.streamed}
@@ -196,17 +210,21 @@ class _Recorder:
         return kept
 
     def _mirrored(self) -> None:
-        computed = self.engine.executor.seq_table.num_computed
         for cache, st in self.states.items():
             view, ratio = self.views[id(cache.host)], cache.host.tokens_per_unit
-            for layer, slot in (st.tags[:, 0] >= 0).logical_and(st.tags[:, 0] < self.engine.cfg.max_seqs).nonzero():
-                r, b, epoch = st.tags[layer, :, slot].tolist()
-                upto = min(int(computed[r]) - ratio * b, ratio)
-                if epoch != int(st.epoch[r]) or upto <= 0:
+            computed = torch.as_tensor(self.engine.executor.seq_table.num_computed, device=st.tags.device).long()
+            r, b, epoch = st.tags.long().unbind(1)                     # [layers, C] each
+            row = r.clamp(min=0)
+            upto = (computed[row] - ratio * b).clamp(max=ratio)
+            live = (r >= 0) & (r < self.engine.cfg.max_seqs) & (epoch == st.epoch.long()[row]) & (upto > 0)
+            for layer, slots in enumerate(live):
+                slots = slots.nonzero().flatten()
+                if not len(slots):
                     continue
-                cached, host = (view(u[layer][i:i + 1]) for u, i in ((st.cache, slot), (st.host, int(st.table[r, b]))))
-                assert torch.equal(cached[..., :upto, :], host[..., :upto, :]), (cache.name, int(layer), r, b, upto)
-                self.mirrored += 1
+                units = st.table.long()[row[layer, slots], b[layer, slots]]
+                bad = _differ_upto(view(st.cache[layer][slots]), view(st.host[layer][units]), upto[layer, slots])
+                assert not bad.any(), (cache.name, layer, slots[bad].tolist())
+                self.mirrored += len(slots)
 
     def _held(self) -> torch.Tensor:
         computed, tables = self.engine.executor.seq_table.num_computed, self.engine.state.tables
@@ -218,8 +236,10 @@ class _Recorder:
                 for slot in sorted(s.slot for s in self.engine.sched.running):
                     p = torch.arange(int(computed[slot]))
                     unit, off = torch.as_tensor(table.host[slot]).long()[p // table.page], p % table.page
-                    out.append((t[unit, :, :, off] if t.dim() == 5 else t[unit, off]).flatten())
-        return torch.cat(out) if out else torch.zeros(0)
+                    for part in t if isinstance(t, tuple) else (t,):          # (q8_0: values and scales)
+                        part = part[unit, :, :, off] if part.dim() == 5 else part[unit, off]
+                        out.append(part.contiguous().view(torch.uint8).flatten())
+        return torch.cat(out) if out else torch.zeros(0, dtype=torch.uint8)
 
     def _checking(self, resolve):
         def checked(state, layer, blocks, seq, dense=None):
@@ -230,7 +250,7 @@ class _Recorder:
 
     def add(self, name: str, ids: list[int], max_tokens: int) -> None:
         self.rids[self.engine.add(ids, SamplingParams(temperature=0.0, max_tokens=max_tokens, ignore_eos=True,
-                                                      logprobs=1))] = name
+                                                      logprobs=None if self.gpu else 1))] = name   # (graphs: none)
 
     def step(self) -> list[str]:
         out = []
@@ -240,30 +260,41 @@ class _Recorder:
             if d.finish_reason is not None:
                 self.done.add(name)
             out.append(name)
-        table = self.engine.executor.seq_table
-        self.log.append(("drafts", torch.cat([table.draft_tokens.flatten(), table.n_draft])))
-        self.log.append(("held", self._held()))
+        table, held = self.engine.executor.seq_table, self._held().cpu()
+        self.log.append(("drafts", torch.cat([table.draft_tokens.flatten(), table.n_draft]).cpu()))
+        self.log.append(("held", hashlib.sha256(held.view(torch.uint8).numpy()).hexdigest() if self.gpu else held))
         self._mirrored()
         return out
+
+
+def _differ_upto(a, b, upto: torch.Tensor) -> torch.Tensor:
+    """Units' KV pairwise (a tensor [n, …, page, D], or q8_0's values and scales): whether each pair's bytes differ
+    at their first `upto` [n] positions."""
+    bad = torch.zeros(len(upto), dtype=torch.bool, device=upto.device)
+    for x, y in zip(*((t,) if isinstance(t, torch.Tensor) else t for t in (a, b)), strict=True):
+        ne = (x.contiguous().view(torch.uint8) != y.contiguous().view(torch.uint8)).flatten(1, -3).any(-1).any(1)
+        bad |= (ne & (torch.arange(ne.shape[1], device=ne.device) < upto[:, None])).any(1)
+    return bad
 
 
 def _stale(mixer, state, layer: int, blocks, seq, positions) -> int:
     """Entries of a resolve that are epoch misses and whose slot's bytes differ from the host unit's at a position ≤
     the query's."""
-    n = 0
-    for t, (r, row) in enumerate(zip(seq.tolist(), blocks.tolist(), strict=True)):
-        for b in row:
-            if r < 0 or b < 0:
-                continue
-            s = int(state.maps[layer, r, b])
-            if s < 0 or state.tags[layer, :2, s].tolist() != [r, b] or int(state.tags[layer, 2, s]) == int(
-                    state.epoch[r]):
-                continue
-            upto = min(int(positions[t]) - 4 * b + 1, 4)
-            cached, host = (mixer.attn.kv_view(u[layer][i:i + 1]) for u, i in (
-                (state.cache, s), (state.host, int(state.table[r, b]))))
-            n += not torch.equal(cached[..., :upto, :], host[..., :upto, :])
-    return n
+    r, b = seq.long()[:, None].expand_as(blocks), blocks.long()
+    valid = (r >= 0) & (b >= 0)
+    rows, cols = r.clamp(min=0), b.clamp(min=0)
+    s = state.maps[layer][rows, cols].long()
+    valid &= s >= 0
+    tags = state.tags[layer].long()[:, s.clamp(min=0)]                 # [3, T, W]
+    miss = valid & (tags[0] == r) & (tags[1] == b) & (tags[2] != state.epoch.long()[rows])
+    t, w = miss.nonzero(as_tuple=True)
+    if not len(t):
+        return 0
+    ratio = mixer.ratio
+    upto = (positions.long()[t] - ratio * b[t, w] + 1).clamp(max=ratio)
+    units = state.table.long()[rows[t, w], cols[t, w]]
+    view = mixer.attn.kv_view
+    return int(_differ_upto(view(state.cache[layer][s[t, w]]), view(state.host[layer][units]), upto).sum())
 
 
 def _mirror_ok(m, plan) -> int:
