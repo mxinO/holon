@@ -31,6 +31,7 @@ import dataclasses
 import gc
 import hashlib
 import itertools
+import os
 import pathlib
 import tomllib
 import types
@@ -719,6 +720,106 @@ def test_a_partition_never_holds_past_its_rows_columns(model, prompt, tight):
         engine.close()
     assert len(out[0]) == 256 - prompt
     assert all(n <= cols for n, cols in held) and max(n for n, _ in held) == 16, held
+
+
+FUZZ_SEEDS = int(os.environ.get("HOLON_QSA_FUZZ_SEEDS", "12"))   # the slow suite's; more to search further
+
+
+def _fuzz_case(seed: int) -> dict:
+    """A random deployment and request stream, its corner forced by `seed % 4`: (0) the arena, partitions cut to
+    `max_model_len`'s pages; (1) the arena, the host KV H at 2–4 × `max_model_len` (`paged_min_tokens`), two or more
+    slots; (2) the own pool, the context clamped below `max_model_len` (H < it, the pools' tokens H); (3) any. Every
+    stream: two long requests at once to exactly the length limit (drafting to it), a short one between them (parked
+    holds returned), then resumes of each (a park, then a take by the prefix) and more long ones, arriving apart."""
+    r = np.random.default_rng(seed)
+    corner = seed % 4 if seed % 4 < 3 else int(r.integers(3))
+    case = dict(seed=seed, home="pool" if corner == 2 else "arena", tight=corner == 0 or bool(r.integers(2)) and
+                corner == 3, slots=int(r.integers(2 if corner == 1 else 1, 5)),
+                window=str(r.choice([16, 32, 8192])), floor=int(r.integers(2, 5)) * 256 if corner == 1 else None,
+                clamp=int(r.choice([128, 192, 208])) if corner == 2 else None)
+    case["stream"] = [(int(r.integers(0, 3)), int(r.integers(100, 255)), "long") for _ in range(2)]
+    case["stream"] += [(int(r.integers(2, 6)), int(r.integers(4, 16)), "short")]
+    kinds = r.choice(["resume", "long", "short"], p=[0.45, 0.4, 0.15], size=int(r.integers(3, 7))).tolist()
+    case["stream"] += [(int(r.integers(0, 16)), int(r.integers(30, 240)), kind) for kind in kinds]
+    return case
+
+
+def _fuzz_run(model: pathlib.Path, case: dict) -> list:
+    """Serve `case` (`_fuzz_case`): each request at its step, to exactly the length limit (a resume: the first tokens
+    of an earlier request's, then new ones); returns each request's prompt and output lengths and the limit, and the
+    corners seen: the most partitions live at once, a hold of every column, resumes, the length limit and H."""
+    mode, plugins, over = ENGINES[case["home"]]
+    plugins = plugins | {"qsa.hold_window": case["window"]}
+    over = dict(over, max_seqs=case["slots"], paged_min_tokens=case["floor"])
+    budget = 64 << 20
+    if case["clamp"]:
+        probe = Engine(_config(model, mode, budget, plugins, **over))
+        budget = sum((case["clamp"] // p.tokens_per_unit + p.has_null) * p.unit_bytes if p.tokens_per_unit else
+                     p.capacity * p.unit_bytes for p in probe.ledger.pools.values() if not p.host)   # (no spare)
+        probe.close()
+    engine = Engine(_config(model, mode, budget, plugins, **over | {"clamp_context": bool(case["clamp"])}))
+    sync = mirror.Mirror.sync
+
+    def cut(self):
+        if (ok := sync(self)) and case["tight"]:
+            for p in self.parts:
+                p.pages = p.pages[:self.cols]
+        if ok:
+            seen["live"] = max(seen["live"], sum(p.row is not None for p in self.parts))
+            seen["full"] |= any(p.held == self.cols for p in self.parts)
+            seen["resumes"] = max(seen["resumes"], self.counts["resumes"])
+        return ok
+    limit, rng = engine.cfg.max_model_len, np.random.default_rng(case["seed"])
+    seen = dict(live=0, full=False, resumes=0, limit=limit, H=engine.ledger.host_fit.get("tokens", 0))
+    dense = next(o.limit for o in engine.shared if isinstance(o, mirror.Mirror))
+    pending, seqs, out, done, step = list(case["stream"]), [], {}, set(), 0
+    try:
+        with mock.patch.object(mirror.Mirror, "sync", cut):
+            while pending or len(done) < len(out):
+                while pending and (not out or pending[0][0] <= step):
+                    _, n, kind = pending.pop(0)
+                    if kind == "short":
+                        ids, total = rng.integers(1, 1000, max(1, dense - n % 16)).tolist(), dense
+                    elif kind == "resume" and seqs:
+                        old = seqs[int(rng.integers(len(seqs)))]
+                        ids, total = old[:min(len(old) - 1, limit - 2)] + rng.integers(1, 1000, 2).tolist(), limit
+                    else:
+                        ids, total = rng.integers(1, 1000, min(n, limit - 1)).tolist(), limit
+                    ids = ids[:total - 1]
+                    rid = engine.add(ids, SamplingParams(temperature=0.0, max_tokens=total - len(ids),
+                                                         ignore_eos=True))
+                    out[rid] = (ids, [], total)
+                    step = 0
+                for d in engine.step():
+                    out[d.rid][1].extend(d.token_ids)
+                    if d.finish_reason is not None:
+                        done.add(d.rid)
+                        if len(ids := out[d.rid][0] + out[d.rid][1]) > dense:
+                            seqs.append(ids)
+                step += 1
+    finally:
+        engine.close()
+    return [(len(ids), len(o), total) for ids, o, total in out.values()], seen
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("seed", range(FUZZ_SEEDS))
+def test_streamed_qsa_serves_random_streams_to_their_end(model, seed):
+    """Random deployments (`_fuzz_case`: 1–4 slots, the host KV from below to 4 × `max_model_len`, hold windows small
+    and default, the arena — its partitions cut to the least — and the own pool, a clamped context) and request
+    streams (`_fuzz_run`): no step raises, and every request runs to the length limit (a short one: the dense one).
+    A failure names the case: `_fuzz_case(seed)` rebuilds it."""
+    case = _fuzz_case(seed)
+    try:
+        served, seen = _fuzz_run(model, case)
+    except Exception as e:
+        if case["floor"] and "the staging region holds" in str(e):     # (S sized for one request: H > the limit)
+            pytest.xfail(f"case {case}: {e}")
+        raise AssertionError(f"case {case}: {type(e).__name__}: {e}") from e
+    assert served and all(n + o == total for n, o, total in served), (case, served)
+    corner = {"arena": seen["full"], "pool": seen["limit"] < 256 or not case["clamp"]}[case["home"]]
+    print(f"fuzz case {seed}: {seen}")
+    assert corner and (case["floor"] is None or seen["H"] > 256), (case, seen)      # (the forced corner reached)
 
 
 def test_a_named_rope_table_left_unfilled_is_refused(model):
