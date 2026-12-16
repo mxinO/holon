@@ -175,9 +175,17 @@ def _run(a: argparse.Namespace, start: Lock | None, config: EngineConfig, model_
     previous = Snapshot.load(stored) if stored and stored.is_file() else None
     fp = platform.fingerprint(torch.device(config.device))
     # The stored trace's pools, so the new one is recorded on the same (from another process, another day) — on its
-    # own class and drafting only: another class's card may not hold them (an RTX 4090's pools on an RTX 5080), and
-    # another drafting sizes other arenas (k's graphs, a draft vocabulary's head), so it measures.
+    # own class, pool settings and drafting only: another class's card may not hold them (an RTX 4090's pools on an
+    # RTX 5080), another context, rows or step size other pools (a 262,144-token tune is not a 131,072-token lock's),
+    # and another drafting other arenas (k's graphs, a draft vocabulary's head), so it measures. The settings are the
+    # stored file's own (a lock whose trace is unchanged reuses its predecessor's file); a file from before they were
+    # recorded is taken at the lock's context.
     same = start is not None and start.plan.fingerprint_class == fp.cls
+    sized = previous.meta.get("pools_at") if previous is not None else None
+    if same and (sized != propagate.pools_at(config) if sized is not None else
+                 start.plan.engine.get("max_model_len") != config.max_model_len):
+        print("pools measured: the stored snapshot's were sized at other settings")
+        same = False
     if same and _drafting(start.plan.engine) != _drafting(vars(config), requested=True):
         print("pools measured: the drafting differs from the lock's")
         same = False
