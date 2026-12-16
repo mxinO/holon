@@ -4,11 +4,16 @@ live in host memory (`idx`, unit-major) and a device mirror of the selecting row
 
 **Home** (`std.tenants@1`, read at the first launch after each materialize). Each streamed `idx` page group is a
 tenant of its own (its pages are its host units' size):
-- **partitions** (an arena that lends): `max_seqs` partitions, each a list of mirror pages; a row whose end passes the
-  dense limit takes one and holds its first pages, grown per chunk and every `qsa.hold_window` tokens in decode;
+- **partitions** (an arena that lends): `max_seqs` partitions, each a list of at least `max_model_len`'s pages
+  (checked at the first sync); a row whose end passes the dense limit takes one and holds its first pages, grown per
+  chunk and every `qsa.hold_window` tokens in decode, never past `max_model_len`'s pages;
 - **unit-keyed**: mirror page = map[host unit] (the own pool, `qsa.mirror=pool` or a refusing / absent host:
   the identity; a layout that cannot lend: the arena's list, `max_seqs × max_model_len` tokens' pages and two more,
   checked at the first sync to give every host unit, the null one too, a page), held for the layout's life.
+
+**Columns** (`_cols`, the one rule `need`, the checks and the trims use): a row's real columns up to its end, never
+one whose host unit is the null unit — the overflow column a verify row padded past the length limit reaches, or one
+past a limit the engine's clamp lowered after build. The kernels never read those (positions clamp to the limit).
 
 **Tags.** Every mirror page carries (host unit, that unit's generation when its bytes were placed). At every eager step
 each selecting row's pages are compared with its host units and their live generations (`Pages.generations`); in a
@@ -127,7 +132,11 @@ class Mirror:
                                        f"keyed by {units} host units (unit {len(part_pages)} has none): set "
                                        "qsa.mirror=pool")
             else:
+                if (short := min(map(len, part_pages), default=self.cols)) < self.cols:      # (the store's contract)
+                    raise RuntimeError(f"std.mixers.qsa: a mirror partition of {self.tenant.name} holds {short} "
+                                       f"pages, short of max_model_len's {self.cols}")
                 self.parts = [_Part(np.asarray(p, dtype=np.int64)) for p in part_pages]
+        self.null = self.ctx.state(self.spec.name, self.spec.layers[0])[1].null
         self.tags = np.full((pages, 2), -1, dtype=np.int64)
         self.home = home
         return True
@@ -173,10 +182,10 @@ class Mirror:
             if i is None:
                 i = self._take(slot, int(start), table, gens, holds)
                 self.parts[i].row, self.parts[i].epoch = slot, -1 if epochs is None else int(epochs[slot])
-            p, cols = self.parts[i], -(-e // self.page)
+            p, cols = self.parts[i], self._cols(slot, e)
             p.used, p.wrote = plan.step, max(p.wrote, cols)
-            if cols > p.held:              # (the window never past a request's columns: a partition is whole entries)
-                holds[i] = self._resize(i, min(cols + self.window, max(cols, self.cols), len(p.pages)))
+            if cols > p.held:                           # (the window never past max_model_len's columns)
+                holds[i] = self._resize(i, min(cols + self.window, self.cols))
                 self.counts["grows"] += 1
         if eager:                               # parked holds trimmed to what their row wrote
             for i, p in enumerate(self.parts):
@@ -206,7 +215,7 @@ class Mirror:
         if not free:
             raise RuntimeError(f"std.mixers.qsa: row {slot} selects with every one of the {len(self.parts)} mirror "
                                f"partitions of {self.group!r} taken (a planner bug: one a row)")
-        written = 0 if table is None else min(-(-start // self.page), self.cols)
+        written = 0 if table is None else self._cols(slot, start)
         units = np.zeros(0, dtype=np.int64) if table is None else table[slot, :written].astype(np.int64)
         now = gens[units].astype(np.int64) if written else units
 
@@ -242,7 +251,7 @@ class Mirror:
 
     def _check(self, slot: int, start: int, end: int, table, gens, epoch: int, full: bool) -> np.ndarray:
         """Row `slot`'s pages up to `end` against their tags: the pages to refill as (host unit, mirror page)."""
-        cols = -(-end // self.page)
+        cols = self._cols(slot, end)
         pages = self.pages_of(slot, cols)
         row = self.rows.get(slot)
         moved = row is None or row.epoch != epoch
@@ -260,6 +269,14 @@ class Mirror:
         self.rows[slot] = _Row(epoch, cols)
         stale = bad & ~fresh
         return np.stack([units[stale], mp[stale]], axis=1)
+
+    def _cols(self, slot: int, end: int) -> int:
+        """Row `slot`'s mirror columns up to position `end`: at most `max_model_len`'s, and none from its first null
+        unit on (the module's Columns)."""
+        cols = min(-(-end // self.page), self.cols)
+        if self.live is not None and (null := np.flatnonzero(self.live[0][slot, :cols] == self.null)).size:
+            cols = int(null[0])
+        return cols
 
     def pages_of(self, slot: int, cols: int) -> np.ndarray:
         """Row `slot`'s mirror pages of its first `cols` columns (D4's assertions: a selecting row has its pages)."""
@@ -296,9 +313,9 @@ class Mirror:
                 want[slot] = np.where(units < len(self.map), self.map[np.minimum(units, len(self.map) - 1)], -1)
         else:
             for p in self.parts:
-                if p.row is not None and p.held > want.shape[1]:      # (`need` grows a hold to its row's columns)
+                if p.row is not None and p.held > self.cols:     # (`need` never grows a hold past them)
                     raise RuntimeError(f"std.mixers.qsa: row {p.row}'s mirror partition of {self.group!r} holds "
-                                       f"{p.held} pages, past its row's {want.shape[1]} columns")
+                                       f"{p.held} pages, past max_model_len's {self.cols}")
                 if p.row is not None:
                     want[p.row, :p.held] = p.pages[:p.held]
         if (diff := np.flatnonzero(want != self.shadow)).size:

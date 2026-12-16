@@ -448,7 +448,9 @@ mean) and the RTX 4090's 1K rule. Bar 3b's 0.985 follows from the ruling on cros
 - **Holds.** Per D2: the first entries covering min(the row's end after the step + W, `max_model_len`) tokens' pages.
   The plan carries no prompt length, so a prompt grows chunk by chunk (A18), and a decoding row grows once every W
   tokens. W is `qsa.hold_window`: default 8,192, a test lever, not a documented user option (B-N3). Rows that never
-  select take no partition and no hold (D5).
+  select take no partition and no hold (D5). A row's columns stop at its first null unit: the overflow column a
+  verify row padded past `max_model_len` reaches, and the columns past a length the engine's clamp lowered, are never
+  mirrored (the kernels never read them). Every partition has at least `max_model_len`'s pages (checked at start).
 - **Parking** (R only). A released row's partition is **parked**: its hold is trimmed to the row's pages (at the next
   eager step), and its tags are kept. A parked partition is returned:
   - when another row takes it (down to that row's need);
