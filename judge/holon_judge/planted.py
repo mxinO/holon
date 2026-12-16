@@ -3094,8 +3094,12 @@ def tail_unmap_undone() -> Iterator[None]:
     print(f"plant tail-unmap-undone fired: { {k: int(v) for k, v in fired.items()} }", file=sys.stderr)
 
 
+# The tenancy's plants (docs/dev/v1-arena-tables.md §6) yield their counts, the first step each did harm at ("first
+# bad step": a test checks it is the step caught, or the next launch's)
+
+
 @contextlib.contextmanager
-def arena_hold_keeps_expert() -> Iterator[None]:
+def arena_hold_keeps_expert() -> Iterator[collections.Counter]:
     """docs/dev/v1-arena-tables.md §6: a grown hold leaves one occupant of its range mapped — the grant's `lend_range`
     misses its first pick —, so the tenant writes over an expert's slots (the grant's errors bit must stop the step at
     its commit). Reports the grants."""
@@ -3109,7 +3113,9 @@ def arena_hold_keeps_expert() -> Iterator[None]:
 
         def missing_one(*args, **kw):
             picked = lend_range(*args, **kw)
-            return picked & (picked.view(-1).cumsum(0).view_as(picked) != 1)
+            if picked.any():
+                fired.setdefault("first bad step", self.store._step)
+            return picked & (picked.reshape(-1).cumsum(0).view_as(picked) != 1)
         resolve.lend_range = missing_one
         try:
             grant(self, lo, hi)
@@ -3117,120 +3123,138 @@ def arena_hold_keeps_expert() -> Iterator[None]:
             del resolve.lend_range
         fired["grants"] += 1
     with mock.patch.object(tenancy.Tenancy, "_grant", planted):
-        yield
+        yield fired
     print(f"plant arena_hold_keeps_expert fired: {dict(fired)}", file=sys.stderr)
 
 
 @contextlib.contextmanager
-def staging_lend_unborrowed() -> Iterator[None]:
+def staging_lend_unborrowed() -> Iterator[collections.Counter]:
     """D6: a step lending a tenant S and borrowing nothing else (mode None) leaves the empty stacks visible — no
     `begin()` hiding them —: its admissions pop S's empty entries the tenant writes, and `_give_back` stacks the slots
-    over them. Reports the steps."""
+    over them (harm: a step whose admissions popped). Reports the steps."""
     from holon_std.tiered.ring import Lent
 
-    begin, fired = Lent.begin, collections.Counter()
+    begin, give_back, fired = Lent.begin, Lent._give_back, collections.Counter()
 
     def planted(self):
         begin(self)
         if self.mode is None and self.lends is not None:
             self.store.n_empty.copy_(self.store.n_before)              # the stacks not hidden for the step
             fired["steps"] += 1
-    with mock.patch.object(Lent, "begin", planted):
-        yield
+
+    def given_back(self):
+        s = self.store
+        if self.mode is None and self.lends is not None and bool((s.n_empty < s.n_before).any()):
+            fired.setdefault("first bad step", s._step)
+        give_back(self)
+    with mock.patch.object(Lent, "begin", planted), mock.patch.object(Lent, "_give_back", given_back):
+        yield fired
     print(f"plant staging_lend_unborrowed fired: {dict(fired)}", file=sys.stderr)
 
 
 @contextlib.contextmanager
-def staging_over_r() -> Iterator[None]:
+def staging_over_r() -> Iterator[collections.Counter]:
     """D2: S overlaps R by one unit — S's first unit is the first page of the first partition's —, so a step's
-    staging overwrites a held page. Reports the layouts."""
-    from holon_std.tiered import tenancy
-
-    seeded, fired = tenancy.Tenancy.seeded, collections.Counter()
-
-    def planted(self, own):
-        seeded(self, own)
-        for t in self.hosted:
-            kind, base, parts, units = t.home
-            if kind == "arena" and isinstance(parts, list) and len(units):
-                first = next(b for b in self.blocks if b.part is not None)
-                over = first.pages[0] * first.unit // t.lend_unit
-                t.home = (kind, base, parts, np.concatenate([[over], units[:-1]]).astype(np.int64))
-                fired["layouts"] += 1
-    with mock.patch.object(tenancy.Tenancy, "seeded", planted):
-        yield
-    print(f"plant staging_over_r fired: {dict(fired)}", file=sys.stderr)
-
-
-@contextlib.contextmanager
-def staging_down_pooled() -> Iterator[None]:
-    """D6: a step lending S cuts only the tail's class at S's base (the down classes' `end` left at their arenas'
-    ends), so its pool hands S's down slots to the ring and staging. Reports the layouts."""
+    staging would overwrite a held page (§6's structural check must refuse the layout as it is seeded: no step).
+    Reports the layouts."""
     from holon_std.tiered import tenancy
 
     layout, fired = tenancy.Tenancy.layout, collections.Counter()
 
-    def planted(self, budget, free):
-        placed = layout(self, budget, free)
+    def planted(self, seed, free):
+        placed = layout(self, seed, free)
+        first = next(b for b in self.blocks if b.part is not None)
+        lent = next((b for b in self.blocks if b.part is None), None)
+        if lent is not None and len(lent.pages):
+            over = first.pages[0] * first.unit // lent.unit
+            lent.pages = np.concatenate([[over], lent.pages[:-1]]).astype(np.int64)
+            fired["layouts"] += 1
+        return placed
+    with mock.patch.object(tenancy.Tenancy, "layout", planted):
+        yield fired
+    print(f"plant staging_over_r fired: {dict(fired)}", file=sys.stderr)
+
+
+@contextlib.contextmanager
+def staging_down_pooled() -> Iterator[collections.Counter]:
+    """D6: a step lending S cuts only the tail's class at S's base (the down classes' `end` left at their arenas'
+    ends), so its pool hands S's down slots to the ring and staging (harm: a step pooling one). Reports the
+    layouts."""
+    from holon_std.tiered import tenancy
+    from holon_std.tiered.ring import Lent
+
+    layout, pool_, fired, base = tenancy.Tenancy.layout, Lent._pool, collections.Counter(), {}
+
+    def planted(self, seed, free):
+        placed = layout(self, seed, free)
         s = self.store
+        base[s] = s.s_ends.clone()
         for k, c in enumerate(s.classes.values()):
             if k != s.tail[0]:
                 s.s_ends[k] = c.size
         fired["layouts"] += 1
         return placed
-    with mock.patch.object(tenancy.Tenancy, "layout", planted):
-        yield
+
+    def pooled(self, *args):
+        pool_(self, *args)
+        s = self.store
+        if self.lends is not None and self.mode is not None and s in base:
+            pool = s.pool[:, :-1]
+            if bool(((pool >= base[s][:, None]) & (pool >= 0)).any()):
+                fired.setdefault("first bad step", s._step)
+    with mock.patch.object(tenancy.Tenancy, "layout", planted), mock.patch.object(Lent, "_pool", pooled):
+        yield fired
     print(f"plant staging_down_pooled fired: {dict(fired)}", file=sys.stderr)
 
 
 @contextlib.contextmanager
-def held_unfiltered() -> Iterator[None]:
+def held_unfiltered() -> Iterator[collections.Counter]:
     """D6: a step lending S counts its held slots from every empty slot it found and every round's pick — S's and the
-    gaps' above `end` included —, more than its pool holds: its stage lists run past the pool. Reports the steps."""
+    gaps' above `end` included —, more than its pool holds: its stage lists run past the pool (harm: a count that
+    differs). Reports the steps."""
     from holon_std.tiered.ring import Lent
 
     held, counted, fired = Lent._held, Lent._counted, collections.Counter()
 
-    def unfiltered(self, classes):
-        if self.lends is None:
-            return held(self, classes)
-        end, self.end = self.end, torch.full_like(self.end, 1 << 30)
-        try:
-            fired["steps"] += 1
-            return held(self, classes)
-        finally:
-            self.end = end
-
-    def all_picks(self, picked, classes):
-        if self.lends is None:
-            return counted(self, picked, classes)
-        end, self.end = self.end, torch.full_like(self.end, 1 << 30)
-        try:
-            return counted(self, picked, classes)
-        finally:
-            self.end = end
-    with mock.patch.object(Lent, "_held", unfiltered), mock.patch.object(Lent, "_counted", all_picks):
-        yield
+    def unfiltered(count):
+        def planted(self, *args):
+            if self.lends is None:
+                return count(self, *args)
+            right, end = count(self, *args), self.end
+            self.end = torch.full_like(end, 1 << 30)
+            try:
+                wrong = count(self, *args)
+            finally:
+                self.end = end
+            fired["counts"] += 1
+            if not torch.equal(right, wrong):
+                fired.setdefault("first bad step", self.store._step)
+            return wrong
+        return planted
+    with mock.patch.object(Lent, "_held", unfiltered(held)), mock.patch.object(Lent, "_counted", unfiltered(counted)):
+        yield fired
     print(f"plant held_unfiltered fired: {dict(fired)}", file=sys.stderr)
 
 
 @contextlib.contextmanager
-def need_graphed() -> Iterator[None]:
-    """D3: a step whose `need` returned a return keeps its graph key — the tenant forgets it answered (its `answered`
-    steps, the obligation's carry) —, so a graph replays it and its pending ranges are never applied (the store's
-    pending-range assertion must fire at its commit). Reports the steps."""
+def need_graphed() -> Iterator[collections.Counter]:
+    """D3: a decode step whose `need` returned a return keeps its graph key — the tenant forgets it answered (its
+    `answered` steps, the obligation's carry) —, so a graph replays it and its pending ranges are never applied (the
+    store's pending-range assertion must fire at its commit). Reports the steps."""
     from holon_std.tiered import tenancy
 
     pull, fired = tenancy.Tenancy.pull, collections.Counter()
 
     def planted(self, step):
         lend = pull(self, step)
-        for b, *_ in self.pending.get(step.step, ([],))[0]:
-            getattr(b.tenant.need, "__self__", None).answered.discard(step.step)
-            fired["steps"] += 1
+        if bool((step.n_query == 1).all()):
+            for b, *_ in self.pending.get(step.step, ([],))[0]:
+                getattr(b.tenant.need, "__self__", None).answered.discard(step.step)
+                fired["steps"] += 1
+                fired.setdefault("first bad step", int(step.step))
         return lend
     with mock.patch.object(tenancy.Tenancy, "pull", planted):
-        yield
+        yield fired
     print(f"plant need_graphed fired: {dict(fired)}", file=sys.stderr)
 
 

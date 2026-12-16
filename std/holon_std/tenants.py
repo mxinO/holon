@@ -9,14 +9,19 @@ protocol's contract, below). Tenants and hosts import it, never each other: whoe
 
 The protocol, version 1:
 
-- **Register** at build time: `register(name, need, unit_bytes, parts, part_bytes, pool, lend_unit=0, lend_bytes=0)`
-  gives a `Tenant`. It asks for `parts` partitions of `part_bytes` each, held between steps in `unit_bytes` pages
-  (range R), and for a range lent one step at a time of at most `lend_bytes`, in `lend_unit` units (range S; 0: none).
-  `pool` is its fallback: `{name: BuildCtx.pool keywords}`, the pools that serve where no host takes it.
+- **Register** at build time: `register(name, need, unit_bytes, parts, part_bytes, pool, lend_unit=0, lend_bytes=0,
+  units=0)` gives a `Tenant`. It asks for `parts` partitions of `part_bytes` each, held between steps in `unit_bytes`
+  pages (range R), and for a range lent one step at a time of at most `lend_bytes`, in `lend_unit` units (range S; 0:
+  none). `units`: R's pages where a layout cannot lend (unit-keyed, below: as many as the units the tenant keys them
+  by, its host pool's; 0: `parts × part_bytes` in pages). `pool` is its fallback: `{name: BuildCtx.pool keywords}`,
+  the pools that serve where no host takes it. A tenant registered after its host sized its room is an error.
 - **Need** (pull): a host calls `need(plan)` before each step's launch, with the unpadded plan. It returns None (or
   nothing) where the tenant wants nothing new, else `{"hold": {part: nbytes}, "lend": nbytes}`: each named
-  partition's held bytes after the step (more grows the hold, less returns it, 0 all of it; an unnamed partition
-  keeps its hold), and the bytes of S the step borrows (just this step; 0 or absent: none).
+  partition's held bytes from this step on (more grows the hold, less returns it, 0 all of it; an unnamed partition
+  keeps its hold), and the bytes of S the step borrows (just this step; 0 or absent: none). Grants and returns take
+  effect at the step's start (its first resolve): a returned page is not the tenant's within the step. A host calls
+  `need` only where its layout lends, not where the home is held for the layout's life (unit-keyed, below): a tenant
+  keeps no state in `need` that its planner relies on.
 - **The obligation.** A host applies grants, returns and lends in eager steps only, and a step's `before_launch`
   cannot veto graphing: so a tenant owns a planner, and its planner gives no graph key to a step for which its `need`
   answered (or for which it plans a refill of its own), carried by `plan.step` (`need` sees the unpadded plan, the
@@ -35,7 +40,8 @@ The protocol, version 1:
   preconditions it checked).
 - **Contract:** holds never change outputs. A host takes tenants only where that holds, else requests their
   fallback pools (`Tenant.fallback`) in its own `before_materialize`; a registry no host claimed requests them in
-  its own.
+  its own. A host's refusal is all or nothing (every tenant its pools, `facts["refused"]` saying why), and it lends S
+  to one tenant at most (a second lender: refused).
 """
 from __future__ import annotations
 
@@ -56,6 +62,7 @@ class Tenant:
     pool: Mapping[str, Mapping[str, Any]]
     lend_unit: int = 0
     lend_bytes: int = 0
+    units: int = 0                              # R's pages where a layout cannot lend (0: parts × part_bytes's)
     home: tuple | None = None                   # set by the host (at each materialize) or by `fallback`
     facts: dict[str, Any] = dataclasses.field(default_factory=dict)
 
@@ -71,13 +78,13 @@ class Registry:
 
     def register(self, name: str, need: Callable[[Any], Mapping[str, Any] | None], unit_bytes: int, parts: int,
                  part_bytes: int, pool: Mapping[str, Mapping[str, Any]], lend_unit: int = 0,
-                 lend_bytes: int = 0) -> Tenant:
+                 lend_bytes: int = 0, units: int = 0) -> Tenant:
         if any(t.name == name for t in self.tenants):
             raise ValueError(f"{KEY}: tenant {name!r} registered twice")
-        if unit_bytes <= 0 or parts < 0 or part_bytes < 0 or lend_bytes < 0 or (lend_bytes and lend_unit <= 0):
+        if unit_bytes <= 0 or min(parts, part_bytes, lend_bytes, units) < 0 or (lend_bytes and lend_unit <= 0):
             raise ValueError(f"{KEY}: tenant {name!r}: {parts} partitions of {part_bytes} B in {unit_bytes} B pages, "
                              f"lending {lend_bytes} B in {lend_unit} B units")
-        self.tenants.append(Tenant(name, need, unit_bytes, parts, part_bytes, pool, lend_unit, lend_bytes))
+        self.tenants.append(Tenant(name, need, unit_bytes, parts, part_bytes, pool, lend_unit, lend_bytes, units))
         return self.tenants[-1]
 
     def claim(self, host: object) -> None:

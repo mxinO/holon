@@ -3,9 +3,9 @@ arena.
 
 - **Admission** (`admit`, the store's `before_materialize`). The store hosts tenants only where holds never change
   outputs: a device-owned placement policy whose resolve lends a range (`lend_range`), inclusive tiers, the tail lent
-  (`moe.ring_lend = tail`), no CPU share (`moe.cpu_plan`), no route transform. Elsewhere it requests every tenant's
-  fallback pools (`Tenant.fallback`: all of them or none). Several tenants hold R; at most one lends S (a second
-  raises).
+  (`moe.ring_lend = tail`), no CPU share (`moe.cpu_plan`), no route transform, one tenant lending S at most.
+  Elsewhere it requests every tenant's fallback pools (`Tenant.fallback`: all of them or none). Several tenants hold
+  R.
 - **Entries.** R and S are made of entries: one slot in each role of a tail-class group (a target group whose first role
   is the tail's class), so an entry holds one expert whole and moves whole (lends, returns, admissions into an empty
   column or a victim's slots, F10's spares). Each partition of an R tenant (a tenant's partitions back to back, tenant
@@ -15,8 +15,9 @@ arena.
   runs, listed in the order a prefix of its entries completes them (pages of the tenant's own unit, counted from the
   arena's base): a hold of n pages takes the entries those pages need.
 - **Seed.** The entries' bytes are prepaid in the seed's budget (`_Budget`: each tail-class group's first items cost
-  none); a group's coldest seeded items fill its entries, the first entries a hold takes left empty on its stack
-  (bottom first).
+  none); the tail keeps the items it holds without tenants (a step lending no S lends as without them), and a
+  group's next coldest seeded items fill its entries, the first entries a hold takes left empty on its stack (bottom
+  first).
 - **A layout that cannot lend** (the startup profile's minimum, a small card) keeps R (unit-keyed) and S in the store's
   own tail, below the passes' buffers, held for its life (`_own_bytes` counts them).
 - **Pull** (`pull`, the store's `before_launch`): each tenant's `need(plan)`; a hold's growth and shrinkage as entry
@@ -58,6 +59,7 @@ class _Block:
     needs: np.ndarray | None = None
     cut: np.ndarray | None = None
     held: int = 0
+    runs: list[tuple[int, int]] = dataclasses.field(default_factory=list)     # its classes' runs, [start, end) bytes
 
     @property
     def label(self) -> str:
@@ -70,6 +72,11 @@ class _Block:
             raise RuntimeError(f"std.tenants@1: {self.label} asked {nbytes} B, its {len(self.pages)} pages hold "
                                f"{len(self.pages) * self.unit} B")
         return int(self.needs[pages - 1]) if pages > 0 else 0
+
+
+def _unit_keyed(t: tenants.Tenant) -> int:
+    """Tenant t's unit-keyed R pages (a layout that cannot lend): its units, else its partitions' bytes in pages."""
+    return t.units or -(-t.parts * t.part_bytes // t.unit_bytes)
 
 
 class Tenancy:
@@ -98,9 +105,6 @@ class Tenancy:
         self.admitted = len(self.registry.tenants)
         if not self.registry.tenants:
             return
-        lenders = [t.name for t in self.registry.tenants if t.lend_bytes]
-        if len(lenders) > 1:
-            raise RuntimeError(f"{s.name}: tenants {lenders} each lend S: one tenant a store lends it (std.tenants@1)")
         why = self._refused()
         lender = next((t for t in self.registry.tenants if t.lend_bytes), None)
         if why is None:
@@ -127,7 +131,7 @@ class Tenancy:
         if why is not None:
             self.blocks = []
         for t in self.hosted:                  # unit-keyed R and all of S, a page of slack each for its alignment
-            self.own += (-(-t.parts * t.part_bytes // t.unit_bytes) + 1) * t.unit_bytes * bool(t.parts)
+            self.own += (_unit_keyed(t) + 1) * t.unit_bytes * bool(_unit_keyed(t))
             self.own += (-(-t.lend_bytes // t.lend_unit) + 1) * t.lend_unit if t.lend_bytes else 0
         self.own = -(-self.own // s._align) * s._align
 
@@ -135,7 +139,9 @@ class Tenancy:
         """Why the store cannot host tenants (D2's preconditions), or None."""
         s, opts = self.store, self.store.ctx.options.get("plugins", {})
         cpu = any(int(x) for x in str(opts.get("moe.cpu_plan", "")).replace(",", " ").split())
-        for ok, why in ((s.policy.device_owned and callable(getattr(s.resolvers[0].resolve, "lend_range", None)),
+        lenders = [t.name for t in self.registry.tenants if t.lend_bytes]
+        for ok, why in ((len(lenders) < 2, f"tenants {lenders} each lend S: a store lends it to one"),
+                        (s.policy.device_owned and callable(getattr(s.resolvers[0].resolve, "lend_range", None)),
                          f"the placement policy {s.policy_ref} lends no range on the device (lend_range)"),
                         (not s.exclusive, "RAM holds a share of the experts (exclusive tiers)"),
                         (s.tail is not None, "no tail is lent (moe.ring_lend = tail, moe.ring_tokens)"),
@@ -169,9 +175,10 @@ class Tenancy:
         return sum(n * w for n, w in zip(self.prepaid().values(), self._widths, strict=True)) if self.blocks else 0
 
     # -- after_materialize ---------------------------------------------------------------------------------------------
-    def layout(self, budget, free: dict[str, list[int]]) -> dict[tuple[int, int], int]:
+    def layout(self, seed: list[tuple[int, int]], free: dict[str, list[int]]) -> dict[tuple[int, int], int]:
         """The entries' slots at the top of each class's cache (below the tail); `free` left each class's other cache
-        slots. Returns the seeded items the entries hold: (group, item) -> entry."""
+        slots (popped lowest first, in `seed`'s order). Returns the seeded items the entries hold: (group, item) ->
+        entry."""
         s = self.store
         classes, names = list(s.classes.values()), list(s.classes)
         tail, n_tail = s.tail
@@ -203,17 +210,26 @@ class Tenancy:
         self.entry_slots = torch.from_numpy(slots.astype(np.int32)).to(s.ctx.device)
         self.entry_group = torch.from_numpy(group).to(s.ctx.device)
         s.s_ends = torch.tensor(s_ends, device=s.ctx.device)
-        # each group's entries in the order holds take them (a block's first entries first): the coldest seeded items
-        # of the group fill its last ones; the rest stay empty, on its stack (the first taken at the bottom)
+        # The tail keeps the items it holds without tenants (the last `n_tail` seeded of its class: a step lending no
+        # S lends as without them); each group's entries, in the order holds take them (a block's first entries
+        # first), hold its next coldest seeded items in their last ones; the rest stay empty, on its stack (the first
+        # taken at the bottom)
         order = sorted(range(entries), key=lambda e: (e - self._block(e).first, e))
         seeded: dict[int, list[int]] = {g: [] for g in self.groups}
-        for g, i in budget.granted:
+        for g, i in seed:
             if g in seeded:
                 seeded[g].append(i)
+        kept, n = set(), n_tail
+        for g, i in reversed(seed):             # (the tail's slots, popped last)
+            if n <= 0:
+                break
+            if m := int((s.class_table[g] == tail).sum()):
+                kept.add((g, i))
+                n -= m
         placed, self._empties = {}, {}
         for g in self.groups:
             mine = [e for e in order if group[e] == g]
-            cold = seeded[g][::-1][:len(mine)]
+            cold = sorted(seeded[g][::-1], key=lambda i: (g, i) in kept)[:len(mine)]        # (stable: coldest first)
             k = len(mine) - len(cold)
             self._empties[g] = mine[:k]
             placed |= {(g, i): e for i, e in zip(cold, mine[k:], strict=True)}
@@ -230,10 +246,11 @@ class Tenancy:
 
     def _pages(self, b: _Block, runs: dict[int, tuple[int, list[int]]], classes: list) -> None:
         """Block b's pages: the whole pages of each class's run, by the entries they need, then class, then page."""
-        pages, needs, t = [], [], self.store.tail[0]
+        pages, needs, t, b.runs = [], [], self.store.tail[0], []
         for k, (lo, ents) in sorted(runs.items()):
             c, ents = classes[k], np.asarray(ents)
             start, end = c.at + lo * c.unit_bytes, c.at + (lo + len(ents)) * c.unit_bytes
+            b.runs.append((start, end))
             p = np.arange(-(-start // b.unit), end // b.unit)
             pages.append(p)
             needs.append(ents[((p + 1) * b.unit - 1 - start) // c.unit_bytes] + 1)
@@ -279,14 +296,28 @@ class Tenancy:
             t.home = ("arena", base, parts, lent)
             t.facts = {"tail": names[s.tail[0]], "lending": True, "pages": [len(p) for p in parts],
                        "s_units": len(lent)}
+        self._disjoint()
+
+    def _disjoint(self) -> None:
+        """R's and S's ranges (§6): every block's pages within its own runs, no two blocks' runs overlapping."""
+        s = self.store
+        spans = sorted((lo, hi, i) for i, b in enumerate(self.blocks) for lo, hi in b.runs)
+        for (_, hi, i), (lo, _, j) in zip(spans, spans[1:], strict=False):
+            if lo < hi:
+                raise RuntimeError(f"{s.name}: {self.blocks[i].label} and {self.blocks[j].label} overlap at byte {lo}")
+        for b in self.blocks:
+            lo, hi = np.array(sorted(b.runs)).T
+            at = b.pages * b.unit
+            run = np.searchsorted(lo, at, side="right") - 1
+            if (run < 0).any() or (at + b.unit > hi[run]).any():
+                raise RuntimeError(f"{s.name}: {b.label}'s pages leave its runs")
 
     def _own_homes(self, base: torch.Tensor, at: int) -> None:
         """A layout that cannot lend: R unit-keyed and S whole from the own tail's first byte `at`, held for its
         life."""
         for t in self.hosted:
             pages = np.zeros(0, dtype=np.int64)
-            if t.parts:
-                n = -(-t.parts * t.part_bytes // t.unit_bytes)
+            if n := _unit_keyed(t):
                 pages = np.arange(-(-at // t.unit_bytes), -(-at // t.unit_bytes) + n, dtype=np.int64)
                 at += (n + 1) * t.unit_bytes
             units = np.zeros(0, dtype=np.int64)
@@ -354,7 +385,7 @@ class Tenancy:
         at = (s.n_empty[:, None] + mine.cumsum(1) - 1).gather(0, g[None])[0]
         s.empty[g, :, at] = slots
         s.n_empty += mine.sum(1).int()
-        self._log(mine, UNHOLD, slots[:, 0].expand(len(mine), -1))
+        s.record(mine, UNHOLD, slots[:, 0].expand(len(mine), -1))
 
     def _grant(self, lo: int, hi: int) -> None:
         """The tail's class's slots [lo, hi), entries of R: their experts evicted whole, their empty entries taken off
@@ -363,11 +394,11 @@ class Tenancy:
         res, classes, t = s.residency.device, s._class_index, s.tail[0]
         picked = s.resolvers[0].resolve.lend_range(t, lo, hi, res, classes, s.limits, **s.state)
         groups, items = picked.shape
-        self._log(picked, HOLD, torch.arange(items, device=res.device).expand(groups, items))
+        s.record(picked, HOLD, torch.arange(items, device=res.device).expand(groups, items))
         res.masked_fill_(picked[..., None], -1)
         first, live = s.empty[:, 0], torch.arange(items, device=res.device) < s.n_empty[:, None]
         take = live & (first >= lo) & (first < hi) & (classes[:, :1] == t)
-        self._log(take, TAKE, first)
+        s.record(take, TAKE, first)
         keep = live & ~take
         at = torch.where(keep, keep.cumsum(1) - 1, items)[:, None, :].expand_as(s.empty)
         stacks = torch.cat([s.empty, s.empty[..., :1]], 2)
@@ -375,20 +406,6 @@ class Tenancy:
         s.n_empty.copy_(keep.sum(1))
         mapped = ((res >= lo) & (res < hi) & (classes == t)[:, None, :]).any()
         s.errors.bitwise_or_(mapped.int() * GRANT)
-
-    def _log(self, mask: torch.Tensor, a: int, b: torch.Tensor) -> None:
-        """Records (group, a, b) of each group's `mask` [G, N], in order, after its records so far."""
-        s = self.store
-        groups, n = mask.shape
-        sink = s.delta.shape[1]
-        at = (s.n_delta[:, None] + mask.cumsum(1) - 1).long()
-        at = torch.where(mask & (at < sink), at, sink)
-        g = torch.arange(groups, device=mask.device)[:, None].expand(groups, n)
-        s._log.view(-1, 3).index_copy_(0, (g * (sink + 1) + at).reshape(-1),
-                                       torch.stack([g, torch.full_like(g, a), b.long()], -1).reshape(-1, 3).int())
-        count = mask.sum(1).int()
-        s.errors.bitwise_or_(((s.n_delta + count) > sink).any().int() * 2)
-        s.n_delta += count
 
     # -- after_commit --------------------------------------------------------------------------------------------------
     def commit(self, step: int, errors: int) -> None:
@@ -422,7 +439,9 @@ class Tenancy:
         mirror, held_by = s.residency, {}
         empty, n_empty = telemetry["empty"].numpy(), telemetry["n_empty"].numpy()
         for g in range(len(n_empty)):
-            if not (np.array_equal(mirror.host[g], telemetry["map"][g].numpy()) and len(mirror.empty[g]) == n_empty[g]
+            host, device = mirror.host[g], telemetry["map"][g].numpy()
+            spare = (device < 0).all(-1) & (host >= 0).all(-1)     # (a policy's spare: its owner stays mapped there
+            if not (np.array_equal(host[~spare], device[~spare]) and len(mirror.empty[g]) == n_empty[g]   # on the host)
                     and all((x == empty[g, :, j]).all() for j, x in enumerate(mirror.empty[g]))):
                 raise RuntimeError(f"{s.name}: step {step}: group {g}'s host mirror is not its device map and stack "
                                    f"({len(mirror.empty[g])} entries stacked, the device's {n_empty[g]})")

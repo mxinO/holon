@@ -629,9 +629,9 @@ class _Mirror:
         self.kv, self.copy, self.tags, self.seen = kv, {}, {}, {}
 
     def check(self, pages, slot, n):
-        if pages.epochs[slot] == self.seen.get(slot):
+        if pages.host_epoch[slot] == self.seen.get(slot):
             return []
-        self.seen[slot] = pages.epochs[slot]
+        self.seen[slot] = pages.host_epoch[slot]
         stale = [int(u) for u in pages.host_table[slot, :-(-n // PAGE)] if self.tags.get(u) != pages.generations[u]]
         for u in stale:
             self.copy[u], self.tags[u] = self.kv.units()[0, u].clone(), pages.generations[u]
@@ -740,9 +740,10 @@ def test_a_rows_epoch_changes_where_the_core_may_load_under_it_and_reaches_the_d
     """A row's epoch changes at every materialize, on its slot's next request, on a publish that swaps its columns and
     on a promote into place — the last without a table write —, and on nothing else; a bump reaches the device through
     the step that follows, whichever of the executor's two uploaders the steps after it take. Tables upload only
-    the entries written since the last upload. A unit's generation (`Pages.generations`, beside the host epochs)
-    moves where it gets a new owner or a promote loads into it, so a toy planner copying units refreshes exactly
-    those: none for columns swapped onto units it holds, a reused id (ABA), the units promoted into place."""
+    the entries written since the last upload. A unit's generation (`Pages.generations`, beside the host epochs,
+    `Pages.host_epoch`) moves where it gets a new owner or a promote loads into it, so a toy planner copying units
+    refreshes exactly those: none for columns swapped onto units it holds, a reused id (ABA), the units promoted into
+    place."""
     from holon.core.inputs import Uploader
 
     state, ledger, deferred, tier = _tiered()
@@ -759,7 +760,7 @@ def test_a_rows_epoch_changes_where_the_core_may_load_under_it_and_reaches_the_d
     _run_through(state, ledger, b, 8)                        # its block 0 takes a's units: its columns swapped
     epochs, staged, pages = _upload(state, big)
     assert (epochs, staged) == ([1, 2, 1, 1], {"pages.epoch": 4, "kv.table.data": 2, "kv.table.index": 2})
-    assert not pages.epochs.flags.writeable and not pages.generations.flags.writeable
+    assert not pages.host_epoch.flags.writeable and not pages.generations.flags.writeable
     assert mirror.check(pages, b.slot, 8) == [] and mirror.holds(state, b, 8)          # rechecked: a's units, kept
     tagged = set(mirror.tags)
     state.release(a)

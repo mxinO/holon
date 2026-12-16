@@ -7,6 +7,7 @@ invariants (`_bytes_exact`, `_held_once`,
 import collections
 import contextlib
 import math
+import re
 from unittest import mock
 
 import gguf
@@ -361,13 +362,14 @@ class _Toy:
     each page a hold gains and each S unit the step borrows. It gives no graph key to a step its `need` answered
     (`answered`, read by `_toy_tenant`'s `_graph_key`)."""
 
-    def __init__(self, ctx, part: int, lend: int, unit: int = 2048, name: str = "toy") -> None:
+    def __init__(self, ctx, part: int, lend: int, unit: int = 2048, name: str = "toy", units: int = 0) -> None:
         from holon_std import tenants
         self.part, self.lend, self.unit, self.s_unit = part, lend, unit, 1088
         pools = {f"{name}.r": dict(unit_bytes=self.unit, min_units=2 * -(-part // self.unit)),
                  f"{name}.s": dict(unit_bytes=self.s_unit, min_units=max(1, -(-lend // self.s_unit)))}
         self.tenant = tenants.registry(ctx).register(name, self.need, self.unit, 2, part, pools,
-                                                     lend_unit=self.s_unit * bool(lend), lend_bytes=lend)
+                                                     lend_unit=self.s_unit * bool(lend), lend_bytes=lend,
+                                                     units=units)
         self.answered: set[int] = set()
         self.holds, self.written, self.lent, self.home = [0, 0], {}, {}, None
         self.steps = collections.Counter()
@@ -399,7 +401,9 @@ class _Toy:
                 self.written[int(page)] = (s * 7 + int(page)) % 251 + 1
             self.steps["grow" if n > self.holds[p] else "return"] += n != self.holds[p]
         self.holds = holds
-        lend = (self.lend if s % 2 else self.lend // 3) if prompt else self.lend // 2 if s % 7 == 3 else 0
+        # (every third decode step lends S too: some of them admit experts, which a step lending S only must keep
+        # off its empty entries — `staging_lend_unborrowed`)
+        lend = (self.lend if s % 2 else self.lend // 3) if prompt else self.lend // 2 if s % 3 == 1 else 0
         self.lent = {int(u): (s * 5 + int(u)) % 251 + 1 for u in home[3][:-(-lend // self.s_unit)]} if lend else {}
         for unit, values in ((self.unit, self.written), (self.s_unit, self.lent)):
             if values:
@@ -418,7 +422,7 @@ class _Toy:
 
 
 @contextlib.contextmanager
-def _toy_tenant(part: int, lend: int, also: tuple[int, int, int] | None = None):
+def _toy_tenant(part: int, lend: int, also: tuple[int, int, int] | None = None, units: int = 0):
     """Engines built inside host a `_Toy` (registered as their tiered store is made; `also`: another first, of (part,
     lend, unit) — QSA's shape, R tenants of their own units beside the one lending S); a step one answered has no graph
     key (the tenant's planner's obligation, `std.tenants@1`). Yields the toys made (the last: the first kind's)."""
@@ -431,7 +435,7 @@ def _toy_tenant(part: int, lend: int, also: tuple[int, int, int] | None = None):
         init(self, ctx, **kw)
         if also is not None:
             toys.append(_Toy(ctx, *also, name="toy.also"))
-        toys.append(_Toy(ctx, part, lend))
+        toys.append(_Toy(ctx, part, lend, units=units))
 
     def keyed(self, ctx, width):
         if any(int(ctx.batch.plan.step) in toy.answered for toy in toys):
@@ -442,10 +446,12 @@ def _toy_tenant(part: int, lend: int, also: tuple[int, int, int] | None = None):
 
 
 def _stacks_mirrored(store) -> bool:
-    """The host mirror's empty stacks and map are the device's (an idle engine)."""
+    """The host mirror's empty stacks and map are the device's (an idle engine; F10's spares' owners, unmapped on the
+    device, stay mapped on the host)."""
     n_empty, empty = store.n_empty.cpu().numpy(), store.empty.cpu().numpy()
-    mirror = store.residency
-    return np.array_equal(mirror.host, store.residency.device.cpu().numpy()) and all(
+    mirror, device = store.residency, store.residency.device.cpu().numpy()
+    spare = (device < 0).all(-1) & (mirror.host >= 0).all(-1)
+    return np.array_equal(mirror.host[~spare], device[~spare]) and all(
         len(mirror.empty[g]) == n_empty[g] and all((x == empty[g, :, j]).all() for j, x in enumerate(mirror.empty[g]))
         for g in range(len(n_empty)))
 
@@ -473,10 +479,11 @@ def _tenant_layout(store) -> None:
 
 
 # §6's plants of the store's tenancy (docs/dev/v1-arena-tables.md) and what catches each: a grant leaving an expert
-# mapped its errors bit, S over R the tenant's bytes, a graphed step with pending ranges (GPU) the store's assertion,
-# the rest the invariants (`tenancy.DEBUG`; under overlap the next step's launch, the tenant's check of its bytes,
-# may come before the bad step's commit)
-TENANT_PLANTS = {"arena_hold_keeps_expert": "a grant left an expert mapped", "staging_over_r": "page lost its bytes",
+# mapped its errors bit, S over R the structural check at the seed, a graphed step with pending ranges (GPU) the
+# store's assertion, the rest the invariants (`tenancy.DEBUG`; under overlap the next step's launch, the tenant's
+# check of its bytes, may come before the bad step's commit)
+TENANT_PLANTS = {"arena_hold_keeps_expert": "a grant left an expert mapped",
+                 "staging_over_r": "S's pages leave its runs",
                  "staging_lend_unborrowed": "host mirror is not its device map and stack|page lost its bytes",
                  "staging_down_pooled": "pool holds a held or lent tenant slot",
                  "held_unfiltered": "its pool holds \\[",
@@ -486,12 +493,27 @@ TENANT_PLANTS = {"arena_hold_keeps_expert": "a grant left an expert mapped", "st
 @contextlib.contextmanager
 def _planted_tenancy(plant: str | None):
     """Engines built inside: the tenancy's invariants checked every step (none planted, or a plant they catch); `plant`
-    planted, the serving inside must raise what catches it."""
+    planted, the serving inside must raise what catches it, at the plant's first bad step (the step a message names,
+    else the store's last launched) or the next launch's check — a layout's plant as the store is seeded, no step."""
     from holon_judge import planted
     from holon_std.tiered import tenancy
 
     debug = plant not in ("arena_hold_keeps_expert", "staging_over_r", "need_graphed")
-    with mock.patch.object(tenancy, "DEBUG", debug), planted.PLANTS[plant]() if plant else contextlib.nullcontext(), \
-            pytest.raises((AssertionError, RuntimeError), match=TENANT_PLANTS[plant]) if plant else \
-            contextlib.nullcontext():
-        yield
+    init, stores = tenancy.Tenancy.__init__, []
+
+    def made(self, store, ctx):
+        init(self, store, ctx)
+        stores.append(store)
+    with mock.patch.object(tenancy, "DEBUG", debug), mock.patch.object(tenancy.Tenancy, "__init__", made), \
+            planted.PLANTS[plant]() if plant else contextlib.nullcontext() as fired:
+        if plant is None:
+            yield
+            return
+        with pytest.raises((AssertionError, RuntimeError), match=TENANT_PLANTS[plant]) as caught:
+            yield
+    first, named = fired.get("first bad step"), re.search(r"step (\d+)", str(caught.value))
+    if first is None:                           # (a layout's plant: refused as it is seeded)
+        assert stores[-1]._step < 0, (plant, dict(fired))
+        return
+    at = int(named.group(1)) if named else stores[-1]._step
+    assert first <= at <= first + 1, (plant, dict(fired), at)

@@ -243,7 +243,7 @@ dataclass Pages
   #4 write_index: torch.Tensor
   #5 epoch: torch.Tensor | None = None
   #6 generations: np.ndarray | None = None
-  #7 epochs: np.ndarray | None = None
+  #7 host_epoch: np.ndarray | None = None
 const ParseEvent = holon.api.frontend.Text | holon.api.frontend.Reasoning | holon.api.frontend.ToolCallStart | holon.api.frontend.ToolArgsDelta | holon.api.frontend.ToolCallEnd
 dataclass Payload frozen
   #0 units: tuple[int, ...]
