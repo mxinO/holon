@@ -274,7 +274,10 @@ mean) and the RTX 4090's 1K rule. Bar 3b's 0.985 follows from the ruling on cros
     test covers it. A planner-less tenant would need an optional `graphable(plan)` on shared objects (§9).
   - `pool` is the fallback pool spec (D1).
   - `tenant.home` is read lazily at the tenant's first launch (B-N2: QSA's `after_materialize` may run before the
-    store's). Its value is either `("arena", base, part_pages, s_units)` or `("pool", pool)`.
+    store's). Its value is either `("arena", pool, part_pages, s_units)` (the arena's `Pool`, viewed at each launch)
+    or `("pool", pools)`. Neither holds a view of the pool's bytes, nor does a tenant keep one between steps: the
+    start sizes the pools once the warm-up's minimum pools are freed, and a view kept then pinned the minimum arena
+    (2.9 GiB on an emulated RTX 5080), which the start counted as used.
   - `facts` = {tail class, R's and S's bytes per class, the preconditions met}.
   - Contract: **holds never change outputs.**
 - **Preconditions.** The store accepts tenants only where that contract holds:
