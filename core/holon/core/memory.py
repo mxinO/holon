@@ -42,9 +42,6 @@ class Pool:
 
     def _set(self, capacity: int) -> None:
         self._views: dict[tuple, torch.Tensor] = {}       # `device_view`'s, gone with the buffer they view
-        # its memory goes now, whatever views of it outlive it (but where numpy shares it: a CPU kernel's arguments)
-        if self.buffer is not None and not self.host and self.buffer.untyped_storage().resizable():
-            self.buffer.untyped_storage().resize_(0)
         self.capacity = capacity
         nbytes = capacity * self.unit_bytes
         self.buffer = (None if not nbytes else platform.host_memory(nbytes, self.device, self.mapped) if self.host

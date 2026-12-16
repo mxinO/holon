@@ -245,22 +245,6 @@ def test_fill_pools_grow_by_priority_past_the_paged_floor(budget, sizes):
 
 
 @pytest.mark.parametrize("device", ["cpu", pytest.param("cuda", marks=CUDA)])
-def test_a_device_pools_memory_goes_at_the_free_whatever_views_of_it_outlive_it(device):
-    """The start measures the free memory right after freeing the minimum pools: a view a plugin kept of a device
-    pool's buffer (a tenant's of the minimum arena) must not keep its memory through that free. A buffer numpy shares
-    (a CPU kernel's arguments: its storage then fixed) is freed as before, with its last view."""
-    ledger = Ledger(torch.device(device), host_memory=1 << 20)
-    dev = ledger.plugin_pool("dev", unit_bytes=4096, min_units=4)
-    shared = ledger.plugin_pool("shared", unit_bytes=4096, min_units=4)
-    ledger.materialize(None)
-    kept = dev.buffer[4096:]
-    if device == "cpu":
-        shared.buffer.numpy()
-    ledger.free()
-    assert kept.untyped_storage().nbytes() == 0
-
-
-@pytest.mark.parametrize("device", ["cpu", pytest.param("cuda", marks=CUDA)])
 def test_units_demoted_to_host_and_back_are_bitwise_and_a_late_copy_stalls_its_step(device):
     """S2: MemOps between device and host pools (two segments a unit) on the copy stream — after a step's work,
     without blocking the host, landing by a later step's launch, which waits for a late copy rather than reading what
