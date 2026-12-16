@@ -74,9 +74,21 @@ class _Block:
         return int(self.needs[pages - 1]) if pages > 0 else 0
 
 
+def _spare_owners(telemetry, g: int, host: np.ndarray, device: np.ndarray) -> np.ndarray:
+    """Group g's items a policy's spare owns (F10, `moe_resolve.promote@1`'s `spare`: owner + 1, then its slots), as
+    the step left them: unmapped on the device, still mapped on the host there; none under a policy without spares."""
+    owned = np.zeros(len(host), dtype=bool)
+    if (spare := telemetry.get("spare")) is not None:
+        owners = spare[g, :, 0].numpy()
+        owned[owners[owners > 0] - 1] = True
+    return owned & (device < 0).all(-1) & (host >= 0).all(-1)
+
+
 def _unit_keyed(t: tenants.Tenant) -> int:
-    """Tenant t's unit-keyed R pages (a layout that cannot lend): its units, else its partitions' bytes in pages."""
-    return t.units or -(-t.parts * t.part_bytes // t.unit_bytes)
+    """Tenant t's unit-keyed R pages (a layout that cannot lend): its partitions' bytes in pages and two more — a
+    page of slack and a pool's null unit (`std.tenants@1`: a host pool keyed by them rounds its tokens up)."""
+    n = -(-t.parts * t.part_bytes // t.unit_bytes)
+    return n + 2 if n else 0
 
 
 class Tenancy:
@@ -440,8 +452,8 @@ class Tenancy:
         empty, n_empty = telemetry["empty"].numpy(), telemetry["n_empty"].numpy()
         for g in range(len(n_empty)):
             host, device = mirror.host[g], telemetry["map"][g].numpy()
-            spare = (device < 0).all(-1) & (host >= 0).all(-1)     # (a policy's spare: its owner stays mapped there
-            if not (np.array_equal(host[~spare], device[~spare]) and len(mirror.empty[g]) == n_empty[g]   # on the host)
+            spare = _spare_owners(telemetry, g, host, device)
+            if not (np.array_equal(host[~spare], device[~spare]) and len(mirror.empty[g]) == n_empty[g]
                     and all((x == empty[g, :, j]).all() for j, x in enumerate(mirror.empty[g]))):
                 raise RuntimeError(f"{s.name}: step {step}: group {g}'s host mirror is not its device map and stack "
                                    f"({len(mirror.empty[g])} entries stacked, the device's {n_empty[g]})")
