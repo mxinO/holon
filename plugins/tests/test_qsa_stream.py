@@ -282,7 +282,7 @@ def _mirror_ok(m, plan) -> int:
         assert (m.tags[pages] == np.stack([held, gens[held]], axis=1)).all(), (m.group, slot, start)
         for c in range(-(-done // m.blocks)):
             k = min(done - c * m.blocks, m.blocks)
-            mirrored = m.view[int(pages[c])].view(m.layers, m.blocks, -1)[:, :k]
+            mirrored = m.view[int(pages[c])].view(m.layers, m.blocks, -1)[:, :k].cpu()    # (a GPU harness's too)
             assert torch.equal(mirrored, host[int(held[c]), :, :k]), (m.group, slot, start, c)
             n += 1
     return n

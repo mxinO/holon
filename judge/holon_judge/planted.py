@@ -389,13 +389,16 @@ def qsa_mirror(name: str) -> Iterator[None]:
         check = mirror.Mirror._check
 
         def planted(self, slot, start, end, table, gens, *a):
-            tags = self.tags
-            now = gens[np.maximum(tags[:, 0], 0)].astype(np.int64)
-            stale = (tags[:, 0] >= 0) & (tags[:, 1] != now)
-            if stale.any():
-                fired["pages"] += int(stale.sum())
-                tags[stale, 1] = now[stale]
-            return check(self, slot, start, end, table, gens, *a)
+            kept = self.tags.copy(), dict(self.rows), dict(self.counts)
+            due = len(check(self, slot, start, end, table, gens, *a))       # the refills the rule finds …
+            self.tags[:], self.rows, self.counts = kept
+            now = gens[np.maximum(self.tags[:, 0], 0)].astype(np.int64)
+            stale = (self.tags[:, 0] >= 0) & (self.tags[:, 1] != now)
+            self.tags[stale, 1] = now[stale]                                 # … skipped, ids compared only
+            out = check(self, slot, start, end, table, gens, *a)
+            if due > len(out):
+                fired["pages"] += due - len(out)
+            return out
     elif name == "mirror_write_host_only":
         target, method = units.QSA, "_write_index"
         write = units.QSA._write_index
