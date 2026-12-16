@@ -101,7 +101,7 @@ class Mirror:
     def after_materialize(self, ctx) -> None:
         """Tags and parked partitions cleared (a materialize replaces the buffers); the home read again."""
         self.home = self.view = self.map = self.table = None
-        self.version, self.built = 0, -1           # the partitions' version (`_resize`, `_take`, `_park`), the table's
+        self.built = None                       # the partitions' (row, held) the mirror table was last built from
         self.parts: list[_Part] = []
         self.rows: dict[int, _Row] = {}
         self.tags: np.ndarray | None = None
@@ -183,14 +183,13 @@ class Mirror:
         return {"hold": {i: n * self.unit for i, n in holds.items()}}
 
     def _park(self, i: int) -> None:
-        self.version += 1
         self.rows.pop(self.parts[i].row, None)
         self.parts[i].row = None
         self.counts["parks"] += 1
 
     def _resize(self, i: int, pages: int) -> int:
         """Partition i holds its first `pages` pages from this step; the pages it gives back lose their tags."""
-        p, self.version = self.parts[i], self.version + 1
+        p = self.parts[i]
         self.tags[p.pages[pages:p.held]] = -1
         p.held, p.wrote = pages, min(p.wrote, pages)
         return pages
@@ -211,8 +210,7 @@ class Mirror:
             n = min(written, p.held)
             same = (self.tags[p.pages[:n], 0] == units[:n]) & (self.tags[p.pages[:n], 1] == now[:n])
             return int(same.sum()) if n and same[0] else 0
-        best, self.version = max(free, key=lambda i: (matching(i), self.parts[i].held == 0, -self.parts[i].used)), \
-            self.version + 1
+        best = max(free, key=lambda i: (matching(i), self.parts[i].held == 0, -self.parts[i].used))
         if matching(best):
             self.counts["resumes"] += 1
         elif self.parts[best].held:             # another conversation's parked pages: all stale
@@ -283,9 +281,10 @@ class Mirror:
             self.table = self.ctx.static(f"std.mixers.qsa.mirror_table[{self.group}]", shape, torch.int32)
             self.table.fill_(-1)
             self.shadow = np.full(shape, -1, dtype=np.int32)
-        if self.map is None and self.built == self.version:   # partitions unchanged since the last table
+        built = None if self.map is not None else tuple((p.row, p.held) for p in self.parts)
+        if built is not None and built == self.built:         # partitions unchanged since the last table
             return self.table
-        self.built, want = self.version, np.full_like(self.shadow, -1)
+        self.built, want = built, np.full_like(self.shadow, -1)
         if self.map is not None:
             for slot in set(plan.slots.tolist()) - {self.slots}:
                 units = self.live[0][slot].astype(np.int64)

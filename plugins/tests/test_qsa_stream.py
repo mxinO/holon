@@ -418,6 +418,8 @@ def traced(model):
     """The engines through the trace in step: their recorders and budgets, by name."""
     built = {name: _build(model, name) for name in ENGINES}
     runs = {name: _Recorder(engine) for name, (engine, _) in built.items()}
+    steps = runs["arena"].steps = _Steps()                         # (S's lends by the store's mode)
+    steps.attach(built["arena"][0])
     try:
         _trace(list(runs.values()))
         yield runs, {name: budget for name, (_, budget) in built.items()}
@@ -455,6 +457,7 @@ def test_streamed_is_bitwise_resident_through_the_trace(traced):
     lends = sum(n for k, n in stats.items() if k.startswith("std.mixers.qsa.staging[") and k.endswith(".lends"))
     assert all(mirror[k] for k in ("grows", "parks", "resumes", "returns")), mirror
     assert store.tenancy.lending and all(store.tenancy.counts.values()) and lends > 0, (store.tenancy.counts, lends)
+    assert runs["arena"].steps.lends[None] > 0, runs["arena"].steps.lends     # S lent in the store's mode None
     assert _stacks_mirrored(store)                                  # the host mirror is the device's (idle now)
     assert all(dma[f"{g}.{k}_steps"] for g in ("kv", "idx_raw") for k in ("dma", "sm")) and dma["mtp.kv.dma_steps"], dma
 
