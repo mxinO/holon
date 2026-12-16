@@ -53,7 +53,7 @@ def paired_moe(tmp_path_factory):
     return path / "moe.gguf", prompts, _served(_engine(path / "moe.gguf", state_memory=1 << 24), prompts)
 
 
-@pytest.mark.parametrize("policy", ["placement.lfu@1", "placement.promote@1"])
+@pytest.mark.parametrize("policy", ["placement.lfu@1", pytest.param("placement.promote@1", marks=pytest.mark.slow)])
 def test_a_tenant_holds_and_borrows_arena_entries_and_the_outputs_stay_bitwise(paired_moe, policy):
     """D2, D3, D6: a toy tenant's two partitions grow, shrink and return, its S is lent in ring, staging and decode
     steps (mode None: call 0 only), under F11 and under F10 (a grant releases its range's spares, `lend_range`); every
@@ -95,8 +95,8 @@ def test_a_tenant_holds_and_borrows_arena_entries_and_the_outputs_stay_bitwise(p
     assert all(store.tenancy.counts.values()), store.tenancy.counts
 
 
-@pytest.mark.parametrize("policy, memory, tokens, lends", [      # (promote's: also the holds test's; the stage case's
-    ("lfu", 1 << 24, 10, True), ("lfu", 1_555_000, 256, True),       # floor: also `lend_room`'s unit test)
+@pytest.mark.parametrize("policy, memory, tokens, lends", [   # (the stage case's floor: also lend_room's unit test)
+    ("lfu", 1_555_000, 256, True), pytest.param("lfu", 1 << 24, 10, True, marks=pytest.mark.slow),
     pytest.param("promote", 1_180_000, 10, True, marks=pytest.mark.slow),
     pytest.param("lfu", 1_550_000, 256, False, marks=pytest.mark.slow)])
 def test_a_step_lending_s_stages_a_pass_whatever_the_policy_ranks_coldest(paired_moe, policy, memory, tokens, lends):

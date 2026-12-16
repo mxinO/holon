@@ -564,7 +564,8 @@ parked holds until the next request; if that request is short, its admission ret
   - The rule becomes: the device paged pools' tokens, **or the paged floor (`paged_min_tokens`) where there is
     none**. It names no kind. As built (Q 19): the device term rounds down to the prefix block (a pool keyed by the
     host units never has fewer pages than real units), and a device paged pool's least and the paged floor round up
-    to it, so H never falls below a request; no start is refused for it.
+    to it, so H never falls below a request (under `clamp_context`, which sizes the least for the profiled step, the
+    start clamps to what the pools hold); no start is refused for it.
   - `paged_min_tokens` is not planned (`plans.py:45-46`), so H follows the user's setting, which is the user's knob
     for host prefix capacity.
   - Toy proof: `core/tests/test_payloads.py`.
@@ -664,7 +665,7 @@ parked holds until the next request; if that request is short, its admission ret
   silent wrong read; every test exercises the assertion's path through a plant (§6).
 
 **As built (steps 1–4).** The builders' deviations, in full: the store's side `local/tmp/bundle-b/bstore/deviations.md`
-(S 1–20), QSA's `local/tmp/bundle-b/bqsa/deviations.md` (Q 1–22). Those that change the design:
+(S 1–20), QSA's `local/tmp/bundle-b/bqsa/deviations.md` (Q 1–25). Those that change the design:
 - **S 1.** `register` also takes S's unit and bytes (`lend_unit`, `lend_bytes`); `pool` is a mapping of fallback
   pools; a non-lending layout's home is one unit-keyed page array.
 - **S 2.** `std.tenants@1` is a std library module (`std/holon_std/tenants.py`), outside every unit; a host claims
@@ -694,7 +695,7 @@ parked holds until the next request; if that request is short, its admission ret
   once; a refill found rechecks every row, and the step loses its graph key).
 - **Q 8.** `kernel.qsa_index@2` is dropped from the providers.
 - **Q 14.** Unit-keyed homes keep no planner state in `need`; in lending layouts `need` runs every step.
-- **Q 19.** Core `_pin_paged` rounds only real device paged pools' minimum down to the block. Step 4 (panel B): where
+- **Q 19, Q 23.** Core `_pin_paged` rounds only real device paged pools' minimum down to the block. Step 4 (panel B): where
   host-placed paged state exists, a device paged pool's least and the sizing's paged floor are in whole blocks, so
   the round-down never falls below the rows, and the step-2 `OutOfUnits` is gone (under `clamp_context`, which
   sizes the least for the profiled step, the start clamps to what the pools hold).
@@ -703,9 +704,11 @@ parked holds until the next request; if that request is short, its admission ret
   view pins the startup profile's minimum arena through the start's free. The core shrink tried for that (d69b3a11)
   is reverted: on the emulated RTX 5080 the start sizes as main without it (state 12.29 GiB at 131,072 and 12.27 at
   262,144, against main's 12.27 / 12.17; the arena lends at both). Every CPU QSA build scans for holders of a freed
-  pool, own-tail homes included.
+  pool (own pool and lending arena homes), and the toy tenant's own-tail engines do over a re-materialize (Q 24).
+- **Q 24.** The own-tail home's holder pin is the toy tenant's CPU test (a re-materialize under the scan), not a
+  QSA build; the GPU's start-sizing parity test is `slow`.
 
-The rest (S 11, 14, 16, 17; Q 9–12, 15–18) are tests, plants and helpers.
+The rest (S 11, 14, 16, 17; Q 9–12, 15–18, 25) are tests, plants and helpers, and Q 25 bar 9's new-id time.
 
 ## 5. Seams
 

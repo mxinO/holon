@@ -461,6 +461,30 @@ def test_streamed_is_bitwise_resident_through_the_trace(traced):
     assert runs["arena"].steps.lends[None] > 0, runs["arena"].steps.lends     # S lent in the store's mode None
     assert _stacks_mirrored(store)                                  # the host mirror is the device's (idle now)
     assert all(dma[f"{g}.{k}_steps"] for g in ("kv", "idx_raw") for k in ("dma", "sm")) and dma["mtp.kv.dma_steps"], dma
+    _shipped_locks_key_every_host_unit(arena)
+
+
+def _shipped_locks_key_every_host_unit(engine) -> None:
+    """No shipped QSA lock (the qwen4_exp plugin's: Qwen4, Qwen3.8-Flash-Next; each card's latest) can hit the stop
+    `test_a_unit_keyed_arena_home_short_of_the_host_units_is_refused` pins: its host units — H at most `max_seqs ×
+    max_model_len` rounded up to the core block (the prefix index's lcm of the paged pages and the specs' alignments,
+    the tiny Qwen4's: the same plugin), plus the null unit — fit the unit-keyed own-tail R the store sizes for the
+    mirror (`engine`: the trace's arena engine)."""
+    page = next(p.mirror.page for p in engine.executor.planners.values() if isinstance(p, units.MirrorPlanner))
+    block = engine.state.index.block
+    plans = pathlib.Path(__file__).resolve().parents[2] / "plans"
+    dirs = {p.parent for pattern in ("*/Qwen4-*/*/*/*/*.lock", "*/Qwen3.8-Flash-Next-*/*/*/*/*.lock")
+            for p in plans.glob(pattern)}
+    assert len(dirs) >= 6, dirs                             # (the four cards' Qwen4 locks, both Flash-Next locks)
+    for d in dirs:
+        lock = max(d.glob("*.lock"), key=lambda p: int(p.stem))
+        cfg = tomllib.loads(lock.read_text())["engine"]
+        assert cfg["page_size"] == engine.cfg.page_size, lock         # (the block's page: the tiny one's)
+        tokens = cfg["max_seqs"] * cfg["max_model_len"]
+        host = -(-tokens // block) * block // page + 1
+        r = tenancy._unit_keyed(tenants.Tenant("qsa.mirror[idx]", None, 1, cfg["max_seqs"],
+                                               -(-cfg["max_model_len"] // page), {}))    # (Mirror's registration)
+        assert host <= r, (lock, host, r)
 
 
 class _Diverged(AssertionError):
@@ -664,27 +688,3 @@ def test_a_named_rope_table_left_unfilled_is_refused(model):
     with mock.patch.object(Rope, "fusion_facts", lambda self: {"cos_sin": "test.unfilled_cos_sin"}), \
             pytest.raises(ValueError, match="is not filled"):
         _build(model, "device")
-
-
-def test_every_shipped_lock_keys_every_host_unit(model):
-    """No shipped QSA lock (the qwen4_exp plugin's: Qwen4, Qwen3.8-Flash-Next; each card's latest) can hit the stop
-    above: its host units — H at most `max_seqs × max_model_len` rounded up to the core block (the prefix index's
-    lcm of the paged pages and the specs' alignments, the tiny Qwen4's: the same plugin), plus the null unit — fit
-    the unit-keyed own-tail R the store sizes for the mirror."""
-    mode, plugins, over = ENGINES["arena"]
-    engine = Engine(_config(model, mode, 64 << 20, plugins, **over))    # (its own: the trace's may be another worker's)
-    page = next(p.mirror.page for p in engine.executor.planners.values() if isinstance(p, units.MirrorPlanner))
-    block = engine.state.index.block
-    plans = pathlib.Path(__file__).resolve().parents[2] / "plans"
-    dirs = {p.parent for pattern in ("*/Qwen4-*/*/*/*/*.lock", "*/Qwen3.8-Flash-Next-*/*/*/*/*.lock")
-            for p in plans.glob(pattern)}
-    assert len(dirs) >= 6, dirs                             # (the four cards' Qwen4 locks, both Flash-Next locks)
-    for d in dirs:
-        lock = max(d.glob("*.lock"), key=lambda p: int(p.stem))
-        cfg = tomllib.loads(lock.read_text())["engine"]
-        assert cfg["page_size"] == engine.cfg.page_size, lock         # (the block's page: the tiny one's)
-        tokens = cfg["max_seqs"] * cfg["max_model_len"]
-        host = -(-tokens // block) * block // page + 1
-        r = tenancy._unit_keyed(tenants.Tenant("qsa.mirror[idx]", None, 1, cfg["max_seqs"],
-                                               -(-cfg["max_model_len"] // page), {}))    # (Mirror's registration)
-        assert host <= r, (lock, host, r)

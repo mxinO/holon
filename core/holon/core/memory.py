@@ -247,7 +247,8 @@ class Ledger:
     host_fit: dict[str, int] = dataclasses.field(default_factory=dict)   # the terms sizing it (the final pin's)
 
     def paged_units(self, tokens_per_unit: int, block: int = 1) -> int:
-        """The least units a paged pool holds: `rows`, each in whole units (and `block`s)."""
+        """The least units a paged pool holds: `rows`, each in whole units (and `block`s). Where host-placed paged
+        state exists, a device paged pool's `min_units` is that in whole blocks from the first materialize on."""
         step = math.lcm(tokens_per_unit, block)
         return sum(-(-r // step) * step for r in self.rows) // tokens_per_unit
 
