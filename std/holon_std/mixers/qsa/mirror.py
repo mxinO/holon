@@ -7,7 +7,8 @@ tenant of its own (its pages are its host units' size):
 - **partitions** (an arena that lends): `max_seqs` partitions, each a list of mirror pages; a row whose end passes the
   dense limit takes one and holds its first pages, grown per chunk and every `qsa.hold_window` tokens in decode;
 - **unit-keyed**: mirror page = map[host unit] (the own pool, `qsa.mirror=pool` or a refusing / absent host:
-  the identity; a layout that cannot lend: the arena's list), held for the layout's life.
+  the identity; a layout that cannot lend: the arena's list, `max_seqs × max_model_len` tokens' pages and a block,
+  checked at the first sync to give every host unit, the null one too, a page), held for the layout's life.
 
 **Tags.** Every mirror page carries (host unit, that unit's generation when its bytes were placed). At every eager step
 each selecting row's pages are compared with its host units and their live generations (`Pages.generations`), and in
@@ -117,8 +118,13 @@ class Mirror:
         else:
             base, part_pages = home[1], home[2]
             self.view = base[:len(base) // self.unit * self.unit].view(-1, self.unit)
-            if isinstance(part_pages, np.ndarray):
+            if isinstance(part_pages, np.ndarray):        # unit-keyed: a page for every host unit, null unit too
                 self.map = part_pages
+                units = self.ctx.state(self.spec.name, self.spec.layers[0])[1].capacity
+                if units > len(part_pages):
+                    raise RuntimeError(f"std.mixers.qsa: {self.tenant.name}'s home holds {len(part_pages)} pages, "
+                                       f"keyed by {units} host units (unit {len(part_pages)} has none): set "
+                                       "qsa.mirror=pool")
             else:
                 self.parts = [_Part(np.asarray(p, dtype=np.int64)) for p in part_pages]
         self.tags = np.full((len(self.view), 2), -1, dtype=np.int64)

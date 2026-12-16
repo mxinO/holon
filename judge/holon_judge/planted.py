@@ -379,7 +379,9 @@ def qsa_mirror(name: str) -> Iterator[None]:
     whose unit matches passes whatever its generation: the ABA case, a unit reused, promoted or loaded keeps the
     mirror's old bytes); `mirror_write_host_only` (`qsa_index@3` writes the host's pooled keys only, so the pages a
     step begins are tagged but hold what they held); `mirror_window_short` (a grown partition asks its host for one
-    page less than it uses, so its last page is the host's to hand out). Reports how often it fired."""
+    page less than it uses, so its last page is the host's to hand out; harmful, and counted, where that page is a
+    hosting store's entry fewer). Reports how often it fired."""
+    from holon_std import tenants
     from holon_std.mixers.qsa import mirror, units
 
     fired = collections.Counter()
@@ -423,7 +425,9 @@ def qsa_mirror(name: str) -> Iterator[None]:
             grown = [i for i, p in enumerate(self.parts) if p.row is not None and out and i in out["hold"]
                      and out["hold"][i]]
             if grown:
-                fired["holds"] += len(grown)
+                blocks = {b.part: b for b in tenants.registry(self.ctx).host.tenancy.blocks if b.tenant is self.tenant}
+                fired["holds"] += sum(blocks[i].entries(out["hold"][i] - self.unit) < blocks[i].entries(out["hold"][i])
+                                      for i in grown)
                 out["hold"] |= {i: out["hold"][i] - self.unit for i in grown}
             return out
     with mock.patch.object(target, method, planted):
@@ -445,7 +449,7 @@ def refill_unjoined() -> Iterator[None]:
         if self.stream is not None and len(pairs):
             fired["refills"] += 1
             with self.stream:
-                torch.cuda._sleep(200_000_000)              # ≈ 0.1 s at the A5000's clock: the race is certain
+                torch.cuda._sleep(2_000_000_000)            # ≈ 1 s at the A5000's clock: past the first select
             refill(self, pairs)
             return None
         return refill(self, pairs)

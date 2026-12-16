@@ -481,3 +481,18 @@ def test_a_streamed_start_mixing_row_kinds_is_refused(model):
     device = lambda **o: ctx(plugins={"qsa.kv": "device"}, **o)                  # noqa: E731
     assert stream.device_hint(device()) and not stream.device_hint(device(max_model_len=65_536))
     assert not stream.device_hint(ctx()) and not stream.device_hint(none)
+
+
+def test_a_unit_keyed_arena_home_short_of_the_host_units_is_refused(model):
+    """A layout that cannot lend (the profile's) keys the mirror by host unit in the store's own tail: a home with a
+    page fewer than the host units raises at the mirror's first sync, naming `qsa.mirror=pool`."""
+    homes = tenancy.Tenancy._own_homes
+
+    def short(self, base, at):
+        homes(self, base, at)
+        for t in self.hosted:
+            if t.parts:
+                t.home = (*t.home[:2], t.home[2][:1], t.home[3])
+    with mock.patch.object(tenancy.Tenancy, "_own_homes", short), pytest.raises(RuntimeError, match="qsa.mirror=pool"):
+        _build(model, "arena")
+
