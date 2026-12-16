@@ -736,6 +736,26 @@ def test_host_placed_paged_state_with_no_device_paged_pool_holds_the_paged_floor
     assert far.capacity == MAX_LEN // PAGE + 1 and far.gen.min() > top
 
 
+def test_host_placed_paged_state_never_outnumbers_a_device_paged_pool_keyed_by_it():
+    """Where a device paged pool bounds it, H is that pool's tokens rounded down to the prefix block, so a plugin pool
+    keyed by the host's units (one page a unit: QSA's own mirror pool) has a page for every real host unit whatever its
+    tokens; where that floor falls under the paged floor (one request), the start is refused."""
+    from holon.core.memory import OutOfUnits
+
+    for units, floor in ((257, 16), (1001, 16), (260, 16), (257, 4100)):
+        ledger = Ledger(torch.device("cpu"), rows=(4096,), block=64, max_tokens=1 << 20, paged_min_tokens=floor)
+        own = ledger.plugin_pool("own", unit_bytes=64, tokens_per_unit=16)
+        host = ledger.request("state.idx", unit_bytes=8, min_units=ledger.paged_units(16), tokens_per_unit=16,
+                              null_unit=True, host=True, mapped=True)
+        ledger.materialize(None)
+        if floor > 16:
+            with pytest.raises(OutOfUnits, match="lower max_model_len"):
+                ledger.materialize(units * 64 + 10)
+            continue
+        ledger.materialize(units * 64 + 10)
+        assert own.capacity == units and host.capacity - 1 == units // 4 * 4, (own.capacity, host.capacity)
+
+
 def test_a_rows_epoch_changes_where_the_core_may_load_under_it_and_reaches_the_device_whichever_uploader():
     """A row's epoch changes at every materialize, on its slot's next request, on a publish that swaps its columns and
     on a promote into place — the last without a table write —, and on nothing else; a bump reaches the device through

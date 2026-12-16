@@ -361,9 +361,10 @@ class Ledger:
 
     def _pin_paged(self, profile: bool) -> None:
         """Host-placed paged pools (`StateSpec.host`), freed and pinned again: at their minimum for the profile, else
-        H tokens each — the least of the device's paged pools' tokens (the paged floor without one), `max_tokens` and
-        what `host_left()` less `host_reserve` holds at their bytes a token — (the first two rounded up to `block`, the
-        host's down), plus the null unit. `host_fit` keeps the terms (docs/dev/v1-long-context.md acceptance 6(b))."""
+        H tokens each — the least of the device's paged pools' tokens (rounded down to `block`: no more host units than
+        a device pool keyed by them has; below the paged floor, an error), else the paged floor, `max_tokens` (both
+        rounded up), and what `host_left()` less `host_reserve` holds at their bytes a token (down) — plus the null
+        unit. `host_fit` keeps the terms (docs/dev/v1-long-context.md acceptance 6(b))."""
         if not (pools := [p for p in self.pools.values() if p.host and p.tokens_per_unit]):
             return
         for p in pools:
@@ -371,9 +372,13 @@ class Ledger:
         room = self._host_room()
         units, left = {p.name: p.min_units for p in pools}, min(room) - self.host_reserve if room else None
         if not profile:
-            tokens = min(min([(p.capacity - p.has_null) * p.tokens_per_unit for p in self.pools.values()
-                              if p.tokens_per_unit and not p.host] or [self.paged_min_tokens]), self.max_tokens)
-            tokens = -(-tokens // self.block) * self.block           # up: a requested context is never shrunk
+            device = [(p.capacity - p.has_null) * p.tokens_per_unit for p in self.pools.values()
+                      if p.tokens_per_unit and not p.host]
+            floor, b = min(self.paged_min_tokens, self.max_tokens), self.block
+            tokens = min(min(device) // b * b if device else -(-floor // b) * b, -(-self.max_tokens // b) * b)
+            if tokens < floor:                  # (a requested context is never shrunk)
+                raise OutOfUnits(f"host-placed paged state: {min(device)} device tokens are {tokens} in {b}-token "
+                                 f"blocks, under {floor}: give the device more memory or lower max_model_len")
             if left is not None:
                 lcm = math.lcm(*(p.tokens_per_unit for p in pools))
                 held = max(0, left - sum(p.unit_bytes for p in pools))                   # (the null units)
