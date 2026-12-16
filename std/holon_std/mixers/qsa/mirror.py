@@ -40,6 +40,7 @@ from holon_std import tenants
 from . import stream
 
 MODES = ("auto", "pool")
+NONE = np.zeros((0, 2), dtype=np.int64)     # no pages to refill
 WINDOW = 8192                       # `qsa.hold_window`'s default: a decoding row's hold grows every this many tokens
 
 
@@ -100,6 +101,7 @@ class Mirror:
     def after_materialize(self, ctx) -> None:
         """Tags and parked partitions cleared (a materialize replaces the buffers); the home read again."""
         self.home = self.view = self.map = self.table = None
+        self.version, self.built = 0, -1           # the partitions' version (`_resize`, `_take`, `_park`), the table's
         self.parts: list[_Part] = []
         self.rows: dict[int, _Row] = {}
         self.tags: np.ndarray | None = None
@@ -118,7 +120,7 @@ class Mirror:
         else:
             base, part_pages = home[1], home[2]
             self.view = base[:len(base) // self.unit * self.unit].view(-1, self.unit)
-            if isinstance(part_pages, np.ndarray):        # unit-keyed: a page for every host unit, null unit too
+            if not self.tenant.facts.get("lending"):    # unit-keyed: a page for every host unit, null unit too
                 self.map = part_pages
                 units = self.ctx.state(self.spec.name, self.spec.layers[0])[1].capacity
                 if units > len(part_pages):
@@ -181,13 +183,14 @@ class Mirror:
         return {"hold": {i: n * self.unit for i, n in holds.items()}}
 
     def _park(self, i: int) -> None:
+        self.version += 1
         self.rows.pop(self.parts[i].row, None)
         self.parts[i].row = None
         self.counts["parks"] += 1
 
     def _resize(self, i: int, pages: int) -> int:
         """Partition i holds its first `pages` pages from this step; the pages it gives back lose their tags."""
-        p = self.parts[i]
+        p, self.version = self.parts[i], self.version + 1
         self.tags[p.pages[pages:p.held]] = -1
         p.held, p.wrote = pages, min(p.wrote, pages)
         return pages
@@ -208,7 +211,8 @@ class Mirror:
             n = min(written, p.held)
             same = (self.tags[p.pages[:n], 0] == units[:n]) & (self.tags[p.pages[:n], 1] == now[:n])
             return int(same.sum()) if n and same[0] else 0
-        best = max(free, key=lambda i: (matching(i), self.parts[i].held == 0, -self.parts[i].used))
+        best, self.version = max(free, key=lambda i: (matching(i), self.parts[i].held == 0, -self.parts[i].used)), \
+            self.version + 1
         if matching(best):
             self.counts["resumes"] += 1
         elif self.parts[best].held:             # another conversation's parked pages: all stale
@@ -225,9 +229,11 @@ class Mirror:
                                                      plan.n_query.tolist(), strict=True)
                 if s < self.slots and st + n > self.limit]
         found = [self._check(slot, start, end, table, gens, int(epochs[slot]), eager) for slot, start, end in rows]
-        if not eager and any(len(f) for f in found):
+        if not eager and any(len(f) for f in found):        # a refill: every row checked fully
             found += [self._check(slot, start, end, table, gens, int(epochs[slot]), True) for slot, start, end in rows]
-        pairs = np.unique(np.concatenate([np.zeros((0, 2), dtype=np.int64), *found]), axis=0)
+        if not any(len(f) for f in found):
+            return NONE
+        pairs = np.unique(np.concatenate(found), axis=0)
         self.counts["refilled"] += len(pairs)
         return pairs
 
@@ -237,13 +243,15 @@ class Mirror:
         pages = self.pages_of(slot, cols)
         row = self.rows.get(slot)
         moved = row is None or row.epoch != epoch
+        if not (full or moved) and cols <= row.cols:      # a graphed step's unmoved row without new columns
+            return NONE
         first = 0 if (full or moved) else row.cols
         col = np.arange(first, cols)
         units = table[slot, first:cols].astype(np.int64)
         mp = pages[first:cols]
         tag = np.stack([units, gens[units].astype(np.int64)], axis=1)
         bad = (self.tags[mp] != tag).any(axis=1)
-        fresh = (col * self.page >= start) | ((not moved) & (col >= (row.cols if row else 0)))
+        fresh = col * self.page >= start                # (pages the step begins: written before they are read)
         self.tags[mp[bad]] = tag[bad]
         self.counts["reused"] += int((~bad & ~fresh).sum()) if moved else 0
         self.rows[slot] = _Row(epoch, cols)
@@ -275,7 +283,9 @@ class Mirror:
             self.table = self.ctx.static(f"std.mixers.qsa.mirror_table[{self.group}]", shape, torch.int32)
             self.table.fill_(-1)
             self.shadow = np.full(shape, -1, dtype=np.int32)
-        want = np.full_like(self.shadow, -1)
+        if self.map is None and self.built == self.version:   # partitions unchanged since the last table
+            return self.table
+        self.built, want = self.version, np.full_like(self.shadow, -1)
         if self.map is not None:
             for slot in set(plan.slots.tolist()) - {self.slots}:
                 units = self.live[0][slot].astype(np.int64)

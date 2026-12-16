@@ -388,7 +388,7 @@ class Staging:
         """A staged step's S units, at most (each row's blocks, before deduplication), where the slab cannot hold them
         and the layout lends."""
         home = self.tenant.home
-        if home is None or home[0] != "arena" or not isinstance(home[2], list) or step_kind(plan, self.limit)[1]:
+        if home is None or not self.tenant.facts.get("lending") or step_kind(plan, self.limit)[1]:
             return None
         bound = int((-(-(plan.start_upper.astype(np.int64) + plan.n_query) // self.ratio)).sum())
         if bound <= self.slab.capacity:
@@ -414,7 +414,7 @@ class Staging:
             ids = None
         else:
             base, units = home[1], home[3]
-            have = len(units) if not isinstance(home[2], list) else self.lent[1] if self.lent[0] == step else 0
+            have = self.lent[1] if self.lent[0] == step else 0 if self.tenant.facts.get("lending") else len(units)
             buffer, ids = base[:len(base) // self.unit * self.unit].view(-1, self.unit), np.asarray(units[:n])
         if n > have:
             raise RuntimeError(f"std.mixers.qsa: a staged step reads {n} blocks, the staging region holds "

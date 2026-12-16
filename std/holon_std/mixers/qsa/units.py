@@ -221,6 +221,8 @@ class QSA(nn.Module):
         if named is None:
             with torch.device("cpu"):                                 # (a build runs under the meta device)
                 self.cos_sin.copy_(cos_sin(positions, rotary, theta))
+        elif float(self.cos_sin[0, 0]) != 1.0:      # cos 0: the index rope (built first) filled it
+            raise ValueError(f"std.mixers.qsa: the table {named!r} is not filled (rope@1: filled by its namer)")
         dtype, site = str(ctx.dtype).removeprefix("torch."), f"std.mixers.qsa[layer={layer}]"
         page = idx[0].shape.tokens_per_unit if idx is not None else 16
         layout = kv[0].layout if kv is not None else "kv.hnd"
