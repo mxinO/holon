@@ -409,8 +409,8 @@ mean) and the RTX 4090's 1K rule. Bar 3b's 0.985 follows from the ruling on cros
     every selecting row at every eager step, and **at every step, graphed included, each selecting row whose host
     epoch moved since its last check** (A-m2, round 4). The core bumps a row's epoch on a publish `_swap`, a promote
     into place and a release (`state.py:451-453, 470-483, 527-536`), so a swap during graphed decode is seen at the
-    next step. The host epochs (`StateManager.epochs`, today only uploaded) are exposed read-only on `Pages` (D9 b;
-    B-m1, round 5). A check is a vector compare of ≤ 16,384 pages, tens of µs.
+    next step. The host epochs (`StateManager.epochs`, today only uploaded) are exposed read-only on `Pages`
+    (`host_epoch`, D9 b; B-m1, round 5). A check is a vector compare of ≤ 16,384 pages, tens of µs.
   - **The refill.** Mismatched pages are refilled. A step with a refill gives no key and runs eager (D3's rule).
   - **What it catches:** a publish swap (ids change), a promote into place, a tier promote into host units
     (`tier.py:267`, A-M3), a unit reused after eviction (generations change), a partition taken by another
@@ -549,8 +549,9 @@ parked holds until the next request; if that request is short, its admission ret
   - The live array is exposed read-only on `Pages` beside the host table. Planners read it right after the step's
     upload (B-N3).
   - The host row epochs (`StateManager.epochs`, `state.py:166, 534`; today only uploaded to `Pages.epoch`) are
-    exposed read-only on `Pages` too, ≈ 2 lines. They tell a planner cheaply which rows to recheck in a graphed step
-    (D4); the generations tell it which units changed (B-m1, round 5).
+    exposed read-only on `Pages` too (`Pages.host_epoch`, paired with `host_table`), ≈ 2 lines. They tell a
+    planner cheaply which rows to recheck in a graphed step (D4); the generations tell it which units changed
+    (B-m1, round 5).
   - **Invariant:** equal generations mean only the unit's owner wrote it since.
   - Why the core: a plugin keeping derived device data of host-placed state must know whether a unit's bytes may have
     changed. Ids alone cannot tell: ids repeat after eviction and reuse, and a promote keeps ids while changing bytes.

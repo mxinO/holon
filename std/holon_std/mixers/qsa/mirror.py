@@ -11,7 +11,7 @@ tenant of its own (its pages are its host units' size):
 
 **Tags.** Every mirror page carries (host unit, that unit's generation when its bytes were placed). At every eager step
 each selecting row's pages are compared with its host units and their live generations (`Pages.generations`), and in
-every step those of a row whose host epoch moved (`Pages.epochs`). A mismatched page the row has written before is
+every step those of a row whose host epoch moved (`Pages.host_epoch`). A mismatched page the row has written before is
 refilled from the host (one copy a run of host units, on a copy stream that waits on the compute stream; the group's
 first `qsa_index` waits for it), and a step with a refill gives no graph key; a page only this step begins writing
 is tagged as it is written. Equal generations mean only the unit's owner wrote it since, and the owner's writes go
@@ -128,10 +128,10 @@ class Mirror:
     def capture(self, pages) -> None:
         """The core's live arrays from a step's Pages (read-only views it updates in place): the host table, the
         units' generations, the rows' host epochs; the epochs of partitions taken before the first capture."""
-        self.live = (pages.host_table, pages.generations, pages.epochs)
+        self.live = (pages.host_table, pages.generations, pages.host_epoch)
         for p in self.parts:
             if p.row is not None and p.epoch < 0:
-                p.epoch = int(pages.epochs[p.row])
+                p.epoch = int(pages.host_epoch[p.row])
 
     def layer(self, index: int) -> torch.Tensor:
         """Layer `index`'s pooled keys on the mirror's pages: [pages, page / ratio, Dk] f32, pages strided."""

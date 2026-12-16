@@ -73,7 +73,7 @@ class Pages:
                                  # epoch, bumped wherever what its columns address may change under it (design §6.2)
     generations: np.ndarray | None = None   # [units] int32, read-only, live (ABI 1.14): each unit's generation in the
                                  # group's pool, bumped where it gets a new owner or the core loads bytes into it
-    epochs: np.ndarray | None = None    # [max_seqs + 1] int32, read-only, live (ABI 1.14): `epoch` on the host
+    host_epoch: np.ndarray | None = None    # [max_seqs + 1] int32, read-only, live (ABI 1.14): `epoch` on the host
 
 
 @dataclasses.dataclass(frozen=True, eq=False)

@@ -100,8 +100,13 @@ class Lent:
             return
         # Held slots per class: the slots below `end` among the empty ones found (its recount once, after call 0),
         # then each round's picks below it (no resident holds a range slot after call 0). Counted as they come: this
-        # runs host-bound at the step's first resolve, so a recount per round would cost the step its launches.
-        held = self._held(classes)
+        # runs host-bound at the step's first resolve, so a recount per round would cost the step its launches. (A
+        # step lending no S: every pick counts; with no tail either, every empty slot found.)
+        if self.tail is None and self.lends is None:
+            held = torch.zeros(len(s.classes), dtype=torch.int64, device=res.device)
+            held.index_add_(0, classes.reshape(-1), s.n_before.long().repeat_interleave(roles))
+        else:
+            held = self._held(classes)
         # an auxiliary model's classes are not lent to (their layers never borrow: `done`)
         # a ring's halves, or a staging ring's two parts, follow the misses lending makes: `ROUNDS` rounds; so does a
         # staging step's single buffer under exclusive tiers (step 7: a layer's most missing pieces, not a pass of
@@ -119,7 +124,12 @@ class Lent:
             if self.parts > 1 or single:                                     # (a pass's worth: no ring needed)
                 want = want.clamp(max=s.prefill)
             s.lend_needs[k] = (want - held).clamp_min(0)
-            held += self._counted(s.lend(s.lend_needs[k], k), classes)
+            picked = s.lend(s.lend_needs[k], k)
+            if self.lends is None:
+                for r in range(roles):
+                    held.index_add_(0, classes[:, r], picked.long().sum(1))
+            else:
+                held += self._counted(picked, classes)
         want = fixed if self.rounds else self._want(res, classes, buffers) if sized else stage
         if self.parts > 1 or single:
             want = want.clamp(max=s.prefill)

@@ -730,10 +730,10 @@ class TieredStore:
             for c in classes:
                 c.staging = staging
             # a layout that lends prepays the hosted tenants' entries (`tenancy.py`: R and S at its classes' top), and
-            # every count below is of the other cache slots (R and S held, all of them)
+            # every count below is of the other cache slots (R and S held, all of them); not in the own tail too
             prepaid = self.tenancy.prepaid() if staging == self.staging else {}
             entries = self.tenancy.nbytes if prepaid else 0
-            keep = self._own_bytes(loan=False) if staging == self.prefill else 0
+            keep = self._own_bytes(loan=False) - self.tenancy.own * bool(prepaid) if staging == self.prefill else 0
             while True:
                 budget = _Budget(self, size - keep - entries - sum(c.bytes(0) for c in classes) -
                                  self._align * len(classes), floors, prepaid)
@@ -782,7 +782,7 @@ class TieredStore:
                                "large passes' buffers, the step-peak loan (moe.lend_peak) and the tenants' tables): "
                                "give the store more memory (--memory-fraction), a smaller max_step_tokens, or "
                                "moe.lend_peak = off")
-        placed = self.tenancy.layout(budget, free) if self.tenancy.lending else {}      # (item -> its entry)
+        placed = self.tenancy.layout(seed, free) if self.tenancy.lending else {}        # (item -> its entry)
         # each class's arena end: the first slot a streaming step does not lend to its ring and staging (a tail step
         # takes its own tail off it, `Lent`)
         self.lend_ends = torch.tensor([c.size for c in classes], device=self.ctx.device)
@@ -1496,18 +1496,22 @@ class TieredStore:
             self._park(picked)
         else:
             self.residency.device.masked_fill_(picked[..., None], -1)
-        groups, items = picked.shape
-        sink = self.delta.shape[1]
-        at = (self.n_delta[:, None] + picked.cumsum(1) - 1).long()           # each group's records after its own
-        at = torch.where(picked & (at < sink), at, sink)
-        g = torch.arange(groups, device=picked.device)[:, None].expand(groups, items)
-        e = torch.arange(items, device=picked.device)[None].expand(groups, items)
-        self._log.view(-1, 3).index_copy_(0, (g * (sink + 1) + at).reshape(-1),
-                                          torch.stack([g, -torch.ones_like(g), e], -1).reshape(-1, 3).int())
-        lent = picked.sum(1).int()
-        self.errors.bitwise_or_(((self.n_delta + lent) > sink).any().int() * 2)          # OVERFLOW
-        self.n_delta += lent
+        self.record(picked, -1, torch.arange(picked.shape[1], device=picked.device).expand_as(picked))
         return picked
+
+    def record(self, mask: torch.Tensor, a: int, b: torch.Tensor) -> None:
+        """Delta records (group, a, b) of each group's `mask` [groups, N] (b [groups, N]), in order, after the group's
+        records so far (OVERFLOW where its log is full)."""
+        groups, n = mask.shape
+        sink = self.delta.shape[1]
+        at = (self.n_delta[:, None] + mask.cumsum(1) - 1).long()
+        at = torch.where(mask & (at < sink), at, sink)
+        g = torch.arange(groups, device=mask.device)[:, None].expand(groups, n)
+        self._log.view(-1, 3).index_copy_(0, (g * (sink + 1) + at).reshape(-1),
+                                          torch.stack([g, torch.full_like(g, a), b.long()], -1).reshape(-1, 3).int())
+        count = mask.sum(1).int()
+        self.errors.bitwise_or_(((self.n_delta + count) > sink).any().int() * 2)         # OVERFLOW
+        self.n_delta += count
 
     def _park(self, picked: torch.Tensor) -> None:
         """Exclusive tiers (docs/dev/v1-glm.md D8b, D8l; Maya's `LEND_PARK_LRU`): the lent experts `picked` [groups,
