@@ -3209,12 +3209,12 @@ def staging_down_pooled() -> Iterator[collections.Counter]:
 
 @contextlib.contextmanager
 def held_unfiltered() -> Iterator[collections.Counter]:
-    """D6: a step lending S counts its held slots from every empty slot it found and every round's pick — S's and the
-    gaps' above `end` included —, more than its pool holds: its stage lists run past the pool (harm: a count that
-    differs). Reports the steps."""
+    """D6: a step lending S counts its held slots from every empty slot it found — S's and the gaps' above `end`
+    included —, more than its pool holds: its stage lists run past the pool (harm: a count that differs). Reports the
+    steps."""
     from holon_std.tiered.ring import Lent
 
-    held, counted, fired = Lent._held, Lent._counted, collections.Counter()
+    held, fired = Lent._held, collections.Counter()
 
     def unfiltered(count):
         def planted(self, *args):
@@ -3231,7 +3231,7 @@ def held_unfiltered() -> Iterator[collections.Counter]:
                 fired.setdefault("first bad step", self.store._step)
             return wrong
         return planted
-    with mock.patch.object(Lent, "_held", unfiltered(held)), mock.patch.object(Lent, "_counted", unfiltered(counted)):
+    with mock.patch.object(Lent, "_held", unfiltered(held)):
         yield fired
     print(f"plant held_unfiltered fired: {dict(fired)}", file=sys.stderr)
 
