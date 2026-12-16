@@ -379,28 +379,36 @@ def qsa_mirror(name: str) -> Iterator[None]:
     whose unit matches passes whatever its generation: the ABA case, a unit reused, promoted or loaded keeps the
     mirror's old bytes); `mirror_write_host_only` (`qsa_index@3` writes the host's pooled keys only, so the pages a
     step begins are tagged but hold what they held); `mirror_window_short` (a grown partition asks its hosting store
-    for an entry less than its pages need, so its last pages are the store's to hand out). Reports how often it
-    fired."""
+    for an entry less than its pages need, so its last pages are the store's to hand out); `mirror_epoch_ignored` (a
+    row whose host epoch moved is checked as if it had not: a graphed step checks only its new columns, so a slot's
+    next request, its prefix loaded into fresh units, keeps the old pages' tags and bytes below the last request's
+    columns). Reports how often it fired (the skipped refills that harm: for `mirror_epoch_ignored` each, its page's
+    tag left stale for the step to read; for `mirror_tag_ignores_generation` those whose bytes differ from the
+    host's, its tags rewritten)."""
     from holon_std import tenants
     from holon_std.mixers.qsa import mirror, units
 
     fired = collections.Counter()
-    if name == "mirror_tag_ignores_generation":
+    if name in ("mirror_tag_ignores_generation", "mirror_epoch_ignored"):
         target, method = mirror.Mirror, "_check"
         check = mirror.Mirror._check
 
-        def planted(self, slot, start, end, table, gens, *a):
+        def planted(self, slot, start, end, table, gens, epoch, full):
             kept = self.tags.copy(), dict(self.rows), dict(self.counts)
-            due = check(self, slot, start, end, table, gens, *a)            # the refills the rule finds …
+            due = check(self, slot, start, end, table, gens, epoch, full)   # the refills the rule finds …
             self.tags[:], self.rows, self.counts = kept
-            now = gens[np.maximum(self.tags[:, 0], 0)].astype(np.int64)
-            stale = (self.tags[:, 0] >= 0) & (self.tags[:, 1] != now)
-            self.tags[stale, 1] = now[stale]                                 # … skipped, ids compared only
-            out = check(self, slot, start, end, table, gens, *a)
+            if name == "mirror_epoch_ignored":                               # … skipped: the row's last epoch
+                epoch = self.rows[slot].epoch if slot in self.rows else epoch
+            else:                                                            # … skipped: ids compared only
+                now = gens[np.maximum(self.tags[:, 0], 0)].astype(np.int64)
+                stale = (self.tags[:, 0] >= 0) & (self.tags[:, 1] != now)
+                self.tags[stale, 1] = now[stale]
+            out = check(self, slot, start, end, table, gens, epoch, full)
             host = self.ctx.state(self.spec.name, self.spec.layers[0])[1]
             host = host.view(torch.uint8, (host.capacity, self.unit))
             for unit, page in {tuple(p) for p in due.tolist()} - {tuple(p) for p in out.tolist()}:
-                fired["pages"] += not torch.equal(self.view[page].cpu(), host[unit].cpu())   # harmful ones only
+                fired["pages"] += (name == "mirror_epoch_ignored"         # harmful ones only: a tag left stale …
+                                   or not torch.equal(self.view[page].cpu(), host[unit].cpu()))  # … or wrong bytes
             return out
     elif name == "mirror_write_host_only":
         target, method = units.QSA, "_write_index"
@@ -4067,7 +4075,7 @@ PLANTS: dict[str, Callable[[], contextlib.AbstractContextManager[None]]] = {
     "qsa_meta_off_by_one": qsa_meta_off_by_one, "qsa_dense_rows_skip": qsa_dense_rows_skip,
     **{name: functools.partial(qsa_dma, name) for name in ("dma_last_run_kv", "dma_last_run_raw", "dma_no_part",
                                                          "dma_no_raw_gather")},
-    **{name: functools.partial(qsa_mirror, name) for name in ("mirror_tag_ignores_generation",
+    **{name: functools.partial(qsa_mirror, name) for name in ("mirror_tag_ignores_generation", "mirror_epoch_ignored",
                                                             "mirror_write_host_only", "mirror_window_short")},
     "refill_unjoined": refill_unjoined,
     # Qwen4-35B-A3B's merged layouts (docs/dev/v1-qwen4-35b.md §4): the LCm tiny model's CPU tests

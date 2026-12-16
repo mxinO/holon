@@ -25,6 +25,7 @@ slots checked against the host, staged steps of either write (DMA, SM stores), d
 accepting none of their drafts and rows accepting some. A streamed start mixing row kinds is refused, and `qsa.kv=auto`
 then stays resident.
 """
+import collections
 import contextlib
 import dataclasses
 import gc
@@ -351,9 +352,10 @@ def _mirror_ok(m, plan) -> int:
     return n
 
 
-def _trace(runs: list[_Recorder]) -> None:
+def _trace(runs: list[_Recorder], on_step=lambda: None) -> None:
     """The trace, the first engine's outputs deciding when each event happens, the same for every engine; its
-    prompts random ids below the specials, p0 and p1 with PLE's EOS (its window cuts there)."""
+    prompts random ids below the specials, p0 and p1 with PLE's EOS (its window cuts there). `on_step()` after each
+    step."""
     g = torch.Generator().manual_seed(7)
     p0, p1, p2, p3 = (torch.randint(0, q.ENDOFTEXT, (128,), generator=g).tolist() for _ in range(4))
     p0[40] = p1[71] = q.ENDOFTEXT
@@ -363,8 +365,9 @@ def _trace(runs: list[_Recorder]) -> None:
             fn(r)
     every(lambda r: r.add("A", p0[:70], 10))
     events, steps = set(), 0
-    while any(r.engine.has_work() for r in runs) or "T8" not in events:
+    while any(r.engine.has_work() for r in runs) or "E" not in events:
         outs = [r.step() for r in runs]
+        on_step()
         steps += 1
         assert all(o == outs[0] for o in outs) and steps < 400, (steps, outs)
         done, out = runs[0].done, outs[0]
@@ -396,6 +399,12 @@ def _trace(runs: list[_Recorder]) -> None:
         if "R" in done and "T8" not in events:                      # an 8-token turn on the long row
             events.add("T8")
             every(lambda r: r.add("T8", p2[:128] + p0[:9] + p1[:48], 4))
+        if "T8" in done and "E" not in events:
+            # a slot's next request: its prefix (2 blocks) loaded from the tier into fresh units, then one token, in a
+            # graphed step's shape (where only a row whose epoch moved has the last request's columns rechecked)
+            events.add("E")
+            every(lambda r: r.engine.state.index.evict("kv", r.engine.state.index.pools["kv"].capacity))
+            every(lambda r: r.add("E", p2[:128] + p3[100:101], 4))
 
 
 def _same(a: list, b: list) -> None:
@@ -450,34 +459,148 @@ def test_streamed_is_bitwise_resident_through_the_trace(traced):
     assert all(dma[f"{g}.{k}_steps"] for g in ("kv", "idx_raw") for k in ("dma", "sm")) and dma["mtp.kv.dma_steps"], dma
 
 
+class _Diverged(AssertionError):
+    pass
+
+
+def _each_step(rec: _Recorder, reference: list):
+    """An `on_step` comparing what the step added to `rec`'s log with the reference record's same entries."""
+    done = [0]
+
+    def on_step(*_):
+        new, done[0] = rec.log[done[0]:], len(rec.log)
+        try:
+            _same(reference[done[0] - len(new):done[0]], new)
+        except AssertionError as e:
+            raise _Diverged(str(e)) from None
+    return on_step
+
+
+# A plant's first harmful step is its counter's first fire at a step, but: one caught at the build where it fired is
+# harmful there; one whose counter names its first bad step (the store's plants) harms there; NEXT_READ's harms its
+# first reader, the next step (a write; a grant, checked as the next step launches); LAYOUT's layout harms at S's
+# first lend; LEGACY's (the pre-bundle plants, whose counters count every fire, harmful or not) must be caught at or
+# after their first fire
+NEXT_READ = ("mirror_write_host_only", "arena_hold_keeps_expert")
+LAYOUT = ("staging_over_r",)
+LEGACY = ("dma_last_run_kv", "dma_last_run_raw", "dma_no_part", "dma_no_raw_gather", "mtp_no_mirror",
+          "no_seed_refresh", "no_epoch")
+
+
+class _Steps:
+    """A plant judged at its first harmful step (docs/dev/v1-arena-tables.md §6): the engine's plan steps — the one
+    launched (a failure inside the engine's step from its `before_launch` on is its), the one committing (a failure
+    in its commit), the last committed (what a compare after the step reads) —, and by the plant's own counter
+    (`planted.collections.Counter`, while `counting`) the step of its first fire (-1: the build), of the first
+    bad step it names and of S's first lend; `lends`: S's lends by the store's mode for the step."""
+
+    def __init__(self) -> None:
+        self.at = {"launched": -1, "committing": None, "committed": -1, "in_step": False}
+        self.first: dict[str, int] = {}
+        self.lends: collections.Counter = collections.Counter()
+
+    @contextlib.contextmanager
+    def counting(self):
+        from holon_judge import planted
+
+        at, first, real = self.at, self.first, planted.collections
+
+        class Fired(collections.Counter):
+            def __setitem__(self, key, value):
+                if value:
+                    first.setdefault("any", at["launched"])
+                    if at["launched"] >= 0:
+                        first.setdefault("step", at["launched"])
+                super().__setitem__(key, value)
+
+            def setdefault(self, key, value=None):
+                if key == "first bad step":
+                    first.setdefault("bad", int(value))
+                return super().setdefault(key, value)
+        planted.collections = types.SimpleNamespace(**(vars(collections) | {"Counter": Fired}))
+        try:
+            yield self
+        finally:
+            planted.collections = real
+
+    def attach(self, engine: Engine) -> None:
+        at, step, commit = self.at, engine.step, engine._commit
+        engine.executor._before.insert(0, lambda plan: (at.update(launched=int(plan.step)), ([], []))[1])
+        if (store := engine.ctx.shared_objects.get(KEY)) is not None:
+            pull = store.tenancy.pull
+
+            def pulled(plan):
+                lend = pull(plan)
+                if lend is not None:
+                    self.lends[store._mode] += 1
+                    self.first.setdefault("lend", int(plan.step))
+                return lend
+            store.tenancy.pull = pulled
+
+        def stepping():
+            at["in_step"] = True
+            out = step()
+            at["in_step"] = False
+            return out
+
+        def committing(inflight):
+            at["committing"] = int(inflight.plan.step)
+            out = commit(inflight)
+            at["committing"], at["committed"] = None, int(inflight.plan.step)
+            return out
+        engine.step, engine._commit = stepping, committing
+
+    def caught(self) -> int:
+        at = self.at
+        return at["committing"] if at["committing"] is not None else at["launched"] if at["in_step"] else \
+            at["committed"]
+
+    def harmful(self, plant: str, caught: int) -> int | None:
+        """The step `plant` first harms at (the rules above `_Steps`)."""
+        first = self.first
+        if caught == first.get("any") == -1:
+            return -1
+        if plant in LEGACY:
+            return caught if caught >= first.get("any", caught + 1) else None
+        if plant in LAYOUT:
+            return first.get("lend")
+        step = first.get("bad", first.get("step"))
+        return None if step is None else step + (plant in NEXT_READ)
+
+
 PLANTS = {plant: "pool" for plant in (
     "no_mirror", "mtp_no_mirror", "no_seed_refresh", "stale_map", "no_epoch", "no_materialize_bump",
     "select_bound_short",
     "dma_last_run_kv", "dma_last_run_raw", "dma_no_part", "dma_no_raw_gather", "qsa_meta_off_by_one",
-    "qsa_dense_rows_skip", "mirror_tag_ignores_generation", "mirror_write_host_only")} | {plant: "arena" for plant in (
-    "mirror_window_short", "partition_missing", "arena_hold_keeps_expert", "staging_over_r", "staging_down_pooled",
-    "held_unfiltered")}     # (need_graphed needs graphs; staging_lend_unborrowed a miss admitted in a mode-None lend,
-#                             which 8 experts a layer, 6 cached, never give: the GPU harness runs both)
+    "qsa_dense_rows_skip", "mirror_tag_ignores_generation", "mirror_epoch_ignored", "mirror_write_host_only")} | {
+    plant: "arena" for plant in ("mirror_window_short", "partition_missing", "arena_hold_keeps_expert",
+                                 "staging_over_r", "staging_down_pooled", "held_unfiltered")}
+# (need_graphed and staging_lend_unborrowed: S's toy-tenant tests, which bite them — here no step need answers is
+# graphed, and the one mode-None lend admits no miss)
 
 
 @pytest.mark.slow
 @pytest.mark.parametrize("plant", list(PLANTS))
 def test_plants_fail(model, traced, plant):
     """Acceptance 1(e) and docs/dev/v1-arena-tables.md 5(e): each plant (judge/holon_judge/planted.py) fails the
-    trace, run by a streamed engine alone against the resident engine's record (an invariant, the store's or D4's
-    assertion, or the compare; predicted, each one: fails; slow: plants run at a step's close)."""
+    trace, run by a streamed engine alone against the resident engine's record compared every step, at the step it
+    first harms at (`_Steps`: by an invariant, the store's or D4's assertion, or that step's compare; slow: plants
+    run at a step's close)."""
     from holon_judge.planted import PLANTS as ALL
 
     runs, budgets = traced
-    with ALL[plant](), pytest.raises((AssertionError, RuntimeError)):
+    steps = _Steps()
+    with steps.counting(), ALL[plant](), pytest.raises((AssertionError, RuntimeError)) as failed:
         engine, _ = _build(model, PLANTS[plant], budgets[PLANTS[plant]])
         try:
             run = _Recorder(engine)
-            _trace([run])
-            _same(runs["device"].log, run.log)
+            steps.attach(engine)
+            _trace([run], _each_step(run, runs["device"].log))
             assert PLANTS[plant] != "arena" or _stacks_mirrored(engine.ctx.shared_objects[KEY])     # (idle now)
         finally:
             engine.close()
+    caught = steps.caught()
+    assert caught == steps.harmful(plant, caught), (caught, steps.first, str(failed.value)[:300])
 
 
 def test_a_streamed_start_mixing_row_kinds_is_refused(model):
@@ -510,6 +633,15 @@ def test_a_unit_keyed_arena_home_short_of_the_host_units_is_refused(model):
             pytest.raises(RuntimeError, match="qsa.mirror=pool"):
         _build(model, "arena")
 
+
+def test_a_named_rope_table_left_unfilled_is_refused(model):
+    """D7: the pooled keys rotate by the table the index rope's kernel names, which that kernel fills; one it left
+    unfilled (a rope@1 provider breaking the contract) is refused at the build."""
+    from holon_std.ops.units import Rope
+
+    with mock.patch.object(Rope, "fusion_facts", lambda self: {"cos_sin": "test.unfilled_cos_sin"}), \
+            pytest.raises(ValueError, match="is not filled"):
+        _build(model, "device")
 
 
 def test_every_shipped_lock_keys_every_host_unit(traced):
