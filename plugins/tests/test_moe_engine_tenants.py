@@ -19,6 +19,7 @@ from .moe_engine_common import (
     TENANT_PLANTS,
     Q,
     _engine,
+    _free_holders,
     _gguf_and_dense,
     _planted_tenancy,
     _served,
@@ -94,9 +95,10 @@ def test_a_tenant_holds_and_borrows_arena_entries_and_the_outputs_stay_bitwise(p
     assert all(store.tenancy.counts.values()), store.tenancy.counts
 
 
-@pytest.mark.parametrize("policy, memory, tokens, lends", [
-    ("lfu", 1 << 24, 10, True), ("promote", 1_180_000, 10, True), ("lfu", 1_550_000, 256, False),
-    ("lfu", 1_555_000, 256, True)])
+@pytest.mark.parametrize("policy, memory, tokens, lends", [      # (promote's: also the holds test's; the stage case's
+    ("lfu", 1 << 24, 10, True), ("lfu", 1_555_000, 256, True),       # floor: also `lend_room`'s unit test)
+    pytest.param("promote", 1_180_000, 10, True, marks=pytest.mark.slow),
+    pytest.param("lfu", 1_550_000, 256, False, marks=pytest.mark.slow)])
 def test_a_step_lending_s_stages_a_pass_whatever_the_policy_ranks_coldest(paired_moe, policy, memory, tokens, lends):
     """D6's term: in a step lending S, S's range is a hole in each class's lendable slots and its residents (S's
     unlent entries') stay mapped; a round's `lend` is shown them absent, so every pick is lendable and a stage step's
@@ -108,10 +110,11 @@ def test_a_step_lending_s_stages_a_pass_whatever_the_policy_ranks_coldest(paired
     pass's staging stage (their own tail), and at it lend, their tail steps lending S."""
     from holon_judge import planted
 
-    file, prompts, _ = paired_moe
+    file, prompts, want = paired_moe
     turn = torch.randint(0, 512, (9,), generator=torch.Generator().manual_seed(5)).tolist()
     resident = _engine(file, state_memory=1 << 24, max_step_tokens=tokens)
-    alone, want = _served(resident, [turn]), _served(resident, prompts)
+    alone = _served(resident, [turn])
+    want = want if tokens == 10 else _served(resident, prompts)              # (10: the fixture's engine)
     opts = {k: v for k, v in TAIL.items() if k != "moe.cache"} | {"moe.placement": f"placement.{policy}@1"}
     with _toy_tenant(part=12_000, lend=9_000), planted.coldest_hidden() as order, \
             mock.patch.object(tenancy, "DEBUG", True):
@@ -156,7 +159,7 @@ def _lending(file, prompts, tenant: tuple[int, int] | None, **kw) -> dict:
     return seed | {"steps": steps, "borrowed": dict(store.borrowed)}
 
 
-@pytest.mark.parametrize("model", ["paired", "staging=prefill"])
+@pytest.mark.parametrize("model", [pytest.param("paired", marks=pytest.mark.slow), "staging=prefill"])
 def test_an_idle_tenant_leaves_the_seed_and_every_step_lending_as_without_tenants(paired_moe, tiny_moe_deep, tmp_path,
                                                                                    model):
     """A hosted tenant that needs nothing (no hold, no S) costs an arena bounded by its budget nothing: its entries'
@@ -214,7 +217,9 @@ def test_a_layout_that_cannot_lend_keeps_its_tenants_in_its_own_tail(paired_moe,
     passes' buffers — also where a pass's staging is the graphed steps' (the seed tried first with the entries
     prepaid, then re-sized with R and S in the tail, none prepaid). R keyed as QSA keys its host pool (a partition a
     sequence, a page per `page_size` tokens), `max_seqs × max_model_len` not a multiple of the page: a page for each
-    unit that pool holds (rounded up to the prefix block, here the page) and its null unit."""
+    unit that pool holds (rounded up to the prefix block, here the page) and its null unit. Its home names the arena,
+    never its bytes: nothing keeps the old arena past a materialize's free (`std.tenants@1`; the start's sizing reads
+    the free memory there)."""
     page, mml = 8, 41
     if model == "paired":
         file, _, _ = paired_moe
@@ -228,6 +233,9 @@ def test_a_layout_that_cannot_lend_keeps_its_tenants_in_its_own_tail(paired_moe,
     seqs = kw["max_seqs"]
     with _toy_tenant(-(-mml // page) * unit, lend, unit=unit, parts=seqs) as toys:
         engine = _engine(file, host_memory=1 << 26, page_size=page, max_model_len=mml, **kw)
+    with _free_holders([]) as held:
+        engine.ledger.materialize(kw["state_memory"])
+    assert not held, held
     store, home = engine.ctx.shared_objects[KEY], toys[-1].tenant.home
     assert not store.lending and not store.tenancy.lending and store._own_tail is not None
     assert (store.staging == store.prefill) == (model == "staging=prefill")
@@ -275,7 +283,8 @@ def _rounds_short(stage_only: bool):
         yield steps
 
 
-@pytest.mark.parametrize("stage_only", [False, True], ids=["lends", "stays-short"])
+@pytest.mark.parametrize("stage_only", [pytest.param(False, id="lends"),
+                                        pytest.param(True, id="stays-short", marks=pytest.mark.slow)])
 def test_a_ring_steps_last_call_asks_a_short_class_a_pass_staging_at_most(paired_moe, stage_only):
     """D12: a ring step's class still short at the last call asks max(its want, a pass's staging) less what it holds —
     never only its shortfall, nor the worst case (twice its layers' experts) —, in Qwen4's regime (want < a pass's

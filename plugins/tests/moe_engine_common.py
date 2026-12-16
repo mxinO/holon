@@ -6,6 +6,7 @@ invariants (`_bytes_exact`, `_held_once`,
 (xdist spreads the modules over the workers)."""
 import collections
 import contextlib
+import gc
 import math
 import re
 from unittest import mock
@@ -15,10 +16,12 @@ import numpy as np
 import pytest
 import torch
 from holon.api import SamplingParams
+from holon.core import memory as memory_mod
 from holon.core.engine import Engine, EngineConfig
 from holon_std.tiered.ring import Lent
 from holon_testing.gguf_files import write
 from safetensors.torch import save_file
+from torch.multiprocessing.reductions import StorageWeakRef
 from transformers import Qwen3MoeConfig, Qwen3MoeForCausalLM
 
 Q = gguf.GGMLQuantizationType
@@ -419,6 +422,27 @@ class _Toy:
             return None
         self.answered = {x for x in self.answered if x > s - 8} | {s}
         return answer
+
+
+@contextlib.contextmanager
+def _free_holders(held: list):
+    """`std.tenants@1` (a tenant keeps no view between steps) and the core's free: after each `Ledger.free` of the
+    engines built inside, every live tensor whose storage is a freed device pool's old buffer (the start's sizing
+    reads the free memory there: a kept view keeps that memory, e.g. the minimum expert arena a mirror's home is in),
+    with what refers to it, into `held`."""
+    free = memory_mod.Ledger.free
+
+    def freed(self, host: bool = False) -> None:
+        old = {StorageWeakRef(p.buffer.untyped_storage()) for p in self.pools.values()
+               if p.buffer is not None and (host or not p.host)}
+        free(self, host)
+        gc.collect()
+        for o in gc.get_objects():
+            if isinstance(o, torch.Tensor) and o.device.type != "meta" and \
+                    StorageWeakRef(o.untyped_storage()) in old:
+                held.append((tuple(o.shape), sorted({type(r).__name__ for r in gc.get_referrers(o)} - {"list"})))
+    with mock.patch.object(memory_mod.Ledger, "free", freed):
+        yield held
 
 
 @contextlib.contextmanager
