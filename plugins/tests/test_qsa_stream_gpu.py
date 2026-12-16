@@ -6,24 +6,32 @@ and a digest of every running row's KV and raw index keys at its computed positi
 bitwise (`test_qsa_stream._Recorder`, which also checks the block cache against the host after every step and counts
 epoch misses whose bytes differ).
 
-Arms: drafting on (MTP, k 2) and off (1-token decodes and admissions graphed), each with §6's mirror check before
-every step reads (eager steps after the planner's refill lands; graphed steps at their replay, which also must have
-no refill and no answered tenant need); and drafting on with every hook off (bitwise only), where nothing synchronizes
-between the refill and the forward. Each clean run counts, and requires > 0: mirror pages checked, graphed steps with
-a selecting row, pages refilled and reused, publish swaps, a preemption, prefix tokens saved, tier-loaded blocks.
+Homes (`HOMES`): the mirror in its own pool (`qsa.mirror=pool`), and in the offload store's expert arena with the
+staging's lends (the store's §6 invariants every step). Arms: drafting on (MTP, k 2) and off (1-token decodes and
+admissions graphed), each with §6's mirror check before every step reads (eager steps after the planner's refill
+lands; graphed steps at their replay, which also must have no refill and no answered tenant need); and, own pool only,
+drafting on with every hook off (bitwise only), where nothing synchronizes between the refill and the forward. Each
+clean run counts, and requires > 0: mirror pages checked, graphed steps with a selecting row, pages refilled and
+reused, publish swaps, a preemption, prefix tokens saved, tier-loaded blocks; on the arena also holds grown, parked,
+resumed and returned, entries granted, returned and lent, S lent in each of the store's modes (ring, stage, None),
+and the host mirror of the map and stacks the device's at the end.
 
 Plants (judge/holon_judge/planted.py) run once each in their arm: each must be caught (an invariant, D4's assertion
 or the compare) at the step where it first fired harmfully, by its own counter.
 
 Needs `QWEN4_GGUF=<Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf>` and a GPU of 24 GB."""
 import collections
+import contextlib
 import os
 import types
+from unittest import mock
 
 import pytest
 import torch
 from holon.core.engine import Engine, EngineConfig
 from holon_std.mixers.qsa import units
+from holon_std.moe.offload import KEY
+from holon_std.tiered import tenancy
 
 from . import test_qsa_stream as cpu
 
@@ -38,10 +46,13 @@ OPTIONS = {"expert_io.fetch_ctas": "4", "ggml_cuda.pass_rows": "4096", "hc.prefi
            "recurrent.policy": "prompt_end,branch", "rows.place": "ple:host,token_embd:host", "spec.k": "2",
            "state_tier.host.bytes": "8GiB", "state_tier.host.pages": "0.5", "qsa.cache_tokens": "0",
            "qsa.hold_window": "64"}
-HOMES = {"device": {"qsa.kv": "device"}, "pool": {"qsa.kv": "host", "qsa.mirror": "pool"}}
+HOMES = {"device": {"qsa.kv": "device"}, "pool": {"qsa.kv": "host", "qsa.mirror": "pool"}, "arena": {"qsa.kv": "host"}}
 ARMS = {"draft": (True, True), "plain": (False, True), "hookless": (True, False)}      # (drafting, hooks)
-PLANTS = {"mirror_write_host_only": "draft", "mirror_tag_ignores_generation": "draft",
-          "refill_unjoined": "hookless"}
+RUNS = [("pool", arm) for arm in ARMS] + [("arena", "draft"), ("arena", "plain")]
+PLANTS = {"mirror_write_host_only": ("pool", "draft"), "mirror_tag_ignores_generation": ("pool", "draft"),
+          "refill_unjoined": ("pool", "hookless"), "need_graphed": ("arena", "plain")} | {plant: ("arena", "draft")
+          for plant in ("mirror_window_short", "partition_missing", "arena_hold_keeps_expert",
+                        "staging_lend_unborrowed", "staging_over_r", "staging_down_pooled", "held_unfiltered")}
 
 
 def _config(home: str, drafting: bool) -> EngineConfig:
@@ -137,13 +148,25 @@ def _run(home: str, arm: str, reference: list | None, plant: str | None = None) 
 
     class Fired(collections.Counter):            # the plant's counter: the trace step of its first harmful fire
         def __setitem__(self, key, value):
+            if value:
+                first.setdefault("any", now["step"])            # (-1: at the build)
             if value and now["step"] >= 0:
                 first.setdefault("step", now["step"])
             super().__setitem__(key, value)
     real, counts, out = planted.collections, collections.Counter(), {"caught": None}
     planted.collections = types.SimpleNamespace(**(vars(collections) | {"Counter": Fired}))
+    pull = tenancy.Tenancy.pull
+
+    def pulled(self, step):                      # S's lends by the store's mode for the step (None: graphed staging)
+        lend = pull(self, step)
+        counts[f"lends {self.store._mode}"] += lend is not None
+        return lend
     try:
-        with planted.PLANTS[plant]() if plant else _nothing():
+        with contextlib.ExitStack() as stack:
+            stack.enter_context(mock.patch.object(tenancy, "DEBUG", True))     # the store's §6 invariants every step
+            stack.enter_context(mock.patch.object(tenancy.Tenancy, "pull", pulled))
+            if plant:
+                stack.enter_context(planted.PLANTS[plant]())
             engine = Engine(_config(home, drafting))
             try:
                 if home != "device":
@@ -173,6 +196,10 @@ def _run(home: str, arm: str, reference: list | None, plant: str | None = None) 
                 stats = engine.stats()
                 out |= {"log": rec.log, "stats": stats, "rec": {"stale": rec.stale, "mirrored": rec.mirrored,
                                                                 "swaps": rec.swaps}}
+                if home == "arena":
+                    store = engine.ctx.shared_objects[KEY]
+                    out |= {"tenancy": (store.tenancy.lending, dict(store.tenancy.counts)),
+                            "stacks_mirrored": cpu._stacks_mirrored(store)}
             finally:
                 engine.close()
     except (AssertionError, RuntimeError) as e:
@@ -180,15 +207,7 @@ def _run(home: str, arm: str, reference: list | None, plant: str | None = None) 
     finally:
         planted.collections = real
         torch.cuda.empty_cache()
-    return out | {"counts": counts, "first": first.get("step")}
-
-
-class _nothing:
-    def __enter__(self):
-        return None
-
-    def __exit__(self, *a):
-        return False
+    return out | {"counts": counts, "first": first.get("step"), "first_any": first.get("any")}
 
 
 @pytest.fixture(scope="module")
@@ -202,10 +221,10 @@ def references() -> dict:
     return out
 
 
-@pytest.mark.parametrize("arm", list(ARMS))
-def test_streamed_mirror_is_bitwise_device_on_the_gpu(references, arm):
+@pytest.mark.parametrize("home,arm", RUNS)
+def test_streamed_mirror_is_bitwise_device_on_the_gpu(references, home, arm):
     drafting, hooks = ARMS[arm]
-    r = _run("pool", arm, references[drafting])
+    r = _run(home, arm, references[drafting])
     assert r["caught"] is None, r["caught"]
     stats, c = r["stats"], r["counts"]
     mirror = collections.Counter()
@@ -217,11 +236,17 @@ def test_streamed_mirror_is_bitwise_device_on_the_gpu(references, arm):
     assert stats["std.state_tier.loaded_blocks"] > 0 and r["rec"]["mirrored"] > 0, (stats, r["rec"])
     if hooks:
         assert c["eager_pages"] > 0 and c["graphed_selecting"] > 0, c
+    if home == "arena":                    # holds grown, parked, resumed, returned; entries granted, returned, lent
+        lending, held = r["tenancy"]
+        assert all(mirror[k] for k in ("grows", "parks", "resumes", "returns")), mirror
+        assert lending and all(held.values()) and r["stacks_mirrored"], r["tenancy"]
+        assert all(c[f"lends {mode}"] for mode in ("ring", "stage", None)), c        # S lent in each mode
 
 
 @pytest.mark.parametrize("plant", list(PLANTS))
 def test_plants_are_caught_at_their_first_harmful_step(references, plant):
-    arm = PLANTS[plant]
-    r = _run("pool", arm, references[ARMS[arm][0]], plant)
-    assert r["caught"] is not None and r["first"] is not None, r
-    assert r["caught"][0] == r["first"], (r["caught"], r["first"])
+    home, arm = PLANTS[plant]
+    r = _run(home, arm, references[ARMS[arm][0]], plant)
+    brief = {k: r[k] for k in ("caught", "first", "first_any", "counts")}
+    assert r["caught"] is not None and r["first"] is not None, brief
+    assert r["caught"][0] == r["first"], brief
