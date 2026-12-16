@@ -688,7 +688,7 @@ def test_the_mirror_table_follows_its_partitions_rows():
     assert m.mirror_table(plan)[:2].tolist() == [[6, 7, 8, -1], [-1] * 4]
 
 
-@pytest.mark.parametrize("prompt", [250, 160, 60])
+@pytest.mark.parametrize("prompt", [250, 160, pytest.param(60, marks=pytest.mark.slow)])
 def test_a_partition_never_holds_past_its_rows_columns(model, prompt):
     """A request whose prompt and output reach `max_model_len` exactly — its hold growing over prompt chunks (250: to
     the end in prefill; 160: then decode) or over decode steps (60: from its fourth column on), across the arena
