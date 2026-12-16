@@ -265,25 +265,32 @@ def test_a_tenants_home_keeps_none_of_the_minimum_arena_at_the_starts_sizing(gpu
     """The start sizes the pools from the memory free once the warm-up's minimum pools are freed: a toy tenant hosted
     in the minimum layout's own tail (it cannot lend) leaves that memory as a tenantless engine's — its home names the
     arena, and keeps no view of it, which would pin the minimum arena through the free and count it as used."""
-    from holon.core import platform
+    from holon.core import memory, platform
 
-    file, own, at, sized = gpu_moe[0], [], [], {}
-    homes, measure = tenancy.Tenancy._own_homes, platform.free_memory
+    file, own, at, sized, freed = gpu_moe[0], [], [], {}, []
+    homes, measure, free = tenancy.Tenancy._own_homes, platform.free_memory, memory.Ledger.free
 
-    def measured(device):
-        at.append(torch.cuda.memory_allocated(device))
+    def freeing(self, host=False):                  # the start's free (not a materialize's, nor the close's)
+        free(self, host)
+        freed[:] = [not host and sys._getframe(1).f_code.co_name == "state_memory"]
+
+    def measured(device):                           # the read right after it: the sizing's
+        if freed and freed.pop():
+            at.append(torch.cuda.memory_allocated(device))
         return measure(device)
 
     opts = {"moe.store": "std.moe.offload@1", "moe.ring_tokens": 32, "moe.ring_lend": "tail"}
     for tenant in (False, True):
         gc.collect()                                # (each engine's own bytes: none of an earlier one's)
-        before = torch.cuda.memory_allocated()
+        before, freed[:] = torch.cuda.memory_allocated(), []
         with (_toy_tenant(part=12_000, lend=9_000) if tenant else contextlib.nullcontext()), \
                 mock.patch.object(tenancy.Tenancy, "_own_homes", lambda *a: own.append(homes(*a))), \
                 mock.patch.object(platform, "free_memory", measured), \
+                mock.patch.object(memory.Ledger, "free", freeing), \
                 contextlib.closing(_gpu_engine(file, host_memory=1 << 27, memory_fraction=0.05, cuda_graphs=False,
                                                plugin_options=opts)):
-            sized[tenant] = at[-1] - before         # (the sizing's: the start's last)
+            assert len(at) == 1 + tenant, at          # (one sizing read a start)
+            sized[tenant] = at[-1] - before
     assert own, "the minimum layout lent: the tenant's home is not its own tail"
     assert abs(sized[True] - sized[False]) < 4 << 20, {k: f"{v / 2**20:.1f} MiB" for k, v in sized.items()}
 

@@ -42,6 +42,7 @@ import pytest
 import torch
 from holon.api import RowKind, SamplingParams
 from holon.core import executor as executor_mod
+from holon.core import memory as memory_mod
 from holon.core import state as state_mod
 from holon.core.engine import Engine, EngineConfig
 from holon.core.plugins import PluginError
@@ -148,9 +149,10 @@ def _build(model: pathlib.Path, name: str, budget: int | None = None) -> tuple[E
         probe = Engine(_config(model, mode, 64 << 20, plugins, **over))
         budget = _budget(probe)
         probe.close()
-    seen = {}
-    with _profiled(seen), mock.patch.object(tenancy, "DEBUG", True):     # (the store's §6 invariants every step)
+    seen, held = {}, []
+    with _profiled(seen), _free_holders(held), mock.patch.object(tenancy, "DEBUG", True):   # (§6's every step)
         engine = Engine(_config(model, mode, budget, plugins, **over))
+    assert not held, held                       # no tensor kept a freed pool's buffer past the start's free
     for p in engine.ledger.pools.values():
         if p.tokens_per_unit and p.name.startswith("state."):
             assert (p.capacity - p.has_null) * p.tokens_per_unit == TOKENS, (p.name, p.capacity)
@@ -158,6 +160,27 @@ def _build(model: pathlib.Path, name: str, budget: int | None = None) -> tuple[E
         assert seen["tags"] > 0 and seen["kept"] == 0               # the profile left tags on real rows …
         _tags_cleared(engine)                                       # … none of them current after start
     return engine, budget
+
+
+@contextlib.contextmanager
+def _free_holders(held: list):
+    """`std.tenants@1` (a tenant keeps no view between steps) and the core's free: after each `Ledger.free` of the
+    engines built inside, every live tensor whose storage is a freed device pool's old buffer (the start's sizing
+    reads the free memory there: a kept view keeps that memory, e.g. the minimum expert arena a mirror's home is in),
+    with what refers to it, into `held`."""
+    free = memory_mod.Ledger.free
+
+    def freed(self, host: bool = False) -> None:
+        old = {StorageWeakRef(p.buffer.untyped_storage()) for p in self.pools.values()
+               if p.buffer is not None and (host or not p.host)}
+        free(self, host)
+        gc.collect()
+        for o in gc.get_objects():
+            if isinstance(o, torch.Tensor) and o.device.type != "meta" and \
+                    StorageWeakRef(o.untyped_storage()) in old:
+                held.append((tuple(o.shape), sorted({type(r).__name__ for r in gc.get_referrers(o)} - {"list"})))
+    with mock.patch.object(memory_mod.Ledger, "free", freed):
+        yield held
 
 
 def _tags_cleared(engine: Engine) -> None:
