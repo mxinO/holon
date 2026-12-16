@@ -100,7 +100,7 @@ class Mirror:
     # -- the home and the core's live arrays
     def after_materialize(self, ctx) -> None:
         """Tags and parked partitions cleared (a materialize replaces the buffers); the home read again."""
-        self.home = self.view = self.map = self.table = None
+        self.home = self.map = self.table = None
         self.built = None                       # the partitions' (row, held) the mirror table was last built from
         self.parts: list[_Part] = []
         self.rows: dict[int, _Row] = {}
@@ -113,13 +113,11 @@ class Mirror:
             return True
         if (home := self.tenant.home) is None:
             return False
+        pages = len(stream.home_pages(home, self.unit))
         if home[0] == "pool":
-            pool = next(iter(home[1].values()))
-            self.view = pool.device_view(torch.uint8, (pool.capacity, self.unit))
-            self.map = np.arange(pool.capacity, dtype=np.int64)
+            self.map = np.arange(pages, dtype=np.int64)
         else:
-            base, part_pages = home[1], home[2]
-            self.view = base[:len(base) // self.unit * self.unit].view(-1, self.unit)
+            part_pages = home[2]
             if not self.tenant.facts.get("lending"):    # unit-keyed: a page for every host unit, null unit too
                 self.map = part_pages
                 units = self.ctx.state(self.spec.name, self.spec.layers[0])[1].capacity
@@ -129,7 +127,7 @@ class Mirror:
                                        "qsa.mirror=pool")
             else:
                 self.parts = [_Part(np.asarray(p, dtype=np.int64)) for p in part_pages]
-        self.tags = np.full((len(self.view), 2), -1, dtype=np.int64)
+        self.tags = np.full((pages, 2), -1, dtype=np.int64)
         self.home = home
         return True
 
@@ -140,6 +138,11 @@ class Mirror:
         for p in self.parts:
             if p.row is not None and p.epoch < 0:
                 p.epoch = int(pages.host_epoch[p.row])
+
+    @property
+    def view(self) -> torch.Tensor:
+        """The home's pages [pages, unit] uint8, viewed at each use (no view kept: `stream.home_pages`)."""
+        return stream.home_pages(self.home, self.unit)
 
     def layer(self, index: int) -> torch.Tensor:
         """Layer `index`'s pooled keys on the mirror's pages: [pages, page / ratio, Dk] f32, pages strided."""
@@ -305,15 +308,16 @@ class Mirror:
         runs = stream.runs(pairs[:, 0], pairs[:, 1])[:, [1, 0, 2]]        # (mirror page, host unit, units)
         host = self.ctx.state(self.spec.name, self.spec.layers[0])[1]
         src = host.view(torch.uint8, (host.capacity, self.unit))
+        view = self.view
         if self.stream is None:
-            stream.copy_runs(self.view, src, runs)
+            stream.copy_runs(view, src, runs)
             return None
-        main = torch.accelerator.current_stream(self.view.device)
+        main = torch.accelerator.current_stream(view.device)
         self.stream.wait_stream(main)
         with self.stream:
             for page, unit, n in runs.tolist():
-                self.view[page:page + n].copy_(src[unit:unit + n], non_blocking=True)
-        event = torch.Event(device=self.view.device)
+                view[page:page + n].copy_(src[unit:unit + n], non_blocking=True)
+        event = torch.Event(device=view.device)
         event.record(self.stream)
         return event
 

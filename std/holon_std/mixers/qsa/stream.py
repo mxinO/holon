@@ -365,6 +365,17 @@ class StreamPlanner:
             prepare(meta.handle)
 
 
+def home_pages(home: tuple, unit: int) -> torch.Tensor:
+    """A tenant's home (`std.tenants@1`: its own pools, or the arena's pool) as [pages, unit] uint8 pages, viewed now:
+    a lookup, never kept between steps (a view kept would keep a released pool's memory)."""
+    if home[0] == "pool":
+        pool = next(iter(home[1].values()))
+        return pool.device_view(torch.uint8, (pool.capacity, unit))
+    pool = home[1]
+    base = pool.device_view(torch.uint8, (pool.capacity * pool.unit_bytes,))
+    return base[:len(base) // unit * unit].view(-1, unit)
+
+
 class Staging:
     """The staging region (docs/dev/v1-arena-tables.md D6), shared by the page groups (they stage in turn): a fixed slab
     for the staging of (`max_step_tokens` + the dense limit) tokens' blocks, which a staged step that needs no more
@@ -407,15 +418,12 @@ class Staging:
         units, or None: the first n)."""
         if n <= self.slab.capacity:
             return self.slab.device_view(torch.uint8, (self.slab.capacity, self.unit)), None
-        home = self.tenant.home
+        home, buffer = self.tenant.home, home_pages(self.tenant.home, self.unit)
         if home[0] == "pool":
-            pool = next(iter(home[1].values()))
-            have, buffer = pool.capacity, pool.device_view(torch.uint8, (pool.capacity, self.unit))
-            ids = None
+            have, ids = len(buffer), None
         else:
-            base, units = home[1], home[3]
-            have = self.lent[1] if self.lent[0] == step else 0 if self.tenant.facts.get("lending") else len(units)
-            buffer, ids = base[:len(base) // self.unit * self.unit].view(-1, self.unit), np.asarray(units[:n])
+            have = self.lent[1] if self.lent[0] == step else 0 if self.tenant.facts.get("lending") else len(home[3])
+            ids = np.asarray(home[3][:n])
         if n > have:
             raise RuntimeError(f"std.mixers.qsa: a staged step reads {n} blocks, the staging region holds "
                                f"{max(have, self.slab.capacity)}")
