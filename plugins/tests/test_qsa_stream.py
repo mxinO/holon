@@ -1,16 +1,21 @@
 """Streamed QSA (docs/dev/v1-long-context.md acceptance 1(b); docs/dev/v1-arena-tables.md 5(a)): the tiny Qwen4 on the
 CPU, built in-process (`qwen4exp_files.random_gguf`: nothing to skip on), one trace through module-scoped engines
-(`ENGINES`: `qsa.kv=device`; `qsa.kv=host` with the pooled keys' mirror in its own pool, `qsa.mirror=pool`) at overlap
-depth 1, drafting with the in-file MTP head: every step's target logits, the head's sub-step logits, the drafted tokens
-and the outputs bitwise equal, pairwise. Before each step reads them, each selecting row's mirror pages carry (host
-unit, generation) and hold the host's pooled keys at its completed blocks (§6); pages refilled and reused counted.
+(`ENGINES`: `qsa.kv=device`; `qsa.kv=host` with the pooled keys' mirror in its own pool, `qsa.mirror=pool`; and with
+the offload store hosting the mirror's partitions and the staging's lends in its expert arena, a 32-token
+`qsa.hold_window`, the store's §6 invariants every step) at overlap depth 1, drafting with the in-file MTP head: every
+step's target logits, the head's sub-step logits, the drafted tokens and the outputs bitwise equal, pairwise. Before
+each step reads them, each selecting row's mirror pages carry (host unit, generation) and hold the host's pooled keys
+at its completed blocks (§6). Counted > 0 besides: pages refilled and reused; on the arena, holds grown, parked,
+resumed and returned, entries granted (experts evicted), returned and lent, S lent; its host mirror the device's.
 
 The trace (2 slots, 30-token steps: prompt chunks end mid-block; the block cache at its minimum, so it evicts): a prefix
 hit by slot 1's first request after slot 0's prompt is published (no swap); two concurrent identical prompts (a publish
 swaps a running row's columns); a slot reused, the step after its occupant ends, by a request hitting a third request's
 prefix that differs at block 0 from the occupant's; a preemption; a park through `std.state_tier` of a request whose
 last prompt chunk was published, and its reload; then two short requests together, alone (dense cached steps, D15, after
-the layers' CLOCKs have diverged). Both engines hold 512 tokens in every paged pool, so they schedule alike. The CPU
+the layers' CLOCKs have diverged); a resume of the reloaded conversation after those short admissions, then an
+8-token turn on it; a short row beside a long one. The engines hold 512 tokens in every paged pool, so they schedule
+alike. The CPU
 provider asserts the map invariant after every call; after every step each current slot of a real row holds its host
 unit's bytes at the row's computed positions (what a staged step's DMA to the host skips, a partial unit's included,
 breaks it). Before start's `reset_padding()` the profile's steps run on the materialized pools and must leave tags on
@@ -21,34 +26,45 @@ accepting none of their drafts and rows accepting some. A streamed start mixing 
 then stays resident.
 """
 import contextlib
+import dataclasses
 import gc
 import hashlib
 import itertools
 import pathlib
 import types
+from unittest import mock
 
+import gguf
 import numpy as np
 import pytest
 import torch
-from holon.api import SamplingParams
+from holon.api import RowKind, SamplingParams
 from holon.core import executor as executor_mod
 from holon.core import state as state_mod
 from holon.core.engine import Engine, EngineConfig
 from holon.core.plugins import PluginError
 from holon_std.mixers.qsa import mirror, stream, units
+from holon_std.moe.offload import KEY
+from holon_std.tiered import tenancy
 from holon_testing import qwen4exp_files as q
 from torch.multiprocessing.reductions import StorageWeakRef
 
+from .moe_engine_common import _stacks_mirrored
+
 TOKENS = 512                                    # every paged pool's (the host KV's cap: max_seqs × max_model_len)
-ENGINES = {"device": ("device", {}),            # the engines of the trace: `qsa.kv` and their plugin options
-           "pool": ("host", {"qsa.mirror": "pool"})}
+ARENA = {"moe.store": "std.moe.offload@1", "moe.cache": "*=0.75", "moe.ring_tokens": "10", "moe.ring_lend": "tail",
+         "qsa.hold_window": "32"}         # the offload store hosting the mirror and staging (holds evict experts)
+ENGINES = {"device": ("device", {}, {}),        # the engines of the trace: `qsa.kv`, plugin options, settings
+           "pool": ("host", {"qsa.mirror": "pool"}, {}),
+           "arena": ("host", ARENA, {"paged_min_tokens": TOKENS})}    # (no device paged pool sizes its host state)
 
 
 @pytest.fixture(scope="module")
 def model(tmp_path_factory) -> pathlib.Path:
     """The tiny Qwen4 built in-process (`qwen4exp_files.random_gguf`: the merged file's layout, random weights, a
     small vocabulary): the engine against itself needs no HF reference, so nothing here skips."""
-    return q.random_gguf(tmp_path_factory.mktemp("qwen4") / "tiny-qwen4exp.gguf")
+    return q.random_gguf(tmp_path_factory.mktemp("qwen4") / "tiny-qwen4exp.gguf",
+                         experts=gguf.GGMLQuantizationType.Q8_0)                 # (the offload store's input)
 
 
 def _config(model: pathlib.Path, mode: str, state_memory: int, plugins: dict | None = None, **over) -> EngineConfig:
@@ -87,7 +103,11 @@ def _profiled(seen: dict):
         ex = holder.pop("executor", None)
         if ex is not None:
             with torch.no_grad():
-                ex._worst_step(ex._profile_plan())
+                plan = ex._profile_plan()                 # (a host's pull first, as a launch does: tenants' holds)
+                plan = dataclasses.replace(plan, row_kind=np.full(len(plan.slots), RowKind.PREFILL, dtype=np.int8))
+                for before in ex._before:
+                    before(plan)
+                ex._worst_step(plan)
             caches = {id(p.cache): p.cache for p in ex.planners.values() if isinstance(p, stream.StreamPlanner)}
             seen["tags"] = sum(int(((tags := c._state[1][:, 0]) >= 0).logical_and(tags < ex.cfg.max_seqs).sum())
                                for c in caches.values() if c._state is not None)
@@ -120,14 +140,14 @@ def _build(model: pathlib.Path, name: str, budget: int | None = None) -> tuple[E
     """Engine `name` (`ENGINES`), its paged state pools holding `TOKENS` tokens each (`budget`: their bytes, else
     probed), the profile run before start's `reset_padding()`; its tags then checked: some on real rows before, none
     current after."""
-    mode, plugins = ENGINES[name]
+    mode, plugins, over = ENGINES[name]
     if budget is None:
-        probe = Engine(_config(model, mode, 64 << 20, plugins))
+        probe = Engine(_config(model, mode, 64 << 20, plugins, **over))
         budget = _budget(probe)
         probe.close()
     seen = {}
-    with _profiled(seen):
-        engine = Engine(_config(model, mode, budget, plugins))
+    with _profiled(seen), mock.patch.object(tenancy, "DEBUG", True):     # (the store's §6 invariants every step)
+        engine = Engine(_config(model, mode, budget, plugins, **over))
     for p in engine.ledger.pools.values():
         if p.tokens_per_unit and p.name.startswith("state."):
             assert (p.capacity - p.has_null) * p.tokens_per_unit == TOKENS, (p.name, p.capacity)
@@ -331,7 +351,7 @@ def _trace(runs: list[_Recorder]) -> None:
             fn(r)
     every(lambda r: r.add("A", p0[:70], 10))
     events, steps = set(), 0
-    while any(r.engine.has_work() for r in runs) or "D" not in events:
+    while any(r.engine.has_work() for r in runs) or "T8" not in events:
         outs = [r.step() for r in runs]
         steps += 1
         assert all(o == outs[0] for o in outs) and steps < 400, (steps, outs)
@@ -349,15 +369,21 @@ def _trace(runs: list[_Recorder]) -> None:
             events.add("preempt")
             every(lambda r: r.engine.sched._preempt(r.engine.sched.running[-1]))
         if {"Z", "C2"} <= done and "W" not in events:               # its last prompt chunk published …
-            events.add("W")
-            every(lambda r: r.add("W", p2[:128], 4))
+            events.add("W")                                         # (a short row beside it)
+            every(lambda r: (r.add("W", p2[:128], 4), r.add("Q", p3[20:30], 6)))
         if "W" in done and "W2" not in events:                      # … parked, then reloaded
             events.add("W2")
             every(lambda r: r.engine.state.index.evict("kv", r.engine.state.index.pools["kv"].capacity))
             every(lambda r: r.add("W2", p2[:128] + p0[:9], 6))
         if "W2" in done and "D" not in events:                      # dense cached steps, the layers' CLOCKs apart
-            events.add("D")
+            events.add("D")                                         # (short admissions: parked holds returned)
             every(lambda r: (r.add("D1", p3[:5], 3), r.add("D2", p3[64:70], 4)))
+        if {"D1", "D2"} <= done and "R" not in events:              # W2's conversation resumed after the return
+            events.add("R")
+            every(lambda r: r.add("R", p2[:128] + p0[:9] + p1[:40], 6))
+        if "R" in done and "T8" not in events:                      # an 8-token turn on the long row
+            events.add("T8")
+            every(lambda r: r.add("T8", p2[:128] + p0[:9] + p1[:48], 4))
 
 
 def _same(a: list, b: list) -> None:
@@ -399,32 +425,45 @@ def test_streamed_is_bitwise_resident_through_the_trace(traced):
     assert 0 in accepting and max(accepting) > 0, stats             # drafts rejected and accepted
     dma = {k: n - host.dma0.get(k, 0) for k, n in _dma(host.engine).items()}            # the trace's own steps
     for name in ENGINES.keys() - {"device"}:                     # §6's invariants held, and were exercised
-        mirror = {k.rsplit(".", 1)[1]: n for k, n in runs[name].engine.stats().items()
-                  if k.startswith("std.mixers.qsa.mirror[idx].")}
+        stats = runs[name].engine.stats()
+        mirror = {k.rsplit(".", 1)[1]: n for k, n in stats.items() if k.startswith("std.mixers.qsa.mirror[idx].")}
         assert runs[name].pages > 0 and mirror["refilled"] > 0 and mirror["reused"] > 0, (name, mirror)
+    arena = runs["arena"].engine
+    store, stats = arena.ctx.shared_objects[KEY], arena.stats()
+    mirror = {k.rsplit(".", 1)[1]: n for k, n in stats.items() if k.startswith("std.mixers.qsa.mirror[idx].")}
+    lends = sum(n for k, n in stats.items() if k.startswith("std.mixers.qsa.staging[") and k.endswith(".lends"))
+    assert all(mirror[k] for k in ("grows", "parks", "resumes", "returns")), mirror
+    assert store.tenancy.lending and all(store.tenancy.counts.values()) and lends > 0, (store.tenancy.counts, lends)
+    assert _stacks_mirrored(store)                                  # the host mirror is the device's (idle now)
     assert all(dma[f"{g}.{k}_steps"] for g in ("kv", "idx_raw") for k in ("dma", "sm")) and dma["mtp.kv.dma_steps"], dma
 
 
-PLANTS = ("no_mirror", "mtp_no_mirror", "no_seed_refresh", "stale_map", "no_epoch", "no_materialize_bump",
-          "select_bound_short", "dma_last_run_kv", "dma_last_run_raw", "dma_no_part", "dma_no_raw_gather",
-          "qsa_meta_off_by_one", "qsa_dense_rows_skip", "mirror_tag_ignores_generation", "mirror_write_host_only")
+PLANTS = {plant: "pool" for plant in (
+    "no_mirror", "mtp_no_mirror", "no_seed_refresh", "stale_map", "no_epoch", "no_materialize_bump",
+    "select_bound_short",
+    "dma_last_run_kv", "dma_last_run_raw", "dma_no_part", "dma_no_raw_gather", "qsa_meta_off_by_one",
+    "qsa_dense_rows_skip", "mirror_tag_ignores_generation", "mirror_write_host_only")} | {plant: "arena" for plant in (
+    "mirror_window_short", "partition_missing", "arena_hold_keeps_expert", "staging_over_r", "staging_down_pooled",
+    "held_unfiltered")}     # (need_graphed needs graphs; staging_lend_unborrowed a miss admitted in a mode-None lend,
+#                             which 8 experts a layer, 6 cached, never give: the GPU harness runs both)
 
 
 @pytest.mark.slow
-@pytest.mark.parametrize("plant", PLANTS)
+@pytest.mark.parametrize("plant", list(PLANTS))
 def test_plants_fail(model, traced, plant):
     """Acceptance 1(e) and docs/dev/v1-arena-tables.md 5(e): each plant (judge/holon_judge/planted.py) fails the
-    trace, run by a streamed engine alone against the resident engine's record (predicted, each one: fails; slow:
-    plants run at a step's close)."""
+    trace, run by a streamed engine alone against the resident engine's record (an invariant, the store's or D4's
+    assertion, or the compare; predicted, each one: fails; slow: plants run at a step's close)."""
     from holon_judge.planted import PLANTS as ALL
 
     runs, budgets = traced
-    with ALL[plant](), pytest.raises(AssertionError):
-        engine, _ = _build(model, "pool", budgets["pool"])
+    with ALL[plant](), pytest.raises((AssertionError, RuntimeError)):
+        engine, _ = _build(model, PLANTS[plant], budgets[PLANTS[plant]])
         try:
             run = _Recorder(engine)
             _trace([run])
             _same(runs["device"].log, run.log)
+            assert PLANTS[plant] != "arena" or _stacks_mirrored(engine.ctx.shared_objects[KEY])     # (idle now)
         finally:
             engine.close()
 
