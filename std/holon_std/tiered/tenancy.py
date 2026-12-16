@@ -293,9 +293,8 @@ class Tenancy:
         s = self.store
         self.pending.clear()
         self.granted.clear()
-        base = s.arena.view(torch.uint8, (s.arena.capacity * s.granule,))
         if not self.lending:
-            self._own_homes(base, own)
+            self._own_homes(s.arena, own)
             return
         for g, mine in self._empties.items():
             if mine:
@@ -306,7 +305,7 @@ class Tenancy:
         for t in self.hosted:
             parts = [b.pages for b in self.blocks if b.tenant is t and b.part is not None]
             lent = next((b.pages for b in self.blocks if b.tenant is t and b.part is None), np.zeros(0, np.int64))
-            t.home = ("arena", base, parts, lent)
+            t.home = ("arena", s.arena, parts, lent)
             t.facts = {"tail": names[s.tail[0]], "lending": True, "pages": [len(p) for p in parts],
                        "s_units": len(lent)}
         self._disjoint()
@@ -325,7 +324,7 @@ class Tenancy:
             if (run < 0).any() or (at + b.unit > hi[run]).any():
                 raise RuntimeError(f"{s.name}: {b.label}'s pages leave its runs")
 
-    def _own_homes(self, base: torch.Tensor, at: int) -> None:
+    def _own_homes(self, arena, at: int) -> None:
         """A layout that cannot lend: R unit-keyed and S whole from the own tail's first byte `at`, held for its
         life."""
         for t in self.hosted:
@@ -338,7 +337,7 @@ class Tenancy:
                 n = -(-t.lend_bytes // t.lend_unit)
                 units = np.arange(-(-at // t.lend_unit), -(-at // t.lend_unit) + n, dtype=np.int64)
                 at += (n + 1) * t.lend_unit
-            t.home = ("arena", base, pages, units)
+            t.home = ("arena", arena, pages, units)
             t.facts = {"lending": False, "pages": len(pages), "s_units": len(units)}
 
     # -- before_launch -------------------------------------------------------------------------------------------------

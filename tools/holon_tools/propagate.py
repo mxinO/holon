@@ -36,7 +36,7 @@ from typing import Any, Protocol
 
 import torch
 from holon.api import Binding, Fingerprint, Lock, Plan, UnitPin, canonical_hash
-from holon.core import plans
+from holon.core import plans, platform
 from holon.core.engine import Engine, EngineConfig
 from holon.core.plugins import Installed, discover
 from holon_judge import reference, snapshot
@@ -50,6 +50,7 @@ from . import locks
 
 PROMPTS = pathlib.Path(__file__).resolve().parents[2] / "judge" / "prompts"
 GOLDENS = PROMPTS.parent / "goldens"
+HEADROOM = 0.5           # GiB free at a snapshot trace's peak below which it is logged (D11 F2)
 
 
 @dataclasses.dataclass(frozen=True)
@@ -192,7 +193,10 @@ class EngineChecks:
     Every snapshot engine gets the same state pools — they set admission and preemption, so the schedule the trace
     records: `pool_bytes` (the lock's stored snapshot records the bytes its pools took) or else the bytes the first
     engine's measured pools took. Engines built one after another measure different free memory (a predecessor's
-    cached blocks, the process's own growth, another session's load); an explicit `config.state_memory` wins."""
+    cached blocks, the process's own growth, another session's load); an explicit `config.state_memory` wins.
+
+    On a GPU each snapshot records `headroom_gib` (unhashed meta): the memory free beside its pools less the trace's
+    peak, logged under HEADROOM (docs/dev/v1-arena-tables.md D11)."""
 
     def __init__(self, config: EngineConfig, trace: list[Request], l2: L2Inputs | None,
                  pool_bytes: int | None = None, model_id: str | None = None,
@@ -210,7 +214,16 @@ class EngineChecks:
     def snapshot(self) -> Snapshot:
         engine, self._built = self._built, None       # the plan's engine runs the first trace: one build fewer
         engine = engine or self._pinned()
-        snap = snapshot.record(engine, self.trace, {"trace": canonical_hash(self.trace), "pool_bytes": self.pool_bytes})
+        meta, device = {"trace": canonical_hash(self.trace), "pool_bytes": self.pool_bytes}, engine.ledger.device
+        if device.type != "cuda":
+            snap = snapshot.record(engine, self.trace, meta)
+        else:
+            free, runs = platform.free_memory(device), []
+            peak = platform.peak_memory(device, lambda: runs.append(snapshot.record(engine, self.trace, meta)))
+            snap = dataclasses.replace(runs[0], meta=runs[0].meta | {"headroom_gib": round((free - peak) / 2**30, 3)})
+            if snap.meta["headroom_gib"] < HEADROOM:
+                print(f"snapshot: {snap.meta['headroom_gib']} GiB free at the trace's peak, under {HEADROOM} (pools "
+                      f"{self.pool_bytes / 2**30:.2f} GiB); recorded only")
         _no_overflow(engine)
         return snap
 

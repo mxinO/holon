@@ -900,10 +900,10 @@ minors, C 1 major and 2 minors), then on the build (`b1b49180`).
   share of the nominal length cannot tell a cut prompt from a QA prompt ending with its last whole document (0.887 of
   32,768 in the smoke run). The runner is `judge/nel/run_ruler.py`; the container runs as the user and mounts only a
   dedicated directory of its inputs and outputs, other users' traverse bit on its path held for the run alone.
-- **A load-sensitive plant test:** `test_moe_engine_gathers.py`'s `readahead_slot_reused` [stage, copies, 1]
-  passed its plant unseen once in a 4-GPU sharded run (TMPDIR unset) and passes alone; it fails deterministically
-  with the test temp directory on a network file system (on `main` too). The close run shows it passing with TMPDIR
-  unset.
+- **A load-sensitive plant test, now deterministic:** `test_moe_engine_gathers.py`'s `readahead_slot_reused`
+  [stage, copies, 1] once went unseen under load and always with the test temp directory on a network file system.
+  The plant now waits the read-ahead before the hits' copies (`docs/dev/v1-arena-tables.md` D11 F4), so it is caught
+  on any file system, a network TMPDIR included.
 - **D8** (`docs/dev/evidence/lc_d8_rtx-a5000_2026-12-12.json`): bit-equal; 256K decode at T = 1 395–435 → 84–90 µs
   a layer (≤ 100 met); a 256K 4,096-token chunk 112 → 56 ms a layer, **missing ≤ 45** (the bit-exact scores alone
   ≈ 43 ms, instruction-bound): acceptance 3's 256K prefill prediction on the RTX 5090 (1.12–1.14) assumed ≤ 45 and

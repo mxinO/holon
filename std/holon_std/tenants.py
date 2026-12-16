@@ -27,16 +27,18 @@ The protocol, version 1:
   answered (or for which it plans a refill of its own), carried by `plan.step` (`need` sees the unpadded plan, the
   planner the padded one). A host raises where a step it pended for is graphed.
 - **Home**, read lazily at the tenant's first launch after each materialize (a host's `after_materialize` may run
-  after the tenant's):
-  - `("arena", base, part_pages, s_units)`: `base`, a uint8 device tensor over the host's buffer (valid until the
-    next materialize); page p is `base[p * unit_bytes:(p + 1) * unit_bytes]`, S's unit u
-    `base[u * lend_unit:(u + 1) * lend_unit]`. `part_pages`: a list of `parts` int64 arrays, each partition's pages in
-    the order a hold takes them (a hold of n bytes covers a prefix); or, where the layout cannot lend (the host's
-    minimum, a small final layout), one int64 array: unit-keyed, the page of the tenant's own unit u is
-    `part_pages[u]`, held for the layout's life — `parts × part_bytes` in pages and two more (a page of slack and a
-    pool's null unit); a tenant keying more units (its host pool rounded up past that) checks it at its first
-    launch. `s_units`: S's units in the order a lend takes them (a lend of n bytes covers a prefix); where the layout
-    cannot lend, all of them, held.
+  after the tenant's). It names pools, never their bytes: a tenant views them at each launch (`device_view`: a lookup)
+  and keeps no view between steps, as the start sizes the pools from the memory free once the warm-up's minimum pools
+  are freed, and a view kept then pins their memory, counted as used.
+  - `("arena", pool, part_pages, s_units)`: `pool`, the host's `Pool`, its bytes
+    `base = pool.device_view(torch.uint8, (pool.capacity * pool.unit_bytes,))`; page p is
+    `base[p * unit_bytes:(p + 1) * unit_bytes]`, S's unit u `base[u * lend_unit:(u + 1) * lend_unit]`. `part_pages`:
+    a list of `parts` int64 arrays, each partition's pages in the order a hold takes them (a hold of n bytes covers a
+    prefix); or, where the layout cannot lend (the host's minimum, a small final layout), one int64 array: unit-keyed,
+    the page of the tenant's own unit u is `part_pages[u]`, held for the layout's life — `parts × part_bytes` in pages
+    and two more (a page of slack and a pool's null unit); a tenant keying more units (its host pool rounded up past
+    that) checks it at its first launch. `s_units`: S's units in the order a lend takes them (a lend of n bytes covers
+    a prefix); where the layout cannot lend, all of them, held.
   - `("pool", pools)`: the fallback pools, `{name: Pool}`.
 - **Facts** (`tenant.facts`), set with the home: the host's account (its classes' bytes of R and S, the
   preconditions it checked).

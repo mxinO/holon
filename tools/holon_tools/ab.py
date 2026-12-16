@@ -4,13 +4,13 @@ measured against the lock as served and adopted by D3's rules, fixed before any 
 The sessions are `bench/offload_ctx.py`'s, as every as-served A/B is: each arm loads in a fresh process per round
 (one process building two engines can give the second fewer expert slots), from its lock, as `holon serve --auto`
 derives its settings, drafting on (an MTP-off engine builds neither the head nor its graphs); rounds interleaved, their
-arms in reverse order on odd rounds; natural-text spans (`--corpus`) at 1K, 4K and 32K, MTP decode and prefill, at the
-lock's context; 3 rounds. The arms: `base`, the config the tune writes its lock from (the lock its settings came from,
-the settings it changes as flags: `flags`), the candidates (`base` with their options), and optionally `ref`, another
-lock (at its own context, in its own interpreter if given) whose prefill is the floor's reference; without one the
-floor's reference is `base`. No process holding a CUDA context on the card may live while an arm runs (`session`
-checks its own); the arms run on the card tuned (`card`: the tune's device, by its UUID), on a
-corpus of the target's tokenizer (`check_corpus`), in sessions named by that class and the tune's process.
+arms in reverse order on odd rounds; natural-text spans (`--corpus`) at 1K, 4K and 32K, `SPANS` of each, MTP decode and
+prefill, at the lock's context; 3 rounds. The arms: `base`, the config the tune writes its lock from (the lock its
+settings came from, the settings it changes as flags: `flags`), the candidates (`base` with their options), and
+optionally `ref`, another lock (at its own context, on its own build, in its own interpreter if given) whose prefill is
+the floor's reference; without one the floor's reference is `base`. No process holding a CUDA context on the card may
+live while an arm runs (`session` checks its own); the arms run on the card tuned (`card`: the tune's device, by its
+UUID), on a corpus of the target's tokenizer (`check_corpus`), in sessions named by that class and the tune's process.
 
 Rules:
 - a round's value is the median over its spans of each context; a candidate is adopted only if its MTP decode gains
@@ -43,6 +43,7 @@ from holon.core.engine import EngineConfig
 BENCH = pathlib.Path(__file__).resolve().parents[2] / "bench" / "offload_ctx.py"
 LOGS = BENCH.parent / ".out"                     # offload_ctx's own directory of a session's worker logs
 CONTEXTS = (1024, 4096, 32768)
+SPANS = tuple(range(8))          # each context's spans timed: bar 3b's reading (docs/dev/v1-draft-start.md §11)
 ROUNDS = 3
 FLOOR = 0.97                     # a candidate's MTP prefill, at least this share of the reference lock's
 TIE = 0.003
@@ -88,12 +89,16 @@ def _layout(log: pathlib.Path) -> int | None:
 
 
 def _medians(rows: list[dict], arm: str, kind: str) -> dict[int, dict[int, float]]:
-    """Round -> context -> the median over the context's spans of `kind` (prefill_tps, decode_tps)."""
+    """Round -> context -> the median over the context's spans of `kind` (prefill_tps, decode_tps); a context of fewer
+    than SPANS' spans (a hand-made or resumed record) refused."""
     out: dict[int, dict[int, list[float]]] = {}
     for r in rows:
         if r["arm"] == arm and "error" not in r:
             for key, m in r["results"].items():
                 out.setdefault(r["round"], {}).setdefault(int(key.split("/")[0]), []).append(m[kind])
+    if short := [(rnd, c, len(v)) for rnd, by in out.items() for c, v in by.items() if len(v) < len(SPANS)]:
+        raise SystemExit(f"the draft A/B: {arm}'s (round, context, spans) {short}: fewer than {len(SPANS)} spans "
+                         "decide nothing")
     return {rnd: {c: statistics.median(v) for c, v in by.items()} for rnd, by in out.items()}
 
 
@@ -206,8 +211,8 @@ def session(name: str, arms: list[dict], model: str, gpu: int, corpus: str, ctx:
         arms_file.write_text(json.dumps(order))
         record = out / f"{tag}.record.json"
         run([sys.executable, str(BENCH), "run", "--name", tag, "--gpu", str(gpu), "--model", model, "--arms",
-             str(arms_file), "--rounds", str(n), "--contexts", *map(str, CONTEXTS), "--ctx", str(ctx), "--corpus",
-             corpus, "--holon-python", sys.executable, "--out", str(record)])
+             str(arms_file), "--rounds", str(n), "--contexts", *map(str, CONTEXTS), "--spans", *map(str, SPANS),
+             "--ctx", str(ctx), "--corpus", corpus, "--holon-python", sys.executable, "--out", str(record)])
         data = json.loads(record.read_text())
         if cls is not None and data.get("gpu") != cls:
             raise SystemExit(f"{tag}: the session ran on a {data.get('gpu')}, not this tune's {cls}")

@@ -10,6 +10,7 @@ from holon.api import Binding, Fingerprint, Lock, Plan, UnitPin
 from holon.core import plans
 from holon.core.engine import EngineConfig
 from holon.core.memory import Ledger
+from holon.core.plugins import PluginSet
 from holon_judge import golden
 from holon_judge.snapshot import Snapshot
 from holon_tools import locks, propagate
@@ -182,7 +183,7 @@ def test_a_lock_records_how_it_was_judged_and_an_advance_inherits_it(tmp_path, c
     assert locks.judged_of(bare) is None and plans.read(bare).plan.units["kern"].src == "cccc"
 
 
-def test_snapshot_engines_share_one_pool_size(monkeypatch):
+def test_snapshot_engines_share_one_pool_size(monkeypatch, capsys):
     # Pool sizes set the schedule a trace records: every snapshot engine gets the first one's pools (a later build would
     # measure less free memory), or those of the lock's stored snapshot (recorded in another process). A host pool has
     # its own budget: it is no device memory to pass on.
@@ -228,6 +229,17 @@ def test_snapshot_engines_share_one_pool_size(monkeypatch):
         checks = propagate.EngineChecks(lent, [], None, pool_bytes=990)
         checks.snapshot(), checks.snapshot()
         assert built[-2:] == [None, None], lend
+    # On a GPU a snapshot records the headroom at the trace's peak, logged under 0.5 GiB (docs/dev/v1-arena-tables.md
+    # D11)
+    class OnGpu(Measuring):
+        def __init__(self, config):
+            super().__init__(config)
+            self.ledger.device = torch.device("cuda")
+    monkeypatch.setattr(propagate, "Engine", OnGpu)
+    monkeypatch.setattr(propagate.platform, "free_memory", lambda device: 5 << 28)
+    monkeypatch.setattr(propagate.platform, "peak_memory", lambda device, fn: fn() or 1 << 30)
+    assert propagate.EngineChecks(EngineConfig(model="m"), [], None, 990).snapshot().meta["headroom_gib"] == 0.25
+    assert "0.25 GiB free at the trace's peak, under 0.5 (pools 0.00 GiB); recorded only" in capsys.readouterr().out
 
 
 def test_from_refuses_a_planned_setting_and_supersedes_needs_a_new_model(tiny_checkpoint, tmp_path):
@@ -362,6 +374,20 @@ def test_cli_on_cpu(tiny_checkpoint, tiny_prompts, tiny_prompts_file, cpu_flags,
     assert pools[-1] is None                                    # another class's pools may not fit here: measured
     assert run(away, "--approve") == 0
     assert plans.newest(away, lock.plan.model_id, lock.plan.fingerprint_class).snapshot == lock.snapshot
+
+    def stopped(*a):                                            # the pools decided; no engine built
+        pools.append(a[3])
+        raise SystemExit("stopped")
+    monkeypatch.setattr(propagate, "EngineChecks", stopped)
+    with pytest.raises(SystemExit, match="stopped"):
+        run(home, plugin_options="mtp.vocab_min=2")             # the lock's class, another drafting: measured
+    assert pools[-1] is None and "the drafting differs" in capsys.readouterr().out
+    by_slot = PluginSet.by_slot                                 # no draft policy installed: no drafting either way
+    monkeypatch.setattr(PluginSet, "by_slot", lambda self, slot: iter(()) if slot == "draft_policy" else
+                        by_slot(self, slot))
+    with pytest.raises(SystemExit, match="stopped"):
+        run(home, max_draft_tokens=3)
+    assert pools[-1] == 4 << 20
 
 
 @pytest.mark.slow

@@ -134,12 +134,14 @@ def test_a_class_lends_its_cache_less_its_spares_or_its_tail_whichever_is_more()
 
 def _lending(file, prompts, tenant: tuple[int, int] | None, **kw) -> dict:
     """An engine's seed (each class's slots, the experts cached, the empty entries) and every borrowing step's asks
-    per call and `ring_ok`, serving `prompts`; `tenant`: a toy of (part, lend) bytes hosted that needs nothing."""
+    per call, `ring_ok` and the experts it lent (each one's call), serving `prompts`; `tenant`: a toy of (part, lend)
+    bytes hosted that needs nothing."""
     begin, steps = Lent.begin, []
 
     def recorded(self):
         begin(self)
-        steps.append((self.mode, self.store.lend_needs.tolist(), int(self.store.ring_ok)))
+        steps.append((self.mode, self.store.lend_needs.tolist(), int(self.store.ring_ok),
+                      self.store.lent_call.tolist()))
     with _toy_tenant(*tenant) if tenant else contextlib.nullcontext() as toys, \
             mock.patch.object(Lent, "begin", recorded):
         engine = _engine(file, host_memory=1 << 26, **kw)

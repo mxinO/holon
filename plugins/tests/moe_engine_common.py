@@ -374,7 +374,8 @@ class _Toy:
         self.steps = collections.Counter()
 
     def _view(self, unit: int) -> torch.Tensor:
-        base = self.tenant.home[1]
+        pool = self.tenant.home[1]
+        base = pool.device_view(torch.uint8, (pool.capacity * pool.unit_bytes,))
         return base[:len(base) // unit * unit].view(-1, unit)
 
     def need(self, plan) -> dict | None:
