@@ -666,12 +666,13 @@ def test_a_named_rope_table_left_unfilled_is_refused(model):
         _build(model, "device")
 
 
-def test_every_shipped_lock_keys_every_host_unit(traced):
+def test_every_shipped_lock_keys_every_host_unit(model):
     """No shipped QSA lock (the qwen4_exp plugin's: Qwen4, Qwen3.8-Flash-Next; each card's latest) can hit the stop
     above: its host units — H at most `max_seqs × max_model_len` rounded up to the core block (the prefix index's
     lcm of the paged pages and the specs' alignments, the tiny Qwen4's: the same plugin), plus the null unit — fit
     the unit-keyed own-tail R the store sizes for the mirror."""
-    engine = traced[0]["arena"].engine
+    mode, plugins, over = ENGINES["arena"]
+    engine = Engine(_config(model, mode, 64 << 20, plugins, **over))    # (its own: the trace's may be another worker's)
     page = next(p.mirror.page for p in engine.executor.planners.values() if isinstance(p, units.MirrorPlanner))
     block = engine.state.index.block
     plans = pathlib.Path(__file__).resolve().parents[2] / "plans"
