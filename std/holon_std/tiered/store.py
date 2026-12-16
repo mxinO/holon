@@ -52,6 +52,7 @@ from . import move as moves
 from .residency import LAG, ResidencyMap
 from .resolver import ACTIVATION_LOAN, CPU_TASK, EXPERT_PREFETCH, TIERS, DeviceResolver
 from .ring import ROUND_SLOTS, ROUNDS, Lent
+from .tenancy import GRANT, Tenancy
 
 PADDING, DECODE, PREFILL = 0, 1, 2           # row kinds (std.moe.kernels, `moe_resolve@1`)
 ALIGN = 4096                                 # each class's arena starts at a multiple of it (and of the pool's unit)
@@ -293,6 +294,13 @@ class TieredStore:
         self.lending = False                                    # the layout lends (`after_materialize`)
         self.lent: Lent | None = None                           # its lent slots, from its first resolve to its end
         self.borrowed = {"ring": 0, "stage": 0}                 # steps that borrowed slots, by use (since a seed)
+        # `std.tenants@1`'s host (docs/dev/v1-arena-tables.md): tenants' tables in the arena (`tenancy.py`); the step's
+        # lend of S (the tail's class, its slots [lo, hi): `Lent`'s call 0), each class's S base (its lendable end in a
+        # step lending S)
+        self.tenancy = Tenancy(self, ctx)
+        self._lends: tuple[int, int, int] | None = None
+        self._step = -1                                 # the step launching (`before_launch`; none yet)
+        self.s_ends: torch.Tensor | None = None
 
     # -- while the model is finalized and bound ------------------------------------------------------------------------
     def add(self, group: int, item: int, role: int, cls: str, unit_bytes: int, extents: list[Extent]) -> SlotClass:
@@ -388,6 +396,8 @@ class TieredStore:
             self.n_empty = self.ctx.static(f"{self.name}.n_empty", shape[:1], torch.int32)
             if self.exclusive:                   # the step's empty stacks too: a whole-expert tail's compaction
                 self.telemetry |= {"empty": self.empty, "n_empty": self.n_empty}     # swaps slots between layers
+            if self.tenancy.debug:               # (§6's invariants: the mirror is the step's map and stacks)
+                self.telemetry |= {"map": self.residency.device, "empty": self.empty, "n_empty": self.n_empty}
             # A borrowing step's tables (`Lent`, on the device): the empty slots it found, the lent experts' slots and
             # `lend` call, each call's need per class, each class's pool of lent slots, the ring's copies, the stage
             # lists, and whether the ring held (else the step staged) with the stage width its misses had.
@@ -583,19 +593,20 @@ class TieredStore:
         # (after_materialize); a pinned arena short of its pinned size is refused at the first launch (before_launch).
         # A layout that stages also keeps the tail's bytes for the large passes' buffers (`own_tail`), so the startup
         # profile's worst step — on this minimum — takes them from the pool, not from the activations it measures.
+        self.class_table = np.array([[classes.index(self.groups[g][r]) for r in range(self.roles)]
+                                     for g in self._order])
+        self._class_index = torch.from_numpy(self.class_table).to(self.ctx.device)
         self.tail = self._tail(lambda c: c.cap)
         self.tail_down = self._down(self.tail[1], lambda c: c.cap) if self.tail else {}
+        self.tenancy.admit(ctx)                 # (R and S at their maximum: in the own tail of the minimum layout)
         least = sum((c.null + self.prefill) * c.unit_bytes for c in classes) + self._align * len(classes) + \
             self._own_bytes()
         most = sum(c.bytes(c.cap) for c in classes) + self._align * len(classes)
         self.arena = ctx.pool(f"{self.name}.arena", unit_bytes=self.granule, min_units=-(-least // self.granule),
-                              pref_units=-(-most // self.granule), fill=True)
+                              pref_units=-(-(most + self.tenancy.nbytes) // self.granule), fill=True)   # (R and S held)
         self._pinned = -(-most // self.granule) if all(c.cache is not None for c in classes) else None
         self._host = host
         self.host_units.copy_(torch.from_numpy(host))
-        self.class_table = np.array([[classes.index(self.groups[g][r]) for r in range(self.roles)]
-                                     for g in self._order])
-        self._class_index = torch.from_numpy(self.class_table).to(self.ctx.device)
         if self.exclusive:
             piece = np.zeros(self.residency.host.shape, dtype=np.int32)
             for c in classes:
@@ -718,34 +729,40 @@ class TieredStore:
         for staging in sorted({self.staging, self.prefill}):
             for c in classes:
                 c.staging = staging
+            # a layout that lends prepays the hosted tenants' entries (`tenancy.py`: R and S at its classes' top), and
+            # every count below is of the other cache slots (R and S held, all of them)
+            prepaid = self.tenancy.prepaid() if staging == self.staging else {}
+            entries = self.tenancy.nbytes if prepaid else 0
             keep = self._own_bytes(loan=False) if staging == self.prefill else 0
             while True:
-                budget = _Budget(self, size - keep - sum(c.bytes(0) for c in classes) - self._align * len(classes),
-                                 floors)
+                budget = _Budget(self, size - keep - entries - sum(c.bytes(0) for c in classes) -
+                                 self._align * len(classes), floors, prepaid)
                 seed = self.policy.seed(self._profile_counts, budget)
-                short = {c.name: self.prefill + held[c.name] for c in classes if budget.taken[c.name] - held[c.name]
+                cached = budget.ordinary
+                short = {c.name: self.prefill + held[c.name] for c in classes if cached[c.name] - held[c.name]
                          < self.prefill and c.name not in floors and c.cap - held[c.name] >= self.prefill
                          and c.name in lenders}
                 if not (can_lend and staging < self.prefill and short):
                     break
                 floors |= short
-            self.lending = can_lend and all(n - held[c] >= self.prefill for c, n in budget.taken.items()
-                                            if c in lenders)
+            self.lending = can_lend and all(n - held[c] >= self.prefill for c, n in cached.items() if c in lenders)
             # D8s: each lending class's cache slots a step can lend (a rounds step lends a fixed set of them)
-            self._lend_room = {c: n - held[c] for c, n in budget.taken.items() if c in lenders}
+            self._lend_room = {c: n - held[c] for c, n in cached.items() if c in lenders}
             if self.lending and self.tail:          # each class with a tail must still stage a pass outside it (the
                 cls, n = self.tail                  # tail's class and D8w's down classes): a small pool (the startup
                 tails = {cls: n} | self.tail_down   # profile's minimum, a card whose budget caches less) stages instead
-                self.lending = all(budget.taken[classes[c].name] - m >= self.prefill for c, m in tails.items())
+                self.lending = all(cached[classes[c].name] - m >= self.prefill for c, m in tails.items())
                 #                                     (a tail step releases the spares)
             if self.lending or staging == self.prefill:
                 break
             floors = dict(pinned)
-        if keep and not self.lending and self._loan is not None:    # a staging layout: the step-peak loan reserved in
-            keep = self._own_bytes(loan=True)                       # its own tail, the cache that much smaller
+        if keep and not self.lending and (self._loan is not None or prepaid):    # a staging layout: the step-peak
+            keep = self._own_bytes(loan=self._loan is not None)     # loan reserved in its own tail, the cache that
+            #                                                         much smaller (R and S there, none prepaid)
             budget = _Budget(self, size - keep - sum(c.bytes(0) for c in classes) - self._align * len(classes), floors)
             seed = self.policy.seed(self._profile_counts, budget)
         self._own_tail = (size - keep, keep) if keep and not self.lending else None
+        self.tenancy.lending = self.lending and bool(budget.prepaid_entries)
         # Exclusive tiers: the graphed steps' stage list at a pass's width, its first `staging` entries their staging
         # slots (the rest repeat the last: a graphed step misses no more), so every call's fetch list, `moe_tiers@2`'s
         # moves and request rows are one width (F = `prefill`)
@@ -753,19 +770,24 @@ class TieredStore:
         self._stage_slots = classes[0].staging
         self.arena.view(torch.uint8, (size,)).zero_()         # the null slots; no slot left holding garbage
         free, arenas, at = {}, {}, 0
-        for c in classes:
-            c.pool, c.at, c.size = self.arena, at, c.null + c.staging + budget.taken[c.name]
+        for k, c in enumerate(classes):
+            entry_slots = self.tenancy.class_slots(k) if self.tenancy.lending else 0
+            c.pool, c.at, c.size = self.arena, at, c.null + c.staging + budget.ordinary[c.name] + entry_slots
             at = -(-(at + c.size * c.unit_bytes) // self._align) * self._align
             free[c.name] = list(range(c.size - 1, c.null + c.staging - 1, -1))      # popped lowest first
             arenas[c.name] = c.slots(), c.host_view()
         if self._own_tail is not None and at > self._own_tail[0]:  # the minimum layout under the loan's tail: refused
             raise RuntimeError(f"{self.name}: the arena ({size / 2**30:.2f} GiB) cannot hold its classes' staging "
                                f"({at / 2**30:.2f} GiB) below its own tail ({self._own_tail[1] / 2**30:.2f} GiB, the "
-                               "large passes' buffers and the step-peak loan, moe.lend_peak): give the store more "
-                               "memory (--memory-fraction), a smaller max_step_tokens, or moe.lend_peak = off")
+                               "large passes' buffers, the step-peak loan (moe.lend_peak) and the tenants' tables): "
+                               "give the store more memory (--memory-fraction), a smaller max_step_tokens, or "
+                               "moe.lend_peak = off")
+        placed = self.tenancy.layout(budget, free) if self.tenancy.lending else {}      # (item -> its entry)
         # each class's arena end: the first slot a streaming step does not lend to its ring and staging (a tail step
         # takes its own tail off it, `Lent`)
         self.lend_ends = torch.tensor([c.size for c in classes], device=self.ctx.device)
+        if not self.tenancy.lending:
+            self.s_ends = self.lend_ends
         self.lending_classes = torch.tensor([c.name in lenders for c in classes], device=self.ctx.device)
         # −1 − tier: every piece in the RAM tier (inclusive), or on the SSD until placed (exclusive)
         self.residency.host[...] = -2 if self.exclusive else -1
@@ -773,8 +795,9 @@ class TieredStore:
             raise RuntimeError(f"{self.name}: the placement policy seeded other items than it took from the budget")
         pending: dict[str, list[tuple[int, int, int]]] = {c.name: [] for c in classes}   # (piece, slot, item)
         for g, i in seed:
+            e = placed.get((g, i))
             for r, c in self.groups[groups[g]].items():
-                slot = self.residency.host[g, i, r] = free[c.name].pop()
+                slot = self.residency.host[g, i, r] = free[c.name].pop() if e is None else self.tenancy.slots[e, r]
                 arena, units = arenas[c.name]
                 if self.exclusive:
                     pending[c.name].append((self._piece_index(c, g, i, r), slot, g * self.items + i))
@@ -792,6 +815,8 @@ class TieredStore:
         self.limits.copy_(torch.tensor([[c.size for _, c in sorted(self.groups[g].items())] for g in groups]))
         for t in (self.kinds, self.n_empty, *self.zeroed, *self.state.values()):
             t.zero_()
+        if self.tenancy.hosted:                 # the empty entries on their stacks, the tenants' homes
+            self.tenancy.seeded(size - keep)
         if self.ram_heat is not None:            # the profile's counts, scaled as tokens' (≈ half a token a piece)
             prof = torch.tensor(self._profile_counts, dtype=torch.float64)         # (a copy: the counts are read-only)
             self.ram_heat.copy_(prof / max(float(prof.sum()), 1.0) * prof.numel() * 0.5)
@@ -1031,6 +1056,8 @@ class TieredStore:
             self._mode = "stage"                                 # a pass's misses may pass the staging slots
         else:
             self._mode = None
+        # the tenants' needs (pull): their holds' changes applied at the step's first resolve, a lend of S in its `Lent`
+        self._lends = self.tenancy.pull(step)
         # D8x: a lending prompt step below READ_AHEAD_TOKENS with no decode or verify row parks its lent experts in the
         # idle read-ahead rows; it, and a read-ahead step, first finish the last such step's move (A's D8x2-M2)
         self._rows = self.exclusive and self._mode is not None and bool(prompt) and not self._ahead and not any(decode)
@@ -1077,10 +1104,12 @@ class TieredStore:
         return writes, self._copies.pop(step.step, [])
 
     def after_commit(self, step, telemetry) -> None:
+        self.tenancy.commit(step.step, int(telemetry["errors"][0]))
         if errors := {name: int(t[0]) for name, t in telemetry.items() if "errors" in name and int(t[0])}:
             raise RuntimeError(f"{self.name}: step {step.step}'s kernels flagged errors {errors} (errors: 1 = a "
                                "corrupt residency entry, 2 = the delta log overflowed, 4 = a step's lent slots fell "
-                               "short of a pass's staging, 8 = the CPU's share past its job table; edit_errors: a "
+                               f"short of a pass's staging, 8 = the CPU's share past its job table, {GRANT} = a "
+                               "tenant's grant left an expert mapped; edit_errors: a "
                                "host edit's precondition failed; kernel_errors: the kernel's bits, the CPU worker's "
                                "1 = a task failed, 2 = a wait timed out)")
         mode = self._borrowing.pop(step.step, None)
@@ -1096,13 +1125,15 @@ class TieredStore:
                   "cpu": (routed & 4).astype(bool),             # the experts the CPU took (F5b: never admitted)
                   "records": np.concatenate([delta[g, :n[g]] for g in range(len(n))]),
                   "lends": telemetry["lends"].numpy().copy() if mode else None}   # None: borrowed nothing
-        if mode:
+        if mode in ("ring", "stage"):
             self.borrowed["ring" if mode == "ring" and int(telemetry["ring_ok"][0]) else "stage"] += 1
             self.borrowed["partial"] = self.borrowed.get("partial", 0) + (int(telemetry["ring_ok"][0]) == 2)
         self.residency.commit(step.step, record["records"], returned=mode is not None,
                               device=telemetry["map"].numpy() if self.exclusive else None,
                               empty=(telemetry["empty"].numpy(), telemetry["n_empty"].numpy())
                               if self.exclusive else None)
+        if self.tenancy.debug:
+            self.tenancy.check(step.step, telemetry)
         if self.exclusive and mode:              # the step's lent experts that ended in RAM: parked
             lent = record["records"][record["records"][:, 1] == -1]
             self.parked += int((self.residency.host[lent[:, 0], lent[:, 2]] == -1).all(-1).sum())
@@ -1155,10 +1186,10 @@ class TieredStore:
             self.ahead_map.fill_(-1)
             self._rows_used.zero_()
             self._move_end = True
-        if self._mode is not None:                 # a graphed step never gets here: it never borrows
-            self._borrowing[self._step] = self._mode
+        if self._mode is not None or self._lends is not None:      # a graphed step never gets here: it never borrows
+            self._borrowing[self._step] = self._mode or "lend"      # (lending S only: `Lent`'s call 0 alone)
             self.lend_needs.zero_()
-            self.lent = Lent(self, self._mode, self._step_tail, self._parts)
+            self.lent = Lent(self, self._mode, self._step_tail, self._parts, self._lends)
             self.lent.begin()
         for g in range(min(DEPTH, self.borrowing_groups) if self._ahead else 0):
             self.read_ahead(g)
@@ -1305,6 +1336,8 @@ class TieredStore:
             if self._own_tail is None:
                 return None
             at, n = self._own_tail              # fixed bytes of the pool, used within a step: graphs may hold them
+            at += 0 if self.tenancy.lending else self.tenancy.own                 # (the tenants' R and S below them)
+            n -= 0 if self.tenancy.lending else self.tenancy.own
             return self.arena.view(torch.uint8, (self.arena.capacity * self.granule,))[at:at + n - self._step_loan]
         cls, n = self.lent.tail
         c = list(self.classes.values())[cls]
@@ -1362,12 +1395,17 @@ class TieredStore:
         picked = self.resolvers[0].resolve.lend(need, self.residency.device, self._class_index, **self.state)
         return self._unmap(picked, call)
 
-    def lend_tail(self, cls: int, n: int) -> torch.Tensor:
+    def lend_tail(self, cls: int, n: int, lends: tuple[int, int, int] | None = None) -> torch.Tensor:
         """A tail step's call 0 (docs/dev/v1-moe-prefill.md D11): the whole experts holding any of class `cls`'s last
-        `n` slots, as the resolve contract's `lend_tail` picks them (with the policy's released spares'), unmapped and
-        logged as `lend`'s. Returns the picks [groups, items]."""
-        picked = self.resolvers[0].resolve.lend_tail(cls, n, self.residency.device, self._class_index, self.limits,
-                                                     **self.state)
+        `n` slots, as the resolve contract's `lend_tail` picks them (with the policy's released spares'), and — a step
+        lending a tenant S's first entries, `lends` (class, lo, hi) — those holding a slot of that range (`lend_range`,
+        one pick mask: docs/dev/v1-arena-tables.md D6), unmapped and logged as `lend`'s. Returns the picks [groups,
+        items]."""
+        resolve, res = self.resolvers[0].resolve, self.residency.device
+        picked = resolve.lend_tail(cls, n, res, self._class_index, self.limits, **self.state) if n else \
+            torch.zeros(res.shape[:2], dtype=torch.bool, device=res.device)
+        if lends is not None:
+            picked = picked | resolve.lend_range(*lends, res, self._class_index, self.limits, **self.state)
         if not self._step_down:
             return self._unmap(picked, 0)
         picked, moves = self._compaction(picked)
@@ -1809,6 +1847,7 @@ class TieredStore:
         for t in self.zeroed:
             t.zero_()
         self.residency.apply(self.edit_errors)
+        self.tenancy.apply(self._step)          # the tenants' returns and grants (eager steps), before any lending
         self.begin()
 
     def _swap(self, commit: int, swaps: list[tuple[int, int, bool]]) -> None:
@@ -1836,7 +1875,8 @@ class TieredStore:
     # -- helpers ------------------------------------------------------------------------------------------------------
     def _own_bytes(self, loan: bool = True) -> int:
         """The bytes a staging layout keeps for the large passes' buffers — and, `loan`, the step-peak loan's
-        (`moe.lend_peak`: reserved there where the cache cannot lend it, its activations at the end) —, aligned."""
+        (`moe.lend_peak`: reserved there where the cache cannot lend it, its activations at the end) —, aligned; below
+        them, at its start, the hosted tenants' R and S (`tenancy.own`)."""
         if not self.tail:
             return 0
         cls, n = self.tail
@@ -1844,7 +1884,7 @@ class TieredStore:
             max((f() for f in self.tail_bytes), default=0)      # (not the tail's slots less the loan: their rounding)
         if loan and self.tail_down:             # (a whole-expert tail's n holds part of it: the whole need here)
             nbytes = max(nbytes, max((f() for f in self.tail_bytes), default=0) + self._loan_bytes)
-        return -(-nbytes // self._align) * self._align
+        return -(-nbytes // self._align) * self._align + self.tenancy.own     # (tenants' R and S at its start)
 
     def _step_loan_bytes(self, at: int) -> int:
         """The loan of a step of `at` prompt tokens: its share of the worst step's plus the fixed bytes, aligned (at
@@ -2037,23 +2077,36 @@ def _same(a: list, b: list) -> bool:
 class _Budget:
     """What a policy seeds within: the arena pool's bytes past every class's null and staging slots, each class's
     pinned slots; an item takes a slot in each of its roles' classes. `floors` (class -> items): the store's layout
-    wants that many of the class's items first (`warm_start`)."""
+    wants that many of the class's items first (`warm_start`). `prepaid` (group -> entries): the tenants' entries
+    (`tenancy.py`), their bytes outside `nbytes`: a group's first items cost none, as many as its entries (the layout
+    puts its coldest there); `entries` counts their slots per class, `ordinary` the others."""
 
-    def __init__(self, store: TieredStore, nbytes: int, floors: dict[str, int] | None = None) -> None:
+    def __init__(self, store: TieredStore, nbytes: int, floors: dict[str, int] | None = None,
+                 prepaid: dict[int, int] | None = None) -> None:
         self.left, self.taken, self.granted = nbytes, dict.fromkeys(store.classes, 0), []
         self.classes = [list(store.groups[g].values()) for g in store._order]      # per group (in map order)
         self.floors = floors or {}
+        self.prepaid, self.entries = dict(prepaid or {}), dict.fromkeys(store.classes, 0)
+        self.prepaid_entries = sum(self.prepaid.values())
 
     def take(self, group: int, item: int) -> bool:
         classes = self.classes[group]
-        cost = sum(c.unit_bytes for c in classes)
+        paid = self.prepaid.get(group, 0) > 0
+        cost = 0 if paid else sum(c.unit_bytes for c in classes)
         if cost > self.left or any(self.taken[c.name] + classes.count(c) > c.cap for c in classes):
             return False
         self.left -= cost
         self.granted.append((group, item))
         for c in classes:
             self.taken[c.name] += 1
+            self.entries[c.name] += paid
+        self.prepaid[group] = self.prepaid.get(group, 0) - paid
         return True
+
+    @property
+    def ordinary(self) -> dict[str, int]:
+        """Per class, its items outside the entries."""
+        return {c: n - self.entries[c] for c, n in self.taken.items()}
 
     def warm_start(self, profile: np.ndarray) -> list[tuple[int, int]]:
         """F2's order (`f2`), each floored class's first `floors[c]` items of it moved to the front."""

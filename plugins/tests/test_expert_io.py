@@ -383,6 +383,40 @@ def test_lend_matches_the_oracle(plugins, policy, need):
 
 
 @pytest.mark.parametrize("device", DEVICES)
+def test_lfus_lend_range_is_its_lend_tail_at_the_limits(plugins, device):
+    """`lend_range(cls, lo, hi)` (docs/dev/v1-arena-tables.md D3, `moe_resolve.*@1`'s minor) picks the experts holding
+    a slot of class `cls` in [lo, hi), in any role: F11 keeps no spares, so at hi = limits it is
+    `lend_tail(cls, limits − lo)`; each provider as the oracle, on the device without a host sync."""
+    from holon_plugins.placement.lfu.reference import lend_range
+
+    resolve = kernel(plugins, device, "moe_resolve.lfu@1", "placement.lfu" if device == "cpu" else "kernels.expert_io",
+                     experts=E, top_k=K, roles=ROLES, staging=E)
+    g = torch.Generator().manual_seed(5)
+    residency = (K + torch.stack([torch.randperm(300, generator=g)[:E] for _ in range(6 * ROLES)])).int()
+    residency = torch.where(torch.rand(6 * ROLES, E, generator=g) < 0.3, -1, residency)
+    residency = residency.view(6, ROLES, E).transpose(1, 2).contiguous()
+    classes = torch.tensor([[0, 1], [0, 1], [0, 2], [0, 1], [1, 2], [0, 2]])
+    limits = torch.full((6, ROLES), K + 300, dtype=torch.int32)
+    dev = [t.to(device) for t in (residency, classes, limits)]
+    ranges, score, got = ((1, K + 280, K + 300), (1, K + 100, K + 140), (2, K, K + 300), (0, K + 50, K + 50)), \
+        torch.zeros(6, E, device=device), []
+    if device == "cuda":
+        torch.cuda.set_sync_debug_mode("error")
+    try:
+        for cls, lo, hi in ranges:
+            got.append((resolve.lend_range(cls, lo, hi, *dev, score=score),
+                        resolve.lend_tail(cls, hi - lo, *dev, score=score)))
+    finally:
+        if device == "cuda":
+            torch.cuda.set_sync_debug_mode("default")
+    for (cls, lo, hi), (ranged, tail) in zip(ranges, got, strict=True):
+        assert torch.equal(ranged.cpu(), lend_range(cls, lo, hi, residency, classes, limits)), (cls, lo, hi)
+        assert hi < K + 300 or (torch.equal(ranged, tail) and ranged.any())
+    mine = (classes[:, None, :] == 1) & (residency >= K + 100) & (residency < K + 140)
+    assert torch.equal(lend_range(1, K + 100, K + 140, residency, classes, limits), mine.any(-1))
+
+
+@pytest.mark.parametrize("device", DEVICES)
 @pytest.mark.parametrize("mapped", [True, False])
 def test_fetch_gathers_the_listed_units(plugins, device, mapped):
     if mapped and device == "cpu":

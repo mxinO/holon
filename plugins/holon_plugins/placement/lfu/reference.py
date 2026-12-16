@@ -21,7 +21,9 @@ expert id, then layer —: for each class c the first `need[c]` of them holding 
 together, so one picked for a class lends its slots of the others too). `lend_tail(cls, n, residency, classes,
 limits)` picks the experts holding any of class `cls`'s last n slots (docs/dev/v1-moe-prefill.md D11; F11 keeps no
 spares
-to release there)."""
+to release there); `lend_range(cls, lo, hi, residency, classes, limits)` those holding a slot of class `cls` in
+[lo, hi) (docs/dev/v1-arena-tables.md D3): `lend_tail(cls, n)` is `lend_range(cls, size − n, size)`, size the class's
+arena (`limits`)."""
 from __future__ import annotations
 
 import numpy as np
@@ -143,6 +145,12 @@ def lend_tail(cls: int, n: int, residency: torch.Tensor, classes: torch.Tensor, 
     """`picked [G, E] bool`: the experts with a role of class `cls` at one of its last n slots (`limits` [G, R]: each
     role's arena size)."""
     return ((classes[:, None, :] == cls) & (residency >= (limits - n)[:, None, :])).any(-1)
+
+
+def lend_range(cls: int, lo: int, hi: int, residency: torch.Tensor, classes: torch.Tensor,
+               limits: torch.Tensor | None = None) -> torch.Tensor:
+    """`picked [G, E] bool`: the experts with a role of class `cls` at a slot in [lo, hi)."""
+    return ((classes[:, None, :] == cls) & (residency >= lo) & (residency < hi)).any(-1)
 
 
 def _pick(order: list[tuple], need: np.ndarray, classes: torch.Tensor, shape: tuple[int, int]) -> torch.Tensor:

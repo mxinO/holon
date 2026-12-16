@@ -39,7 +39,10 @@ Under exclusive tiers (its device state `exclusive` = 1, the store's; docs/dev/v
 so the call logs what `moe_tiers@2` must place: an owner taking its spare back `(group, OWN = −5, a)` (its RAM units
 free), and each refilled spare's owner, left mapped, `(group, SPARE = −4, v)` (placed as a victim is, its slots demoted
 into its units before the spare is next taken); `heat` is `last`, compared exactly. `lend_tail` releases the spares with
-a slot in the tail's range, then picks the experts holding the range, as placement.lfu's.
+a slot in the tail's range, then picks the experts holding the range, as placement.lfu's. `lend_range(cls, lo, hi)`
+(docs/dev/v1-arena-tables.md D3) releases only the spares with a slot of class `cls` in [lo, hi), then picks the
+experts holding a slot of `cls` there: `lend_tail` is `lend_range` over the class's last n slots plus the release of
+the lending layers' other spares.
 
 `lend(need, residency, classes, last, clock, spare)` picks whole resident experts least recently routed first,
 ties by expert id, then layer: for each class c the first `need[c]` of them holding a slot of c (an expert's role
@@ -217,6 +220,18 @@ def release_tail(cls: int, n: int, residency: torch.Tensor, classes: torch.Tenso
         released[g, int(spare[g, s, 0]) - 1] = True
         spare[g, s] = 0
     return ((classes[:, None, :] == cls) & (residency >= (limits - n)[:, None, :])).any(-1) | released
+
+
+def release_range(cls: int, lo: int, hi: int, residency: torch.Tensor, classes: torch.Tensor, limits: torch.Tensor,
+                  spare: torch.Tensor) -> torch.Tensor:
+    """`lend_range` (docs/dev/v1-arena-tables.md D3): every spare with a slot of class `cls` in [lo, hi) released, its
+    owner mapped back to its slots; then `picked [G, E] bool`: the experts holding a slot of class `cls` in [lo, hi),
+    the released owners among them."""
+    for g, s in ((spare[..., 0] > 0) & ((classes[:, None, :] == cls) & (spare[..., 1:] >= lo)
+                                       & (spare[..., 1:] < hi)).any(-1)).nonzero().tolist():
+        residency[g, int(spare[g, s, 0]) - 1] = spare[g, s, 1:]
+        spare[g, s] = 0
+    return ((classes[:, None, :] == cls) & (residency >= lo) & (residency < hi)).any(-1)
 
 
 def lend(need, residency: torch.Tensor, classes: torch.Tensor, last: torch.Tensor, clock: torch.Tensor,

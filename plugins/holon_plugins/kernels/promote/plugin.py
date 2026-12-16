@@ -70,6 +70,21 @@ class Resolve:
         tail = ((classes[:, None, :] == cls) & (residency >= (limits - n)[:, None, :])).any(-1)
         return tail | released[:-1].view(groups, experts)
 
+    def lend_range(self, cls: int, lo: int, hi: int, residency: torch.Tensor, classes: torch.Tensor,
+                   limits: torch.Tensor, spare: torch.Tensor, **state) -> torch.Tensor:
+        """The experts holding a slot of class `cls` in [lo, hi) (docs/dev/v1-arena-tables.md D3), after the spares
+        with a slot of `cls` there are released (their owners mapped back, picked with them). Device ops, no host
+        sync."""
+        groups, experts, roles = residency.shape
+        slots = spare[..., 1:]                                                # [G, S, R]
+        freed = (spare[..., 0] > 0) & ((classes[:, None, :] == cls) & (slots >= lo) & (slots < hi)).any(-1)
+        owner = torch.arange(groups, device=spare.device)[:, None] * experts + spare[..., 0].long() - 1
+        flat = torch.cat([residency.view(-1, roles), residency.new_zeros(1, roles)])     # (+ a sink row)
+        flat.index_copy_(0, torch.where(freed, owner, groups * experts).view(-1), slots.reshape(-1, roles))
+        residency.view(-1, roles).copy_(flat[:-1])
+        spare.masked_fill_(freed[..., None], 0)
+        return ((classes[:, None, :] == cls) & (residency >= lo) & (residency < hi)).any(-1)
+
 
 class Plugin:
     def register(self, regs) -> None:
