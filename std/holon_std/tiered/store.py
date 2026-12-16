@@ -754,6 +754,15 @@ class TieredStore:
                 tails = {cls: n} | self.tail_down   # profile's minimum, a card whose budget caches less) stages instead
                 self.lending = all(cached[classes[c].name] - m >= self.prefill for c, m in tails.items())
                 #                                     (a tail step releases the spares)
+            if self.lending and self.tail and prepaid and any(t.lend_bytes for t in self.tenancy.hosted):
+                # a step lending S cuts `end` at S's base and its rounds pick only below it (D6's term): the tail
+                # class's cache past S (its tail, at most) out of reach, and the down slots its experts hold, with
+                # the spares a tailless step keeps — a pass must still stage below
+                rows = self.class_table[(self.class_table == cls).any(1)]
+                gap, tail_name = n // int((rows == cls).sum(1).min()), classes[cls].name
+                self.lending = cached[tail_name] - n - held[tail_name] >= self.prefill and all(
+                    cached[classes[k].name] - held[classes[k].name] - gap >= self.prefill
+                    for k in np.unique(rows) if k != cls)
             if self.lending or staging == self.prefill:
                 break
             floors = dict(pinned)
@@ -1387,13 +1396,15 @@ class TieredStore:
         return len(self.groups) - len(self._auxiliary)
 
     # -- the policy's means -------------------------------------------------------------------------------------------
-    def lend(self, need: torch.Tensor, call: int = 1) -> torch.Tensor:
+    def lend(self, need: torch.Tensor, call: int = 1, residency: torch.Tensor | None = None) -> torch.Tensor:
         """Device lending under a device-owned policy (D4; a prefill step's `Lent` calls it at the step's first
         resolve, which zeroes the log and the error words, eagerly, no host sync): the whole experts its resolve
         contract's `lend` picks for `need` (slots per class) are unmapped and logged `(group, −1, item)`, their slots
         kept with the call's number (1…ROUNDS; 0 is the tail's) for their return to their layers, empty, at the step's
-        end; their scores stay. Returns the picks [groups, items]."""
-        picked = self.resolvers[0].resolve.lend(need, self.residency.device, self._class_index, **self.state)
+        end; their scores stay (`residency`: the map it picks from, the residents it must not pick absent; the real map
+        is unmapped). Returns the picks [groups, items]."""
+        res = self.residency.device if residency is None else residency
+        picked = self.resolvers[0].resolve.lend(need, res, self._class_index, **self.state)
         return self._unmap(picked, call)
 
     def lend_tail(self, cls: int, n: int, lends: tuple[int, int, int] | None = None) -> torch.Tensor:

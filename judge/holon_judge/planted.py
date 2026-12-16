@@ -3039,8 +3039,8 @@ def spare_lent_outside_tail() -> Iterator[collections.Counter]:
 
     lend, fired = tiered.TieredStore.lend, collections.Counter()
 
-    def planted(self, need, call=1):
-        picked = lend(self, need, call)
+    def planted(self, need, call=1, residency=None):
+        picked = lend(self, need, call, residency)
         spare = self.state.get("spare")
         if spare is None:
             return picked
@@ -3234,6 +3234,54 @@ def held_unfiltered() -> Iterator[collections.Counter]:
     with mock.patch.object(Lent, "_held", unfiltered(held)), mock.patch.object(Lent, "_counted", unfiltered(counted)):
         yield fired
     print(f"plant held_unfiltered fired: {dict(fired)}", file=sys.stderr)
+
+
+@contextlib.contextmanager
+def coldest_past_end() -> Iterator[collections.Counter]:
+    """Not a fault: an order a policy can reach (its heat moves with admission timing) — in each step lending S, the
+    residents with a slot at or past their class's `end` (S's unlent entries, the tail class's cache above S) rank
+    coldest for the step's rounds (the policy's heat lowest, restored after). Reports the steps."""
+    from holon_std.tiered.ring import Lent
+
+    begin, fired = Lent.begin, collections.Counter()
+
+    def ordered(self):
+        s = self.store
+        heat = s.state.get(getattr(s.policy, "heat", None) or "")
+        if self.lends is None or self.mode is None or heat is None:
+            return begin(self)
+        res, saved = s.residency.device, heat.clone()
+        heat.masked_fill_((res >= self.end[s._class_index][:, None, :]).any(-1), -1)
+        fired["steps"] += 1
+        try:
+            begin(self)
+        finally:
+            heat.copy_(saved)
+    with mock.patch.object(Lent, "begin", ordered):
+        yield fired
+
+
+@contextlib.contextmanager
+def lend_past_end() -> Iterator[collections.Counter]:
+    """D6: a step lending S lets its rounds pick residents at or past `end` (the term dropped: `lend` sees the whole
+    map), evicted but never counted, so a stage step's one ask falls short of a pass's staging (SHORT); under
+    `coldest_past_end`'s order, so it bites (harm: a round's pick past `end`). Reports the steps."""
+    from holon_std.tiered.ring import Lent
+
+    pool, fired = Lent._pool, collections.Counter()
+
+    def pooled(self, res, classes):
+        s, n = self.store, self.store.borrowing_groups
+        if self.lends is not None:
+            fired["steps"] += 1
+            end = self.end[s._class_index[:n]][:, None, :]
+            if bool(((s.lent_call[:n] >= 1)[..., None] & (s.lent_slots[:n] >= end)).any()):
+                fired.setdefault("first bad step", s._step)
+        return pool(self, res, classes)
+    with mock.patch.object(Lent, "_pickable", lambda self, res, classes: res), \
+            mock.patch.object(Lent, "_pool", pooled), coldest_past_end():
+        yield fired
+    print(f"plant lend_past_end fired: {dict(fired)}", file=sys.stderr)
 
 
 @contextlib.contextmanager
@@ -3903,6 +3951,7 @@ PLANTS: dict[str, Callable[[], contextlib.AbstractContextManager[None]]] = {
     # Tenants in the arena (docs/dev/v1-arena-tables.md §6): the store's holds, lends and counts, QSA's partitions
     "arena_hold_keeps_expert": arena_hold_keeps_expert, "staging_lend_unborrowed": staging_lend_unborrowed,
     "staging_over_r": staging_over_r, "staging_down_pooled": staging_down_pooled, "held_unfiltered": held_unfiltered,
+    "lend_past_end": lend_past_end,
     "need_graphed": need_graphed, "partition_missing": partition_missing,
     # D8s: a staging step's rounds through fixed slots
     "round_slots_reused_early": round_slots_reused_early, "round_slot_shared": round_slot_shared,

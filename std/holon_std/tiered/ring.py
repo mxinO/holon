@@ -124,7 +124,7 @@ class Lent:
             if self.parts > 1 or single:                                     # (a pass's worth: no ring needed)
                 want = want.clamp(max=s.prefill)
             s.lend_needs[k] = (want - held).clamp_min(0)
-            picked = s.lend(s.lend_needs[k], k)
+            picked = s.lend(s.lend_needs[k], k, self._pickable(res, classes))
             if self.lends is None:
                 for r in range(roles):
                     held.index_add_(0, classes[:, r], picked.long().sum(1))
@@ -188,6 +188,14 @@ class Lent:
         slots = torch.cat([s.empty, s.lent_slots.permute(0, 2, 1)], 2)                     # [G, R, 2E]
         ok = torch.cat([empty.expand(groups, roles, experts), lent.expand(groups, roles, experts)], 2)
         return slots, ok & (slots < self.end[classes][:, :, None])
+
+    def _pickable(self, res: torch.Tensor, classes: torch.Tensor) -> torch.Tensor:
+        """The map a round's `lend` picks from: in a step lending S, every resident with a slot at or past its class's
+        `end` shown absent (S's unlent entries, the tail class's cache above S), so each pick counts in every class it
+        holds and one ask fills the pass's staging; they stay mapped and keep hitting (D6's term). Uncut, the map."""
+        if self.lends is None:
+            return res
+        return torch.where((res >= self.end[classes][:, None, :]).any(-1, keepdim=True), -1, res)
 
     def _counted(self, picked: torch.Tensor, classes: torch.Tensor) -> torch.Tensor:
         """Per class, the slots below `end` of a round's picks [G, E] (each in its role's class)."""

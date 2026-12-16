@@ -223,8 +223,8 @@ def test_a_loan_the_layout_cannot_lend_stays_reserved(gpu_moe, capsys, cache, ke
 
 
 @GPU
-@pytest.mark.parametrize("plant", [None, "need_graphed"] + [pytest.param(p, marks=pytest.mark.slow)
-                                                             for p in TENANT_PLANTS if p != "need_graphed"])
+@pytest.mark.parametrize("plant", [None, "need_graphed"] + [
+    pytest.param(p, marks=pytest.mark.slow) for p in TENANT_PLANTS if p not in ("need_graphed", "lend_past_end")])
 def test_a_tenant_holds_and_borrows_arena_entries_on_the_gpu(gpu_moe, plant):
     """docs/dev/v1-arena-tables.md 5(c): a toy tenant (`_Toy`) on the GPU, CUDA graphs and overlap on, its holds and S
     lent in ring, staging and decode steps under the activation loan: every page it held and S unit a step borrowed
@@ -232,7 +232,8 @@ def test_a_tenant_holds_and_borrows_arena_entries_on_the_gpu(gpu_moe, plant):
     invariants hold every step and the host mirror is the device's; a layout that cannot lend (staging every layer's
 experts: none prepaid) keeps R and S in its own tail. A step its `need` answered with a return but given
     a graph key (`need_graphed`) stops at its commit (the store's pending-range assertion), and §6's other plants are
-    caught as on the CPU (`slow`)."""
+    caught as on the CPU (`slow`) — but `lend_past_end`, whose harm needs a round's ask beside residents past `end` (a
+    budget-bound seed: the CPU's `test_a_step_lending_s_stages_a_pass_whatever_the_policy_ranks_coldest`)."""
     file, prompts, want = gpu_moe
     opts = {"moe.store": "std.moe.offload@1", "moe.ring_tokens": 32, "moe.ring_lend": "tail", "moe.lend_peak": "on"}
     resident = _gpu_engine(file)
