@@ -309,18 +309,28 @@ def test_a_layout_whose_down_tails_leave_no_staging_does_not_lend(glm_shaped):
     """D8w's whole-expert tail lends each down class's last slots too: a layout lends only where every class with a
     tail still stages a prompt pass's misses outside it — decided at build, not flagged by a step's kernels (errors 4:
     a 24 GB card at mode (ii)'s flags, its IQ3_XXS down class 377 slots, a tail of 227, a pass's 288 misses). Here a
-    200 MiB budget caches ≈ 160 of each down class's 256 pieces, a tail of 77 in each and a pass of 128 misses: the
-    layout stages (its own tail), and serves the resident store's bits."""
+    200 MiB budget caches ≈ 180 of each down class's 256 pieces, a tail of 77 in each and a pass of 128 misses: the
+    layout stages (its own tail), and serves the resident store's bits. The budget is the start's sizing read held at
+    200 MiB, less the step's peak, eager (graphs' bytes are read off the free memory): the free memory is the other
+    workers' too where they share the GPU."""
+    from holon.core import platform
+
     file, prompts, _ = glm_shaped
     one = {"max_seqs": 1, "prefix_cache": False}    # (its KV holds one sequence: the reference schedules alike)
-    reference = _gpu_engine(file, **one)
+    reference = _gpu_engine(file, state_memory=64 << 20, **one)
     want = _served(reference, prompts)
     reference.close()
     opts = {"moe.store": "std.moe.offload@1", "moe.ring_tokens": 32, "moe.ring_lend": "tail", "moe.lend_peak": "on",
             "moe.ram": "*=0.25", "moe.loan_fixed_mib": 64, "moe.placement": "placement.promote@1",
             "moe.tiers": "std.tiered.pinned@1,std.tiered.gguf_direct@1"}
-    engine = _gpu_engine(file, host_memory=1 << 29, plugin_options=opts, **one,
-                         memory_fraction=(200 << 20) / torch.cuda.mem_get_info()[0])
+    measure = platform.free_memory
+
+    def sizing(device):                             # the start's sizing read (not the warm-up's loaded-memory reads)
+        return 200 << 20 if sys._getframe(1).f_code.co_name == "state_memory" else measure(device)
+
+    with mock.patch.object(platform, "free_memory", sizing):
+        engine = _gpu_engine(file, host_memory=1 << 29, plugin_options=opts, **one, memory_fraction=1.0,
+                             cuda_graphs=False)
     store = engine.ctx.shared_objects[KEY]
     names = list(store.classes)
     short = [c for c, m in store.tail_down.items() if store._lend_room[names[c]] - m < store.prefill]
