@@ -636,6 +636,25 @@ def test_a_unit_keyed_arena_home_short_of_the_host_units_is_refused(model):
         _build(model, "arena")
 
 
+def test_the_mirror_table_follows_its_partitions_rows():
+    """D4: the mirror table maps each row to its partition's held pages and nothing else — a partition parked, or
+    taken by another row at the same hold (the trace's parks and takes all change a hold too), or its hold resized."""
+    m = object.__new__(mirror.Mirror)
+    m.slots, m.group, m.map, m.table, m.built, m.rows = 2, "idx", None, None, None, {}
+    m.counts, m.tags = collections.Counter(), np.full((8, 2), -1)
+    m.live = (np.zeros((3, 4), dtype=np.int32), None, None)
+    m.ctx = types.SimpleNamespace(static=lambda name, shape, dtype: torch.empty(shape, dtype=dtype))
+    m.parts = [mirror._Part(np.arange(4) + 4 * i, held=2) for i in range(2)]
+    m.parts[0].row = 0
+    assert m.mirror_table(None)[:2].tolist() == [[0, 1, -1, -1], [-1] * 4]
+    m._park(0)
+    assert m.mirror_table(None)[:2].tolist() == [[-1] * 4] * 2
+    m.parts[1].row = 0
+    assert m.mirror_table(None)[:2].tolist() == [[4, 5, -1, -1], [-1] * 4]
+    m._resize(1, 3)
+    assert m.mirror_table(None)[:2].tolist() == [[4, 5, 6, -1], [-1] * 4]
+
+
 def test_a_named_rope_table_left_unfilled_is_refused(model):
     """D7: the pooled keys rotate by the table the index rope's kernel names, which that kernel fills; one it left
     unfilled (a rope@1 provider breaking the contract) is refused at the build."""
