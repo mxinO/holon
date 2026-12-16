@@ -84,12 +84,12 @@ def _addresses(rows: list[tuple[int, int, int]]) -> tuple[torch.Tensor, torch.Te
     return torch.tensor(seq, dtype=torch.int32), torch.tensor(pos, dtype=torch.int64)
 
 
-@pytest.mark.parametrize("tables", ["@1", "@2", "@2 own", "@3"])   # @2: raw_table = table (bitwise @1's), or its own;
-@pytest.mark.parametrize("k_dtype", [torch.bfloat16, torch.float32])   # @3: its own and a mirror; f32 k: pooled as
+@pytest.mark.parametrize("tables", ["@1", "raw", "raw own", "mirror"])  # raw_table = table (bitwise @1's), or its own;
+@pytest.mark.parametrize("k_dtype", [torch.bfloat16, torch.float32])    # its own and a mirror; f32 k: pooled as
 def test_index(k_dtype, tables):                                       # stored (bf16)
     lengths, cut = {3: 37, 0: 130, 6: 5}, {3: 13, 0: 66, 6: 2}        # second chunks start inside a block
     table = _table(max(lengths.values()), 0)
-    raw_table = table if tables in ("@1", "@2") else _table(max(lengths.values()), 1)
+    raw_table = table if tables in ("@1", "raw") else _table(max(lengths.values()), 1)
     units = int(max(table.max(), raw_table.max())) + 1
     g = torch.Generator().manual_seed(0)
     keys = {s: torch.randn(n, DK, generator=g).to(k_dtype) for s, n in lengths.items()}
@@ -105,7 +105,7 @@ def test_index(k_dtype, tables):                                       # stored 
                  dtype="bfloat16")
     kernel, plain = _kernel(qsa_kernels.INDEX3, **facts), _kernel(qsa_kernels.INDEX, **facts)
     extra, mirrored = () if tables == "@1" else (raw_table.cuda(),), ()
-    if tables == "@3":         # slots 0 and 3 mirrored on pages of their own (some columns −1), slot 6 past the
+    if tables == "mirror":     # slots 0 and 3 mirrored on pages of their own (some columns −1), slot 6 past the
         mirror_table = torch.full_like(table, -1)                   # mirror table's rows, its pages too
         mirror_table[[0, 3, 6]] = _table(max(lengths.values()), 2)[:3]
         mirror_table[3, 1] = -1
@@ -123,13 +123,13 @@ def test_index(k_dtype, tables):                                       # stored 
         kernel(k.cuda(), *ours, *args, *extra)
         plain(k.cuda(), *first, *args)
     assert torch.equal(ours[0].cpu(), raw)
-    if tables == "@2":
+    if tables == "raw":
         bits = {torch.bfloat16: torch.int16, torch.float32: torch.int32}                # (NaN: never written)
         assert all(torch.equal(a.view(bits[a.dtype]), b.view(bits[b.dtype])) for a, b in zip(ours, first, strict=True))
     assert (~pooled.isnan()).sum() == sum(n // RATIO for n in lengths.values()) * DK
     report = l0.check(ours[1], pooled, torch.float32, DK)                 # NaN (never written) must match in place
     assert report.passed, report
-    if tables == "@3":                    # each mirror page bitwise its unit's pooled keys; unmapped pages untouched
+    if tables == "mirror":                # each mirror page bitwise its unit's pooled keys; unmapped pages untouched
         on = mirror_table >= 0
         mine = ours[1].cpu()[table[on].long()].view(torch.int32)
         assert torch.equal(mirror.cpu()[mirror_table[on].long()].view(torch.int32), mine)

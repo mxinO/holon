@@ -26,16 +26,16 @@ padding token, which reads nothing and writes nothing), and `positions` [T] int6
   the mean in float32 rounded once to the model dtype, then a zero-centred RMSNorm (x · rsqrt(mean(x²) + eps) ·
   (1 + weight)) and a neox rotation of the first `rotary_dim` dims at position ratio·b (`cos_sin`: `rope@1`'s table),
   both in float32, stored float32. Facts: head_dim, ratio, page, rotary_dim, max_positions, eps, dtype.
-- `qsa_index@2` (docs/dev/v1-long-context.md D2): `@1` plus a last argument `raw_table` [slots, max_pages'] | None: the
-  raw keys are addressed through it (their own page group, e.g. a host pool's, page `raw.shape[1]`), the pooled keys
-  through `table` (page `pooled.shape[1]` · ratio); `@1` is `@2` with `raw_table = table` (or None). Resident sites
-  select `@1` (one provider spec serves every major).
-- `qsa_index@3` (docs/dev/v1-arena-tables.md D4): `@2` plus optional last arguments `mirror` [pages, page / ratio, Dk]
+- `qsa_index@3` (docs/dev/v1-long-context.md D2, docs/dev/v1-arena-tables.md D4; `@2`, retired, was it without the
+  mirror): `@1` plus a last argument `raw_table` [slots, max_pages'] | None: the raw keys are addressed through it
+  (their own page group, e.g. a host pool's, page `raw.shape[1]`), the pooled keys through `table` (page
+  `pooled.shape[1]` · ratio); `@1` is `@3` with `raw_table = table` (or None). Resident sites select `@1` (one
+  provider spec serves every major). Then optional last arguments `mirror` [pages, page / ratio, Dk]
   float32 (pages may be strided, as `pooled`'s units) and `mirror_table` [slots, max_pages'] int32: every pooled key the
   call stores through `table` it also stores, the same bits, at the same offset of the mirror page
   `mirror_table[seq, start // page]` when that entry is ≥ 0 (−1: the row has no mirror page there) and `seq` is one of
   its rows (it may have fewer than `table`: a unit-keyed mirror passes the host table less its padding row, whose
-  null unit it does not hold). `@2` is `@3` without them. Streamed QSA selects `@3`.
+  null unit it does not hold). Streamed QSA selects `@3`.
 - `qsa_select@1`: instance `(q [T, Hi, Dk], pooled, table, seq, positions, w [T, Hi] f32 | None = None) -> blocks
   [T, budget / ratio + 1] int32`: per query (q normed and rotated by the unit, any float dtype), the scores of its n
   complete blocks `s_b = Σ_h relu(⟨q_h, pooled_b⟩) / √Dk` — with the fact `head_weights` (true; GLM's DSA indexer,

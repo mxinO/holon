@@ -54,7 +54,7 @@ def _index(k_ptr, raw_ptr, pooled_ptr, table_ptr, raw_table_ptr, mirror_ptr, mir
     norm, rope. The block's keys are what the cache holds after this call: a position this call stores is read from
     k in raw's dtype (the value it stores; its row is t − (p − position): each sequence's tokens are consecutive rows
     in position order, the contract's precondition), any other from `raw`. The raw keys through `raw_table` at
-    `RAW_PAGE`, the pooled through `table` at `PAGE` (`qsa_index@2`; `@1`: the same table and page); with MIRROR, the
+    `RAW_PAGE`, the pooled through `table` at `PAGE` (`qsa_index@3`; `@1`: the same table and page); with MIRROR, the
     pooled key stored again through `mirror_table` where it names a page for the row (`qsa_index@3`)."""
     t = tl.program_id(0).to(tl.int64)
     s = tl.load(seq_ptr + t)
@@ -510,7 +510,7 @@ def _dense_rows(*views) -> None:
 def qsa_index(k, raw, pooled, table, seq, positions, weight, cos_sin, ratio: int, eps: float,
               raw_table: torch.Tensor | None = None, mirror: torch.Tensor | None = None,
               mirror_table: torch.Tensor | None = None) -> None:
-    """`qsa_index@3` (`@2`: no mirror; `@1`: `raw_table` None too, the raw keys through `table`)."""
+    """`qsa_index@3` (`@1`: no mirror, `raw_table` None, the raw keys through `table`)."""
     _dense_rows(raw, pooled, *(() if mirror is None else (mirror,)))
     t, d = k.shape
     raw_table = table if raw_table is None else raw_table

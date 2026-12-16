@@ -7,7 +7,7 @@ license = "Apache-2.0"
 core_abi = ">=1.9,<2.0"   # holon.api.HostError (docs/dev/v1-pip.md D-H)
 
 [resources]
-provides = ["kernel.qsa_index@1", "kernel.qsa_index@2", "kernel.qsa_index@3", "kernel.qsa_select@2",
+provides = ["kernel.qsa_index@1", "kernel.qsa_index@3", "kernel.qsa_select@2",
             "kernel.qsa_attend@1", "kernel.dsa_index@1", "kernel.mla_attend@1", "kernel.qsa_cache@1"]
 requires = ["op.qsa_index@3", "op.qsa_select@2", "op.qsa_attend@1", "op.dsa_index@1", "op.mla_attend@1",
             "op.qsa_cache@1"]
