@@ -194,20 +194,21 @@ class Tenancy:
         s = self.store
         classes, names = list(s.classes.values()), list(s.classes)
         tail, n_tail = s.tail
-        at = {}
+        at, tops = {}, {}
         for k, c in enumerate(classes):
             high = n_tail if k == tail else 0
-            top = c.size - high
+            top = tops[k] = c.size - high
             at[k] = top - self.class_slots(k)
             free[c.name] = list(range(c.size - 1, top - 1, -1)) + list(range(at[k] - 1, c.null + c.staging - 1, -1))
         entries, roles = sum(b.n for b in self.blocks), s.roles
         slots, group = np.zeros((entries, roles), dtype=np.int64), np.zeros(entries, dtype=np.int64)
-        s_ends = [c.size for c in classes]
+        s_ends, s_tops = [c.size for c in classes], [c.size for c in classes]
         for b in self.blocks:
             runs: dict[int, tuple[int, list[int]]] = {}
-            if b.part is None:
+            if b.part is None:              # S: the last block, up to its classes' tops
                 for k in at:
-                    s_ends[k] = at[k] if any(k in s.class_table[g] for g in self.groups) else s_ends[k]
+                    if any(k in s.class_table[g] for g in self.groups):
+                        s_ends[k], s_tops[k] = at[k], tops[k]
             for j in range(b.n):
                 g = self.groups[(b.first + j) % len(self.groups)]
                 group[b.first + j] = g
@@ -221,7 +222,7 @@ class Tenancy:
         self.slots, self.group = slots, group
         self.entry_slots = torch.from_numpy(slots.astype(np.int32)).to(s.ctx.device)
         self.entry_group = torch.from_numpy(group).to(s.ctx.device)
-        s.s_ends = torch.tensor(s_ends, device=s.ctx.device)
+        s.s_ends, s.s_tops = (torch.tensor(x, device=s.ctx.device) for x in (s_ends, s_tops))
         # The tail keeps the items it holds without tenants (the last `n_tail` seeded of its class: a step lending no
         # S lends as without them); each group's entries, in the order holds take them (a block's first entries
         # first), hold its next coldest seeded items in their last ones; the rest stay empty, on its stack (the first
@@ -486,17 +487,17 @@ class Tenancy:
                     raise RuntimeError(f"{s.name}: group {g}'s expert maps {tuple(x)}, part of an entry")
 
     def check_lent(self, lent, held: torch.Tensor) -> None:
-        """In a borrowing step's `begin`, after its pool: no round's pick (k ≥ 1) has a slot at or past its class's
-        `end` (each counts: D6's term); each class's held count is the slots its pool holds, and no held entry's slot
-        (nor, lending S, an S slot) is among them."""
+        """In a borrowing step's `begin`, after its pool: no round's pick (k ≥ 1) has a slot the step may not lend
+        (S's range, past `end`: D6's term); each class's held count is the slots its pool holds, and no held entry's
+        slot (nor, lending S, an S slot) is among them."""
         s = self.store
         n = s.borrowing_groups
-        end = lent.end[s._class_index[:n]][:, None, :]                                  # [G, 1, R]
-        past = ((s.lent_call[:n] >= 1)[..., None] & (s.lent_slots[:n] >= end)).cpu().numpy()
-        if len(where := np.argwhere(past)):
+        slots = s.lent_slots[:n]
+        bad = ((s.lent_call[:n] >= 1)[..., None] & ~lent.lendable(slots, s._class_index[:n][:, None, :])).cpu().numpy()
+        if len(where := np.argwhere(bad)):
             g, e, r = where[0]
             raise RuntimeError(f"{s.name}: step {s._step}: a round lent layer {g}'s expert {e} from slot "
-                               f"{int(s.lent_slots[g, e, r])}, past its class's end {int(end[g, 0, r])} (uncounted)")
+                               f"{int(slots[g, e, r])}, one its class does not lend (S's, or past its end)")
         pool = s.pool[:, :-1].cpu().numpy()
         if not np.array_equal(held.cpu().numpy(), (pool >= 0).sum(1)):
             raise RuntimeError(f"{s.name}: a step counts {held.tolist()} lent slots a class, its pool holds "

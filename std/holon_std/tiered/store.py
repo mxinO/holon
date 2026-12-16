@@ -295,12 +295,13 @@ class TieredStore:
         self.lent: Lent | None = None                           # its lent slots, from its first resolve to its end
         self.borrowed = {"ring": 0, "stage": 0}                 # steps that borrowed slots, by use (since a seed)
         # `std.tenants@1`'s host (docs/dev/v1-arena-tables.md): tenants' tables in the arena (`tenancy.py`); the step's
-        # lend of S (the tail's class, its slots [lo, hi): `Lent`'s call 0), each class's S base (its lendable end in a
-        # step lending S)
+        # lend of S (the tail's class, its slots [lo, hi): `Lent`'s call 0), each class's S range [s_ends, s_tops) (not
+        # lent to a step lending S's ring and staging; empty where S is not)
         self.tenancy = Tenancy(self, ctx)
         self._lends: tuple[int, int, int] | None = None
         self._step = -1                                 # the step launching (`before_launch`; none yet)
         self.s_ends: torch.Tensor | None = None
+        self.s_tops: torch.Tensor | None = None
 
     # -- while the model is finalized and bound ------------------------------------------------------------------------
     def add(self, group: int, item: int, role: int, cls: str, unit_bytes: int, extents: list[Extent]) -> SlotClass:
@@ -746,23 +747,18 @@ class TieredStore:
                 if not (can_lend and staging < self.prefill and short):
                     break
                 floors |= short
-            self.lending = can_lend and all(n - held[c] >= self.prefill for c, n in cached.items() if c in lenders)
+            # each class with a tail (the tail's class and D8w's down classes) must still stage a pass outside it: a
+            # small pool (the startup profile's minimum, a card whose budget caches less) stages instead
+            tails = {classes[c].name: m for c, m in ({self.tail[0]: self.tail[1]} | self.tail_down).items()} \
+                if self.tail else {}
+            room = lend_room({c: n for c, n in cached.items() if c in lenders or c in tails}, held, tails)
+            self.lending = can_lend and all(n >= self.prefill for n in room.values())
             # D8s: each lending class's cache slots a step can lend (a rounds step lends a fixed set of them)
             self._lend_room = {c: n - held[c] for c, n in cached.items() if c in lenders}
-            if self.lending and self.tail:          # each class with a tail must still stage a pass outside it (the
-                cls, n = self.tail                  # tail's class and D8w's down classes): a small pool (the startup
-                tails = {cls: n} | self.tail_down   # profile's minimum, a card whose budget caches less) stages instead
-                self.lending = all(cached[classes[c].name] - m >= self.prefill for c, m in tails.items())
-                #                                     (a tail step releases the spares)
-            if self.lending and self.tail and prepaid and any(t.lend_bytes for t in self.tenancy.hosted):
-                # a step lending S cuts `end` at S's base and its rounds pick only below it (D6's term): the tail
-                # class's cache past S (its tail, at most) out of reach, and the down slots its experts hold, with
-                # the spares a tailless step keeps — a pass must still stage below
-                rows = self.class_table[(self.class_table == cls).any(1)]
-                gap, tail_name = n // int((rows == cls).sum(1).min()), classes[cls].name
-                self.lending = cached[tail_name] - n - held[tail_name] >= self.prefill and all(
-                    cached[classes[k].name] - held[classes[k].name] - gap >= self.prefill
-                    for k in np.unique(rows) if k != cls)
+            if can_lend and staging == self.staging:            # (a start's log: each class's terms)
+                print(f"holon: {self.name}: a step lends a class at fewest (a pass's staging {self.prefill}): " +
+                      ", ".join(f"{c} {room[c]} (cache {cached[c]}, spares {held[c]}, tail {tails.get(c, 0)})"
+                                for c in room) + f": {'lends' if self.lending else 'stages'}", file=sys.stderr)
             if self.lending or staging == self.prefill:
                 break
             floors = dict(pinned)
@@ -797,7 +793,7 @@ class TieredStore:
         # takes its own tail off it, `Lent`)
         self.lend_ends = torch.tensor([c.size for c in classes], device=self.ctx.device)
         if not self.tenancy.lending:
-            self.s_ends = self.lend_ends
+            self.s_ends = self.s_tops = self.lend_ends
         self.lending_classes = torch.tensor([c.name in lenders for c in classes], device=self.ctx.device)
         # −1 − tier: every piece in the RAM tier (inclusive), or on the SSD until placed (exclusive)
         self.residency.host[...] = -2 if self.exclusive else -1
@@ -2072,6 +2068,13 @@ class TieredStore:
             return counts
         print(f"holon: {self.name}: no routing profile for this checkpoint: the cache starts cold", file=sys.stderr)
         return counts
+
+
+def lend_room(cached: dict[str, int], held: dict[str, int], tails: dict[str, int]) -> dict[str, int]:
+    """Per lending class, the cache slots its borrowing steps can lend at fewest (D5): `cached` (its cache slots, the
+    tenants' R and S never among them) less the policy's spares (`held`) a step without a tail keeps, or less the tail
+    a tail step takes (`tails`; it lends past the spares). A layout lends where each holds a pass's staging."""
+    return {c: n - max(held[c], tails.get(c, 0)) for c, n in cached.items()}
 
 
 def _profiled_tokens(options: dict) -> int:
