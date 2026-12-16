@@ -40,7 +40,9 @@ The protocol, version 1:
     that) checks it at its first launch. `s_units`: S's units in the order a lend takes them (a lend of n bytes covers
     a prefix); where the layout cannot lend, all of them, held.
   - `("pool", pools)`: the fallback pools, `{name: Pool}`.
-- **Facts** (`tenant.facts`), set with the home: the host's account (its classes' bytes of R and S, the
+- **Facts** (`tenant.facts`), set with the home. Tenants rely on two keys: `lending` (bool: the home partitions
+  and lends; False: unit-keyed, held for the layout's life) and `refused` (str: why the host refused, its home then
+  `("pool", pools)`). The rest is the host's account, informational (its classes' bytes of R and S, the
   preconditions it checked).
 - **Contract:** holds never change outputs. A host takes tenants only where that holds, else requests their
   fallback pools (`Tenant.fallback`) in its own `before_materialize`; a registry no host claimed requests them in

@@ -19,6 +19,8 @@ testability (C).
 - Rev 5b as built (step 1, 2026-12-16): D6 restated for S's range as a hole in the lendable slots and the rounds'
   term (the fix for step 1's intermittent SHORT); D2's non-lending R and its block note; D11's F2 and F5; §7 and
   bars 3 and 3b for S's size; §9 for the bimodality's evidence. §4 ends with the deviations as built.
+- As built (steps 2–4, 2026-12-16): D4's graphed check (Q 7), D9 (a)'s block rounding with no refusal (Q 19), and
+  homes viewed per use (Q 22), in §4's list.
 
 §10 maps every finding to its change. §1–§9 hold the design and its predictions, fixed before any bar is measured.
 §10 is the review log and §11 the record. Spike records stay local until a section cites them; they then go to
@@ -421,11 +423,12 @@ mean) and the RTX 4090's 1K rule. Bar 3b's 0.985 follows from the ruling on cros
     homes, page = unit.
   - **The check.** QSA's planner compares, for each selecting row, the tags of its mirror pages with (the row's host
     units, their generations), against the live generations read right after the step's upload (B-N3). It checks
-    every selecting row at every eager step, and **at every step, graphed included, each selecting row whose host
-    epoch moved since its last check** (A-m2, round 4). The core bumps a row's epoch on a publish `_swap`, a promote
-    into place and a release (`state.py:451-453, 470-483, 527-536`), so a swap during graphed decode is seen at the
-    next step. The host epochs (`StateManager.epochs`, today only uploaded) are exposed read-only on `Pages`
-    (`host_epoch`, D9 b; B-m1, round 5). A check is a vector compare of ≤ 16,384 pages, tens of µs.
+    every selecting row at every eager step, and **at every step, graphed included, each row's new columns, and every
+    column of a row whose host epoch moved since its last check** (A-m2, round 4; Q 7). The core bumps a row's epoch on
+    a publish `_swap`, a promote into place and a release (`state.py:451-453, 470-483, 527-536`), so a swap during
+    graphed decode is seen at the next step. The host epochs (`StateManager.epochs`, today only uploaded) are exposed
+    read-only on `Pages` (`host_epoch`, D9 b; B-m1, round 5). A check is a vector compare of ≤ 16,384 pages, tens
+    of µs.
   - **The refill.** Mismatched pages are refilled. A step with a refill gives no key and runs eager (D3's rule).
   - **What it catches:** a publish swap (ids change), a promote into place, a tier promote into host units
     (`tier.py:267`, A-M3), a unit reused after eviction (generations change), a partition taken by another
@@ -559,7 +562,9 @@ parked holds until the next request; if that request is short, its admission ret
   - D1 and D6 remove the device bounds (the device `idx` and the staging pool). The offload cards would then pin twice
     the host KV: +4.0 GiB at 262,144 with `max_seqs` 2.
   - The rule becomes: the device paged pools' tokens, **or the paged floor (`paged_min_tokens`) where there is
-    none**. It names no kind.
+    none**. It names no kind. As built (Q 19): the device term rounds down to the prefix block (a pool keyed by the
+    host units never has fewer pages than real units), and a device paged pool's least and the paged floor round up
+    to it, so H never falls below a request; no start is refused for it.
   - `paged_min_tokens` is not planned (`plans.py:45-46`), so H follows the user's setting, which is the user's knob
     for host prefix capacity.
   - Toy proof: `core/tests/test_payloads.py`.
@@ -658,8 +663,8 @@ parked holds until the next request; if that request is short, its admission ret
   floor at materialize (D2, D4). A broken invariant at run time is an assertion with a clear message, never a
   silent wrong read; every test exercises the assertion's path through a plant (§6).
 
-**As built (step 1).** The builders' deviations, in full: the store's side `local/tmp/bundle-b/bstore/deviations.md`
-(S 1–20), QSA's `local/tmp/bundle-b/bqsa/deviations.md` (Q 1–21). Those that change the design:
+**As built (steps 1–4).** The builders' deviations, in full: the store's side `local/tmp/bundle-b/bstore/deviations.md`
+(S 1–20), QSA's `local/tmp/bundle-b/bqsa/deviations.md` (Q 1–22). Those that change the design:
 - **S 1.** `register` also takes S's unit and bytes (`lend_unit`, `lend_bytes`); `pool` is a mapping of fallback
   pools; a non-lending layout's home is one unit-keyed page array.
 - **S 2.** `std.tenants@1` is a std library module (`std/holon_std/tenants.py`), outside every unit; a host claims
@@ -685,12 +690,20 @@ parked holds until the next request; if that request is short, its admission ret
 - **Q 4.** A staged DMA step's pooled keys go through a scratch, as the raw keys do.
 - **Q 5, Q 6.** `qsa.mirror=pool` bypasses the registry; options `qsa.mirror` and `qsa.hold_window` declared.
 - **Q 7.** The refill rule: a mismatched page is refilled unless the step writes it first; a graphed step checks
-  only rows whose epoch moved.
+  each row's new columns, and every column of a row whose epoch moved (an unmoved row without new columns returns at
+  once; a refill found rechecks every row, and the step loses its graph key).
 - **Q 8.** `kernel.qsa_index@2` is dropped from the providers.
 - **Q 14.** Unit-keyed homes keep no planner state in `need`; in lending layouts `need` runs every step.
-- **Q 19.** Core `_pin_paged` rounds only real device paged pools' minimum down to the block; a device bound below
-  the paged floor raises `OutOfUnits`.
+- **Q 19.** Core `_pin_paged` rounds only real device paged pools' minimum down to the block. Step 4 (panel B): where
+  host-placed paged state exists, a device paged pool's least and the sizing's paged floor are in whole blocks, so
+  the round-down never falls below the rows, and the step-2 `OutOfUnits` is gone (under `clamp_context`, which
+  sizes the least for the profiled step, the start clamps to what the pools hold).
 - **Q 20, Q 21.** An unfilled named rope table is refused; mirror and staging read the tenant's `lending` fact.
+- **Q 22.** A home names its pool, and QSA views it per use (`stream.home_pages`; `Mirror.view` a property), so no
+  view pins the startup profile's minimum arena through the start's free. The core shrink tried for that (d69b3a11)
+  is reverted: on the emulated RTX 5080 the start sizes as main without it (state 12.29 GiB at 131,072 and 12.27 at
+  262,144, against main's 12.27 / 12.17; the arena lends at both). Every CPU QSA build scans for holders of a freed
+  pool, own-tail homes included.
 
 The rest (S 11, 14, 16, 17; Q 9–12, 15–18) are tests, plants and helpers.
 

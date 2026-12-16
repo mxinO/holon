@@ -913,10 +913,14 @@ scattered by one `index_copy_` per table.
 **Unit generations (ABI 1.14).** Each paged pool keeps an int32 generation per unit, bumped where the unit gets a new
 owner (`Pool.alloc`: reuse after a release, a promote's or a tier load's fresh units) and where the core loads bytes
 into a unit its owner keeps (a promote into place), and never lowered (monotonic across a materialize). `Pages`
-carry the group pool's live array (`generations`) and the host epochs (`epochs`), both read-only: a planner keeping
-derived data of a unit's bytes rechecks the rows whose epoch moved, and refreshes exactly the units whose generation
-moved — ids alone repeat after eviction and reuse, and a promote keeps ids while changing bytes. Host-placed paged
-state with no device paged pool to bound it holds the paged floor (`paged_min_tokens`; §6.1).
+carry the group pool's live array (`generations`) and the host epochs (`host_epoch`), both read-only: a planner
+keeping derived data of a unit's bytes rechecks the rows whose epoch moved, and refreshes exactly the units whose
+generation moved — ids alone repeat after eviction and reuse, and a promote keeps ids while changing bytes.
+Host-placed paged state holds the device paged pools' tokens rounded down to the prefix block (a plugin pool keyed by
+its units, one page a unit, never has fewer pages than it has real units), or the paged floor (`paged_min_tokens`;
+§6.1) where no device paged pool bounds it. Where it exists, a device paged pool's least (its rows: one request, or
+the profiled step's under `clamp_context`) and the sizing's paged floor are in whole blocks, so H always holds those
+rows; `clamp_context` then serves what the pools hold.
 
 Ring buffers = `Slot` sized to the window, or `Paged` + a planned `reclaimable`. A new mixer with a novel state shape
 reduces to `Paged(tokens_per_unit=…)` or `Slot` + its own `StateKind`; global shared state uses a plugin-owned

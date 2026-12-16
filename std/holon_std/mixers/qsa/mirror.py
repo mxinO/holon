@@ -11,8 +11,9 @@ tenant of its own (its pages are its host units' size):
   checked at the first sync to give every host unit, the null one too, a page), held for the layout's life.
 
 **Tags.** Every mirror page carries (host unit, that unit's generation when its bytes were placed). At every eager step
-each selecting row's pages are compared with its host units and their live generations (`Pages.generations`), and in
-every step those of a row whose host epoch moved (`Pages.host_epoch`). A mismatched page the row has written before is
+each selecting row's pages are compared with its host units and their live generations (`Pages.generations`); in a
+graphed step each row's new columns, and every column of a row whose host epoch moved (`Pages.host_epoch`). A
+mismatched page the row has written before is
 refilled from the host (one copy a run of host units, on a copy stream that waits on the compute stream; the group's
 first `qsa_index` waits for it), and a step with a refill gives no graph key; a page only this step begins writing
 is tagged as it is written. Equal generations mean only the unit's owner wrote it since, and the owner's writes go
@@ -146,7 +147,8 @@ class Mirror:
 
     def layer(self, index: int) -> torch.Tensor:
         """Layer `index`'s pooled keys on the mirror's pages: [pages, page / ratio, Dk] f32, pages strided."""
-        return self.view.view(torch.float32).view(len(self.view), self.layers, self.blocks, self.dk)[:, index]
+        view = self.view
+        return view.view(torch.float32).view(len(view), self.layers, self.blocks, self.dk)[:, index]
 
     # -- the tenant's `need` (partitions only; a host calls it before each launch with the unpadded plan)
     def need(self, plan) -> dict | None:

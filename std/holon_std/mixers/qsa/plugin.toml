@@ -4,7 +4,7 @@ version = "1.0.0"
 entry = "plugin:Plugin"
 slot = "unit"
 license = "Apache-2.0"
-core_abi = ">=1.12,<2.0"           # host-placed state, per-token pools, shared statics (v1-long-context)
+core_abi = ">=1.14,<2.0"           # Pages.generations, host_epoch (docs/dev/v1-arena-tables.md D9 b)
 
 [resources]
 provides = ["op.qsa_index@3", "op.qsa_select@2", "op.qsa_attend@1", "unit.std.mixers.qsa@1", "op.dsa_index@1",
