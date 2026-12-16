@@ -13,8 +13,8 @@ lands; graphed steps at their replay, which also must have no refill and no answ
 drafting on with every hook off (bitwise only), where nothing synchronizes between the refill and the forward. Each
 clean run counts, and requires > 0: mirror pages checked, graphed steps with a selecting row, pages refilled and
 reused, publish swaps, a preemption, prefix tokens saved, tier-loaded blocks; on the arena also holds grown, parked,
-resumed and returned, entries granted, returned and lent, S lent in each of the store's modes (ring, stage, None),
-and the host mirror of the map and stacks the device's at the end.
+resumed and returned, entries granted, returned and lent, S lent in the store's modes ring and stage (drafting on,
+None too), and the host mirror of the map and stacks the device's at the end.
 
 Plants (judge/holon_judge/planted.py) run once each in their arm: each must be caught (an invariant, D4's assertion
 or the compare) at the step where it first fired harmfully, by its own counter (`test_qsa_stream._Steps`, which the
@@ -182,7 +182,8 @@ def _run(home: str, arm: str, reference: list | None, plant: str | None = None) 
         out["caught"] = (steps.caught(), f"{type(e).__name__}: {e}"[:300])
     finally:
         torch.cuda.empty_cache()
-    return out | {"counts": counts | {f"lends {m}": n for m, n in steps.lends.items()}, "steps": steps}
+    counts.update({f"lends {m}": n for m, n in steps.lends.items()})
+    return out | {"counts": counts, "steps": steps}
 
 
 @pytest.fixture(scope="module")
@@ -215,7 +216,8 @@ def test_streamed_mirror_is_bitwise_device_on_the_gpu(references, home, arm):
         lending, held = r["tenancy"]
         assert all(mirror[k] for k in ("grows", "parks", "resumes", "returns")), mirror
         assert lending and all(held.values()) and r["stacks_mirrored"], r["tenancy"]
-        assert c["lends ring"] and c["lends stage"] and c["lends None"], c     # S lent in each of the store's modes
+        assert c["lends ring"] and c["lends stage"] and (c["lends None"] or not drafting), c    # S lent in each mode
+        # (drafting off, the nudge's step misses an expert, so the store stages: its lend is mode stage's)
 
 
 @pytest.mark.parametrize("plant", list(PLANTS))

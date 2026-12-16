@@ -477,11 +477,10 @@ def _each_step(rec: _Recorder, reference: list):
 
 
 # A plant's first harmful step is its counter's first fire at a step, but: one caught at the build where it fired is
-# harmful there; one whose counter names its first bad step (the store's plants) harms there; NEXT_READ's harms its
-# first reader, the next step (a write; a grant, checked as the next step launches); LAYOUT's layout harms at S's
-# first lend; LEGACY's (the pre-bundle plants, whose counters count every fire, harmful or not) must be caught at or
-# after their first fire
-NEXT_READ = ("mirror_write_host_only", "arena_hold_keeps_expert")
+# harmful there; one whose counter names its first bad step (the store's plants; not the build's profile steps) harms
+# there; NEXT_READ's write harms its first reader, the next step; LAYOUT's layout harms at S's first lend; LEGACY's
+# (the pre-bundle plants, whose counters count every fire, harmful or not) must be caught at or after their first fire
+NEXT_READ = ("mirror_write_host_only",)
 LAYOUT = ("staging_over_r",)
 LEGACY = ("dma_last_run_kv", "dma_last_run_raw", "dma_no_part", "dma_no_raw_gather", "mtp_no_mirror",
           "no_seed_refresh", "no_epoch")
@@ -514,7 +513,7 @@ class _Steps:
                 super().__setitem__(key, value)
 
             def setdefault(self, key, value=None):
-                if key == "first bad step":
+                if key == "first bad step" and at["launched"] >= 0:
                     first.setdefault("bad", int(value))
                 return super().setdefault(key, value)
         planted.collections = types.SimpleNamespace(**(vars(collections) | {"Counter": Fired}))
