@@ -363,17 +363,23 @@ class QSA(nn.Module):
             o = self._attend(q, cache, blocks, state.maps[layer], kv.seq, dev.positions, gate)
             return self.attn.o_proj(o.reshape(x.shape[0], -1))
         if staged.rest:                                    # in passes (rows grouped to fit staging; never dense):
-            blocks, outs = self._select(iq, pooled, _narrow(meta.table, meta), meta.seq, dev.positions), []
+            blocks, out = self._select(iq, pooled, _narrow(meta.table, meta), meta.seq, dev.positions), None
             for g in (staged, *staged.rest):               # each group staged, written, attended and seeded in turn
                 t, region = g.tokens, self.attn.kv_view(g.buffer)
-                part = types.SimpleNamespace(write_unit=kv.write_unit[t], write_off=kv.write_off[t])
+                if g.lists is None:                        # (copies, once a step: Triton specialises on alignment)
+                    g.lists = tuple(v[t].clone() for v in (kv.seq, dev.positions, kv.write_unit, kv.write_off))
+                seq, positions, unit, off = g.lists
+                part = types.SimpleNamespace(write_unit=unit, write_off=off)
                 sub = types.SimpleNamespace(meta=lambda _, part=part: part, batch=types.SimpleNamespace(
-                    dev=types.SimpleNamespace(positions=dev.positions[t])))            # (gqa's write reads these)
+                    dev=types.SimpleNamespace(positions=positions)))                    # (gqa's write reads these)
                 kv.cache.kernel.stage(state, layer, g.buffer, g.seq, g.blocks, g.dst)
                 q, gate = self.attn.project_and_write(x[t], sub, host, (region, g.unit2))
-                outs.append(self._attend(q, region, blocks[t], g.table, kv.seq[t], dev.positions[t], gate))
+                o = self._attend(q, region, blocks[t].clone(), g.table, seq, positions, gate)
                 kv.cache.kernel.seed(state, layer, g.buffer, g.table, g.rows, g.written, g.staged, g.prompt)
-            return self.attn.o_proj(torch.cat(outs).reshape(x.shape[0], -1))
+                y = self.attn.o_proj(o.reshape(len(q), -1))
+                out = y.new_empty(x.shape[0], y.shape[1]) if out is None else out
+                out[t] = y
+            return out
         kv.cache.kernel.stage(state, layer, staged.buffer, staged.seq, staged.blocks, staged.dst)
         region = self.attn.kv_view(staged.buffer)
         if staged.runs is None:

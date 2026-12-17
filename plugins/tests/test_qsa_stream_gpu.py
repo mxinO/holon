@@ -28,6 +28,7 @@ long prompt's prompt logprobs, its resumed turns, a short request and a refilled
 Needs `QWEN4_GGUF=<Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf>` and a GPU of 24 GB."""
 import collections
 import contextlib
+import dataclasses
 import os
 import pathlib
 import tomllib
@@ -36,8 +37,9 @@ from unittest import mock
 import pytest
 import torch
 from holon.api import SamplingParams
+from holon.core import platform
 from holon.core.engine import Engine, EngineConfig
-from holon_std.mixers.qsa import units
+from holon_std.mixers.qsa import stream, units
 from holon_std.moe.offload import KEY
 from holon_std.tiered import tenancy
 
@@ -307,3 +309,56 @@ def test_the_rtx_5080_locks_loan_keeps_the_arena_mirror_the_own_pools():
         assert c["eager_pages"] > 0 and c["graphed_selecting"] > 0, c
     assert arena["lending"] and arena["stacks_mirrored"], arena
     assert all(arena["mirror"][k] for k in ("grows", "parks", "resumes", "returns", "refilled")), arena["mirror"]
+
+
+def _pair(home: str) -> dict:
+    """A conversation C (12,000 tokens) served first, then A (16,000 new) and B (C's and 2,000 more) together, 64 greedy
+    tokens each with their logprobs, at a 16,384-token context, the host KV at 32,768 (`paged_min_tokens`), 4,094-token
+    steps: prompts of repeated 500-token segments, so the outputs copy, confidently. A's chunks and B's share steps
+    whose blocks pass S (one request's): on the arena they run in passes, one with B's chunk starting mid-block (its
+    open block cached by the step before). Each row's tokens and logprobs; the split steps, their rows' starts, and the
+    Triton kernels they loaded."""
+    g = torch.Generator().manual_seed(5)
+    ids = lambda n: torch.randint(1000, 100_000, (n,), generator=g).tolist()   # noqa: E731
+    sa, sc = ids(500), ids(500)
+    cfg = dataclasses.replace(_config(home, True), max_model_len=16_384, paged_min_tokens=32_768, max_step_tokens=4_094)
+    plan_of, starts, loaded, rows = stream._Cache.staging_plan, [], set(), {}
+
+    def staged(self, batch, pages, ratio):
+        out = plan_of(self, batch, pages, ratio)
+        if out.rest:
+            starts.append(batch.plan.start_upper.tolist())
+        return out
+    with mock.patch.object(stream._Cache, "staging_plan", staged), contextlib.closing(Engine(cfg)) as engine:
+        splits = lambda: sum(n for k, n in engine.stats().items() if k.endswith(".split_steps"))  # noqa: E731
+        engine.generate([sc * 24], SamplingParams(temperature=0.0, max_tokens=1, ignore_eos=True))
+        names = {engine.add(p, SamplingParams(temperature=0.0, max_tokens=64, ignore_eos=True, logprobs=1)): n
+                 for n, p in (("A", sa * 32), ("B", sc * 28))}
+        while engine.has_work():
+            before = splits()
+            with platform.jit_kernels() as (_, new):
+                deltas = engine.step()
+            loaded |= new if splits() > before else set()
+            for d in deltas:
+                row = rows.setdefault(names[d.rid], ([], []))
+                row[0].extend(d.token_ids)
+                row[1].extend(d.logprobs.token)
+        out = {"rows": rows, "splits": splits(), "starts": starts, "loaded": loaded}
+    torch.cuda.empty_cache()
+    return out
+
+
+PAIR_TOLERANCE = 5e-3   # |Δ logprob| of a generated token; main's batch-shape floor 1.3e-3, the passes' 2.3-3.7e-3
+
+
+def test_a_step_past_s_runs_in_passes_within_the_batch_shape_noise():
+    """Steps whose blocks pass S run in passes on the arena (`split_steps` > 0, one with a row starting mid-block,
+    nothing compiled or loaded in them) and give the resident engine's tokens, their logprobs within `PAIR_TOLERANCE`:
+    not bitwise, as a pass projects and attends fewer tokens than the step (the kernels' tiles and splits follow the
+    token count); the tolerance is from what the same rows served alone rather than together differ by on main."""
+    arena, device = _pair("arena"), _pair("device")
+    assert arena["splits"] > 0 and device["splits"] == 0 and not arena["loaded"], arena
+    assert any(s % 4 for step in arena["starts"] for s in step), arena["starts"]
+    for r in ("A", "B"):
+        (tokens, lp), (ref, ref_lp) = arena["rows"][r], device["rows"][r]
+        assert tokens == ref and max(abs(x - y) for x, y in zip(lp, ref_lp, strict=True)) <= PAIR_TOLERANCE, r

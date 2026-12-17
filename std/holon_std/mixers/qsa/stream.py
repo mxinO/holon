@@ -273,8 +273,9 @@ class Staged:
     prompt: torch.Tensor
     runs: np.ndarray | None = None
     part: tuple[torch.Tensor, torch.Tensor, torch.Tensor] | None = None
-    tokens: slice | None = None             # a pass's tokens; `rest`: the step's later passes (`staging_plan`)
-    rest: tuple = ()
+    tokens: slice | None = None             # a pass's tokens; `rest`: the step's later passes (`staging_plan`);
+    rest: tuple = ()                        # `lists`: its tokens' seq, positions, write units and offsets, aligned
+    lists: tuple | None = None
 
 
 @dataclasses.dataclass(eq=False)
@@ -387,7 +388,8 @@ class Staging:
     for the staging of (`max_step_tokens` + the dense limit) tokens' blocks, which a staged step that needs no more
     uses; a step needing more stages in the tenant registry's range S (`std.tenants@1`), the first units of it the step
     borrows (`need`: an upper bound from the plan, each row's blocks), or, where no host takes the tenant, in the
-    fallback per-token pool (today's region, sized as paged state is)."""
+    fallback pool. Either holds `least` units at materialize (the host's layout checks S's `lend_bytes`; the pool's
+    floor), so a step past them runs in passes (`staging_plan`)."""
 
     def __init__(self, ctx, unit: int, ratio: int, limit: int) -> None:
         o = ctx.options
@@ -398,10 +400,11 @@ class Staging:
         self.slab = ctx.pool(f"qsa.staging_slab[{unit}]", unit_bytes=unit, min_units=slab, pref_units=slab)
         name = f"qsa.staging[{unit}]"
         self.tenant = tenants.registry(ctx).register(
-            name, self.need, unit, 0, 0, {name: dict(unit_bytes=unit, tokens_per_unit=ratio)}, lend_unit=unit,
+            name, self.need, unit, 0, 0, {name: dict(unit_bytes=unit, min_units=self.least)}, lend_unit=unit,
             lend_bytes=self.least * unit)
         self.lent: tuple[int, int] = (-1, 0)          # (step, S's units it borrows)
         self.lends = self.split_steps = 0
+        self.split_at = -1                            # the last step counted in `split_steps` (each group plans it)
 
     def need(self, plan) -> dict | None:
         """A staged step's S units, at most (each row's blocks, before deduplication), where the slab cannot hold them
@@ -422,16 +425,16 @@ class Staging:
                                      if home[0] == "pool" else len(home[3]))
 
     def room(self, step: int) -> int:
-        """The most units step `step` stages at once: the slab, or what the region gives it (S: at least a row's, as
-        passes need: else refused, the first staged step being start's profile)."""
-        home = self.tenant.home
+        """The most units step `step` stages at once: the slab, or what the region gives it. A region short of a
+        row's (`least`) is refused here too, a second guard behind the materialize's, on the first staged step."""
+        home, region = self.tenant.home, self.capacity - self.slab.capacity
         if home is None:
             return self.slab.capacity
-        if home[0] != "pool" and max(len(home[3]), self.slab.capacity) < self.least:
-            raise RuntimeError(f"std.mixers.qsa: staging S holds {len(home[3])} units of {self.unit} B, short of a "
-                               f"request's {self.least}")
-        have = (next(iter(home[1].values())).capacity if home[0] == "pool" else self.lent[1] if self.lent[0] == step
-                else 0 if self.tenant.facts.get("lending") else len(home[3]))
+        if max(region, self.slab.capacity) < self.least:
+            raise RuntimeError(f"std.mixers.qsa: the staging region holds {region} units of {self.unit} B, short of "
+                               f"a request's {self.least}")
+        have = (region if home[0] == "pool" or not self.tenant.facts.get("lending") else
+                self.lent[1] if self.lent[0] == step else 0)
         return max(have, self.slab.capacity)
 
     def region(self, step: int, n: int) -> tuple[torch.Tensor, np.ndarray | None]:
@@ -525,14 +528,15 @@ class _Cache:
     def staging_plan(self, batch, pages, ratio: int) -> Staged:
         """The staging path's lists (D6), a pass's (`_staged`) for the step's rows, or each group's where their blocks
         together pass what staging gives the step: rows grouped in plan order, each group's blocks fitting (a row's
-        always do: `Staging.least`), the passes' DMA off (their writes mirror into staging)."""
+        always do: the region holds `Staging.least`), the passes' DMA off (their writes mirror into staging)."""
         plan, room, cuts, held = batch.plan, self.staging.room(batch.plan.step), [0], np.zeros(0, dtype=np.int64)
         reads = (-(-(plan.start_upper.astype(np.int64) + plan.n_query) // ratio)).tolist()
         for i, (slot, n) in enumerate(zip(plan.slots.tolist(), reads, strict=True)):
             if len(held := np.union1d(held, pages.host_table[slot, :n])) > room and i:
                 cuts, held = [*cuts, i], np.unique(pages.host_table[slot, :n])
         cuts += [len(reads)]
-        self.staging.split_steps += len(cuts) > 2
+        if len(cuts) > 2 and self.staging.split_at != plan.step:
+            self.staging.split_steps, self.staging.split_at = self.staging.split_steps + 1, plan.step
         token = np.concatenate([[0], np.cumsum(plan.n_query)]).tolist()
         passes = [self._staged(plan, pages, ratio, slice(a, b), slice(token[a], token[b]), len(cuts) > 2)
                   for a, b in zip(cuts, cuts[1:], strict=False)]

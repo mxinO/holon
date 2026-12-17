@@ -662,18 +662,36 @@ def test_a_unit_keyed_arena_home_short_of_the_host_units_is_refused(model):
         _build(model, "arena")
 
 
-def test_a_staging_s_short_of_a_request_is_refused(model):
-    """Passes stage a row at once: an S (and slab) short of `max_model_len`'s blocks and the null unit is refused at
-    start."""
-    seeded = tenancy.Tenancy.seeded
+def test_staging_holds_a_request_from_materialize(model):
+    """Passes stage a row at once, so the staging region holds `max_model_len`'s blocks and the null unit (65 units)
+    from materialize on: S's `lend_bytes`, a host layout short of which is refused inside the start, before ready; and
+    the fallback pool's floor (the `pool` engine: no host)."""
+    register, admit, seen = tenants.Registry.register, tenancy.Tenancy.admit, {}
 
-    def short(self, own):
-        seeded(self, own)
-        for t in self.hosted:
-            if t.name.startswith("qsa.staging["):
-                t.home = (*t.home[:3], t.home[3][:256 // 4])     # (max_model_len's blocks, not the null unit)
-    with mock.patch.object(tenancy.Tenancy, "seeded", short), pytest.raises(RuntimeError, match="short of a request"):
-        _build(model, "arena")
+    def noted(self, name, *a, lend_bytes=0, **kw):
+        seen[name] = (lend_bytes, a[4])
+        return register(self, name, *a, lend_bytes=lend_bytes, **kw)
+
+    def half(self, ctx):                        # S's entries sized for half its bytes
+        lenders = [t for t in self.registry.tenants if t.lend_bytes]
+        for t in lenders:
+            t.lend_bytes //= 2
+        try:
+            admit(self, ctx)
+        finally:
+            for t in lenders:
+                t.lend_bytes *= 2
+    with mock.patch.object(tenants.Registry, "register", noted):
+        for home in ("arena", "pool"):
+            mode, plugins, over = ENGINES[home]
+            with contextlib.closing(Engine(_config(model, mode, 64 << 20, plugins, **over))) as engine:
+                staging = _caches(engine)[0].staging
+                assert staging.tenant.home[0] == home and staging.capacity - staging.slab.capacity >= 65, home
+    staged = {name: (n // int(name[12:-1]), pool[name]) for name, (n, pool) in seen.items() if "staging[" in name}
+    assert staged and all(n >= 65 and pool.get("min_units", 0) >= 65 for n, pool in staged.values()), staged
+    mode, plugins, over = ENGINES["arena"]
+    with mock.patch.object(tenancy.Tenancy, "admit", half), pytest.raises(RuntimeError, match="pages of .* B for"):
+        Engine(_config(model, mode, 64 << 20, plugins, **over))
 
 
 def test_the_mirror_table_follows_its_partitions_rows():
