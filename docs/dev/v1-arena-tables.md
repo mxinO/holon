@@ -1067,4 +1067,658 @@ only. The floor is today's two checks, factored.
 
 ## 11. Record
 
-(Empty until measured.)
+**Heads and locks** (every arm as served, `--auto`, from its lock, in its own frozen tree and venv, importing its own
+tree; model build 3260a77d = `@b0d5080f9d920c25` for every Qwen4 arm).
+- **Today's lock (T)** at `main` 6b5bdc78: RTX 5090 3.lock, RTX 5080 2.lock, RTX 3090 2.lock, RTX 4090 3.lock. **The
+  opt-in (O)** is T at `--max-model-len 262144` (on the RTX 3090, T itself). **The reference (R)** is a748c69c's
+  33,792-token 8.lock (`@1de1def5`), the new shard under it, as bundle A.
+- **Product heads.** The acceptance head fc3c60ae (the build as designed). The fix stack's round two, product
+  0eb023e6 (FIX_HEAD 54ce5335; acceptance heads 12b48119 for the RTX 3090, d50e7eb4 for the RTX 5080). Round three,
+  product 61e76f43 (FIX_HEAD d08919f8; acceptance heads c2bff865 for the RTX 3090, 8e648091 for the RTX 5080). The
+  close commit 988a7f03 adds tests and docs only to 61e76f43's product (below).
+- **The new lock (H) per arm:**
+
+  | card | lock as measured | bars on that head | newest lock at the final head |
+  |---|---|---|---|
+  | RTX 5090 | 4.lock (262,144, device), fc3c60ae | 1, 2 | 6.lock (rounds two and three: advances, trace identical) |
+  | RTX 5080 | 3.lock (262,144, host, `moe.lend_peak` on), fc3c60ae | 2, 2b, 3, 3b at 129,792, 3c, 4, 6; the Flash-Next serving check | 5.lock |
+  | RTX 5080 | 4.lock, d50e7eb4 (product 0eb023e6) | 1 with the exact-262,144 requests; 3b at 253,952 (0.971) | |
+  | RTX 5080 | 5.lock, 8e648091 (product 61e76f43) | 3b at 253,952 (0.9994) | |
+  | RTX 3090 | 3.lock (262,144, host), 12b48119 (product 0eb023e6) | 1 with the exact-262,144 request, 2, 2b, 6 | 4.lock |
+  | RTX 3090 | 4.lock, c2bff865 (product 61e76f43) | 3b at 253,952 (0.9960) | |
+  | RTX 4090 | 5.lock (262,144, host), f095929c (product 61e76f43) | 1 with the exact-262,144 request, 2, 2b, 3, 3b at 129,792 and 253,952, 3c, 4, 6, 7, 10 | 5.lock |
+  | RTX A5000 | (no lock: the suite) fc3c60ae against `main` | 9 | 988a7f03 against `main` (9) |
+
+- **What carried over from the earlier heads, and why.** Round three's change (61e76f43) wraps `staging_plan`'s
+  row-grouping loop in `if sum(reads) > room:`. A union of rows' blocks is never larger than their sum, so where the
+  sum fits the loop could never cut: the step's cuts, its lists, its DMA and every launch are those of 0eb023e6, and
+  only host work is skipped (panel A, round 5: the guard never changes cuts; a test-only commit, 54924f2f, asserts no
+  union is taken where the sum fits, and fails with the guard removed). So bars 1, 2 and 6 at 12b48119 and d50e7eb4,
+  and the engine memcheck on 0eb023e6, stand for 61e76f43 (coordinator, 2026-12-17). The cells measured at fc3c60ae
+  below the crash's boundary (the RTX 5080's bars 2, 2b, 3, 3b at 129,792, 3c, 4 and 6; the RTX 5090's 1 and 2) stand
+  by the coordinator's ruling on the crash below (2026-12-16); fc3c60ae predates the grouping that round three guarded.
+  The RTX 5090 serves `qsa.kv=device` (no mirror, no staging).
+
+**Bar 1, 262K by default** (the protocol, by the coordinator's ruling of 2026-12-16, adds a request reaching exactly
+`max_model_len`, 262,144 tokens in all, on the three streaming cards):
+- **RTX 5090 (fc3c60ae, 4.lock): met.** 262,144 unclamped ("1 of max_seqs 4 sequences"), no host clamp, `qsa.kv=device`;
+  "Paris"; the 253,952-token request TTFT 18.87 s, decode 311.98 tok/s. Free VRAM 1,948 MiB after the start, 802 MiB
+  after the long request. No exact-262,144 request (the ruling names the streaming cards).
+- **RTX 5080: met.** At fc3c60ae (3.lock): 262,144 unclamped (1 of 2 sequences); "Paris"; 253,952 tokens TTFT 40.1 s,
+  decode 209.22 tok/s; free 565 / 557 MiB. At d50e7eb4 (4.lock): 253,952 tokens TTFT 39.27 s, decode 210.97 tok/s;
+  free 553 MiB after the start, 549 at least; the loan 1,327,497,216 B granted. **Exact 262,144, twice** (261,888 +
+  256 generated): reusing the long request's prefix, TTFT 1.81 s, decode 170.11 tok/s; then a 1,024-token request
+  returned the hold, and a cold 262,144 on another span (round one's crash sequence: return, then regrow) took 41.10 s
+  to the first token, decode 167.77 tok/s. Each held every entry of its partition (idx 173 / 173, mtp.idx 18 / 18);
+  `split_steps` 0 and supervisor crashes / restarts 0 throughout; `/v1/models` 200 after each.
+- **RTX 3090 (12b48119, 3.lock): met.** Ready after 199 s; 262,144 unclamped (1 of 2), no host clamp; "Paris"; 253,952
+  tokens TTFT 60.2 s, decode 167.65 tok/s; free 798 MiB after the start, 290 MiB after the long request. **Exact
+  262,144** (261,888 + 256): status 200, 63.6 s, a short request after it 200; free 782 / 292 MiB; mirror grows 22,
+  parks 1, returns 1, `taken` 0; `split_steps` 0.
+- **RTX 4090 (f095929c, 5.lock): met**, bar 1 and the exact-262,144 request (coordinator, 2026-12-17): ready after
+  142 s, 262,144 unclamped (1 of 2), "Paris". The readings and the served-memory criterion (least free ≥ the lock's
+  0.23 GiB slack, ≈ 235 MiB, no OOM, no restart; least 258 MiB) are under round three's propagation below.
+
+**Bar 2, no slowdown on short prompts** (§1's statistics; no cell came within 0.003 of a floor on any card):
+
+| card, head, H vs T | prefill off 1K / 4K / 32K | decode off | prefill MTP | decode MTP (1K tok/s; 4K, 32K ms/pass) | geomean |
+|---|---|---|---|---|---|
+| RTX 5090, fc3c60ae, 4 vs 3 | 0.9961 / 1.0032 / 0.9998 | 1.0006 / 1.0001 / 1.0002 | 1.0011 / 1.0044 / 1.0019 | 0.9996 / 0.9993 / 0.9988 | 1.0004 (reported) |
+| RTX 5080, fc3c60ae, 3 vs 2 (9 rounds) | 1.0434 / 1.0000 / 1.0015 | 1.0028 / 1.0027 / 0.9972 | 1.0171 / 1.0018 / 1.0048 | 1.0090 / 1.0099 / 0.9927 | 1.0068 |
+| RTX 3090, 12b48119, 3 vs 2 | 0.9974 / 1.0030 / 1.0002 | 0.9980 / 0.9990 / 1.0037 | 1.0077 / 1.0044 / 1.0049 | 1.0071 / 1.0106 / 1.0078 | 1.0037 |
+| RTX 4090, f095929c, 5 vs 3 | 1.0785 / 0.9977 / 1.0049 | 1.0030 / 1.0027 / 0.9989 | 1.0399 / 0.9953 / 1.0101 | 1.0017 / 0.9998 / 1.0195 | 1.0124 |
+
+- **Met on the RTX 5090, 5080 and 3090**: every cell ≥ 0.985 (lowest 0.9927), every geometric mean ≥ 0.99. On the RTX
+  5080 the 4K and 32K prefill cells are medians of 9, the rest medians of rounds 1–3 (all 9 for 1K prefill off: 1.0414).
+- Against the predictions: the RTX 5080's 1K prefill gains +4.3 % off and +1.7 % with MTP (predicted +1.2–3 % and
+  +0.5–1 %); its 32K decode off is 0.9972 (predicted 1.000–1.005). The RTX 3090's 1K prefill is 0.9974 off and 1.0077
+  with MTP (predicted +0.5 % and +2 %); its decode off at 1K and 4K is under 1.000. The RTX 5090's cells span
+  0.9961–1.0044 (predicted 1.000).
+- Reported beside: equal outputs at 1K on every card (RTX 5090 24 / 24 both ways, RTX 5080 72 / 72). At 4K and 32K
+  outputs part (D7, as §1 expects): tokens per pass H / T RTX 5090 1.0378 / 0.9830 at 4K / 32K, so its 32K MTP decode
+  in tok/s is 0.9836 while ms per pass is 0.9988; RTX 5080 0.957 / 0.972. The mirror adds host work to each graphed
+  step: ≈ 20 µs with no selecting row (1K, 4K) and ≈ 25–50 µs with selecting rows (≈ 35 µs at 32K, ≈ 50 µs for two
+  262K rows; measured on the CPU, panel C); overlap hides it, and fully serialized it is ≤ 0.4 % of a ≈ 9–11 ms decode
+  pass (≤ 0.2 % at 1K and 4K).
+- The RTX 3090's session ended on a screen flagged under bundle A's rule 2 (below) and stands. Its new mirror counter
+  `taken` (a parked partition taken by another conversation) moved by 42 at 4K and 32K with 2 sequences: LRU
+  takeovers, informational.
+- **RTX 4090: met** (3 ABBA rounds, clocks steady; the first post-D12 measurement on the card). The 1K prefill gate is
+  §1's own statistic on spans 0–7, since D12 is in the head (coordinator, 2026-12-17): 1.0785 off (rounds 1.0779
+  1.0793 1.0785) and 1.0399 with MTP (1.0834 1.0393 1.0399). Beside it: the paired statistic on spans 0–15, 1.0803 /
+  1.0616; §1's statistic on 0–15, 1.0861 / 1.0580; the mean over spans +8.1–10.5 % / +9.5–10.6 % and the 1K TTFT sum
+  +8.2–10.7 % / +9.9–11.0 % (predicted +5–8.5 % on the gated median, +2.6–4.1 % on the mean, +3.2–4.7 % on the TTFT
+  sum). Slow spans (below 0.93 × the arm's p75): 0 in both new arms; today's 19 with MTP and 6 off. Equal outputs at
+  1K 48 / 48 in both pairs; today's 1K prefill spread with MTP 4.23 % (under the 5 % node rule), the other base cells
+  ≤ 1.14 %. 4K prefill 0.9977 off and 0.9953 with MTP (predicted +0–0.3 %). Tokens per pass H / T 1.0387 at 4K and
+  0.9814 at 32K.
+
+**Bar 2b, against the 33,792-token reference** (reported; prefill with MTP, H / R, median of 3):
+- RTX 5080 (fc3c60ae): 1.0000 / 0.9900 / 0.9997 (predicted ≈ 0.99 / 0.99 / 0.995); decode H / R 1.058 / 1.059 / 1.069;
+  1K outputs 24 / 24.
+- RTX 3090 (12b48119, on a second RTX 3090 desktop): 0.9880 / 0.9945 / 1.0068 (predicted ≈ 0.99 / 0.99 / 1.00).
+- RTX 4090 (f095929c, against a748c69c's 6.lock): 1.0798 / 0.9780 / 0.9945 (predicted ≈ 1.04 / 0.98 / 0.985);
+  decode H / R 0.9990 / 1.0530 / 0.9787 (tokens per pass H / R 1.13 / 1.18 / 1.11); 1K outputs 24 / 24; R's 1K prefill
+  spread 4.44 %.
+
+**Bar 3, long requests, H against O** (RTX 5080, fc3c60ae, 3 ABBA rounds, a session of its own; span 0 each):
+
+| cell | 131,072 | 253,952 |
+|---|---|---|
+| TTFT, MTP | 1.0003 | 0.9983 |
+| TTFT, off | 0.9980 | 0.9944 |
+| decode off, tok/s | 0.9960 | 0.9877 |
+| decode MTP, tok/s | **0.9523** | 1.1551 |
+| decode MTP, ms per verify pass | 1.0369 | **0.9588** |
+
+- **TTFT and MTP-off decode: met** (≥ 0.97, ≥ 0.98; predicted 0.99–1.01 and 1.00–1.02). Absolute: 131K 7,465 tok/s in
+  both arms (17.6 s), 254K 6,477 / 6,488 tok/s (39.2 s).
+- **MTP-on decode: not met as written**, under either reading (coordinator, 2026-12-17): by tok/s 131K misses, by ms
+  per verify pass (bar 2's rule for MTP decode) 254K misses. Each cell is one span, and H and O verify different text
+  (outputs part at token 2 at 131K and token 8 at 254K, in every round): tokens per pass H / O 2.26 / 2.46 at 131K
+  (where ms per pass is 1.0369, in H's favour) and 2.71 / 2.25 at 254K.
+- **The cause of the 254K per-pass miss is the parked partition.** The 254K request runs while the 131K request's
+  partition is still parked (two conversations, no short request between), so H holds 530.9 MiB at its peak against
+  347.4 MiB for a lone 254K request (bar 6), and H's decode hit rate is 0.973 against O's 0.980 (MTP off 0.977 against
+  0.980; at 131K 0.972 in both). Filed as a K2 follow-up: return parked holds before evicting experts, or weigh them.
+- Per request (H, identical every round): held peak / end 199.7 / 190.7 MiB (131K, MTP), 530.9 / 525.2 (254K, MTP),
+  179.8 / 170.7 and 480.9 / 477.0 (off); grows 11 and 21 a group; staging lends 31 and 61; refilled 0; least free
+  548–566 MiB on every arm.
+- **RTX 4090** (f095929c, 5.lock; 3 ABBA rounds, clocks steady): TTFT MTP 1.0034 / 0.9987 and off 1.0001 / 0.9976
+  (131K / 254K), MTP-off decode 0.9973 / 0.9843: met. MTP-on decode by tok/s 0.8305 / 0.8946: **not met as written**;
+  by ms per verify pass 1.0108 / 0.9805, within the bar. The tok/s gap is tokens per pass (H / O 1.992 / 2.425 at
+  131K, 2.143 / 2.349 at 254K): H and O verify different text (outputs part at token 2 and token 30, every round,
+  D7), each cell one span; decode hit rates H / O 0.9933 / 0.9928 and 0.9958 / 0.9971. Per request (H, identical
+  every round): held peak / end 199.7 / 190.7 and 530.9 / 525.2 MiB (MTP), 179.8 / 170.7 and 480.9 / 477.0 (off);
+  grows 11 and 21 a group; staging lends 31 and 61; refilled 0. Recorded as not met as written, both readings
+  (coordinator, 2026-12-17); not the parked-partition cause (equal hit rates); no tuning in this bundle.
+- **Tokens per pass on the long single-span cells, H / O:** lower in H in 4 of 5 — RTX 5080 254K 2.09 / 2.73, RTX
+  4090 131K 1.99 / 2.43, RTX 4090 254K 2.14 / 2.35, RTX 5080 131K 2.26 / 2.46 — and higher in the RTX 3090's 3b (2.06
+  / 1.99); bar 2's multi-span cells are mixed (H / O 1.039 at 4K, 0.981 at 32K). **The cause is unproven.** Likely
+  divergent text after D7 (the outputs part at token 2 and token 30), but not shown: a systematic lowering of draft
+  acceptance at long context by D7 is not ruled out (a follow-up below).
+
+**Bar 3b, follow-up turns at depth** (6 ABBA rounds, 8 tails a round; round value the median over the tails):
+- **RTX 5080, C = 129,792 against T (fc3c60ae): met, 1.0021** (rounds 1.0006 1.0058 1.0009 1.0032 1.0001 1.0061;
+  predicted 0.995–1.01). Refilled pages 0 on every tail of every round; each tail parks and resumes (8,112 pages reused
+  a group); held 190.7 MiB parked. The first tail after a short request (the hold returned, then regrown with 8,112
+  pages refilled): 0.979 (predicted ≈ 0.95–0.97).
+- **RTX 5080, C = 253,952 against O.** At fc3c60ae the new head's engine crashed on the first tail (below), so no
+  fc3c60ae baseline exists. At d50e7eb4 (product 0eb023e6): six rounds, no crash, `split_steps` 0 on all 60 H requests,
+  **0.9709, under 0.985** (rounds 0.9685 0.9715 0.9660 0.9704 0.9719 0.9713; tails H 456–458 ms against O 443 ms), the
+  defect below. At 8e648091 (product 61e76f43, 5.lock): **met, 0.9994** (rounds 1.0004 0.9985 0.9990 0.9972 0.9998
+  0.9998; predicted 0.995–1.01); tails H 442.3–442.9 ms against O 441.6–442.6; spreads H 0.13 %, O 0.22 %; clocks pass
+  before and after; `split_steps` 0 on 60 of 60 H requests; refilled 0 on every tail; 356.2 MiB held parked on all 48
+  tails. The first tail after a short request, per round, 0.9502 0.9569 0.9494 0.9462 0.9639 0.9396 (median 0.950;
+  predicted ≈ 0.95–0.97; rounds 3 and 6 under it), H +20–25 ms for the regrow and the 15,872-page refill. Decode is not
+  gated: H / O 0.798 in tok/s, tokens per pass 2.09 against 2.73, outputs equal on 0 of 48 tails (parted at tokens 4–52,
+  D7), ms per verify pass 1.036 in H's favour; expert hit rate on the tails H 0.986, O 0.979.
+- **RTX 3090, C = 253,952 against O.** At 12b48119 on the first RTX 3090 desktop: 0.9669 (rounds 0.9666 0.9673 0.9641
+  0.9690 0.9659 0.9685; tails H ≈ 556.5 ms against O ≈ 538.5, +18 ms a tail), the same defect on a second card; the
+  session's after-screen failed, so it is **void as timed evidence** and stands as the defect's evidence only. At
+  c2bff865 (4.lock, product 61e76f43), on the second RTX 3090 desktop: **met, 0.9960** (rounds 0.9982 0.9958 0.9962
+  0.9990 0.9930 0.9943); tails H 525.7–529.1 ms against O 524.6–526.5; `split_steps` 0; refilled 0 on every tail;
+  356.2 MiB held parked. The session's end screen was flagged under rule 2 (steady, p10 / p50 0.945, slowdown 0.23 all
+  thermal-class, no power brake; spreads 0.28 % decode and 0.38 % prefill, balanced), so the session stands. The first
+  tail after a short request, per round, 0.9668 0.9677 0.9672 0.9713 0.9680 0.9696 (reported). Decode, not gated:
+  H / O 1.015.
+- **RTX 4090, C = 253,952 against O** (f095929c, 5.lock; product 61e76f43): **met, 1.0087** (rounds 1.0101 1.0084
+  1.0082 1.0089 1.0041 1.0094); spreads H 0.43 %, O 0.68 %; clocks steady; `split_steps` 0; tails H 442.9–444.8 ms
+  against O 445.5–448.5, refilled 0 on every tail, 356.2 MiB held parked. The first tail after a short request, per
+  round, 0.9524 0.9523 0.9510 0.9516 0.9546 0.9516 (reported; the 15,872-page refill). Decode, not gated: H / O 0.907
+  in tok/s, 0.986 by ms per verify pass, tokens per pass 2.23 against 2.41.
+- **RTX 4090, C = 129,792 against T:** **met, 1.0306** (rounds 1.0303 1.0301 1.0329 1.0329 1.0305 1.0307); spreads H
+  0.22 %, T 0.28 %; clocks steady; tails H 318.8–319.5 ms against T 328.5–329.5, refilled 0, 190.7 MiB held parked.
+  The first tail after a short request, per round, 0.9610 0.9636 0.9661 0.9675 0.9588 0.9629 (reported). Decode, not
+  gated: H / T 1.019 in tok/s.
+
+**Bar 3c, a 1K prompt after a 129,792-token request** (reported; RTX 5080, fc3c60ae): TTFT 1.0143, decode 1.0039,
+outputs 12 / 12 (predicted 1.00–1.02). The parked hold returns at the 1K prompt's first launch; the next long request
+regrows (grows 11 a group, held 183–191 MiB, refilled 0 cold). RTX 4090 (f095929c, against T): TTFT 1.0206, decode
+0.9998, outputs 12 / 12; the long request before it 0.9991 in TTFT.
+
+**Bar 4, agent work, H against O** (RTX 5080, fc3c60ae, 3 ABBA rounds; the long trace to 186,213 tokens, 111 requests a
+run, 0 errors): **met**, TTFT-sum 0.9985 (≥ 0.95; predicted 0.99–1.02), decode 1.0008 (≥ 0.98). Long-phase counters
+(H, identical in all 3 rounds, warm-up excluded): grows 21, parks 34, resumes 31, returns 3, pages reused 155,578,
+refilled 15,214, staging lends 69. **RTX 4090 (f095929c, 5.lock against O): met**, TTFT-sum 1.0128 (rounds 1.0123
+1.0128 1.0129), decode 1.0197 (1.0206 1.0197 1.0193); 111 requests a run, 0 errors in either arm; the same long-phase
+counters as the RTX 5080's, plus one `taken`.
+
+**Bar 5, exact: met.**
+- (a) The CPU module: three engines over the trace, pairwise bitwise, §6's invariants every step, the counters > 0
+  (28 passed at step 2's close; 30 with the fix stack's sweep at 39e29144).
+- (b) RTX A5000 at 5d53b46e, the RTX 5080's lock options (`moe.lend_peak` on, loan 386 MiB, MTP k = 3 with its subset,
+  `qsa.hold_window` 64, graphs and overlap on, memory fraction 0.55): the arena mirror equals the own pool bitwise on
+  the 65,536-token prompt's 65,535 prompt logprobs (token, top-3 ids and values) and the greedy streams (64, 64, 16 and
+  the 512-token decode). Arena counters: grows 52, parks 6, resumes 4, returns 2, pages reused 16,512, refilled 8,448
+  (after the short request), experts unmapped by holds 81. One hold step came 1–2 steps after admitting steps and
+  unmapped 51 experts inside their landing window; a hold in the same step as an admission did not occur at fraction
+  0.55.
+- (c) The GPU std test (a toy tenant on the loan fixtures): in the GPU tenant suite, 70 passed at 39e29144.
+- (d) L0 for `qsa_index@3`, `qsa_select@2`, `lend_range` and the grants: sm_86 (RTX A5000) 42 passed; sm_120 (RTX
+  5080, at 0ec74aa2, the step-3 smoke) QSA kernels 26, lend 12, tenants 20 passed; sm_89 (RTX 4090, 80f0eac1)
+  26, 12, tenants 20 and loan 50 passed. memcheck on sm_120 and sm_89: 0 kernel errors; each run's one error is the
+  same CUDA API return (`cuMemCreate` INVALID_VALUE from torch's expandable segments), a no-test baseline 0. These
+  carry over: no kernel file changed after the sm_120 and sm_89 runs (no `@triton.jit` or `tl.` line and no kernel
+  file in the diff, verified to the final head; the later non-test changes are host-side only). The staged passes'
+  new group shapes ran under the engine memcheck below (sm_86, 0 kernel errors).
+- (e) Every plant fails (a) at its first harmful step; the GPU harness passed 14 / 14 at step 2 (5 clean arms bitwise,
+  9 plants at their first harmful step), 15 / 15 at 39e29144 (with the RTX 5080's options arm), 16 / 16 at 0eb023e6
+  and at 61e76f43. Mutations 29 / 29 caught (28 by the default run).
+
+**Bar 6, memory accounting** (served as a user starts it, a ledger print hook on; H with the 253,952-token request,
+T at rest):
+- **RTX 5080 (fc3c60ae, 3.lock against 2.lock): the rest arena met** — 11,104.0 against 10,816.4 MiB, **+287.6 MiB**
+  against §7's +286 (1.6 off), 290 slots (+51 / +92 / +94 / +53 by class). Tenants in the arena: R 709.1 MiB (idx 642.0,
+  mtp.idx 67.1) and S 273.1 MiB, 982.2 against §7's 976; the tail class's share 595.1 MiB (≈ 591 predicted), the down
+  classes' 387.1 (≈ 385). Idx partitions 173 entries each (16,433 / 16,432 pages of 20,480 B), mtp.idx 18 each, S 147
+  entries. Held: 0 at rest → 18.1 MiB at the long request's first chunk → 347.4 MiB from the end of its prompt (idx
+  170 / 173, mtp.idx 17 / 18; slots 0 / 64 / 187 / 123) → 347.4 parked → 0 after the short request's first step; S
+  holds 0 between steps. The mirror's 347.4 MiB against §7's 352.
+- **The loan clause on the RTX 5080: not met as written, met in substance** (coordinator, 2026-12-17; no code change).
+  The start log prints no positive line for the activation loan: the store prints only its refusal ("the tail's class
+  cannot hold the step-peak loan …"), absent in both logs. The ledger shows 1,327,497,216 B granted, the layout line
+  says "lends", and the GPU line's peak is 0.42 GiB. Against §7: the loan is 1.236 GiB, under the 1.35–1.55 predicted
+  (today's 2.lock gets 1.264 GiB); the room left after R + S and the loan, ≈ 1,666 MiB, is inside §7's 1.6–1.8 GiB.
+  The fix stack's one extra S unit tipped no entry on any card (S 147 entries; R and S to 0.1 MiB at every relock).
+- **RTX 3090 (12b48119, 3.lock against 2.lock, both at 262,144): met as written.** On the first desktop H − T =
+  **+701.6 MiB** against §7's +682 (+19.6). The same-node breakdown, on a second RTX 3090 desktop: H − T **+697.6 MiB**
+  (+15.6, met); §7's baseline error, main at 131,072 less main at 262,144, **436.0 MiB against the 382 §7 assumes
+  (+54.0**; an RTX A5000 read +40.9 at step 4); so K2's own part is 697.6 − 54.0 = **643.6 MiB**, −38.4 against the
+  card's +682 (−24.4 against 764 − 96 = 668). Cross-checks between the desktops: main at 262,144 18,423.7 against
+  18,435.7 MiB (+12.0), H 19,125.4 against 19,133.4 (+8.0). Tenants as the RTX 5080's (R 709.1, S 273.1); held 0 →
+  18.1 → 347.4 → 0; no activation loan on this lock (lending on, `loan_bytes` 0), so no loan clause. Step 4 had read
+  the pair on an RTX A5000 emulating the card at +717.6 (+35.6: baseline +40.9, K2 −5.3); per the coordinator's ruling
+  of 2026-12-16 the cell is measured on the card with this breakdown, and §7 is not restated.
+- **RTX 4090 (f095929c, 5.lock against 3.lock): not met as written** (coordinator, 2026-12-17): the rest arena is
+  17,628.9 against 17,305.3 MiB, **+323.6 MiB** (+326 slots) against §7's ≈ +286, so +37.6 against the 32 MiB
+  tolerance. By class, H − T: gate_up.q5_k +60 slots (+82.5 MiB), down.q6_k +102 (+83.7), gate_up.q4_k +103 (+115.9),
+  down.q5_k +61 (+41.9); aux 0. The same-node breakdown (attribution only: the bar is on H − T, so the verdict
+  stands): main at 262,144, one untimed start on the same desktop, 16,951.3 MiB; §7's baseline error, main at 131,072
+  less main at 262,144, **354.0 MiB against the 382 §7 assumes (−28.0)**: main's arena shrinks 28.0 MiB less than §7
+  assumed; so K2's own part, H − main at 262,144, is **677.6 MiB**, +9.6 against 764 − 96 = 668, within 32 (by class
+  +128 / +207 / +214 / +135 slots, +176.0 / +169.8 / +240.8 / +92.8 MiB). The miss comes from §7's baseline, not
+  K2: 37.6 = 9.6 − (−28.0).
+  Tenants as the other cards' (R 709.1, S 273.1 MiB); the tail class lends (room 4,172 against 256; panel C predicted
+  2,300–2,900); held 18.1 MiB at the long request's first chunk → 347.4 at its end → 356.2 parked → 0 after the
+  return; no activation loan on this lock. Free VRAM: H least 260 MiB, T 794 after the start.
+
+**Bar 7, the bimodality.**
+- **The cause, named and confirmed on the card.** Step 0's emulation (§9 R3) was confirmed on a steady RTX 4090 on
+  `main` 6b5bdc78 (before D12), arms 3.lock as served and 3.lock at 262,144, 1K spans 0–7, under nsys: the slow spans
+  are exactly those whose ring step reached the worst-case last lend call (2 of 8 as served, spans 1 and 7, 342–344
+  experts; 4 of 8 at 262,144, one span with two classes at the worst case). A slow span copies +600 to +850 MiB more
+  experts host → device at the same 24.1–24.2 GiB/s, with the same kernel time (96.6–99.0 ms union) and no more GPU
+  idle; the prefill is copy-bound (200–278 ms of H2D against ≈ 98 ms of kernels), so slow / fast is 0.876–0.880 as
+  served (emulated 0.91–0.97). Decode shows no bimodality.
+- **The fix's home and cost:** D12 in the ring (std.tiered), built. No separate cost of D12 was measured; the spike
+  evidence is step 0's emulation on an RTX 3090 laid out as the RTX 4090 to the slot, where a last call asking the
+  shortfall plus a margin lifted every slow span, pooled 1K prefill ×1.030–1.035, identical tokens, 4K and 32K
+  neutral. That capture ran `main`'s tree and says nothing of D12; the first post-D12 RTX 4090 measurement is bar 2's
+  1K session.
+- **The counter check: met** on every span and round of bar 2's 1K sessions (f095929c; 48 ring steps an arm): the
+  new lock's arms show 0 violations, 0 partial or failed ring steps and 0 slow spans, so the escalation list is empty.
+  Today's arms (before D12), run beside, show 22 violations with MTP and 5 off (e.g. "call 4 class 0 asks 348 > 256"),
+  and they are exactly its slow spans (19 and 6), which stream 2,855–2,918 pieces a role against ≈ 1,830 elsewhere;
+  the new lock streams 2,282–2,524 on spans 0–7. D12's effect, seen on a real RTX 4090.
+
+**Bar 8, the follow-ups (D11): met.** Each has a test that fails on `main`'s tools: F1 (the ≥ 8-span refusal; `--spans`
+in the A/B's command), F2 (pools carried only on the same class and drafting; `headroom_gib` recorded), F3 (`KEY=`
+deletes a planned option), F5 (the reference arm on its own build, identity-checked). F4's plant, with the test
+temporary directory on a network file system on an RTX A5000: caught on the head, unseen on `main`.
+
+**Bar 9, generality and size.**
+- Core 5,884 lines (≤ 5,940), `check_core_denylist` ok, ABI 1.14 (additive), `run_all.sh` rc 0 at fc3c60ae.
+- **Suite time at fc3c60ae: missed on both parts.** Bundle A's protocol (the default run, one process, a GPU visible,
+  4 ABAB rounds after a cool-down, junit per-id times, stalls over 3× an id's median excluded): the ratio of sums over
+  2,085 shared ids **1.0195** (1,141.01 against 1,119.14 s; rounds 1.0108 1.0218 0.9962 1.0517, round 4 the outlier),
+  against ≤ 1.01; **new ids 20.27 s** (30 ids) against ≤ 15 s. Where it sits:
+  `test_streamed_is_bitwise_resident_through_the_trace` 7.27 → 18.39 s (+11.11; §8 predicted ≈ +8: its third engine,
+  the arena home, over a longer trace), and the down-tails loan test +4.32 s (its GLM-shaped fixture's setup; the test
+  alone, head against `main`, 23.4 against 22.6 s: noise); without those two the excess is ≈ 0.57 %. An earlier dev
+  figure, 18.1 s for the new ids at 80f0eac1, was taken with `-n 4` and `--durations` sums, not the protocol.
+- **One bounded attempt** (coordinator, ≈ 1 h, tests only): the reference experts kernel dequantizes a slot list in one
+  call (bit-identical on 11 types; bb1a851b), which cut the trace test 21.6 → 18.7 s and the two files' per-id sum
+  45.7 → 33.7 s. The only lever left on the trace test, moving the own-pool engine to a slow-marked trace, would take
+  the own-pool home's bitwise check out of the default run: ruled out (coverage). Mutations 29 / 29 after it.
+- **At the final head 988a7f03: the ratio passes, the new ids miss.** The same procedure on the same card (one process,
+  4 ABAB rounds against `main` 6b5bdc78, every run rc 0): the ratio over 2,085 shared ids **1.0006** (1,130.29 against
+  1,129.63 s; rounds 0.9889 0.9853 1.0147 0.9907), within ≤ 1.01; **new ids 32.00 s** (34 ids) against ≤ 15 s. The trace
+  test is still the one shared id over +1 s (7.85 → 18.22 s); the others net −9.7 s (the down-tails loan test −2.11 s
+  here), so fc3c60ae's ratio miss was that test plus noise. Of the new ids, fc3c60ae's 30 take 19.91 s; the 12.09 s
+  added since are the crash fix's regression sweep (39e29144: `test_a_partition_never_holds_past_its_rows_columns`, 3
+  cases, 4.43 + 3.61 + 2.74 s) and the staging region's materialize test (0eb023e6, 1.30 s), both asked for by the
+  coordinator's rulings. Recorded as missed with the number, as ruled. **After the trim (same procedure, those ids
+  re-timed): new ids ≈ 27.2 s**, still missed: the sweep's tight 160-token point joined the 60-token one under the slow
+  marker (a marker-only change), and the ids left re-timed at 3.82 + 2.70 s (sweep) and 0.74 s (materialize), median of
+  4 runs of the file, over fc3c60ae's 30 at 19.91 s. `run_all.sh` rc 0, `check_core_denylist` ok, core 5,884 lines. The
+  sharded full suite at 988a7f03: 2,348 passed, 164 skipped, 0 failed (`-m ""`, four workers a GPU each); the QSA GPU
+  harness and the tenants, loan, expert-I/O, tiered and kernel files: 286 passed, 2 skipped (sm_89-only cases), 0
+  failed. `check_locks.py --release` at the final head: ok (every newest lock pins this tree's unit sources;
+  superseded builds' successors current).
+
+**Bar 10, against Strata** (reported; RTX 4090, f095929c's 5.lock against Strata's RTX 4090 build as served, 2 rounds
+a cell, H / Strata at its default 131,072 (Sd) and at 262,144 (S262)):
+- **Holon ahead at prefill:** 1K 1.43–1.45 / 1.49–1.50, 32K 1.44–1.45 / 1.48; the 253,952-token request's TTFT 1.20
+  against S262 (30.8 against 36.9 s; Sd does not start it); the first tail after a short request 1.36–1.39 (Strata trims
+  its K/V growth at the next request), and the short request itself 3.0.
+- **Level on steady tails at 129,792:** 1.004 / 1.034 (Sd cannot take the tails).
+- **Strata ahead in short-context decode:** H / Strata 0.87–0.90 (Sd) and 0.84–0.94 (S262) at 1K, 0.93 and 0.89–0.98 at
+  32K: Strata's ms per pass is 0.71–0.75 of Holon's while Holon's MTP accepts more (tokens per pass 2.44 against 2.00 at
+  1K). At 253,952, decode 1.02–1.08.
+
+Approved as built (coordinator, 2026-12-17):
+`offload_ctx`'s Strata worker with bundle A's served settings (131,072 with `--kv-resident` 32,768, and 262,144), 2
+rounds a cell; Strata's HTTP server was not used, because `offload_ctx` cannot time it and it runs the same binary with
+the same arguments, so the numbers stay comparable with bundle A's.
+
+**The mirror crash at fc3c60ae.**
+- **Found by bar 3b** on the RTX 5080: the first tail on a primed 253,952-token prefix (a 254,976-token prompt with 256
+  to generate, inside 262,144) raised in `qsa/mirror.py:300 mirror_table`, `want[p.row, :p.held] = p.pages[:p.held]`:
+  "could not broadcast input array from shape (16433,) into shape (16385,)". An idx partition is 173 whole entries,
+  16,433 pages; the mirror table's row is 262,144 / 16 + 1 = 16,385 wide, its last column the null unit. `Mirror.need`
+  grew a hold to `min(cols + window, len(pages))`, the window 512 pages: at 254,976 the last chunk ends at column
+  15,936, so the hold became min(16,448, 16,433), past the row. Every 253,952 + 256 request (bars 1, 3 and 6) held
+  170 of 173 entries and never reached it.
+- **Served** (`holon serve`, no flag, fc3c60ae, the same sequence): the prime (TTFT 39.3 s, holds 170 / 173 and
+  17 / 18) and the first tail (prefix reused, 0.56 s) served; a short request returned the hold; the next tail killed
+  the engine at its first launch while regrowing. **The supervisor restarted it silently**: `restart_s` 86.7 s, the
+  request resubmitted cold, HTTP 200 with **TTFT 126.6 s**; `/metrics` counted crashes 1, restarts 1, resubmitted 1; the
+  reason (captured by a print hook) "engine failed: ValueError: could not broadcast input array from shape (16432,)
+  into shape (16385,)" (partition 1); **no log line** names the death. An earlier read of the same repro (≈ 45 s, TTFT
+  96.1 s) came from untimestamped log order and is superseded. The served repro is for the record, not a gate.
+- **The fix stack** (std.mixers.qsa only; core unchanged at 5,884; reviewed by panel A to clean):
+  - **39e29144**: `need` caps a hold's growth at the row's columns; `mirror_table` asserts a row never holds past them.
+  - **d3252c58**: panel A's M1 — a verify row padded past `max_model_len` asked for the overflow column, so a partition
+    with exactly `self.cols` pages (all the store guarantees) stopped the engine in `pages_of`. One column rule,
+    `Mirror._cols(slot, end)`, clamps to `end`, to `self.cols` and to the row's first null unit, read from the live
+    host table; `need`, `_take`, `_check`, `pages_of` and the parked trim use it, so `held ≤ self.cols` by
+    construction and the overflow column is never held or mirrored. In the same commit (found by the fuzz test before
+    it): an own-pool home under `clamp_context` stopped on a host unit with no page; a start assertion that every
+    partition has ≥ `self.cols` pages; an audit of every QSA and tenant site caching `max_model_len` (one live source).
+    Bits are unchanged: the kernels never read the excluded columns.
+    Each of `_cols`'s two guards fails a test when removed (checked at the close by
+    mutants): without the null trim, the fuzz test fails on 28 of 200 seeds, five of them within the slow suite's
+    default 12, all own-pool homes under a clamped context ("host unit … has no page"); without the clamp, nothing
+    served fails, since a row reaches the column past `max_model_len`'s only as the null unit, which the trim cuts
+    the same way, so the mirror toy test now gives that column a real unit and asserts the row still stops at
+    `max_model_len`'s columns (fast suite, 0.5 s). The GPU harness reaches neither guard.
+  - **c7571944**: a seeded fuzz test (slow; the tiny CPU Qwen4, MTP k = 3, 1–4 slots, hold windows 16 / 32 / 8,192,
+    two long requests to exactly the limit, short requests, resumes) whose `seed % 4` forces the corners: tight
+    partitions, H > `max_model_len`, an own pool clamped to H < `max_model_len`. It finds the crash, M1, the own-pool
+    stop and M2 on their bases within the first three seeds. **b29448b3** asserts those corners rather than reaching
+    them by chance, and adds the mirror's `taken` counter.
+  - **2d405180** and **0eb023e6**: M2, the staged passes (below).
+  - **61e76f43**: the 3b defect's guard (below).
+  - Tests only: 85c2014e (one sweep point slow), 54924f2f (no union where the sum fits). The sweep
+    `test_a_partition_never_holds_past_its_rows_columns` (requests reaching exactly the limit in prefill, then decode,
+    and in decode) fails on fc3c60ae; the fuzz test's 200 seeds pass on 0eb023e6 and on 61e76f43.
+  - Lock impact: 12 locks through std.mixers.qsa (Flash-Next ×2, GLM ×2, Qwen4 ×4 on each build revision, the
+    `@1de1def5` four superseded), hence the second and third propagation rounds.
+- **The stop condition** (coordinator, 2026-12-16, binding): the round ending at d3252c58 was the last patch to
+  partition hold logic. Had the fuzz test, panel A or any acceptance run found another engine stop in partition hold,
+  growth or park after it, growth would have been cut — a partition holding `self.cols` pages from the moment it is
+  taken until parked or returned, no window — at the arena's cost, with bars 2–4 re-measured. **It was never
+  triggered**: panel A found no stop in hold, growth or park in rounds 1–5 (`mirror.py` untouched after b29448b3), the
+  fuzz test's 200 seeds passed on both later heads, and no acceptance run crashed (supervisor crashes 0; the
+  exact-262,144 requests served on the RTX 5080 and 3090).
+
+**M2, the staging overflow: a bundle-B regression.**
+- Two long rows staged in one step read more host blocks than S holds: "a staged step reads 80 blocks, the staging
+  region holds 68" (the tiny arena engine, prompts 250 and 250), an engine stop. S was sized for one row (⌈mml / ratio⌉
+  units, deviation 2 in §4's list), where `main`'s staging was a per-token pool of H tokens, every row's. **Step 2's
+  code review graded it a pre-existing nit; that grade was wrong** (panel A, correcting itself; coordinator,
+  2026-12-16), and the build notes that called it pre-existing are corrected here.
+- **Exposure.** It bites only where H > `max_model_len`. Every shipped streaming lock has H = `max_model_len` (131,072
+  or 262,144, multiples of the block, 2 sequences, `qsa.mirror` auto), so none reaches it. But a refusal at start keyed
+  on `paged_min_tokens` (option (iv)) would miss three reachable paths: a `--max-model-len` that is not a multiple of
+  the prefix block (H rounds up, by < block); `qsa.mirror=pool` on a lending host (H = max_seqs × mml); and a resident
+  paged layer beside streamed QSA (auto sizing). So (iv)'s gate failed.
+- **The options weighed:**
+  - (i), the host read past S (≈ 20 lines, no arena, bitwise): **withdrawn**. It is a run-time fallback where capacity
+    is not guaranteed at materialize — the shape rev 2a ruled out when it deleted rev 1's host fallback (C-m7: unpriced)
+    in favour of capacity by construction with assertions — and, priced, a 4,096-token chunk's sparse attend would read
+    ≈ 9.1 GB of mapped host memory per QSA layer: ≈ 0.1–3.7 s a step over Qwen4's QSA layers against tens of ms
+    staged, with a display-watchdog risk. Its one GPU try never read the host (S's entry slack held both rows).
+  - (ii), `main`'s semantics: with a core line passing `paged_min_tokens` to the build it outdates all 35 locks and
+    still stops on the three paths; without it (S for every row) it costs +272 MiB of arena floor on the 262,144-token
+    locks and +136 MiB on the 131,072-token ones. Kept as a follow-up if needed.
+  - (vi), S sized at materialize for the actual H: a late `lend_bytes` in `std.tenants@1` (an ABI change) and std.tiered
+    moving S's sizing from `admit` to `layout`, ≈ 20–30 lines, 13 locks; the own-tail layout, sized before the pin,
+    keeps the stop.
+  - **(v), staged passes, built** (2d405180, 0eb023e6; +82 / −27 in std.mixers.qsa, core unchanged, the same 12 locks).
+    `Staging.least = max(⌈mml / ratio⌉ + 1, max_seqs × ⌈limit / ratio⌉)` units: a row's blocks plus the null unit of a
+    padded verify row, or `max_seqs` dense rows. Where a step's rows' union passes the room, `staging_plan` groups them
+    in plan order so each group's union fits, and each group runs stage (its pre-step blocks) → project and write →
+    attend → seed before the next stages (panel A's order (b): a host-only write staged back would have read a stale
+    cached open block, silently). A dense step never splits (asserted). Staged steps are eager, so graphs are untouched;
+    S's lend and the activation loan are unchanged; at most `max_seqs` passes. The fallback pool is a fixed device pool
+    of `least` units. Counter `std.mixers.qsa.staging[<unit>].split_steps` in the engine's stats and `/metrics`: **0 on
+    every request of every acceptance run on the fix heads** (the RTX 5080's bar 1, exact-262,144 and 3b requests; the
+    RTX 3090's bars 1, 2, 2b and 3b and its exact-262,144 request).
+    Eager cost of an overflow step (RTX A5000, a copy pair, against the same step in one pass): +16 / +17 / +19 ms
+    (+1.6–1.9 % of ≈ 1.0 s) and +100–119 launches; other steps unchanged.
+- **The S premise, checked at materialize** (coordinator's condition): one row always fits the region. In the arena,
+  the host's layout checks it at every materialize (with lending, `Tenancy._pages` raises when S's pages × unit fall
+  short of `lend_bytes = least × unit`; without, `_own_homes` carves exactly ⌈lend_bytes / unit⌉); the pool home by its
+  spec's floor, `min_units = least`. A test sizes S for half at admit and is refused inside `Engine(...)`, before ready.
+  The first form, a refusal in `room()` at the first staged step, failed panel A's check that a start runs a staged
+  step on the final layout before ready (none does), hence the check at materialize.
+- **Tests:** the sweep's (250, 250) pair, the fuzz test without its expected failure (200 seeds pass; all 50 corner-1
+  seeds split), and a GPU harness test forcing two passes: `split_steps` > 0, a split step with a row starting
+  mid-block, no Triton module loaded during split steps, every token equal to the resident device engine's, logprobs
+  within `PAIR_TOLERANCE`. They fail without (v).
+
+**The passes' tolerance.** A pass projects and attends fewer tokens than the whole step, and the kernels' tiles and
+`qsa_attend`'s split follow the token count, so passes are not bitwise equal to one pass (the arena with passes equals
+the own pool with passes bitwise; one pass equals the resident device home bitwise). RTX A5000, Qwen4 with MTP k = 2,
+two copy-prompt rows (repeated 500-token segments), 64 greedy tokens each, max |Δ logprob| per generated token:
+
+| pair | max \|Δ logprob\| | where |
+|---|---|---|
+| `main`'s batch-shape floor at the pass shapes (10 arms, 45 pairs) | 2.2e-3 (2.20e-3 row A, 2.22e-3 row B) | 1.3e-3 at whole-step sizes, an earlier figure from other shapes |
+| passes against one pass (the same tree) | 2.33e-3 | row B, token 19 |
+| passes against `main` | 3.69e-3 | row B, token 19 |
+| one pass against `main` | 1.35e-3 | row B, token 19 |
+
+- All 64 tokens of both rows agree in every pair. B's token 19 has a logprob of ≈ −0.001 to −0.005 in every arm.
+- **The one-pass offset against `main` is entirely D7:** with D7 reverted (QSA building its own rotary table, as
+  `main`), the one-pass run is bitwise equal to `main` (64 / 64, max |Δ| 0); so the passes' 3.69e-3 is D7's 1.35e-3 at
+  that token plus the passes' own 2.33e-3.
+- **Ruling** (coordinator, 2026-12-17): the condition is met on the passes' own effect (2.33e-3 against the floor's
+  2.2e-3); `PAIR_TOLERANCE` is 4.4e-3, 2 × the floor, with the comment citing the floor and the observed 2.33e-3 (the
+  close commit; it had been 5e-3).
+
+**The engine memcheck of the staged passes.**
+- **The leak is external:** compute-sanitizer's host backtraces keep each Triton launch's frame alive. Every engine run
+  under `compute-sanitizer --tool memcheck` ran out of GPU memory, on the RTX A5000 and the RTX 5090 alike, even with no
+  kernel checked: warm-up activations were never freed. Without the sanitizer the same start reaches ready with 4.5 GiB
+  live; under it, 19.8 GiB. A minimal repro, 200 plain Triton launches on fresh 8 MiB tensors each dropped after its
+  launch, leaves 3,200 MiB allocated under memcheck and 0 without; plain torch ops add nothing; the error summary is 0.
+  The referrer chain of a launched tensor runs from the argument tuple to Triton's launch frames and ends there, with no
+  gc-tracked root and nothing of Holon's. The default host backtrace captures the Python frame at each launch and keeps
+  it.
+- **The flag:** `--show-backtrace device` keeps device backtraces and drops host ones; with it the repro leaves 0 MiB.
+  **The control:** an unmasked out-of-bounds Triton store is still caught with the flag ("Invalid __global__ write of
+  size 16 bytes", with the kernel and its source line). The close commit adds the flag to the memcheck tests'
+  docstrings and to release.md's memcheck row.
+- **The gate: met.** 0eb023e6 (its product diff to 54ce5335 over core, std and plugins is empty), Qwen4-35B-A3B with
+  MTP k = 2 on one RTX A5000; a cached copy prompt, then two rows together, 64 greedy tokens each; the arena home,
+  `max_model_len` 8,192, 1,022-token steps; `--show-backtrace device`, every kernel checked; 963 s, exit 0. **0 kernel
+  errors**; the error summary's **42** are all CUDA API return codes (41 × `cuGetProcAddress` INVALID_VALUE from a
+  library's symbol lookup, 1 × `cuMemCreate` NOT_PERMITTED from torch's expandable segment, which falls back).
+  **`split_steps` 7**: 14 split plans of 2 passes in both page groups (`kv`, `mtp.kv`), 6 of them with a row starting
+  mid-block; group sizes (320, 640), (960, 2) and (960, 62). **The five per-group paths**, asserted on every one of the
+  140 group calls: each group's own lists and region ids; the aligned (contiguous, 16-byte) copies of its seq,
+  positions, write unit and offset lists; the per-group rope-and-write on its own token count and lists; stage, attend
+  and seed with the group's arguments; `o_proj` per group into the step's output. The same run without the sanitizer
+  gives the same result. Earlier, the QSA kernel and cache tests under full memcheck: 46 passed, 1 skipped, 0 kernel
+  errors.
+
+**The 3b defect, found at acceptance.**
+- The fix stack's grouping (2d405180, 0eb023e6) computed `np.union1d` of each row's `host_table` blocks in
+  `staging_plan` for every row, the first included, twice a step, on the host before the step's kernels, with the GPU
+  idle — even when everything fit. A one-row tail at 253,952 sorted and deduplicated ≈ 255K blocks twice.
+- **Bar 3b found it**: the RTX 5080 read 0.9709 (above) and the first RTX 3090 desktop ≈ 0.966 (0.9669; void as timed
+  evidence after a failed after-screen). No fc3c60ae baseline exists at 253,952: that cell crashed.
+- **Profiled on the RTX 5080 (diagnosis only;** per-step timers and nsys perturb timing, and none of these numbers
+  replaces a timed result): the tails' gap was +12.9 ms on the timers (454.2 against 441.3 ms) against the timed
+  session's ≈ 14. The split per cause, tails 1–7:
+
+  | cause | ms on TTFT |
+  |---|---|
+  | `staging_plan`'s row grouping (GPU idle; nsys +13.6 ms in exactly those gaps) | **+13.8** |
+  | the mirror's per-step planner (`check` 0.77, `need` / take 0.29, `_cols` 0.01) | +1.1 |
+  | tenancy and the staging lend | +0.4 |
+  | the extra kv DMA run (overlapped) | ≈ 0 |
+  | S's floor taking expert cache (at-rest slots equal to fc3c60ae's) | 0 |
+  | expert misses and GPU work (H streams 20–170 MiB fewer expert bytes; kernels −4 ms) | −2.5 |
+  | unexplained | ≈ 0 on the timers (nsys: ≈ +2.5 ms of other small GPU gaps) |
+
+  An isolating arm at C = 129,792, fc3c60ae (3.lock) against the fix product (4.lock): **+4.7 ms a tail, all of it
+  `staging_plan`, +5.5 ms**; the mirror planner is the same code at both heads. So the grouping cost grows with the
+  context: **+5.5 ms a tail at 129,792, +13.8 ms at 253,952**. What bundle B adds inherently at 253,952 (the mirror
+  planner and tenancy, ≈ +1.5 ms) is more than offset by the GPU side. Not round one's mechanism (bar 3's parked
+  partition): H's at-rest cache equals fc3c60ae's, H streams fewer expert bytes than O, and the gap is host time with
+  the GPU idle.
+- **The fix, 61e76f43** (coordinator: fix in the bundle): the grouping loop runs only `if sum(reads) > room:` (a union
+  is no larger than its parts, so otherwise it could never cut); the sweep gains a shared-prefix case in which the
+  summed reads pass the room while the union fits. Panel A round 5: clean, the guard never changes cuts. 200 fuzz seeds
+  pass (67 split, as on 0eb023e6); the GPU harness 16 / 16. Round three re-propagated the 12 locks and re-timed 3b at
+  253,952: the RTX 5080's 0.9994 above; the RTX 3090's 0.9960.
+
+**D7 and the outputs against `main`** (coordinator, 2026-12-16; judged before propagation). QSA's rotary table moved to
+the shared `rope.cos_sin` (D7), ≤ 1 ulp (1.19e-7) from QSA's own. Outputs then split from `main`'s at near-ties:
+- L2 as the locks name it passes on the new tree, short sets bitwise equal to `main`'s (Qwen4 reference form, streamed
+  and device KV; Flash-Next IQ2_XS golden form).
+- At 32K QSA selects 512 / 512 rows exactly as a float32 / float64 oracle on both trees (a wrong-position rotation
+  scores 0.4 %).
+- New and `main` stay bitwise to a random row (3.4K–16K), then drift by a rare top-k boundary flip cascading through
+  later KV; the drift (Flash-Next 32K top-1 97.2 %, KL p99 0.23) is smaller than `main` against itself with a
+  2,048-token prefill step (95.2 %, 0.43).
+- With D7 reverted the new tree equals `main` on all three Flash-Next spans (256 / 256); the split margins are 0.03–0.13
+  nats.
+- D7 is kept. Bar 5's bitwise comparisons are new against new; the passes' tolerance above isolates D7's share.
+
+**Propagation, round one** (80f0eac1, then e263b53f after the tools fix below; hand L2s on the newest lock where the
+trace came out identical — **the snapshot trace stops near QSA's dense limit, ≈ 2,065 tokens against 2,051, so it never
+exercises D7's rope or the QSA path, and an identical trace says nothing of either**):
+- **RTX 5090 (80f0eac1):** advances 8B bf16 30 → 31, 8B Q4_K_M 25 → 26, 30B-A3B 26 → 27, 27B (tier) 26 → 27. **GLM 18 →
+  19**: the brief expected an advance; the site rename `qsa_select@1 → @2` (step 2's contract bump; 22 keys on 11
+  paths, the same provider) made it an approve, granted on a byte-identical trace (×3): predicted, but approved.
+  **Flash-Next IQ3_S 23 → 24** by the flags path, approve (26 site keys, 13 paths), trace identical. **Qwen4 3 → 4**:
+  `propagate --from 3.lock --approve` refused, "engine and sites differ" — a fixed message whenever any `engine:` or
+  `site:` key moves; the parsed list was 22 entries, 0 `engine:`, all `site:` `qsa_select@1 → @2` on 11 paths, so the
+  engine resolved equal to 3.lock field by field — then the flags path wrote 4.lock, approve, trace identical (×3).
+  Timed-field guard: only the renames. Hand L2s: Flash-Next IQ3_S 24.lock golden form top-1 96.905 % (≥ 96.508), KL
+  p99 0.425, ΔPPL −1.749 % / −1.617 %; Qwen4 4.lock reference form v1-qwen3_5 top-1 91.454 % (= bundle A), v1-long
+  86.397 % (≥ 77.471; bundle A 86.337), ΔPPL +1.424 % (≤ +2.911): D7 moved v1-long within its budget. `--verify`
+  identical.
+- **RTX 5080 (80f0eac1):** advances 8B Q4_K_M 33 → 34, 8B UD-IQ3_XXS 33 → 34, 8B NVFP4 28 → 29, 8B FP8 25 → 26, 30B
+  UD-IQ3_XXS 32 → 33, 30B Q4_K_M (offload) 25 → 26, 27B UD-IQ3_S (tier) 32 → 33. GLM 18 → 19 approve (11 DSA site
+  keys, identical trace; its final layout lends, room 314 against 288). Flash-Next IQ2_XS 23 → 24 by the flags path,
+  approve (13 site pairs), identical trace; hand L2 golden form PASS (top-1 97.366 %, ΔPPL −0.913 % / +0.090 %, as its
+  first lock), then the scorer's loan-overflow refusal (pre-existing, below). **Qwen4 3.lock at 262,144**: `tune
+  --from` refuses `--max-model-len` (a planned setting), so `tune` ran from 2.lock's `[engine]` as flags plus
+  `--max-model-len 262144`, drafting pinned (k = 3, subset `62dfc2f6`, `vocab_min` 1; no draft A/B); approve, trace
+  byte-identical to 2.lock's; every layout lends (the tail class's room 1,054–1,059 against 256; panel C predicted
+  1,030–1,050); hand L2 reference form PASS (v1-qwen3_5 91.292 %, −0.586 %; v1-long 86.386 %, −0.222 %); `--verify`
+  identical.
+- **RTX 4090:** 8 advances on a card throttled for timing (traces are clock-independent): 8B bf16 34 → 35, 8B Q4_K_M
+  23 → 24, 8B NVFP4 26 → 27, 8B FP8 23 → 24, 30B Q4_K_M 31 → 32, 30B NVFP4 27 → 28, 30B MXFP4_MOE 26 → 27, 27B 29 → 30.
+  **Qwen4 4.lock at 262,144** (e263b53f, on a steady card): `tune` from 3.lock's flags plus `--max-model-len 262144`,
+  drafting pinned (k = 3, no subset), `qsa.cache_tokens` 24,576 carried; approve, trace identical to 3.lock's,
+  `step_cost` newly measured; engine pools 17.73 GiB (the fixed tools measured, not carried), snapshot headroom 0.482 /
+  0.443 GiB (under 0.5, recorded only); lends at 262,144 (tail class room 4,111–4,175, the binding class down.q5_k
+  3,033); hand L2 reference form PASS (v1-qwen3_5 91.643 %, −0.298 %; v1-long 86.584 %, +1.512 %); `--verify` identical;
+  `holon models` lock 4 at 262,144. Round two's fix head was withdrawn before the card landed, so it propagates once, on
+  round three's.
+- **RTX 3090:** the first allocation was a throttled workstation host; there the 27B's trace moved and `main`'s own tree
+  failed `--verify` of 27.lock too, so the move was the node's. The coordinator dropped that host and discarded its lock
+  copies, although byte-identical. On an RTX 3090 desktop (e263b53f): 8B bf16 24 → 25, 8B Q4_K_M 25 → 26, 30B 26 → 27,
+  27B 27 → 28, all byte-identical; timed-field diff 0. Qwen4's gate refused with a wider site list than the others':
+  11 QSA paths with `qsa_index@2 → @3` as well as `qsa_select@1 → @2` (44 site entries), and 4 `state_copy@1` sites
+  (`std.state_tier.idx` and `mtp.idx`, d2h and h2d) whose config changed (e9f93240's unit-major idx: idx chunk
+  2,048 → 20,480 and copy → dma; mtp.idx copy → dma), the same implementations — accepted by the coordinator; relocked
+  in round two.
+
+**The tools fix in round one** (e263b53f, tools only): `tune` had carried the stored snapshot's `pool_bytes` across a
+`max_model_len` change (the RTX 5080's 262,144-token tune printed 2.lock's 131,072-token 11.73 GiB in its headroom
+line; sizing was unaffected under `moe.lend_peak`, the engines measured 11.40–11.56 GiB). New snapshot files record
+`pools_at` (max_model_len, max_seqs, max_step_tokens, page size) outside the trace hash, carry only where it matches,
+and the loan path stores and prints the engine's measured pools; a legacy file measures at another `max_model_len` than
+its lock's. Two tests fail on the old code.
+
+**Propagation, round two** (FIX_HEAD 54ce5335, product 0eb023e6; the 12 locks pinning std.mixers.qsa; checks per lock:
+the change list, the trace, R and S per class against the lock's previous run within 0.1 MiB, the timed-field diff):
+- **RTX 5080:** Qwen4 3 → 4 (`--from`), Flash-Next IQ2_XS 24 → 25 (`--from` crashed, the tools defect below; then the
+  flags path), GLM 19 → 20 (`--from`): advances (commit and `unit:std.mixers.qsa` only), traces byte-identical, R and S
+  as round one (S 41.0 / 165.4 / 66.7 MiB by class; the extra S unit tipped no entry), lockdiff 0; hand L2s equal to
+  round one's. The headroom lines now print the measured pools (Qwen4 0.126–0.128 GiB free at the trace's peak,
+  recorded only).
+- **RTX 5090** (after the engine memcheck attempt, which ran out of memory under the sanitizer): Qwen4 4 → 5,
+  Flash-Next IQ3_S 24 → 25 (`--from` crashed the same way; flags path), GLM 19 → 20: advances, identical, hand L2s equal
+  to round one's (no overflow refusal on this card).
+- **RTX 3090 (54ce5335, first desktop): Qwen4 2 → 3** by the flags path from 2.lock with `--approve`, after an on-node
+  dry run at e263b53f as baseline: trace byte-identical (the same snapshot file as 2.lock's); the accepted 48-key site
+  list; R, S and the expert caches equal to the baseline in all 3 starts; peak free 0.426 / 0.402 / 0.363 GiB (the
+  coordinator's stop: < 0.3 GiB or caches differing between starts); timed fields: only the renames and the
+  `state_copy` config; hand L2 reference form PASS (v1-qwen3_5 91.619 %, −0.032 %; v1-long 86.475 %, −0.069 %);
+  `--verify` identical.
+- **RTX 4090:** not run (the fix head was superseded before the card landed).
+
+**Propagation, round three** (FIX_HEAD d08919f8, product 61e76f43; every list commit plus `unit:std.mixers.qsa`, every
+trace byte-identical, lockdiff 0, nothing approved by hand):
+- **RTX 5080:** Qwen4 4 → 5, Flash-Next IQ2_XS 25 → 26 (flags path after the known `--from` crash), GLM 20 → 21; R and
+  S identical to rounds one and two; hand L2s equal to round two's. A node whose engine starts stalled on the host was
+  excluded from timed evidence. Qwen4 5.lock, written there before the stalls, stands (coordinator's ruling): a lock's
+  content is proved by its trace identity, not by the node's timing; the stalls were in later starts on the host, not
+  a GPU result; and the lock's hand L2 and the timed 3b (0.9994) ran on the node of the earlier rounds.
+- **RTX 5090:** Qwen4 5 → 6, Flash-Next IQ3_S 25 → 26 (flags path), GLM 20 → 21; hand L2s equal to round two's.
+- **RTX 3090 (c2bff865's lock, written at d08919f8 on a second desktop): Qwen4 3 → 4**: advance, trace identical, R, S
+  and caches equal over 3 starts, peak free 0.433 / 0.410 / 0.371 GiB, lockdiff 0, hand L2 equal to 3.lock's, `--verify`
+  identical. A pre-write `--verify` gate printed a false "DIFFERS": it ran without `--prompts`, so it traced the default
+  prompts; fixed and recorded.
+- **RTX 4090: Qwen4 4 → 5** at d08919f8 on a steady desktop: advance, snapshot trace byte-identical, only the commit and
+  `std.mixers.qsa`'s source pin changed (no timed field); R / S equal to 4.lock's run within 0.1 MiB; expert caches
+  equal over the three starts and to 4.lock's; hand L2 pass on both prompt sets; clocks steady before and after. Its
+  3-run `--verify` in the acceptance job: identical, the caches equal over the three starts. The propagation and the
+  verify reused 4.lock's pools, so they printed no peak-free figure; the memory stop is carried by 4.lock's tune (0.482
+  and 0.443 GiB free at the trace's peak) and by bar 1's served free-memory readings below (coordinator's ruling). The
+  acceptance's gate script asked for a peak-free line such a run never prints and stopped falsely; the relaunch stands.
+  Bar 1's served free memory, as measured: 786 MiB after the start (4.lock's served run: 790), 256 after the
+  253,952-token request, the least over the run 258; `restarts` 0 and `split_steps` 0 at rest, parked and returned; the
+  request served (TTFT 30.9 s, 167.3 tok/s). The RTX 3090 read 798 and 290 MiB at the same points. The served criterion
+  is the lock's slack: the least free over a run at or above 0.23 GiB (≈ 235 MiB, from the start line 17.85 = 18.75 −
+  0.66 − 0.23 GiB), with no OOM and no restart. A 300 MiB stop first applied here carried the tune-time peak-free floor
+  over to a served reading that also holds the parked mirror partition and the allocator's cache; it was miscalibrated
+  (the coordinator's, corrected by the coordinator before the relaunch), stopped the chain once at bar 1, and the chain
+  resumed from the exact-262,144 request. The exact-262,144 request (261,888 prompt + 256 output tokens, `max_model_len`
+  exactly): completed (TTFT 32.3 s, 148.1 tok/s), the short request after it answered and the engine survived; 790 MiB
+  free after the start, 258 after the request, the least 258 (≥ 235); `restarts` 0, `split_steps` 0.
+
+**Screens and cards** (bundle A's rule, unchanged): a screen passes if steady (p10 ≥ 0.9 × p50) and the slowdown share
+< 0.1 (the power-cap share is not part of it); a failed screen voids the timed runs since the last good one. The one
+exception (rule 2): an end-of-session screen that is steady, every slowdown sample thermal, no power brake, and every
+arm's per-round spread ≤ 0.6 % decode and ≤ 1.2 % prefill (bundle A's definition and limits) is flagged, not voided —
+read strictly, as only bundle A's thermal-only case inherits it.
+- The first RTX 3090 desktop ran at the card's power limit, **350 W vs 400 W** in bundle A on the same desktop (p50
+  1,545–1,560 MHz at the cap, against bundle A's 1,875). Ratios of interleaved arms are not biased by it; absolute
+  speeds are lower. Its screen after round one's advances failed (SW thermal, steady 0.89): the advances are bit-exact
+  and stand. Bar 2's end screen was flagged under rule 2 (steady 0.96; slowdown 0.18, all SW thermal; spreads 0.59 %
+  decode and 0.91 % prefill) and the session stands. 3b at 253,952's end screen failed (steady 0.88, slowdown 0.29, SW
+  thermal): void, the node released, and the timed work requeued under the coordinator's pre-authorisation on a second
+  RTX 3090 desktop at 400 W, whose screens passed.
+- RTX 4090: two cards available at first were thermally throttled and served only clock-independent work (round one's
+  advances, sm_89 L0 and memcheck); a third desktop lost its GPU from the bus within its first screen, and nothing was
+  recorded there.
+
+**Pre-existing findings** (none bundle B's):
+- **Flash-Next IQ2_XS's activation loan overflows (RTX 5080).** After its hand L2, the scorer's `_no_overflow` raised:
+  23 check steps overflowed the loan by up to 394 MiB (the Flash-Next locks set `moe.lend_peak` on without
+  `moe.loan_fixed_mib`, so the fixed part is 20 MiB). **`main`'s control, the same scorer on 23.lock: identical**, 23
+  steps up to 394 MiB. 23.lock had advanced without L2; the class's last L2, on 1.lock, predates `_no_overflow`.
+  **Serving** (fc3c60ae, `holon serve`, no flag, 30 requests, two clients at once): no stop, no OOM; 14 overflows of at
+  most 306 MiB, **all in prompt-logprobs (scored) requests' prompt steps**, none in generating requests of the same
+  prompts; free VRAM 259 MiB at the peak. 24.lock and its successors stand (identical trace, site- or unit-only
+  changes, L2 statistics passing); a relock whose trace moves would be refused by the same check and write nothing.
+- **The supervisor restarts a crashed engine silently.** The served repro above: `restart_s` 86.7 s, the cold resubmit's
+  TTFT 126.6 s, the crash counted in `/metrics`, **no log line**: the supervisor's crash and recovery paths print
+  nothing, the engine's traceback is not forwarded, and the reason is kept only in memory for a quarantined request's
+  error text. The first follow-up after this bundle.
+- **GLM's −0.34 GiB snapshot headroom on the RTX 5090 is an accounting artifact.** GLM's locks lend (`moe.lend_peak`
+  require, `moe.loan_fixed_mib` 1,024); the tool measures the pools (22.53–22.58 GiB, not the stored 22.64). It reads
+  free memory after the engine is built and the trace's peak as the growth of torch's maximum allocated / reserved,
+  which counts the activation loan's pool segments — cut from the lent expert range allocated before the free reading.
+  So the loan is counted in the peak but not in free. No OOM, the traces are identical, `_no_overflow` passed, and the
+  loan (≥ 1 GiB) covers 0.34. Round one had read it as the carried-pools printing defect; after e263b53f fixed that,
+  the number stayed. Follow-up for the tools: subtract the loan's bytes from the peak, or print them apart.
+- **The tools' residual: a reused snapshot file carries its writer's pools.** Snapshot files are keyed by the trace
+  hash, so a lock whose trace is unchanged reuses its predecessor's file, and a file written before `pools_at` keeps the
+  writer's `pool_bytes`: the RTX 5080's Qwen4 3.lock (and 4, 5) records 2.lock's 11.73 GiB from 131,072 against 11.40–
+  11.61 GiB measured; the RTX 4090's 4.lock records 3.lock's 17.14 GiB against 17.73–17.86. The locks are unaffected
+  (identical traces; lending engines size their own pools); files written from e263b53f on record `pools_at` (the
+  coordinator's rule 2).
+- **`propagate --from` crashes on locks whose drafter needs a pack** (Flash-Next on both cards, rounds two and three):
+  exit 1 with no verdict, a `drafters.mtp` PluginError at the first engine's build. A lock records the MTP pack only as
+  an identity under `[sources]`, `--from` rebuilds the config from the planned settings alone, and `--plugin-options`
+  (the error's remedy) is a planned flag that `--from` refuses beside it. A tools defect; the flags path ran those
+  relocks.
+- **The 23 GiB held under compute-sanitizer is external** (above): its host backtraces keep Triton launch frames;
+  neither the memory fraction nor Holon's sizing.
+- (Found and fixed in the build, for the record: at the step-3 smoke start on an RTX 5080, a tenant's home held a view
+  of the minimum-layout arena through `Ledger.free`, so the pools sized 2.87 GiB smaller and 262,144 did not lend; homes
+  are now viewed per use, with a GPU parity test of pools with and without a tenant.)
+
+**Follow-ups:**
+- **Log every engine death** with its reason and traceback at error level, count it in `/metrics` (the counters exist),
+  and a test that kills the child engine and asserts the line — the first follow-up after this bundle, ahead of K3.
+- **MTP acceptance at long context:** H against O over ≥ 8 spans, plus a D7-reverted H arm on one card, to separate
+  the text from a systematic D7 effect on drafting (bar 3's tokens per pass); if systematic, a fix item.
+- **K2: return parked holds before evicting experts**, or weigh them against the experts (bar 3's MTP decode).
+- **Flash-Next's relock is blocked by `_no_overflow`**: a moved-trace relock of IQ2_XS on the RTX 5080 writes nothing
+  until its loan covers the scored steps (`moe.loan_fixed_mib`) or the check is scoped.
+- **Restore (ii)-style sizing (S for every row) if needed**, e.g. if the passes' cost or a new path makes it worth its
+  arena floor (+136–272 MiB).
+- **The tools' headroom line** with the activation loan subtracted from the peak, or printed apart.
+- **`propagate --from` with packs**: carry the lock's `[sources]` options, or refuse with a line, not a traceback.

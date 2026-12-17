@@ -356,7 +356,8 @@ def test_a_step_past_s_runs_in_passes_within_the_batch_shape_noise():
     nothing compiled or loaded in them) and give the resident engine's tokens, their logprobs within `PAIR_TOLERANCE`:
     not bitwise, as a pass projects and attends fewer tokens than the step (the kernels' tiles and splits follow the
     token count); the tolerance is twice what main's own runs of the same rows at the passes' step sizes differ by
-    (2.2e-3), since a head-against-main pair spans two batch shapes; the passes against one pass were 2.33e-3."""
+    (2.2e-3), since the pair spans two batch shapes (the passes' and the whole step's); the passes against one pass
+    were 2.33e-3."""
     arena, device = _pair("arena"), _pair("device")
     assert arena["splits"] > 0 and device["splits"] == 0 and not arena["loaded"], arena
     assert any(s % 4 for step in arena["starts"] for s in step), arena["starts"]
