@@ -662,6 +662,20 @@ def test_a_unit_keyed_arena_home_short_of_the_host_units_is_refused(model):
         _build(model, "arena")
 
 
+def test_a_staging_s_short_of_a_request_is_refused(model):
+    """Passes stage a row at once: an S (and slab) short of `max_model_len`'s blocks and the null unit is refused at
+    start."""
+    seeded = tenancy.Tenancy.seeded
+
+    def short(self, own):
+        seeded(self, own)
+        for t in self.hosted:
+            if t.name.startswith("qsa.staging["):
+                t.home = (*t.home[:3], t.home[3][:256 // 4])     # (max_model_len's blocks, not the null unit)
+    with mock.patch.object(tenancy.Tenancy, "seeded", short), pytest.raises(RuntimeError, match="short of a request"):
+        _build(model, "arena")
+
+
 def test_the_mirror_table_follows_its_partitions_rows():
     """D4: the mirror table maps each row to its partition's held pages and nothing else — a partition parked, or
     taken by another row at the same hold (the trace's parks and takes all change a hold too), or its hold resized;
@@ -692,13 +706,20 @@ def test_the_mirror_table_follows_its_partitions_rows():
     assert m.need(verify) is None and len(m.pages_of(0, m._cols(0, 51))) == 3
 
 
-@pytest.mark.parametrize("prompt, tight", [(250, False), (160, True), pytest.param(60, True, marks=pytest.mark.slow)])
-def test_a_partition_never_holds_past_its_rows_columns(model, prompt, tight):
+def _splits(engine: Engine) -> int:
+    return sum(n for k, n in engine.stats().items() if k.startswith("std.mixers.qsa.staging[") and
+               k.endswith(".split_steps"))
+
+
+@pytest.mark.parametrize("prompt, tight, rows", [(250, False, 2), (160, True, 1),
+                                                 pytest.param(60, True, 1, marks=pytest.mark.slow)])
+def test_a_partition_never_holds_past_its_rows_columns(model, prompt, tight, rows):
     """A request whose prompt and output reach `max_model_len` exactly, drafting to the end (a verify row padded into
     the overflow column) — its hold growing over prompt chunks (250: to the end in prefill; 160: then decode) or over
     decode steps (60: from its fourth column on), across the arena entries a partition is made of (25 pages here, in
     runs of an entry's; `tight`: cut to `max_model_len`'s 16, the least the store gives) — never holds more pages than
-    `max_model_len`'s columns, and serves to the end."""
+    `max_model_len`'s columns, and serves to the end. Two such requests at once (the host KV holds both) read more
+    blocks in a step than S holds (one request's): those steps run in passes."""
     mode, plugins, over = ENGINES["arena"]
     engine = Engine(_config(model, mode, 64 << 20, plugins, **over))
     sync, table, held = mirror.Mirror.sync, mirror.Mirror.mirror_table, []
@@ -714,11 +735,13 @@ def test_a_partition_never_holds_past_its_rows_columns(model, prompt, tight):
         return table(self, plan)
     try:
         with mock.patch.object(mirror.Mirror, "sync", cut), mock.patch.object(mirror.Mirror, "mirror_table", checked):
-            ids = torch.randint(1, 1000, (prompt,), generator=torch.Generator().manual_seed(prompt)).tolist()
-            out = engine.generate([ids], SamplingParams(temperature=0.0, max_tokens=256 - prompt, ignore_eos=True))
+            ids = [torch.randint(1, 1000, (prompt,), generator=torch.Generator().manual_seed(prompt + i)).tolist()
+                   for i in range(rows)]
+            out = engine.generate(ids, SamplingParams(temperature=0.0, max_tokens=256 - prompt, ignore_eos=True))
+            splits = _splits(engine)
     finally:
         engine.close()
-    assert len(out[0]) == 256 - prompt
+    assert [len(o) for o in out] == [256 - prompt] * rows and (splits > 0) == (rows > 1), (out, splits)
     assert all(n <= cols for n, cols in held) and max(n for n, _ in held) == 16, held
 
 
@@ -727,8 +750,9 @@ FUZZ_SEEDS = int(os.environ.get("HOLON_QSA_FUZZ_SEEDS", "12"))   # the slow suit
 
 def _fuzz_case(seed: int) -> dict:
     """A random deployment and request stream, its corner forced by `seed % 4`: (0) the arena, partitions cut to
-    `max_model_len`'s pages, one slot (the second long request takes the first's parked partition: `taken`); (1) the
-    arena, the host KV H at 2–4 × `max_model_len` (`paged_min_tokens`), two or more slots (both partitions live);
+    `max_model_len`'s pages, two or more slots (both partitions live), but one at `seed % 8 == 0` (the second long
+    request takes the first's parked partition: `taken`); (1) the arena, the host KV H at 2–4 × `max_model_len`
+    (`paged_min_tokens`), two or more slots, long prompts past 200 (steps in passes: S holds one request's blocks);
     (2) the own pool, the context clamped below `max_model_len` (H < it, the pools' tokens H); (3) any. Every stream:
     two long requests at once to exactly the length limit (drafting to it); once both are done, a resume of the last
     (its parked partition taken by its prefix: `resumes`); a short one (parked holds returned); then resumes of any
@@ -736,10 +760,11 @@ def _fuzz_case(seed: int) -> dict:
     r = np.random.default_rng(seed)
     corner = seed % 4 if seed % 4 < 3 else int(r.integers(3))
     case = dict(seed=seed, home="pool" if corner == 2 else "arena", tight=corner == 0 or bool(r.integers(2)) and
-                corner == 3, slots=1 if corner == 0 else int(r.integers(2 if corner == 1 else 1, 5)),
+                corner == 3, slots=1 if seed % 8 == 0 else int(r.integers(1 if corner > 1 else 2, 5)),
                 window=str(r.choice([16, 32, 8192])), floor=int(r.integers(2, 5)) * 256 if corner == 1 else None,
                 clamp=int(r.choice([128, 192, 208])) if corner == 2 else None)
-    case["stream"] = [(int(r.integers(0, 3)), int(r.integers(100, 255)), "long") for _ in range(2)]
+    case["stream"] = [(int(r.integers(0, 3)), int(r.integers(200 if corner == 1 else 100, 255)), "long")
+                      for _ in range(2)]
     case["stream"] += [(0, 0, "resume last"), (int(r.integers(2, 6)), int(r.integers(4, 16)), "short")]
     kinds = r.choice(["resume", "long", "short"], p=[0.45, 0.4, 0.15], size=int(r.integers(3, 7))).tolist()
     case["stream"] += [(int(r.integers(0, 16)), int(r.integers(30, 240)), kind) for kind in kinds]
@@ -802,6 +827,7 @@ def _fuzz_run(model: pathlib.Path, case: dict) -> list:
                         if len(ids := out[d.rid][0] + out[d.rid][1]) > dense:
                             seqs.append(ids)
                 step += 1
+        seen["splits"] = _splits(engine)
     finally:
         engine.close()
     return [(len(ids), len(o), total) for ids, o, total in out.values()], seen
@@ -818,14 +844,13 @@ def test_streamed_qsa_serves_random_streams_to_their_end(model, seed):
     try:
         served, seen = _fuzz_run(model, case)
     except Exception as e:
-        if case["floor"] and "the staging region holds" in str(e):     # (S sized for one request: H > the limit)
-            pytest.xfail(f"case {case}: {e}")
         raise AssertionError(f"case {case}: {type(e).__name__}: {e}") from e
     assert served and all(n + o == total for n, o, total in served), (case, served)
     print(f"fuzz case {seed}: {seen}")
     if case["home"] == "arena":                         # (the forced corners reached)
         assert seen["full"] and seen["resumes"] and seen["live"] >= min(case["slots"], 2), (case, seen)
-        assert seen["taken"] or seed % 4, (case, seen)
+        assert seen["taken"] or seed % 8, (case, seen)
+    assert seen["splits"] or seed % 4 != 1, (case, seen)          # (H > the limit: steps in passes)
     assert seen["limit"] < 256 or not case["clamp"], (case, seen)
     assert case["floor"] is None or seen["H"] > 256, (case, seen)
 

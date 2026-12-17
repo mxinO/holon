@@ -16,6 +16,7 @@ live in host RAM, read through a block cache or a staging region."""
 from __future__ import annotations
 
 import dataclasses
+import types
 from typing import Any
 
 import torch
@@ -361,6 +362,18 @@ class QSA(nn.Module):
                 return self._gated(x, kv.kernel.run(q, cache, kv.handle), gate)
             o = self._attend(q, cache, blocks, state.maps[layer], kv.seq, dev.positions, gate)
             return self.attn.o_proj(o.reshape(x.shape[0], -1))
+        if staged.rest:                                    # in passes (rows grouped to fit staging; never dense):
+            blocks, outs = self._select(iq, pooled, _narrow(meta.table, meta), meta.seq, dev.positions), []
+            for g in (staged, *staged.rest):               # each group staged, written, attended and seeded in turn
+                t, region = g.tokens, self.attn.kv_view(g.buffer)
+                part = types.SimpleNamespace(write_unit=kv.write_unit[t], write_off=kv.write_off[t])
+                sub = types.SimpleNamespace(meta=lambda _, part=part: part, batch=types.SimpleNamespace(
+                    dev=types.SimpleNamespace(positions=dev.positions[t])))            # (gqa's write reads these)
+                kv.cache.kernel.stage(state, layer, g.buffer, g.seq, g.blocks, g.dst)
+                q, gate = self.attn.project_and_write(x[t], sub, host, (region, g.unit2))
+                outs.append(self._attend(q, region, blocks[t], g.table, kv.seq[t], dev.positions[t], gate))
+                kv.cache.kernel.seed(state, layer, g.buffer, g.table, g.rows, g.written, g.staged, g.prompt)
+            return self.attn.o_proj(torch.cat(outs).reshape(x.shape[0], -1))
         kv.cache.kernel.stage(state, layer, staged.buffer, staged.seq, staged.blocks, staged.dst)
         region = self.attn.kv_view(staged.buffer)
         if staged.runs is None:

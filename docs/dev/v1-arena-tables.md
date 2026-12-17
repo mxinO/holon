@@ -710,6 +710,11 @@ parked holds until the next request; if that request is short, its admission ret
   pool (own pool and lending arena homes), and the toy tenant's own-tail engines do over a re-materialize (Q 24).
 - **Q 24.** The own-tail home's holder pin is the toy tenant's CPU test (a re-materialize under the scan), not a
   QSA build; the GPU's start-sizing parity test is `slow`.
+- **Q 26.** S holds a row's blocks and the null unit, or `max_seqs` dense rows' (`Staging.least`; less is refused at
+  the first staged step, start's profile). A staged step whose rows' blocks together pass what staging gives it (the
+  host KV holding more than `max_model_len`'s tokens) runs in passes: its rows grouped in plan order to fit, each
+  group staged, written, attended and seeded in turn, without DMA (`split_steps` in the stats). A dense step never
+  splits (its kernel plans once over the staging table).
 
 The rest (S 11, 14, 16, 17; Q 9–12, 15–18, 25) are tests, plants and helpers, and Q 25 bar 9's new-id time.
 
