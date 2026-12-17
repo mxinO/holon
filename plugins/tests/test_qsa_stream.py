@@ -729,18 +729,20 @@ def _splits(engine: Engine) -> int:
                k.endswith(".split_steps"))
 
 
-@pytest.mark.parametrize("prompt, tight, rows", [(250, False, 2), (160, True, 1),
-                                                 pytest.param(60, True, 1, marks=pytest.mark.slow)])
-def test_a_partition_never_holds_past_its_rows_columns(model, prompt, tight, rows):
+@pytest.mark.parametrize("prompt, tight, rows, prefix", [(250, False, 2, 0), (250, False, 2, 200), (160, True, 1, 0),
+                                                         pytest.param(60, True, 1, 0, marks=pytest.mark.slow)])
+def test_a_partition_never_holds_past_its_rows_columns(model, prompt, tight, rows, prefix):
     """A request whose prompt and output reach `max_model_len` exactly, drafting to the end (a verify row padded into
     the overflow column) — its hold growing over prompt chunks (250: to the end in prefill; 160: then decode) or over
     decode steps (60: from its fourth column on), across the arena entries a partition is made of (25 pages here, in
     runs of an entry's; `tight`: cut to `max_model_len`'s 16, the least the store gives) — never holds more pages than
     `max_model_len`'s columns, and serves to the end. Two such requests at once (the host KV holds both) read more
-    blocks in a step than S holds (one request's): those steps run in passes."""
+    blocks in a step than S holds (one request's): those steps run in passes; sharing a cached `prefix`, their blocks
+    pass S only summed, not as one set: one pass."""
     mode, plugins, over = ENGINES["arena"]
     engine = Engine(_config(model, mode, 64 << 20, plugins, **over))
-    sync, table, held = mirror.Mirror.sync, mirror.Mirror.mirror_table, []
+    sync, table, plan_of = mirror.Mirror.sync, mirror.Mirror.mirror_table, stream._Cache.staging_plan
+    held, over_s = [], []
 
     def cut(self):
         if (ok := sync(self)) and tight:
@@ -751,15 +753,26 @@ def test_a_partition_never_holds_past_its_rows_columns(model, prompt, tight, row
     def checked(self, plan):                    # each step's holds against max_model_len's columns
         held.append((max((p.held for p in self.parts if p.row is not None), default=0), self.cols))
         return table(self, plan)
+
+    def staged(self, batch, pages, ratio):      # a step's blocks, summed over its rows, past S's room
+        p = batch.plan
+        reads = -(-(p.start_upper.astype(np.int64) + p.n_query) // ratio)
+        over_s.append(int(reads.sum()) > self.staging.room(p.step))
+        return plan_of(self, batch, pages, ratio)
     try:
-        with mock.patch.object(mirror.Mirror, "sync", cut), mock.patch.object(mirror.Mirror, "mirror_table", checked):
-            ids = [torch.randint(1, 1000, (prompt,), generator=torch.Generator().manual_seed(prompt + i)).tolist()
-                   for i in range(rows)]
+        with mock.patch.object(mirror.Mirror, "sync", cut), mock.patch.object(mirror.Mirror, "mirror_table", checked), \
+                mock.patch.object(stream._Cache, "staging_plan", staged):
+            c = torch.randint(1, 1000, (prefix,), generator=torch.Generator().manual_seed(1)).tolist()
+            if prefix:                          # (cached first: both rows read its host units)
+                engine.generate([c], SamplingParams(temperature=0.0, max_tokens=1, ignore_eos=True))
+            ids = [c + torch.randint(1, 1000, (prompt - prefix,), generator=torch.Generator().manual_seed(prompt + i))
+                   .tolist() for i in range(rows)]
             out = engine.generate(ids, SamplingParams(temperature=0.0, max_tokens=256 - prompt, ignore_eos=True))
             splits = _splits(engine)
     finally:
         engine.close()
-    assert [len(o) for o in out] == [256 - prompt] * rows and (splits > 0) == (rows > 1), (out, splits)
+    assert [len(o) for o in out] == [256 - prompt] * rows and (splits > 0) == (rows > 1 and not prefix), (out, splits)
+    assert any(over_s) == (rows > 1), over_s
     assert all(n <= cols for n, cols in held) and max(n for n, _ in held) == 16, held
 
 
