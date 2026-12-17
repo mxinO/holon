@@ -754,11 +754,13 @@ def test_a_partition_never_holds_past_its_rows_columns(model, prompt, tight, row
         held.append((max((p.held for p in self.parts if p.row is not None), default=0), self.cols))
         return table(self, plan)
 
-    def staged(self, batch, pages, ratio):      # a step's blocks, summed over its rows, past S's room
+    def staged(self, batch, pages, ratio):      # a step's blocks, summed over its rows, past S's room; its unions
         p = batch.plan
         reads = -(-(p.start_upper.astype(np.int64) + p.n_query) // ratio)
-        over_s.append(int(reads.sum()) > self.staging.room(p.step))
-        return plan_of(self, batch, pages, ratio)
+        with mock.patch.object(stream.np, "union1d", wraps=np.union1d) as union:
+            out = plan_of(self, batch, pages, ratio)
+        over_s.append((int(reads.sum()) > self.staging.room(p.step), union.call_count))
+        return out
     try:
         with mock.patch.object(mirror.Mirror, "sync", cut), mock.patch.object(mirror.Mirror, "mirror_table", checked), \
                 mock.patch.object(stream._Cache, "staging_plan", staged):
@@ -772,7 +774,7 @@ def test_a_partition_never_holds_past_its_rows_columns(model, prompt, tight, row
     finally:
         engine.close()
     assert [len(o) for o in out] == [256 - prompt] * rows and (splits > 0) == (rows > 1 and not prefix), (out, splits)
-    assert any(over_s) == (rows > 1), over_s
+    assert any(o for o, _ in over_s) == (rows > 1) and not any(n for o, n in over_s if not o), over_s
     assert all(n <= cols for n, cols in held) and max(n for n, _ in held) == 16, held
 
 
