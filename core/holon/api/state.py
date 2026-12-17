@@ -71,6 +71,9 @@ class Pages:
     write_index: torch.Tensor    # [T] flat slot (unit * page + offset) where each new token's state is written
     epoch: torch.Tensor | None = None   # [max_seqs + 1] int32, persistent, one for every group (ABI 1.12): a row's
                                  # epoch, bumped wherever what its columns address may change under it (design §6.2)
+    generations: np.ndarray | None = None   # [units] int32, read-only, live (ABI 1.14): each unit's generation in the
+                                 # group's pool, bumped where it gets a new owner or the core loads bytes into it
+    host_epoch: np.ndarray | None = None    # [max_seqs + 1] int32, read-only, live (ABI 1.14): `epoch` on the host
 
 
 @dataclasses.dataclass(frozen=True, eq=False)

@@ -1,6 +1,7 @@
 """No kernel of kernels.ggml_cuda reads past its allocations (M0.1 L0, run once per class):
 
-    cd plugins && PYTORCH_NO_CUDA_MEMORY_CACHING=1 compute-sanitizer --tool memcheck python -m tests.memcheck_ggml_cuda
+    cd plugins && PYTORCH_NO_CUDA_MEMORY_CACHING=1 compute-sanitizer --tool memcheck --show-backtrace device \
+        python -m tests.memcheck_ggml_cuda
 
 Without torch's caching allocator every tensor is its own cudaMalloc of exactly its size, so a read past the weight
 blocks (or the activations, or the workspace) is outside any allocation. Every type, `in` 768 and 2304 (not

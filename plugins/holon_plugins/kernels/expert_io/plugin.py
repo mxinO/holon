@@ -83,12 +83,17 @@ STATE = {0: (), 1: ("score",), 2: ("last", "clock")}       # each policy's state
 
 
 class MoeResolveLfu(MoeResolve):
-    """`moe_resolve.lfu@1` lends a tail too (placement.lfu's `lend_tail`, docs/dev/v1-moe-prefill.md D11): F11 keeps no
-    spares, so the experts holding the range are all it picks. Device ops, no host sync."""
+    """`moe_resolve.lfu@1` lends a tail too (placement.lfu's `lend_tail`, docs/dev/v1-moe-prefill.md D11), and any range
+    of a class (`lend_range`, docs/dev/v1-arena-tables.md D3): F11 keeps no spares, so the experts holding the range are
+    all it picks. Device ops, no host sync."""
 
     def lend_tail(self, cls: int, n: int, residency: torch.Tensor, classes: torch.Tensor, limits: torch.Tensor,
                   **state) -> torch.Tensor:
         return ((classes[:, None, :] == cls) & (residency >= (limits - n)[:, None, :])).any(-1)
+
+    def lend_range(self, cls: int, lo: int, hi: int, residency: torch.Tensor, classes: torch.Tensor,
+                   limits: torch.Tensor, **state) -> torch.Tensor:
+        return ((classes[:, None, :] == cls) & (residency >= lo) & (residency < hi)).any(-1)
 
 
 class ExpertFetch:

@@ -83,6 +83,9 @@ class Resolve:
     def lend_tail(self, cls, n, residency, classes, limits, spare, **state) -> torch.Tensor:
         return reference.release_tail(cls, n, residency, classes, limits, spare)
 
+    def lend_range(self, cls, lo, hi, residency, classes, limits, spare, **state) -> torch.Tensor:
+        return reference.release_range(cls, lo, hi, residency, classes, limits, spare)
+
 
 class Plugin:
     def register(self, regs) -> None:

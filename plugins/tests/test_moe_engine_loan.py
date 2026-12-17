@@ -8,6 +8,7 @@ step parks those RAM has no unit for in the idle read-ahead rows and moves them 
 (`slow`) breaks one rule and is caught. The wide tests share one model, `glm_shaped`."""
 import collections
 import contextlib
+import gc
 import os
 import subprocess
 import sys
@@ -19,17 +20,23 @@ import pytest
 import torch
 from holon.api import RowKind, SamplingParams
 from holon_std.moe.offload import KEY
+from holon_std.tiered import tenancy
 
 from .moe_engine_common import (
     GREEDY,
+    TENANT_PLANTS,
     Q,
     _bytes_exact,
     _gpu_engine,
     _held_once,
     _loan_free,
+    _planted_tenancy,
     _served,
     _slots_held,
     _slots_once,
+    _stacks_mirrored,
+    _tenant_layout,
+    _toy_tenant,
     _wide,
 )
 
@@ -217,6 +224,78 @@ def test_a_loan_the_layout_cannot_lend_stays_reserved(gpu_moe, capsys, cache, ke
     engine.close()
 
 
+@GPU
+@pytest.mark.parametrize("plant", [None] + [
+    pytest.param(p, marks=pytest.mark.slow) for p in TENANT_PLANTS if p != "lend_hidden"])
+def test_a_tenant_holds_and_borrows_arena_entries_on_the_gpu(gpu_moe, plant):
+    """docs/dev/v1-arena-tables.md 5(c): a toy tenant (`_Toy`) on the GPU, CUDA graphs and overlap on, its holds and S
+    lent in ring, staging and decode steps under the activation loan: every page it held and S unit a step borrowed
+    keeps its bytes, the experts theirs (the prompt logprobs and the greedy streams are the resident store's), §6's
+    invariants hold every step and the host mirror is the device's; a layout that cannot lend (staging every layer's
+experts: none prepaid) keeps R and S in its own tail. A step its `need` answered with a return but given
+    a graph key (`need_graphed`) stops at its commit (the store's pending-range assertion), and §6's other plants are
+    caught as on the CPU (all `slow`) — but `lend_hidden`, whose harm needs a round's ask beside S's residents (a
+    budget-bound seed: the CPU's `test_a_step_lending_s_stages_a_pass_whatever_the_policy_ranks_coldest`)."""
+    file, prompts, want = gpu_moe
+    opts = {"moe.store": "std.moe.offload@1", "moe.ring_tokens": 32, "moe.ring_lend": "tail", "moe.lend_peak": "on"}
+    resident = _gpu_engine(file)
+    streams = resident.generate(prompts, GREEDY)
+    resident.close()
+    with _toy_tenant(part=12_000, lend=9_000) as toys, _planted_tenancy(plant), \
+            contextlib.closing(_gpu_engine(file, host_memory=1 << 27, plugin_options=opts)) as engine:
+        store = engine.ctx.shared_objects[KEY]
+        assert store.tenancy.lending and toys[-1].tenant.home[0] == "arena"
+        if plant is None:
+            _tenant_layout(store)
+        assert _served(engine, prompts) == want and engine.generate(prompts, GREEDY) == streams
+        graphs = engine.executor.graphs
+    if plant is None:
+        assert _stacks_mirrored(store) and graphs
+        assert all(toys[-1].steps[k] for k in ("grow", "return", "lend prompt", "lend decode")), toys[-1].steps
+        assert store.borrowed["ring"] + store.borrowed["stage"] and all(store.tenancy.counts.values())
+        small = dict(state_memory=64 << 20, paged_min_tokens=2048, plugin_options=opts | {"moe.lend_peak": "off"})
+        with _toy_tenant(part=12_000, lend=9_000) as toys, \
+                contextlib.closing(_gpu_engine(file, host_memory=1 << 27, **small)) as engine:
+            assert not engine.ctx.shared_objects[KEY].lending        # (a pass's staging every layer's experts)
+            assert isinstance(toys[-1].tenant.home[2], np.ndarray) and _served(engine, prompts) == want
+
+
+@GPU
+@pytest.mark.slow                   # (the CPU's pin: the own-tail test's holder scan)
+def test_a_tenants_home_keeps_none_of_the_minimum_arena_at_the_starts_sizing(gpu_moe):
+    """The start sizes the pools from the memory free once the warm-up's minimum pools are freed: a toy tenant hosted
+    in the minimum layout's own tail (it cannot lend) leaves that memory as a tenantless engine's — its home names the
+    arena, and keeps no view of it, which would pin the minimum arena through the free and count it as used."""
+    from holon.core import memory, platform
+
+    file, own, at, sized, freed = gpu_moe[0], [], [], {}, []
+    homes, measure, free = tenancy.Tenancy._own_homes, platform.free_memory, memory.Ledger.free
+
+    def freeing(self, host=False):                  # the start's free (not a materialize's, nor the close's)
+        free(self, host)
+        freed[:] = [not host and sys._getframe(1).f_code.co_name == "state_memory"]
+
+    def measured(device):                           # the read right after it: the sizing's
+        if freed and freed.pop():
+            at.append(torch.cuda.memory_allocated(device))
+        return measure(device)
+
+    opts = {"moe.store": "std.moe.offload@1", "moe.ring_tokens": 32, "moe.ring_lend": "tail"}
+    for tenant in (False, True):
+        gc.collect()                                # (each engine's own bytes: none of an earlier one's)
+        before, freed[:] = torch.cuda.memory_allocated(), []
+        with (_toy_tenant(part=12_000, lend=9_000) if tenant else contextlib.nullcontext()), \
+                mock.patch.object(tenancy.Tenancy, "_own_homes", lambda *a: own.append(homes(*a))), \
+                mock.patch.object(platform, "free_memory", measured), \
+                mock.patch.object(memory.Ledger, "free", freeing), \
+                contextlib.closing(_gpu_engine(file, host_memory=1 << 27, memory_fraction=0.05, cuda_graphs=False,
+                                               plugin_options=opts)):
+            assert len(at) == 1 + tenant, at          # (one sizing read a start)
+            sized[tenant] = at[-1] - before
+    assert own, "the minimum layout lent: the tenant's home is not its own tail"
+    assert abs(sized[True] - sized[False]) < 4 << 20, {k: f"{v / 2**20:.1f} MiB" for k, v in sized.items()}
+
+
 @pytest.fixture(scope="module")
 def glm_shaped(tmp_path_factory):
     """`gpu_moe_wide`'s model in GLM's shape — gate/up Q4_0, down Q8_0 (layers 0-1) and Q5_0 (2-3): down pieces near a
@@ -230,18 +309,28 @@ def test_a_layout_whose_down_tails_leave_no_staging_does_not_lend(glm_shaped):
     """D8w's whole-expert tail lends each down class's last slots too: a layout lends only where every class with a
     tail still stages a prompt pass's misses outside it — decided at build, not flagged by a step's kernels (errors 4:
     a 24 GB card at mode (ii)'s flags, its IQ3_XXS down class 377 slots, a tail of 227, a pass's 288 misses). Here a
-    200 MiB budget caches ≈ 160 of each down class's 256 pieces, a tail of 77 in each and a pass of 128 misses: the
-    layout stages (its own tail), and serves the resident store's bits."""
+    200 MiB budget caches ≈ 180 of each down class's 256 pieces, a tail of 77 in each and a pass of 128 misses: the
+    layout stages (its own tail), and serves the resident store's bits. The budget is the start's sizing read held at
+    200 MiB, less the step's peak, eager (graphs' bytes are read off the free memory): the free memory is the other
+    workers' too where they share the GPU."""
+    from holon.core import platform
+
     file, prompts, _ = glm_shaped
     one = {"max_seqs": 1, "prefix_cache": False}    # (its KV holds one sequence: the reference schedules alike)
-    reference = _gpu_engine(file, **one)
+    reference = _gpu_engine(file, state_memory=64 << 20, **one)
     want = _served(reference, prompts)
     reference.close()
     opts = {"moe.store": "std.moe.offload@1", "moe.ring_tokens": 32, "moe.ring_lend": "tail", "moe.lend_peak": "on",
             "moe.ram": "*=0.25", "moe.loan_fixed_mib": 64, "moe.placement": "placement.promote@1",
             "moe.tiers": "std.tiered.pinned@1,std.tiered.gguf_direct@1"}
-    engine = _gpu_engine(file, host_memory=1 << 29, plugin_options=opts, **one,
-                         memory_fraction=(200 << 20) / torch.cuda.mem_get_info()[0])
+    measure = platform.free_memory
+
+    def sizing(device):                             # the start's sizing read (not the warm-up's loaded-memory reads)
+        return 200 << 20 if sys._getframe(1).f_code.co_name == "state_memory" else measure(device)
+
+    with mock.patch.object(platform, "free_memory", sizing):
+        engine = _gpu_engine(file, host_memory=1 << 29, plugin_options=opts, **one, memory_fraction=1.0,
+                             cuda_graphs=False)
     store = engine.ctx.shared_objects[KEY]
     names = list(store.classes)
     short = [c for c, m in store.tail_down.items() if store._lend_room[names[c]] - m < store.prefill]
@@ -315,9 +404,9 @@ def test_a_whole_expert_tail_lends_its_experts_whole(gpu_moe, policy, plant):
         checks, lend_tail, ranges, use = [], store.lend_tail, [], store._loan.use_ranges
         store._loan.use_ranges = lambda rs: (ranges.append([r.numel() for r in rs]), use(rs))[1]
 
-        def watched(cls, n):
+        def watched(cls, n, lends=None):
             before = store.residency.device.clone()
-            picked = lend_tail(cls, n)
+            picked = lend_tail(cls, n, lends)
             kept = (before >= 0) & (store.residency.device >= 0)
             checks.append((_loan_free(store), int((kept & (before != store.residency.device)).sum())))
             return picked
@@ -585,8 +674,8 @@ def test_a_tail_steps_loan_experts_are_parked_before_the_forward_writes_the_loan
         store, to_ssd = engine.ctx.shared_objects[KEY], []
         lend_tail = store.lend_tail
 
-        def counted(cls, n):                     # the tail's experts the step sent to the SSD (read at the end)
-            picked = lend_tail(cls, n)
+        def counted(cls, n, lends=None):         # the tail's experts the step sent to the SSD (read at the end)
+            picked = lend_tail(cls, n, lends)
             to_ssd.append((picked.sum(), ((store.residency.device == -2).all(-1) & picked).sum()))
             return picked
         store.lend_tail = counted

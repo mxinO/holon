@@ -28,6 +28,18 @@ and is not counted as held; the experts' other slots and the empty slots outside
 resident holds a slot of the range, so the rounds' picks lie outside it and no admission of the step maps one (its
 victims are residents; the empty slots are the step's).
 
+A step lending a tenant's staging (`std.tenants@1`'s S, docs/dev/v1-arena-tables.md D6) lends the first entries of S
+in call 0 too — the experts holding them (the policy's `lend_range`), one pick mask with the tail's, one unmap —, in
+any mode: a ring or staging step, or a step that would borrow nothing (mode None: call 0 only, its staging the graphed
+steps'). Each class's S range is then a hole in its lendable slots (`lendable`), so nothing of S (its lent entries,
+its unlent ones' residents, the empty entries on the hidden stacks) is pooled, ringed or staged; the cache around it
+(the tail class's above S too) lends as without tenants. The rounds' `lend` is shown S's residents absent (D6's term),
+so every pick is lendable and counts.
+
+The last round asks the worst case only where a staging ring of parts or a single buffer clamps it to a pass's
+staging; in a ring step a class still short asks max(its want, a pass's staging) (D12: the worst case lent up to 2E
+experts for a class short by one slot, the next span starting with them empty), so it still stages, never short.
+
 Each class's lent slots are pooled (`pool`), the empty slots first; a layer's role takes its ring slots from the pool
 of its class at its half's offset, its pieces in expert order; its stage list is the pool's first `prefill` slots (a
 staging ring of parts: its first `want`, over and over)."""
@@ -47,10 +59,12 @@ PSEUDO = -(1 << 20)                           # D8s: a rounds step's stage entry
 
 
 class Lent:
-    def __init__(self, store, mode: str, tail: tuple[int, int] | None = None, parts: int = 1) -> None:
+    def __init__(self, store, mode: str | None, tail: tuple[int, int] | None = None, parts: int = 1,
+                 lends: tuple[int, int, int] | None = None) -> None:
         # `tail`: (the class, its last n slots) a tail step lends first; each class's slots from `end` on are not lent
-        # to the ring and staging (its arena's end, the tail's start); `parts`: a staging step's ring of parts
-        self.store, self.mode, self.tail, self.parts = store, mode, tail, parts
+        # to the ring and staging (its arena's end, the tail's start); `parts`: a staging step's ring of parts;
+        # `lends`: (the class, lo, hi) of S's first entries this step lends a tenant (its slots of that class)
+        self.store, self.mode, self.tail, self.parts, self.lends = store, mode, tail, parts, lends
         self.width: torch.Tensor | None = None      # a staging ring's slots per class (its `want`), once lent
         # D8s: a staging step under exclusive tiers whose misses go in rounds through a fixed set of slots a class —
         # ROUND_SLOTS for the RAM misses and read-ahead hits, the landing rows' for the SSD reads (`rounds_q`,
@@ -63,6 +77,8 @@ class Lent:
             self.end[tail[0]] -= tail[1]
             for c, m in store._step_down.items():       # a whole-expert tail's other classes (D8w): their tails
                 self.end[c] -= m
+        # lending S: S's range in every class it pairs, a hole in the lendable slots (the tail's below the tail's start)
+        self.hole = (store.s_ends, store.s_tops) if lends is not None else None
 
     # -- at the step's first resolve -----------------------------------------------------------------------------------
     def begin(self) -> None:
@@ -72,14 +88,21 @@ class Lent:
         s.n_before.copy_(s.n_empty)                                          # the empty slots serve the step first
         s.n_empty.zero_()
         s.lent_call.fill_(-1)
-        if self.tail is not None:                                            # call 0: the tail's holders, whole
-            cls, n = self.tail
-            s.lend_needs[0, cls].fill_(n)                                     # (a fill: no host sync)
-            s.lend_tail(cls, n)
-        # Held slots per class: the empty slots found, outside the tail (its recount once, after call 0), then each
-        # round's picks, which lie outside it (no resident holds a range slot after call 0). Counted as they come:
-        # this runs host-bound at the step's first resolve, so a recount per round would cost the step its launches.
-        if self.tail is None:
+        if self.tail is not None or self.lends is not None:       # call 0: the tail's holders and S's, whole
+            if self.tail is not None:
+                s.lend_needs[0, self.tail[0]].fill_(self.tail[1])            # (a fill: no host sync)
+            s.lend_tail(*(self.tail or (0, 0)), self.lends)
+        if self.mode is None:                       # lending S only: no rounds, the graphed steps' staging
+            graphed = torch.cat([s.stage, s.stage[:, -1:].expand(roles, s.prefill - s.stage.shape[1])], 1)
+            s.stage_tab.copy_(graphed[None].expand_as(s.stage_tab))
+            s.ring_ok.zero_()
+            s.stage_width.fill_(s.staging)
+            return
+        # Held slots per class: the lendable ones among the empty ones found (its recount once, after call 0), then
+        # each round's picks, all lendable (`_hidden`; no resident holds a range slot after call 0). Counted as they
+        # come: this runs host-bound at the step's first resolve, so a recount per round would cost the step its
+        # launches. (With no tail and no S lent: every empty slot found.)
+        if self.tail is None and self.lends is None:
             held = torch.zeros(len(s.classes), dtype=torch.int64, device=res.device)
             held.index_add_(0, classes.reshape(-1), s.n_before.long().repeat_interleave(roles))
         else:
@@ -92,17 +115,19 @@ class Lent:
         sized = self.mode == "ring" or self.parts > 1 or single
         buffers = 1 if single else BUFFERS
         stage = torch.where(s.lending_classes, s.prefill, 0)
+        hidden = None if self.hole is None else self._hidden(res, classes)
         fixed = torch.where(s.lending_classes, s.rounds_q + s.landing_rows, 0) if self.rounds else None
         for k in range(1, 1 + (ROUNDS if sized and not self.rounds else 1)):
             want = fixed if self.rounds else self._want(res, classes, buffers) if sized else stage
-            if k == ROUNDS:                                                  # the last: the worst case
-                want = torch.where(held < want, buffers * -(-experts // self.parts), want)
+            if k == ROUNDS:                         # the last: a ring's short class a pass's staging at least (D12)
+                worst = torch.maximum(want, stage) if self.mode == "ring" else buffers * -(-experts // self.parts)
+                want = torch.where(held < want, worst, want)
             if self.parts > 1 or single:                                     # (a pass's worth: no ring needed)
                 want = want.clamp(max=s.prefill)
             s.lend_needs[k] = (want - held).clamp_min(0)
-            picked = s.lend(s.lend_needs[k], k).long()
-            for r in range(roles):
-                held.index_add_(0, classes[:, r], picked.sum(1))
+            picked = s.lend(s.lend_needs[k], k, res if hidden is None else torch.where(hidden, -1, res))
+            for r in range(roles):                  # every pick lendable (`_hidden`): each counts
+                held.index_add_(0, classes[:, r], picked.long().sum(1))
         want = fixed if self.rounds else self._want(res, classes, buffers) if sized else stage
         if self.parts > 1 or single:
             want = want.clamp(max=s.prefill)
@@ -113,6 +138,8 @@ class Lent:
         s.ring_ok.copy_((ok.all().int() + (ok.any() & ~ok.all()).int() * 2).view(1))
         s.errors.bitwise_or_(((~ok) & (held < (want if self.parts > 1 or single else stage))).any().int() * SHORT)
         self._pool(res, classes)
+        if s.tenancy.debug:                 # §6 (docs/dev/v1-arena-tables.md): held = the pool, no tenant slot in it
+            s.tenancy.check_lent(self, held)
         # a pass's misses past the ring (an earlier pass's admissions unmapped them) go to the graphed steps' staging
         # slots; a staged class's to its pool's first ones (a ring of parts: its first `want`, over and over)
         graphed = torch.cat([s.stage, s.stage[:, -1:].expand(roles, s.prefill - s.stage.shape[1])], 1)
@@ -158,7 +185,22 @@ class Lent:
         lent = (s.lent_call >= 0)[:, None, :]                                                # [G, 1, E]
         slots = torch.cat([s.empty, s.lent_slots.permute(0, 2, 1)], 2)                     # [G, R, 2E]
         ok = torch.cat([empty.expand(groups, roles, experts), lent.expand(groups, roles, experts)], 2)
-        return slots, ok & (slots < self.end[classes][:, :, None])
+        return slots, ok & self.lendable(slots, classes[:, :, None])
+
+    def lendable(self, slots: torch.Tensor, classes: torch.Tensor) -> torch.Tensor:
+        """Which `slots` (each of class `classes`, broadcast by the caller) the step may lend its ring and staging:
+        below its class's `end` and, lending S, outside S's range (its lent entries, its unlent ones' residents)."""
+        ok = slots < self.end[classes]
+        if self.hole is not None:
+            ok &= (slots < self.hole[0][classes]) | (slots >= self.hole[1][classes])
+        return ok
+
+    def _hidden(self, res: torch.Tensor, classes: torch.Tensor) -> torch.Tensor:
+        """[G, E, 1]: the residents a round's `lend` must not pick, in a step lending S — those with a slot it may not
+        lend (S's unlent entries' residents; nothing stays mapped past `end` after call 0) —, shown it absent so each
+        pick counts in every class it holds and one ask fills the pass's staging; they stay mapped and keep hitting
+        (D6's term). Fixed for the step: no admission runs in `begin`, and a hidden resident is never picked."""
+        return ((res >= 0) & ~self.lendable(res, classes[:, None, :])).any(-1, keepdim=True)
 
     def _held(self, classes: torch.Tensor) -> torch.Tensor:
         """Per class, the lent slots serving the step's ring and staging."""

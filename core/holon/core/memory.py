@@ -37,7 +37,7 @@ class Pool:
         self.name, self.unit_bytes, self.segments, self.device = name, unit_bytes, segments, device
         self.min_units, self.pref_units, self.tokens_per_unit = min_units, pref_units, tokens_per_unit
         self.priority, self.has_null, self.fill, self.host, self.mapped = priority, null_unit, fill, host, mapped
-        self.buffer = None
+        self.buffer, self._gen0 = None, 0
         self._set(0)
 
     def _set(self, capacity: int) -> None:
@@ -52,6 +52,8 @@ class Pool:
         self.null = capacity - 1 if self.has_null and capacity else None
         self.__dict__.pop("_free", None)          # the units' bookkeeping, again on first use
         self.__dict__.pop("_refs", None)
+        gen = self.__dict__.pop("gen", None)      # generations stay monotonic across a materialize
+        self._gen0 = (self._gen0 if gen is None else int(gen.max(initial=self._gen0))) + 1
         if self.null is not None:   # zeroed, so what padding rows read is finite
             self.buffer.view(self.segments, capacity, self.unit_bytes // self.segments)[:, self.null] = 0
 
@@ -63,6 +65,13 @@ class Pool:
     @functools.cached_property
     def _refs(self) -> np.ndarray:
         return np.zeros(self.capacity, dtype=np.int32)
+
+    @functools.cached_property
+    def gen(self) -> np.ndarray:
+        """Per unit, its generation: bumped where the unit gets a new owner (`alloc`) or the core loads bytes into a
+        unit its owner keeps (a promote into place), never lowered; so equal generations mean only the unit's owner
+        wrote it since (`Pages.generations`)."""
+        return np.full(self.capacity, self._gen0, dtype=np.int32)
 
     @property
     def base(self) -> int:
@@ -95,10 +104,12 @@ class Pool:
         if n == 1:                                # the common case: one page more
             unit = self._free.pop()
             self._refs[unit] = 1
+            self.gen[unit] += 1
             return np.array((unit,), dtype=np.int32)
         units = np.array(self._free[len(self._free) - n:][::-1], dtype=np.int32)    # as n pops would
         del self._free[len(self._free) - n:]
         self._refs[units] = 1
+        self.gen[units] += 1
         return units
 
     def refcount(self, units: np.ndarray) -> np.ndarray:
@@ -235,9 +246,11 @@ class Ledger:
     host_reserve: int = 0                 # bytes host-placed paged state leaves for host pools pinned after it
     host_fit: dict[str, int] = dataclasses.field(default_factory=dict)   # the terms sizing it (the final pin's)
 
-    def paged_units(self, tokens_per_unit: int) -> int:
-        """The least units a paged pool holds: `rows`, each in whole units."""
-        return sum(-(-r // tokens_per_unit) for r in self.rows)
+    def paged_units(self, tokens_per_unit: int, block: int = 1) -> int:
+        """The least units a paged pool holds: `rows`, each in whole units (and `block`s). Where host-placed paged
+        state exists, a device paged pool's `min_units` is that in whole blocks from the first materialize on."""
+        step = math.lcm(tokens_per_unit, block)
+        return sum(-(-r // step) * step for r in self.rows) // tokens_per_unit
 
     def plugin_pool(self, name: str, *, unit_bytes: int, segments: int = 1, min_units: int = 0, pref_units: int = 0,
                     device: str = "device", mapped: bool = False, fill: bool = False, priority: int = 0,
@@ -329,12 +342,19 @@ class Ledger:
         """What the device pools hold: the `state_memory` that sizes them again (host pools have their own budget)."""
         return sum(p.capacity * p.unit_bytes for p in self.pools.values() if not p.host)
 
+    def _hosted_block(self) -> int:
+        """`block` where host-placed paged state exists (it holds whole blocks), else 1."""
+        return self.block if any(p.host and p.tokens_per_unit for p in self.pools.values()) else 1
+
     def materialize(self, budget_bytes: int | None) -> None:
         """(Re)allocate every device pool within `budget_bytes`, or at minimum sizes if None; frees previous buffers.
         Then the `after_materialize` callbacks run."""
         self.free()
         self.materialized = True
         pools = [p for p in self.pools.values() if not p.host]
+        for p in pools if self._hosted_block() > 1 else ():   # (in blocks: as host-placed paged state, keyed by them)
+            if p.tokens_per_unit:
+                p.min_units = max(p.min_units, self.paged_units(p.tokens_per_unit, self.block) + p.has_null)
         if budget_bytes is None:
             sizes = {p.name: p.min_units for p in pools}
         else:
@@ -350,9 +370,10 @@ class Ledger:
 
     def _pin_paged(self, profile: bool) -> None:
         """Host-placed paged pools (`StateSpec.host`), freed and pinned again: at their minimum for the profile, else
-        H tokens each — the least of the device's paged pools' tokens (`max_tokens` without one), `max_tokens` and
-        what `host_left()` less `host_reserve` holds at their bytes a token — (the first two rounded up to `block`, the
-        host's down), plus the null unit. `host_fit` keeps the terms (docs/dev/v1-long-context.md acceptance 6(b))."""
+        H tokens each — the least of the device's paged pools' tokens (rounded down to `block`: no more host units than
+        a device pool keyed by them has; their minimum is in blocks, so it holds a request), else the paged floor,
+        `max_tokens` (both rounded up), and what `host_left()` less `host_reserve` holds at their bytes a token
+        (down) — plus the null unit. `host_fit` keeps the terms (docs/dev/v1-long-context.md acceptance 6(b))."""
         if not (pools := [p for p in self.pools.values() if p.host and p.tokens_per_unit]):
             return
         for p in pools:
@@ -360,9 +381,10 @@ class Ledger:
         room = self._host_room()
         units, left = {p.name: p.min_units for p in pools}, min(room) - self.host_reserve if room else None
         if not profile:
-            tokens = min([(p.capacity - p.has_null) * p.tokens_per_unit for p in self.pools.values()
-                          if p.tokens_per_unit and not p.host] + [self.max_tokens])
-            tokens = -(-tokens // self.block) * self.block           # up: a requested context is never shrunk
+            device = [(p.capacity - p.has_null) * p.tokens_per_unit for p in self.pools.values()
+                      if p.tokens_per_unit and not p.host]
+            floor, b = min(self.paged_min_tokens, self.max_tokens), self.block
+            tokens = min(min(device) // b * b if device else -(-floor // b) * b, -(-self.max_tokens // b) * b)
             if left is not None:
                 lcm = math.lcm(*(p.tokens_per_unit for p in pools))
                 held = max(0, left - sum(p.unit_bytes for p in pools))                   # (the null units)
@@ -395,7 +417,7 @@ class Ledger:
         left = budget - sum(sizes[p.name] * p.unit_bytes for p in fixed + fills)
         # Fill pools grow by priority up to `pref_units` once paged state has its floor (in whole units of every paged
         # pool: tokens a multiple of their lcm); paged state takes the rest.
-        lcm = math.lcm(*(p.tokens_per_unit for p in paged)) if paged else 1
+        lcm = math.lcm(*(p.tokens_per_unit for p in paged), self._hosted_block())
         floor = -(-self.paged_min_tokens // lcm) * lcm
         spare = left - sum(max(p.min_units, floor // p.tokens_per_unit + p.has_null) * p.unit_bytes for p in paged)
         for p in fills:

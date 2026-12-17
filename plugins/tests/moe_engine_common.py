@@ -4,8 +4,11 @@ outputs, GLM mode (ii)'s terms (`_mode2`, RAM's share by `fit` at a set f: `_fit
 invariants (`_bytes_exact`, `_held_once`,
 ...). The fixtures, registered in `conftest.py`, are module-scoped: each test module that uses one builds its own
 (xdist spreads the modules over the workers)."""
+import collections
 import contextlib
+import gc
 import math
+import re
 from unittest import mock
 
 import gguf
@@ -13,10 +16,12 @@ import numpy as np
 import pytest
 import torch
 from holon.api import SamplingParams
+from holon.core import memory as memory_mod
 from holon.core.engine import Engine, EngineConfig
 from holon_std.tiered.ring import Lent
 from holon_testing.gguf_files import write
 from safetensors.torch import save_file
+from torch.multiprocessing.reductions import StorageWeakRef
 from transformers import Qwen3MoeConfig, Qwen3MoeForCausalLM
 
 Q = gguf.GGMLQuantizationType
@@ -350,3 +355,193 @@ def _slots_once(store) -> bool:
         if len(set(held.tolist())) != len(held):
             return False
     return True
+
+
+class _Toy:
+    """A toy tenant (docs/dev/v1-arena-tables.md §8): R of two partitions of `part` bytes in `unit`-byte pages (2,048)
+    and S of `lend` bytes (none: 0) in 1,088-byte units. Its needs follow the step (holds growing, shrinking and
+    returned; S lent in prompt steps and some decode steps); before each step it checks that every page it held since
+    its last write — and the S units the last step borrowed — still hold what it wrote, then writes a new value into
+    each page a hold gains and each S unit the step borrows. It gives no graph key to a step its `need` answered
+    (`answered`, read by `_toy_tenant`'s `_graph_key`)."""
+
+    def __init__(self, ctx, part: int, lend: int, unit: int = 2048, name: str = "toy", parts: int = 2) -> None:
+        from holon_std import tenants
+        self.part, self.lend, self.unit, self.s_unit = part, lend, unit, 1088
+        pools = {f"{name}.r": dict(unit_bytes=self.unit, min_units=parts * -(-part // self.unit)),
+                 f"{name}.s": dict(unit_bytes=self.s_unit, min_units=max(1, -(-lend // self.s_unit)))}
+        self.tenant = tenants.registry(ctx).register(name, self.need, self.unit, parts, part, pools,
+                                                     lend_unit=self.s_unit * bool(lend), lend_bytes=lend)
+        self.answered: set[int] = set()
+        self.holds, self.written, self.lent, self.home = [0, 0], {}, {}, None
+        self.steps = collections.Counter()
+
+    def _view(self, unit: int) -> torch.Tensor:
+        pool = self.tenant.home[1]
+        base = pool.device_view(torch.uint8, (pool.capacity * pool.unit_bytes,))
+        return base[:len(base) // unit * unit].view(-1, unit)
+
+    def need(self, plan) -> dict | None:
+        home = self.tenant.home
+        if home is None or home[0] != "arena" or not isinstance(home[2], list):
+            return None
+        if self.home is not home:                 # a new layout: nothing held
+            self.home, self.holds, self.written, self.lent = home, [0, 0], {}, {}
+        for unit, written in ((self.unit, self.written), (self.s_unit, self.lent)):
+            if written:
+                pages = np.fromiter(written, dtype=np.int64)
+                got = self._view(unit)[torch.from_numpy(pages).to(home[1].device)].cpu().numpy()
+                want = np.array(list(written.values()), dtype=np.uint8)[:, None]
+                assert (got == want).all(), f"step {plan.step}: a tenant's {unit}-byte page lost its bytes"
+        s, prompt = int(plan.step), bool((plan.n_query > 1).any())
+        holds = [min(self.part, (s % 12) * self.part // 8), self.part // 2 if (s // 5) % 2 else self.part // 4]
+        answer = {"hold": {p: n for p, n in enumerate(holds) if n != self.holds[p]}}
+        for p, n in enumerate(holds):
+            now, then = -(-n // self.unit), -(-self.holds[p] // self.unit)
+            for page in home[2][p][now:then]:                         # returned: no longer the tenant's
+                self.written.pop(int(page))
+            for page in home[2][p][then:now]:                         # granted: written now
+                self.written[int(page)] = (s * 7 + int(page)) % 251 + 1
+            self.steps["grow" if n > self.holds[p] else "return"] += n != self.holds[p]
+        self.holds = holds
+        # (every third decode step lends S too: some of them admit experts, which a step lending S only must keep
+        # off its empty entries — `staging_lend_unborrowed`)
+        lend = (self.lend if s % 2 else self.lend // 3) if prompt else self.lend // 2 if s % 3 == 1 else 0
+        self.lent = {int(u): (s * 5 + int(u)) % 251 + 1 for u in home[3][:-(-lend // self.s_unit)]} if lend else {}
+        for unit, values in ((self.unit, self.written), (self.s_unit, self.lent)):
+            if values:
+                pages = torch.from_numpy(np.fromiter(values, dtype=np.int64)).to(home[1].device)
+                fill = torch.tensor(list(values.values()), dtype=torch.uint8, device=home[1].device)
+                self._view(unit)[pages] = fill[:, None].expand(-1, unit)
+        if lend:
+            answer["lend"] = lend
+            self.steps["lend " + ("prompt" if prompt else "decode")] += 1
+        if not answer["hold"]:
+            del answer["hold"]
+        if not answer:
+            return None
+        self.answered = {x for x in self.answered if x > s - 8} | {s}
+        return answer
+
+
+@contextlib.contextmanager
+def _free_holders(held: list):
+    """`std.tenants@1` (a tenant keeps no view between steps) and the core's free: after each `Ledger.free` of the
+    engines built inside, every live tensor whose storage is a freed device pool's old buffer (the start's sizing
+    reads the free memory there: a kept view keeps that memory, e.g. the minimum expert arena a mirror's home is in),
+    with what refers to it, into `held`."""
+    free = memory_mod.Ledger.free
+
+    def freed(self, host: bool = False) -> None:
+        old = {StorageWeakRef(p.buffer.untyped_storage()) for p in self.pools.values()
+               if p.buffer is not None and (host or not p.host)}
+        free(self, host)
+        gc.collect()
+        for o in gc.get_objects():
+            if isinstance(o, torch.Tensor) and o.device.type != "meta" and \
+                    StorageWeakRef(o.untyped_storage()) in old:
+                held.append((tuple(o.shape), sorted({type(r).__name__ for r in gc.get_referrers(o)} - {"list"})))
+    with mock.patch.object(memory_mod.Ledger, "free", freed):
+        yield held
+
+
+@contextlib.contextmanager
+def _toy_tenant(part: int, lend: int, also: tuple[int, int, int] | None = None, unit: int = 2048, parts: int = 2):
+    """Engines built inside host a `_Toy` (registered as their tiered store is made; `also`: another first, of (part,
+    lend, unit) — QSA's shape, R tenants of their own units beside the one lending S); a step one answered has no graph
+    key (the tenant's planner's obligation, `std.tenants@1`). Yields the toys made (the last: the first kind's)."""
+    from holon.core.executor import Executor
+    from holon_std.tiered import store as tiered
+
+    toys, init, key = [], tiered.TieredStore.__init__, Executor._graph_key
+
+    def made(self, ctx, **kw):
+        init(self, ctx, **kw)
+        if also is not None:
+            toys.append(_Toy(ctx, *also, name="toy.also"))
+        toys.append(_Toy(ctx, part, lend, unit, parts=parts))
+
+    def keyed(self, ctx, width):
+        if any(int(ctx.batch.plan.step) in toy.answered for toy in toys):
+            return None
+        return key(self, ctx, width)
+    with mock.patch.object(tiered.TieredStore, "__init__", made), mock.patch.object(Executor, "_graph_key", keyed):
+        yield toys
+
+
+def _stacks_mirrored(store) -> bool:
+    """The host mirror's empty stacks and map are the device's (an idle engine; F10's spares' owners, unmapped on the
+    device, stay mapped on the host)."""
+    from holon_std.tiered.tenancy import _spare_owners
+
+    n_empty, empty = store.n_empty.cpu().numpy(), store.empty.cpu().numpy()
+    mirror, device = store.residency, store.residency.device.cpu().numpy()
+    state = {"spare": store.state["spare"].cpu()} if "spare" in store.state else {}
+    spare = np.stack([_spare_owners(state, g, mirror.host[g], device[g]) for g in range(len(device))])
+    return np.array_equal(mirror.host[~spare], device[~spare]) and all(
+        len(mirror.empty[g]) == n_empty[g] and all((x == empty[g, :, j]).all() for j, x in enumerate(mirror.empty[g]))
+        for g in range(len(n_empty)))
+
+
+def _tenant_layout(store) -> None:
+    """D2's paired ranges: per class [cache | R | S] (the tail's class: then its tail), each block a contiguous run in
+    entry order a class, each entry one tail-class group's slot in every role (as many a group, ±1), R's pages within
+    R's runs."""
+    t, classes = store.tenancy, list(store.classes.values())
+    tail, n = store.tail
+    for k, c in enumerate(classes):
+        mine = np.sort(np.concatenate([t.slots[e][store.class_table[t.group[e]] == k] for e in range(len(t.slots))]))
+        if not len(mine):
+            continue
+        top = c.size - (n if k == tail else 0)
+        assert np.array_equal(mine, np.arange(top - len(mine), top)), k        # contiguous, at the cache's top
+        s = t.blocks[-1]
+        lent = np.concatenate([t.slots[e][store.class_table[t.group[e]] == k] for e in range(s.first, s.first + s.n)])
+        assert s.part is None and int(store.s_ends[k]) == lent.min()
+    groups = [g for g in range(len(store.layers)) if store.class_table[g, 0] == tail]
+    count = [int((t.group == g).sum()) for g in groups]       # round-robin over the tail's class's groups
+    assert max(count) - min(count) <= 1 and t.prepaid() == dict(zip(groups, count, strict=True))
+    for b in t.blocks:
+        assert (np.diff(b.needs) >= 0).all() and len(set(b.pages.tolist())) == len(b.pages)
+
+
+# §6's plants of the store's tenancy (docs/dev/v1-arena-tables.md) and what catches each: a grant leaving an expert
+# mapped its errors bit, S over R the structural check at the seed, a graphed step with pending ranges (GPU) the
+# store's assertion, the rest the invariants (`tenancy.DEBUG`; under overlap the next step's launch, the tenant's
+# check of its bytes, may come before the bad step's commit)
+TENANT_PLANTS = {"arena_hold_keeps_expert": "a grant left an expert mapped",
+                 "staging_over_r": "S's pages leave its runs",
+                 "staging_lend_unborrowed": "host mirror is not its device map and stack|page lost its bytes",
+                 "staging_down_pooled": "pool holds a held or lent tenant slot",
+                 "held_unfiltered": "its pool holds \\[",
+                 "lend_hidden": "one its class does not lend",
+                 "need_graphed": "pending tenant ranges it never applied"}
+
+
+@contextlib.contextmanager
+def _planted_tenancy(plant: str | None):
+    """Engines built inside: the tenancy's invariants checked every step (none planted, or a plant they catch); `plant`
+    planted, the serving inside must raise what catches it, at the plant's first bad step (the step a message names,
+    else the store's last launched) or the next launch's check — a layout's plant as the store is seeded, no step."""
+    from holon_judge import planted
+    from holon_std.tiered import tenancy
+
+    debug = plant not in ("arena_hold_keeps_expert", "staging_over_r", "need_graphed")
+    init, stores = tenancy.Tenancy.__init__, []
+
+    def made(self, store, ctx):
+        init(self, store, ctx)
+        stores.append(store)
+    with mock.patch.object(tenancy, "DEBUG", debug), mock.patch.object(tenancy.Tenancy, "__init__", made), \
+            planted.PLANTS[plant]() if plant else contextlib.nullcontext() as fired:
+        if plant is None:
+            yield
+            return
+        with pytest.raises((AssertionError, RuntimeError), match=TENANT_PLANTS[plant]) as caught:
+            yield
+    first, named = fired.get("first bad step"), re.search(r"step (\d+)", str(caught.value))
+    if first is None:                           # (a layout's plant: refused as it is seeded)
+        assert stores[-1]._step < 0, (plant, dict(fired))
+        return
+    at = int(named.group(1)) if named else stores[-1]._step
+    assert first <= at <= first + 1, (plant, dict(fired), at)

@@ -374,6 +374,105 @@ def qsa_dense_rows_skip() -> Iterator[None]:
 
 
 @contextlib.contextmanager
+def qsa_mirror(name: str) -> Iterator[None]:
+    """Streamed QSA's pooled-key mirror (docs/dev/v1-arena-tables.md D4, §6): `mirror_tag_ignores_generation` (a tag
+    whose unit matches passes whatever its generation: the ABA case, a unit reused, promoted or loaded keeps the
+    mirror's old bytes); `mirror_write_host_only` (`qsa_index@3` writes the host's pooled keys only, so the pages a
+    step begins are tagged but hold what they held); `mirror_window_short` (a grown partition asks its hosting store
+    for an entry less than its pages need, so its last pages are the store's to hand out); `mirror_epoch_ignored` (a
+    row whose host epoch moved is checked as if it had not: a graphed step checks only its new columns, so a slot's
+    next request, its prefix loaded into fresh units, keeps the old pages' tags and bytes below the last request's
+    columns). Reports how often it fired (the skipped refills that harm: for `mirror_epoch_ignored` each, its page's
+    tag left stale for the step to read; for `mirror_tag_ignores_generation` those whose bytes differ from the
+    host's, its tags rewritten)."""
+    from holon_std import tenants
+    from holon_std.mixers.qsa import mirror, units
+
+    fired = collections.Counter()
+    if name in ("mirror_tag_ignores_generation", "mirror_epoch_ignored"):
+        target, method = mirror.Mirror, "_check"
+        check = mirror.Mirror._check
+
+        def planted(self, slot, start, end, table, gens, epoch, full):
+            kept = self.tags.copy(), dict(self.rows), dict(self.counts)
+            due = check(self, slot, start, end, table, gens, epoch, full)   # the refills the rule finds …
+            self.tags[:], self.rows, self.counts = kept
+            if name == "mirror_epoch_ignored":                               # … skipped: the row's last epoch
+                epoch = self.rows[slot].epoch if slot in self.rows else epoch
+            else:                                                            # … skipped: ids compared only
+                now = gens[np.maximum(self.tags[:, 0], 0)].astype(np.int64)
+                stale = (self.tags[:, 0] >= 0) & (self.tags[:, 1] != now)
+                self.tags[stale, 1] = now[stale]
+            out = check(self, slot, start, end, table, gens, epoch, full)
+            host = self.ctx.state(self.spec.name, self.spec.layers[0])[1]
+            host = host.view(torch.uint8, (host.capacity, self.unit))
+            for unit, page in {tuple(p) for p in due.tolist()} - {tuple(p) for p in out.tolist()}:
+                fired["pages"] += (name == "mirror_epoch_ignored"         # harmful ones only: a tag left stale …
+                                   or not torch.equal(self.view[page].cpu(), host[unit].cpu()))  # … or wrong bytes
+            return out
+    elif name == "mirror_write_host_only":
+        target, method = units.QSA, "_write_index"
+        write = units.QSA._write_index
+
+        def planted(self, ik, ctx):
+            meta = ctx.meta("idx")
+            if not self.streamed:
+                return write(self, ik, ctx)
+            fired[_when()] += 1
+            table, meta.table = meta.table, torch.full_like(meta.table, -1)
+            try:
+                return write(self, ik, ctx)
+            finally:
+                meta.table = table
+    else:
+        target, method = mirror.Mirror, "need"
+        need = mirror.Mirror.need
+
+        def planted(self, plan):
+            out = need(self, plan)
+            grown = [i for i, p in enumerate(self.parts) if p.row is not None and out and i in out["hold"]
+                     and out["hold"][i]]
+            host = tenants.registry(self.ctx).host if grown else None
+            blocks = {b.part: b for b in host.tenancy.blocks if b.tenant is self.tenant} if host else {}
+            for i in grown:
+                full, nbytes = blocks[i].entries(out["hold"][i]), out["hold"][i]
+                while nbytes > 0 and blocks[i].entries(nbytes) == full:
+                    nbytes -= self.unit
+                fired["holds"] += 1
+                out["hold"][i] = nbytes
+            return out
+    with mock.patch.object(target, method, planted):
+        yield
+    print(f"plant {name} fired: {dict(fired)}", file=sys.stderr)
+
+
+@contextlib.contextmanager
+def refill_unjoined() -> Iterator[None]:
+    """Streamed QSA's mirror on a GPU (docs/dev/v1-arena-tables.md D4): a refill's copies issued behind a spin on the
+    copy stream, and its event dropped, so the group's first `qsa_index` waits for nothing and the step reads mirror
+    pages before they land. Bites only where nothing synchronizes the device between the planner and the forward (a
+    run with the §6 hook off). Reports how often it fired (refills of pages whose bytes differ from the host's)."""
+    from holon_std.mixers.qsa import mirror
+
+    fired, refill = collections.Counter(), mirror.Mirror.refill
+
+    def planted(self, pairs):
+        if self.stream is not None and len(pairs):
+            host = self.ctx.state(self.spec.name, self.spec.layers[0])[1]
+            host = host.view(torch.uint8, (host.capacity, self.unit))
+            units, pages = torch.as_tensor(pairs[:, 0]), torch.as_tensor(pairs[:, 1])
+            fired["refills"] += not torch.equal(self.view[pages].cpu(), host[units].cpu())
+            with self.stream:
+                torch.cuda._sleep(10_000_000_000)           # ≈ 6 s at the A5000's clock: past a 4K chunk's forward
+            refill(self, pairs)
+            return None
+        return refill(self, pairs)
+    with mock.patch.object(mirror.Mirror, "refill", planted):
+        yield
+    print(f"plant refill_unjoined fired: {dict(fired)}", file=sys.stderr)
+
+
+@contextlib.contextmanager
 def qsa_pool_rope_last() -> Iterator[None]:
     """QSA (docs/dev/v1-flash-next.md §6.3): every pooled key rotated at its block's last position ratio·b + ratio − 1,
     not
@@ -2985,22 +3084,24 @@ def readahead_wait_after_tiered() -> Iterator[collections.Counter]:
 
 @contextlib.contextmanager
 def readahead_slot_reused() -> Iterator[collections.Counter]:
-    """D8g: layer g + DEPTH's read-ahead set (layer g's set's rows) requested as layer g's lists come back, before its
-    hits' copies from those rows ran."""
+    """D8g: layer g + DEPTH's read-ahead set (layer g's set's rows) requested as layer g's lists come back, and waited
+    before its hits' copies from those rows run (on the control stream they follow): the rows are overwritten first on
+    any file system and load, not only where the I/O worker lands them within a copy's delay."""
     from holon_std.tiered import store as tiered
     from holon_std.tiered.resolver import _Beside
 
     fired, early = collections.Counter(), set()
 
-    def load(f):
-        def run(self):
-            fresh, parts = self.parts is None, f(self)
+    def start(f):
+        def run(self, p):
             s, g = self.store, self.resolver.group
-            if fresh and s._ahead and g + tiered.DEPTH < s.borrowing_groups and self.lists["n_hit"].max() > 0:
+            if (p == 0 and self.parts is None and s._ahead and g + tiered.DEPTH < s.borrowing_groups
+                    and self.lists["n_hit"].max() > 0):        # (a fresh call's first copies, `load`'s)
                 fired["calls"] += 1
                 s.read_ahead(g + tiered.DEPTH)
+                s.io.wait(s.ahead_slots[g + tiered.DEPTH])
                 early.add((s.step, g + tiered.DEPTH))
-            return parts
+            return f(self, p)
         return run
 
     def read_ahead(f):
@@ -3008,7 +3109,7 @@ def readahead_slot_reused() -> Iterator[collections.Counter]:
             if (self.step, g) not in early:
                 return f(self, g)
         return run
-    with _beside_patched({(_Beside, "load"): load, (tiered.TieredStore, "read_ahead"): read_ahead}, fired):
+    with _beside_patched({(_Beside, "start"): start, (tiered.TieredStore, "read_ahead"): read_ahead}, fired):
         yield fired
 
 
@@ -3039,8 +3140,8 @@ def spare_lent_outside_tail() -> Iterator[collections.Counter]:
 
     lend, fired = tiered.TieredStore.lend, collections.Counter()
 
-    def planted(self, need, call=1):
-        picked = lend(self, need, call)
+    def planted(self, need, call=1, residency=None):
+        picked = lend(self, need, call, residency)
         spare = self.state.get("spare")
         if spare is None:
             return picked
@@ -3092,6 +3193,237 @@ def tail_unmap_undone() -> Iterator[None]:
     with mock.patch.object(tiered.TieredStore, "lend_tail", planted):
         yield
     print(f"plant tail-unmap-undone fired: { {k: int(v) for k, v in fired.items()} }", file=sys.stderr)
+
+
+# The tenancy's plants (docs/dev/v1-arena-tables.md §6) yield their counts, the first step each did harm at ("first
+# bad step": a test checks it is the step caught, or the next launch's)
+
+
+@contextlib.contextmanager
+def arena_hold_keeps_expert() -> Iterator[collections.Counter]:
+    """docs/dev/v1-arena-tables.md §6: a grown hold leaves one occupant of its range mapped — the grant's `lend_range`
+    misses its first pick —, so the tenant writes over an expert's slots (the grant's errors bit must stop the step at
+    its commit). Reports the grants."""
+    from holon_std.tiered import tenancy
+
+    grant, fired = tenancy.Tenancy._grant, collections.Counter()
+
+    def planted(self, lo, hi):
+        resolve = self.store.resolvers[0].resolve
+        lend_range = resolve.lend_range
+
+        def missing_one(*args, **kw):
+            picked = lend_range(*args, **kw)
+            if picked.any():
+                fired.setdefault("first bad step", self.store._step)
+            return picked & (picked.reshape(-1).cumsum(0).view_as(picked) != 1)
+        resolve.lend_range = missing_one
+        try:
+            grant(self, lo, hi)
+        finally:
+            del resolve.lend_range
+        fired["grants"] += 1
+    with mock.patch.object(tenancy.Tenancy, "_grant", planted):
+        yield fired
+    print(f"plant arena_hold_keeps_expert fired: {dict(fired)}", file=sys.stderr)
+
+
+@contextlib.contextmanager
+def staging_lend_unborrowed() -> Iterator[collections.Counter]:
+    """D6: a step lending a tenant S and borrowing nothing else (mode None) leaves the empty stacks visible — no
+    `begin()` hiding them —: its admissions pop S's empty entries the tenant writes, and `_give_back` stacks the slots
+    over them (harm: a step whose admissions popped). Reports the steps."""
+    from holon_std.tiered.ring import Lent
+
+    begin, give_back, fired = Lent.begin, Lent._give_back, collections.Counter()
+
+    def planted(self):
+        begin(self)
+        if self.mode is None and self.lends is not None:
+            self.store.n_empty.copy_(self.store.n_before)              # the stacks not hidden for the step
+            fired["steps"] += 1
+
+    def given_back(self):
+        s = self.store
+        if self.mode is None and self.lends is not None and bool((s.n_empty < s.n_before).any()):
+            fired.setdefault("first bad step", s._step)
+        give_back(self)
+    with mock.patch.object(Lent, "begin", planted), mock.patch.object(Lent, "_give_back", given_back):
+        yield fired
+    print(f"plant staging_lend_unborrowed fired: {dict(fired)}", file=sys.stderr)
+
+
+@contextlib.contextmanager
+def staging_over_r() -> Iterator[collections.Counter]:
+    """D2: S overlaps R by one unit — S's first unit is the first page of the first partition's —, so a step's
+    staging would overwrite a held page (§6's structural check must refuse the layout as it is seeded: no step).
+    Reports the layouts."""
+    from holon_std.tiered import tenancy
+
+    layout, fired = tenancy.Tenancy.layout, collections.Counter()
+
+    def planted(self, seed, free):
+        placed = layout(self, seed, free)
+        first = next(b for b in self.blocks if b.part is not None)
+        lent = next((b for b in self.blocks if b.part is None), None)
+        if lent is not None and len(lent.pages):
+            over = first.pages[0] * first.unit // lent.unit
+            lent.pages = np.concatenate([[over], lent.pages[:-1]]).astype(np.int64)
+            fired["layouts"] += 1
+        return placed
+    with mock.patch.object(tenancy.Tenancy, "layout", planted):
+        yield fired
+    print(f"plant staging_over_r fired: {dict(fired)}", file=sys.stderr)
+
+
+@contextlib.contextmanager
+def staging_down_pooled() -> Iterator[collections.Counter]:
+    """D6: a step lending S holes only the tail's class at S's range (the down classes' S lendable), so its pool hands
+    S's down slots to the ring and staging (harm: a step pooling one). Reports the layouts."""
+    from holon_std.tiered import tenancy
+    from holon_std.tiered.ring import Lent
+
+    layout, pool_, fired, base = tenancy.Tenancy.layout, Lent._pool, collections.Counter(), {}
+
+    def planted(self, seed, free):
+        placed = layout(self, seed, free)
+        s = self.store
+        base[s] = s.s_ends, s.s_tops.clone()
+        s.s_tops = torch.where(torch.arange(len(s.classes), device=s.s_ends.device) == s.tail[0], s.s_tops, s.s_ends)
+        fired["layouts"] += 1
+        return placed
+
+    def pooled(self, *args):
+        pool_(self, *args)
+        s = self.store
+        if self.lends is not None and self.mode is not None and s in base:
+            pool, (lo, hi) = s.pool[:, :-1], base[s]
+            if bool(((pool >= lo[:, None]) & (pool < hi[:, None])).any()):
+                fired.setdefault("first bad step", s._step)
+    with mock.patch.object(tenancy.Tenancy, "layout", planted), mock.patch.object(Lent, "_pool", pooled):
+        yield fired
+    print(f"plant staging_down_pooled fired: {dict(fired)}", file=sys.stderr)
+
+
+@contextlib.contextmanager
+def held_unfiltered() -> Iterator[collections.Counter]:
+    """D6: a step lending S counts its held slots from every slot it found or lent — S's (call 0's lent entries) and
+    the step's tail's included —, more than its pool holds: its stage lists run past the pool (harm: a count that
+    differs). Reports the steps."""
+    from holon_std.tiered.ring import Lent
+
+    held, fired = Lent._held, collections.Counter()
+
+    def unfiltered(count):
+        def planted(self, *args):
+            if self.lends is None:
+                return count(self, *args)
+            right, end, hole = count(self, *args), self.end, self.hole
+            self.end, self.hole = torch.full_like(end, 1 << 30), None
+            try:
+                wrong = count(self, *args)
+            finally:
+                self.end, self.hole = end, hole
+            fired["counts"] += 1
+            if not torch.equal(right, wrong):
+                fired.setdefault("first bad step", self.store._step)
+            return wrong
+        return planted
+    with mock.patch.object(Lent, "_held", unfiltered(held)):
+        yield fired
+    print(f"plant held_unfiltered fired: {dict(fired)}", file=sys.stderr)
+
+
+@contextlib.contextmanager
+def coldest_hidden() -> Iterator[collections.Counter]:
+    """Not a fault: an order a policy can reach (its heat moves with admission timing) — in each step lending S, the
+    residents with a slot the step does not lend (S's unlent entries') rank coldest for the step's rounds (the
+    policy's heat lowest, restored after). Reports the steps."""
+    from holon_std.tiered.ring import Lent
+
+    begin, fired = Lent.begin, collections.Counter()
+
+    def ordered(self):
+        s = self.store
+        heat = s.state.get(getattr(s.policy, "heat", None) or "")
+        if self.lends is None or self.mode is None or heat is None:
+            return begin(self)
+        res, saved = s.residency.device, heat.clone()
+        heat.masked_fill_(((res >= 0) & ~self.lendable(res, s._class_index[:, None, :])).any(-1), -1)
+        fired["steps"] += 1
+        fired["tail steps"] += self.tail is not None
+        try:
+            begin(self)
+        finally:
+            heat.copy_(saved)
+    with mock.patch.object(Lent, "begin", ordered):
+        yield fired
+
+
+@contextlib.contextmanager
+def lend_hidden() -> Iterator[collections.Counter]:
+    """D6: a step lending S lets its rounds pick S's residents (the term dropped: `lend` sees the whole map), counted
+    but not pooled — the pool short of what the step holds, its staging past the pool —; under `coldest_hidden`'s
+    order, so it bites (harm: a round's pick the step does not lend). Reports the steps."""
+    from holon_std.tiered.ring import Lent
+
+    pool, fired = Lent._pool, collections.Counter()
+
+    def pooled(self, res, classes):
+        s, n = self.store, self.store.borrowing_groups
+        if self.lends is not None:
+            fired["steps"] += 1
+            ok = self.lendable(s.lent_slots[:n], s._class_index[:n][:, None, :])
+            if bool(((s.lent_call[:n] >= 1)[..., None] & ~ok).any()):
+                fired.setdefault("first bad step", s._step)
+        return pool(self, res, classes)
+    with mock.patch.object(Lent, "_hidden", lambda self, res, classes: torch.zeros_like(res[..., :1], dtype=bool)), \
+            mock.patch.object(Lent, "_pool", pooled), coldest_hidden():
+        yield fired
+    print(f"plant lend_hidden fired: {dict(fired)}", file=sys.stderr)
+
+
+@contextlib.contextmanager
+def need_graphed() -> Iterator[collections.Counter]:
+    """D3: a decode step whose `need` returned a return keeps its graph key — the tenant forgets it answered (its
+    `answered` steps, the obligation's carry) —, so a graph replays it and its pending ranges are never applied (the
+    store's pending-range assertion must fire at its commit). Reports the steps."""
+    from holon_std.tiered import tenancy
+
+    pull, fired = tenancy.Tenancy.pull, collections.Counter()
+
+    def planted(self, step):
+        lend = pull(self, step)
+        if bool((step.n_query == 1).all()):
+            for b, *_ in self.pending.get(step.step, ([],))[0]:
+                getattr(b.tenant.need, "__self__", None).answered.discard(step.step)
+                fired["steps"] += 1
+                fired.setdefault("first bad step", int(step.step))
+        return lend
+    with mock.patch.object(tenancy.Tenancy, "pull", planted):
+        yield fired
+    print(f"plant need_graphed fired: {dict(fired)}", file=sys.stderr)
+
+
+@contextlib.contextmanager
+def partition_missing() -> Iterator[None]:
+    """D4: a selecting row is left without its mirror partition (the partition freed after the row took it), which
+    must raise QSA's assertion naming the row, never a read. Reports the rows."""
+    from holon_std.mixers.qsa import mirror
+
+    need, fired = mirror.Mirror.need, collections.Counter()
+
+    def planted(self, plan):
+        out = need(self, plan)
+        for p in self.parts:
+            if p.row is not None:
+                p.row = None
+                fired["rows"] += 1
+                break
+        return out
+    with mock.patch.object(mirror.Mirror, "need", planted):
+        yield
+    print(f"plant partition_missing fired: {dict(fired)}", file=sys.stderr)
 
 
 @contextlib.contextmanager
@@ -3715,6 +4047,11 @@ PLANTS: dict[str, Callable[[], contextlib.AbstractContextManager[None]]] = {
     "tail_down_not_compacted": tail_down_not_compacted, "compaction_map_stale": compaction_map_stale,
     "compaction_return_wrong_layer": compaction_return_wrong_layer, "compaction_beside_moves": compaction_beside_moves,
     "loan_range_overlap": loan_range_overlap,
+    # Tenants in the arena (docs/dev/v1-arena-tables.md §6): the store's holds, lends and counts, QSA's partitions
+    "arena_hold_keeps_expert": arena_hold_keeps_expert, "staging_lend_unborrowed": staging_lend_unborrowed,
+    "staging_over_r": staging_over_r, "staging_down_pooled": staging_down_pooled, "held_unfiltered": held_unfiltered,
+    "lend_hidden": lend_hidden,
+    "need_graphed": need_graphed, "partition_missing": partition_missing,
     # D8s: a staging step's rounds through fixed slots
     "round_slots_reused_early": round_slots_reused_early, "round_slot_shared": round_slot_shared,
     "part_one_role": part_one_role, "spare_lent_outside_tail": spare_lent_outside_tail,
@@ -3740,6 +4077,9 @@ PLANTS: dict[str, Callable[[], contextlib.AbstractContextManager[None]]] = {
     "qsa_meta_off_by_one": qsa_meta_off_by_one, "qsa_dense_rows_skip": qsa_dense_rows_skip,
     **{name: functools.partial(qsa_dma, name) for name in ("dma_last_run_kv", "dma_last_run_raw", "dma_no_part",
                                                          "dma_no_raw_gather")},
+    **{name: functools.partial(qsa_mirror, name) for name in ("mirror_tag_ignores_generation", "mirror_epoch_ignored",
+                                                            "mirror_write_host_only", "mirror_window_short")},
+    "refill_unjoined": refill_unjoined,
     # Qwen4-35B-A3B's merged layouts (docs/dev/v1-qwen4-35b.md §4): the LCm tiny model's CPU tests
     "gdn_ba_swapped": gdn_ba_swapped, "gdn_z_heads_untiled": gdn_z_heads_untiled,
     "mtp_eh_halves_swapped": mtp_eh_halves_swapped,

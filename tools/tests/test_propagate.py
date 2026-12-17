@@ -10,6 +10,7 @@ from holon.api import Binding, Fingerprint, Lock, Plan, UnitPin
 from holon.core import plans
 from holon.core.engine import EngineConfig
 from holon.core.memory import Ledger
+from holon.core.plugins import PluginSet
 from holon_judge import golden
 from holon_judge.snapshot import Snapshot
 from holon_tools import locks, propagate
@@ -182,7 +183,7 @@ def test_a_lock_records_how_it_was_judged_and_an_advance_inherits_it(tmp_path, c
     assert locks.judged_of(bare) is None and plans.read(bare).plan.units["kern"].src == "cccc"
 
 
-def test_snapshot_engines_share_one_pool_size(monkeypatch):
+def test_snapshot_engines_share_one_pool_size(monkeypatch, capsys):
     # Pool sizes set the schedule a trace records: every snapshot engine gets the first one's pools (a later build would
     # measure less free memory), or those of the lock's stored snapshot (recorded in another process). A host pool has
     # its own budget: it is no device memory to pass on.
@@ -222,12 +223,29 @@ def test_snapshot_engines_share_one_pool_size(monkeypatch):
         propagate.EngineChecks(EngineConfig(model="m"), [], None).snapshot()
     monkeypatch.setattr(propagate, "Engine", Measuring)
     # a deployment that lends its step-peak loan measures every engine's pools (its loan, and the activation_loan@1
-    # site a real start selects, come from that profile)
+    # site a real start selects, come from that profile), and records what each measured, not the figure carried in
     for lend in ("on", "require"):
         lent = EngineConfig(model="m", plugin_options={"moe.lend_peak": lend})
         checks = propagate.EngineChecks(lent, [], None, pool_bytes=990)
-        checks.snapshot(), checks.snapshot()
+        snaps = checks.snapshot(), checks.snapshot()
         assert built[-2:] == [None, None], lend
+        assert [s.meta["pool_bytes"] for s in snaps] == [1000 - 10 * (len(built) - 2), 1000 - 10 * (len(built) - 1)]
+    # On a GPU a snapshot records the headroom at the trace's peak, logged under 0.5 GiB (docs/dev/v1-arena-tables.md
+    # D11)
+    class OnGpu(Measuring):
+        def __init__(self, config):
+            super().__init__(config)
+            self.ledger.device = torch.device("cuda")
+    monkeypatch.setattr(propagate, "Engine", OnGpu)
+    monkeypatch.setattr(propagate.platform, "free_memory", lambda device: 5 << 28)
+    monkeypatch.setattr(propagate.platform, "peak_memory", lambda device, fn: fn() or 1 << 30)
+    assert propagate.EngineChecks(EngineConfig(model="m"), [], None, 990).snapshot().meta["headroom_gib"] == 0.25
+    assert "0.25 GiB free at the trace's peak, under 0.5 (pools 0.00 GiB); recorded only" in capsys.readouterr().out
+    # a deployment that sizes its own pools logs those, not the figure carried in (GLM's RTX 5090: 18.lock's 22.64 GiB)
+    monkeypatch.setattr(Ledger, "device_bytes", lambda self: 3 << 30)
+    lent = EngineConfig(model="m", plugin_options={"moe.lend_peak": "on"})
+    assert propagate.EngineChecks(lent, [], None, 22 << 30).snapshot().meta["pool_bytes"] == 3 << 30
+    assert "(pools 3.00 GiB); recorded only" in capsys.readouterr().out
 
 
 def test_from_refuses_a_planned_setting_and_supersedes_needs_a_new_model(tiny_checkpoint, tmp_path):
@@ -343,8 +361,9 @@ def test_cli_on_cpu(tiny_checkpoint, tiny_prompts, tiny_prompts_file, cpu_flags,
     assert run(home, "--verify") == 0                           # the lock checked from here, trace and all
     assert "verify: identical" in capsys.readouterr().out
     assert run(home, max_step_tokens=8) == 2                    # a settings change is a checked change
-    assert "engine:max_step_tokens: 16 -> 8" in capsys.readouterr().out
-    assert pools[-1] == 4 << 20                                 # on the lock's own class: its stored pools
+    out = capsys.readouterr().out
+    assert "engine:max_step_tokens: 16 -> 8" in out
+    assert pools[-1] is None and "pools measured: the stored snapshot's were sized at other" in out   # its steps'
     assert len(list(home.rglob("*.lock"))) == 1
 
     # Another class's lock, verified here: the trace is byte-identical, so no L2, but a new class needs an approval.
@@ -362,6 +381,32 @@ def test_cli_on_cpu(tiny_checkpoint, tiny_prompts, tiny_prompts_file, cpu_flags,
     assert pools[-1] is None                                    # another class's pools may not fit here: measured
     assert run(away, "--approve") == 0
     assert plans.newest(away, lock.plan.model_id, lock.plan.fingerprint_class).snapshot == lock.snapshot
+
+    def stopped(*a):                                            # the pools decided; no engine built
+        pools.append(a[3])
+        raise SystemExit("stopped")
+    monkeypatch.setattr(propagate, "EngineChecks", stopped)
+    with pytest.raises(SystemExit, match="stopped"):
+        run(home, max_model_len=256)                            # the lock's class, another context: measured
+    assert pools[-1] is None and "sized at other settings" in capsys.readouterr().out
+    # a stored file from before its pools' settings were recorded: taken at the lock's context, as before otherwise
+    stored = propagate.snapshot_path(home, lock.plan, lock.snapshot)
+    old = Snapshot.load(stored)
+    assert old.meta.pop("pools_at") == {"max_model_len": 128, "max_seqs": 4, "max_step_tokens": 16, "page_size": 4}
+    old.save(stored)
+    for engine, carried in (({"max_model_len": 256}, None), ({"max_step_tokens": 8}, 4 << 20)):
+        with pytest.raises(SystemExit, match="stopped"):
+            run(home, **engine)
+        assert pools[-1] == carried, engine
+    with pytest.raises(SystemExit, match="stopped"):
+        run(home, plugin_options="mtp.vocab_min=2")             # the lock's class, another drafting: measured
+    assert pools[-1] is None and "the drafting differs" in capsys.readouterr().out
+    by_slot = PluginSet.by_slot                                 # no draft policy installed: no drafting either way
+    monkeypatch.setattr(PluginSet, "by_slot", lambda self, slot: iter(()) if slot == "draft_policy" else
+                        by_slot(self, slot))
+    with pytest.raises(SystemExit, match="stopped"):
+        run(home, max_draft_tokens=3)
+    assert pools[-1] == 4 << 20
 
 
 @pytest.mark.slow

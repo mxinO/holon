@@ -36,7 +36,7 @@ from typing import Any, Protocol
 
 import torch
 from holon.api import Binding, Fingerprint, Lock, Plan, UnitPin, canonical_hash
-from holon.core import plans
+from holon.core import plans, platform
 from holon.core.engine import Engine, EngineConfig
 from holon.core.plugins import Installed, discover
 from holon_judge import reference, snapshot
@@ -50,6 +50,8 @@ from . import locks
 
 PROMPTS = pathlib.Path(__file__).resolve().parents[2] / "judge" / "prompts"
 GOLDENS = PROMPTS.parent / "goldens"
+HEADROOM = 0.5           # GiB free at a snapshot trace's peak below which it is logged (D11 F2)
+POOL_SETTINGS = ("max_model_len", "max_seqs", "max_step_tokens", "page_size")   # what sizes a snapshot's pools
 
 
 @dataclasses.dataclass(frozen=True)
@@ -192,7 +194,10 @@ class EngineChecks:
     Every snapshot engine gets the same state pools — they set admission and preemption, so the schedule the trace
     records: `pool_bytes` (the lock's stored snapshot records the bytes its pools took) or else the bytes the first
     engine's measured pools took. Engines built one after another measure different free memory (a predecessor's
-    cached blocks, the process's own growth, another session's load); an explicit `config.state_memory` wins."""
+    cached blocks, the process's own growth, another session's load); an explicit `config.state_memory` wins.
+
+    On a GPU each snapshot records `headroom_gib` (unhashed meta): the memory free beside its pools less the trace's
+    peak, logged under HEADROOM (docs/dev/v1-arena-tables.md D11)."""
 
     def __init__(self, config: EngineConfig, trace: list[Request], l2: L2Inputs | None,
                  pool_bytes: int | None = None, model_id: str | None = None,
@@ -210,7 +215,17 @@ class EngineChecks:
     def snapshot(self) -> Snapshot:
         engine, self._built = self._built, None       # the plan's engine runs the first trace: one build fewer
         engine = engine or self._pinned()
-        snap = snapshot.record(engine, self.trace, {"trace": canonical_hash(self.trace), "pool_bytes": self.pool_bytes})
+        meta = {"trace": canonical_hash(self.trace), "pool_bytes": self.pool_bytes, "pools_at": pools_at(self.config)}
+        device = engine.ledger.device
+        if device.type != "cuda":
+            snap = snapshot.record(engine, self.trace, meta)
+        else:
+            free, runs = platform.free_memory(device), []
+            peak = platform.peak_memory(device, lambda: runs.append(snapshot.record(engine, self.trace, meta)))
+            snap = dataclasses.replace(runs[0], meta=runs[0].meta | {"headroom_gib": round((free - peak) / 2**30, 3)})
+            if snap.meta["headroom_gib"] < HEADROOM:
+                print(f"snapshot: {snap.meta['headroom_gib']} GiB free at the trace's peak, under {HEADROOM} (pools "
+                      f"{self.pool_bytes / 2**30:.2f} GiB); recorded only")
         _no_overflow(engine)
         return snap
 
@@ -218,11 +233,12 @@ class EngineChecks:
         """An engine on the pinned pools — unless the deployment lends its steps their activations (`moe.lend_peak`
         on or require): an explicit budget skips the startup profile the loan is measured from (and the
         `activation_loan@1` site a real start selects, so the lock would lack it), so such an engine measures its own
-        pools (closed predecessors leave it the same free memory)."""
+        pools (closed predecessors leave it the same free memory), and its snapshots record those, not a carried
+        figure it did not use."""
         measures = self.config.plugin_options.get("moe.lend_peak") in ("on", "require")
         engine = self._fresh(dataclasses.replace(self.config, state_memory=self.config.state_memory or
                                                  (None if measures else self.pool_bytes)))
-        if self.pool_bytes is None:
+        if self.pool_bytes is None or measures:
             self.pool_bytes = engine.ledger.device_bytes()
         return engine
 
@@ -291,6 +307,12 @@ def _no_overflow(engine: Engine) -> None:
         if getattr(o, "loan_overflows", 0):
             raise RuntimeError(f"{name}: {o.loan_overflows} check steps overflowed their activation loan, by up to "
                                f"{o.loan_overflow_most / 2**20:.0f} MiB: raise moe.loan_fixed_mib; no lock is written")
+
+
+def pools_at(config: EngineConfig) -> dict:
+    """The settings a snapshot's pools were sized at (`POOL_SETTINGS`), stored beside `pool_bytes`: another tune
+    carries them only to the same."""
+    return {k: getattr(config, k) for k in POOL_SETTINGS}
 
 
 def snapshot_path(plans_dir: str | pathlib.Path, plan: Plan, digest: str) -> pathlib.Path:

@@ -204,8 +204,8 @@ class LinearExperts:
     def _decode(self, parts, experts) -> torch.Tensor:
         """The f32 weights [len(experts), out, in] of `experts`."""
         q, n = self.quantized, len(next(iter(parts.values())))
-        if q.ggml is not None:
-            return torch.stack([q._dequantize({"blocks": parts["blocks"][e]}) for e in experts])
+        if q.ggml is not None:                          # (one call for all: gguf-py's row loop, not ours per expert)
+            return q._dequantize({"blocks": parts["blocks"][list(experts)]})
         units = moe.expert_parts(parts, n, merged=self.glu == "swiglu")
         return torch.stack([torch.cat([hf.dequantize(q.elem, u) for u in units[e]]) for e in experts])
 
@@ -466,8 +466,10 @@ class QsaIndex:
                  eps: float, dtype: str) -> None:
         self.ratio, self.eps = ratio, eps
 
-    def __call__(self, k, raw, pooled, table, seq, positions, weight, cos_sin, raw_table=None):   # @2 (@1: none)
-        qsa.qsa_index(k, raw, pooled, table, seq, positions, weight, cos_sin, self.ratio, self.eps, raw_table)
+    def __call__(self, k, raw, pooled, table, seq, positions, weight, cos_sin, raw_table=None, mirror=None,
+                 mirror_table=None):                                     # @3 (@2: no mirror; @1: no raw_table)
+        qsa.qsa_index(k, raw, pooled, table, seq, positions, weight, cos_sin, self.ratio, self.eps, raw_table, mirror,
+                      mirror_table)
 
 
 class QsaSelect:

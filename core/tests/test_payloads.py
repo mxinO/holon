@@ -606,7 +606,7 @@ def test_when_only_gated_requests_are_left_the_earliest_due_runs():
 # -- host-placed paged state and row epochs (docs/dev/v1-long-context.md D3) -------------------------------------------
 def _upload(state, up):
     """One step's table and epoch uploads through `up` (one of the executor's two, on the CPU): the epochs the step's
-    `Pages` read on the device, and how many values each staged field took."""
+    `Pages` read on the device, how many values each staged field took, and the `Pages`."""
     staged, put = {}, up.put
 
     def counted(name, values):
@@ -617,7 +617,30 @@ def _upload(state, up):
     pages = state.pages(host_plan(1, *[np.zeros(0, np.int32)] * 4, np.zeros(0, np.int64)), up)
     up.end()
     del up.put
-    return next(iter(pages.values())).epoch.tolist(), staged
+    return next(iter(pages.values())).epoch.tolist(), staged, next(iter(pages.values()))
+
+
+class _Mirror:
+    """A toy planner keeping a copy of each row's units (docs/dev/v1-arena-tables.md D9 b): it rechecks a row only
+    where its host epoch moved, and of its units refreshes those whose tag (the unit's generation when copied) differs
+    from the unit's generation now. What it refreshed, per check."""
+
+    def __init__(self, kv):
+        self.kv, self.copy, self.tags, self.seen = kv, {}, {}, {}
+
+    def check(self, pages, slot, n):
+        if pages.host_epoch[slot] == self.seen.get(slot):
+            return []
+        self.seen[slot] = pages.host_epoch[slot]
+        stale = [int(u) for u in pages.host_table[slot, :-(-n // PAGE)] if self.tags.get(u) != pages.generations[u]]
+        for u in stale:
+            self.copy[u], self.tags[u] = self.kv.units()[0, u].clone(), pages.generations[u]
+        return stale
+
+    def holds(self, state, seq, n):
+        """Its copies of `seq`'s first n tokens' units are what they hold."""
+        units = state.held[seq.slot]["kv"][:-(-n // PAGE)]
+        return all(torch.equal(self.copy[u], self.kv.units()[0, u]) for u in units)
 
 
 @pytest.mark.parametrize("bound, rows, host_memory, units", [
@@ -698,11 +721,46 @@ def test_host_placed_paged_state_is_pinned_at_each_materialize_to_what_device_co
     assert read == [list(range(1, 30))] * 2
 
 
+def test_host_placed_paged_state_with_no_device_paged_pool_holds_the_paged_floor():
+    """Where no device paged pool bounds it, host-placed paged state holds the paged floor (one request's tokens by
+    default), not max_seqs × max_model_len (docs/dev/v1-arena-tables.md D9 a); its units' generations stay monotonic
+    across a materialize."""
+    ledger = Ledger(torch.device("cpu"), rows=(MAX_LEN,), block=EVERY, max_tokens=SLOTS * MAX_LEN,
+                    paged_min_tokens=MAX_LEN)
+    far = ledger.request("state.far", unit_bytes=8, min_units=ledger.paged_units(PAGE), tokens_per_unit=PAGE,
+                         null_unit=True, host=True, mapped=True)
+    ledger.materialize(None)
+    far.alloc(3)
+    top = int(far.gen.max())
+    ledger.materialize(1000)
+    assert far.capacity == MAX_LEN // PAGE + 1 and far.gen.min() > top
+
+
+def test_host_placed_paged_state_never_outnumbers_a_device_paged_pool_keyed_by_it():
+    """Where a device paged pool bounds it, H is that pool's tokens rounded down to the prefix block, so a plugin pool
+    keyed by the host's units (one page a unit: QSA's own mirror pool) has a page for every real host unit whatever its
+    tokens, under the paged floor too (`clamp_context` serves what the pools hold); a device paged pool's least is its
+    rows in whole blocks, so at its least H holds them."""
+    for rows, units, floor in ((4096, 257, 16), (4096, 1001, 16), (4096, 260, 16), (4096, 257, 4100),
+                               (4100, 260, 4100)):
+        ledger = Ledger(torch.device("cpu"), rows=(rows,), block=64, max_tokens=1 << 20, paged_min_tokens=floor)
+        own = ledger.plugin_pool("own", unit_bytes=64, tokens_per_unit=16)
+        host = ledger.request("state.idx", unit_bytes=8, min_units=ledger.paged_units(16), tokens_per_unit=16,
+                              null_unit=True, host=True, mapped=True)
+        ledger.materialize(None)
+        assert own.min_units == -(-rows // 64) * 4, own.min_units
+        ledger.materialize(units * 64 + 10)
+        assert own.capacity == units and host.capacity - 1 == units // 4 * 4, (own.capacity, host.capacity)
+
+
 def test_a_rows_epoch_changes_where_the_core_may_load_under_it_and_reaches_the_device_whichever_uploader():
     """A row's epoch changes at every materialize, on its slot's next request, on a publish that swaps its columns and
     on a promote into place — the last without a table write —, and on nothing else; a bump reaches the device through
     the step that follows, whichever of the executor's two uploaders the steps after it take. Tables upload only
-    the entries written since the last upload."""
+    the entries written since the last upload. A unit's generation (`Pages.generations`, beside the host epochs,
+    `Pages.host_epoch`) moves where it gets a new owner or a promote loads into it, so a toy planner copying units
+    refreshes exactly those: none for columns swapped onto units it holds, a reused id (ABA), the units promoted into
+    place."""
     from holon.core.inputs import Uploader
 
     state, ledger, deferred, tier = _tiered()
@@ -710,10 +768,18 @@ def test_a_rows_epoch_changes_where_the_core_may_load_under_it_and_reaches_the_d
     state.reset_padding()
     assert _upload(state, big)[0] == _upload(state, small)[0] == [1] * (SLOTS + 1)
     a, b = _admit(state, range(1, 18)), _admit(state, range(1, 18))       # slots 0 and 1, the same prompt
-    assert _upload(state, small) == ([1] * (SLOTS + 1), {"kv.table.data": 10, "kv.table.index": 10})   # appends only
+    assert _upload(state, small)[:2] == ([1] * (SLOTS + 1), {"kv.table.data": 10, "kv.table.index": 10})
+    mirror = _Mirror(ledger.pool("state.kv"))
     _run_through(state, ledger, a, 16)
+    pages = _upload(state, small)[2]
+    assert len(mirror.check(pages, a.slot, 16)) == 4 and mirror.holds(state, a, 16)
+    assert not mirror.check(pages, a.slot, 16)                              # its epoch did not move
     _run_through(state, ledger, b, 8)                        # its block 0 takes a's units: its columns swapped
-    assert _upload(state, big) == ([1, 2, 1, 1], {"pages.epoch": 4, "kv.table.data": 2, "kv.table.index": 2})
+    epochs, staged, pages = _upload(state, big)
+    assert (epochs, staged) == ([1, 2, 1, 1], {"pages.epoch": 4, "kv.table.data": 2, "kv.table.index": 2})
+    assert not pages.host_epoch.flags.writeable and not pages.generations.flags.writeable
+    assert mirror.check(pages, b.slot, 8) == [] and mirror.holds(state, b, 8)          # rechecked: a's units, kept
+    tagged = set(mirror.tags)
     state.release(a)
     state.release(b)
     assert _upload(state, small)[0] == [2, 3, 1, 1]
@@ -722,6 +788,13 @@ def test_a_rows_epoch_changes_where_the_core_may_load_under_it_and_reaches_the_d
     tier._evict((second, "toy"))                             # without the payload at 16 …
     state.index.poll()
     c = _admit(state, range(1, 18))                          # … slot 1 again: block 0 promoted into free units
-    assert c.slot == 1 and c.num_computed == EVERY and _upload(state, small)[0] == [2, 3, 1, 1]
+    epochs, _, pages = _upload(state, small)
+    assert c.slot == 1 and c.num_computed == EVERY and epochs == [2, 3, 1, 1]
+    deferred.drain()
+    refreshed = mirror.check(pages, c.slot, 16)              # every unit new to it, reused ids (ABA) included
+    assert refreshed == state.held[c.slot]["kv"][:4] and set(refreshed[:2]) & tagged and mirror.holds(state, c, 16)
     _run_through(state, ledger, c, 16, mark=200)             # block 1 recomputed: promoted into place
-    assert _upload(state, small) == ([2, 4, 1, 1], {"pages.epoch": 4})
+    epochs, staged, pages = _upload(state, small)
+    assert (epochs, staged) == ([2, 4, 1, 1], {"pages.epoch": 4})
+    deferred.drain()
+    assert mirror.check(pages, c.slot, 16) == state.held[c.slot]["kv"][2:4] and mirror.holds(state, c, 16)

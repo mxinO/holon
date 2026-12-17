@@ -334,7 +334,8 @@ def _random(rng, name: str, dims: tuple[int, ...]):
     return (0.05 if mtp else 0.02) * x
 
 
-def random_gguf(path: pathlib.Path, seed: int = 0, head: gguf.GGMLQuantizationType | None = None) -> pathlib.Path:
+def random_gguf(path: pathlib.Path, seed: int = 0, head: gguf.GGMLQuantizationType | None = None,
+                experts: gguf.GGMLQuantizationType | None = None) -> pathlib.Path:
     """The merged tiny file's layout (`MERGED_GGUF_SHA256`: its keys, tensor names, shapes and f32) with random values
     (`seed`, `_random`) and a `VOCAB`-token byte-level BPE (`_bpe`; the specials at `ENDOFTEXT`, `IM_END`, `IMAGE`,
     PLE's EOS at `ENDOFTEXT`) at `path` (7.7 MB), for tests comparing the engine with itself (no HF reference).
@@ -344,7 +345,8 @@ def random_gguf(path: pathlib.Path, seed: int = 0, head: gguf.GGMLQuantizationTy
     residual), `output.weight`'s row π(i) the embedding's row i (π a random permutation: the trunk mostly predicts
     π(token)), and the head's input projection the identity, times 2, on the embedding's half (it predicts π of the
     token it is given). The blocks' share of the residual makes the trunk stray from π now and then: rows accepting
-    0, 1, 2 and 3 of 3 drafts all occur."""
+    0, 1, 2 and 3 of 3 drafts all occur. `head`, `experts`: `output.weight` and the expert stacks quantized so (the
+    offload store serves ggml block layouts only)."""
     rng = np.random.default_rng(seed)
     w = gguf.GGUFWriter(path, "qwen4exp")
     for key, kind, value in _KEYS:
@@ -359,8 +361,9 @@ def random_gguf(path: pathlib.Path, seed: int = 0, head: gguf.GGMLQuantizationTy
     tensors["output.weight"][rng.permutation(VOCAB)] = emb
     tensors["blk.8.nextn.eh_proj.weight"][:, :64] = 2 * np.eye(64, dtype=np.float32)
     for name, x in tensors.items():
-        if name == "output.weight" and head is not None:
-            w.add_tensor(name, gguf.quants.quantize(x, head), raw_dtype=head)
+        kind = head if name == "output.weight" else experts if "_exps." in name else None
+        if kind is not None:
+            w.add_tensor(name, gguf.quants.quantize(x, kind), raw_dtype=kind)
         else:
             w.add_tensor(name, x)
     w.write_header_to_file()

@@ -1,6 +1,6 @@
 """No MoE kernel of kernels.ggml_cuda reads or writes past its allocations (M0.2 L0, run once per class):
 
-    cd plugins && PYTORCH_NO_CUDA_MEMORY_CACHING=1 compute-sanitizer --tool memcheck \
+    cd plugins && PYTORCH_NO_CUDA_MEMORY_CACHING=1 compute-sanitizer --tool memcheck --show-backtrace device \
         python -m tests.memcheck_ggml_cuda_moe
 
 Without torch's caching allocator every tensor is its own cudaMalloc of exactly its size, so an access past an expert
