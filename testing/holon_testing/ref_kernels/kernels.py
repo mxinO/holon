@@ -204,8 +204,8 @@ class LinearExperts:
     def _decode(self, parts, experts) -> torch.Tensor:
         """The f32 weights [len(experts), out, in] of `experts`."""
         q, n = self.quantized, len(next(iter(parts.values())))
-        if q.ggml is not None:
-            return torch.stack([q._dequantize({"blocks": parts["blocks"][e]}) for e in experts])
+        if q.ggml is not None:                          # (one call for all: gguf-py's row loop, not ours per expert)
+            return q._dequantize({"blocks": parts["blocks"][list(experts)]})
         units = moe.expert_parts(parts, n, merged=self.glu == "swiglu")
         return torch.stack([torch.cat([hf.dequantize(q.elem, u) for u in units[e]]) for e in experts])
 
