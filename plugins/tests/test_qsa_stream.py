@@ -729,7 +729,8 @@ def _splits(engine: Engine) -> int:
                k.endswith(".split_steps"))
 
 
-@pytest.mark.parametrize("prompt, tight, rows, prefix", [(250, False, 2, 0), (250, False, 2, 200), (160, True, 1, 0),
+@pytest.mark.parametrize("prompt, tight, rows, prefix", [(250, False, 2, 0), (250, False, 2, 200),
+                                                         pytest.param(160, True, 1, 0, marks=pytest.mark.slow),
                                                          pytest.param(60, True, 1, 0, marks=pytest.mark.slow)])
 def test_a_partition_never_holds_past_its_rows_columns(model, prompt, tight, rows, prefix):
     """A request whose prompt and output reach `max_model_len` exactly, drafting to the end (a verify row padded into
