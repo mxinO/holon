@@ -531,9 +531,10 @@ class _Cache:
         always do: the region holds `Staging.least`), the passes' DMA off (their writes mirror into staging)."""
         plan, room, cuts, held = batch.plan, self.staging.room(batch.plan.step), [0], np.zeros(0, dtype=np.int64)
         reads = (-(-(plan.start_upper.astype(np.int64) + plan.n_query) // ratio)).tolist()
-        for i, (slot, n) in enumerate(zip(plan.slots.tolist(), reads, strict=True)):
-            if len(held := np.union1d(held, pages.host_table[slot, :n])) > room and i:
-                cuts, held = [*cuts, i], np.unique(pages.host_table[slot, :n])
+        if sum(reads) > room:                       # (a union is no larger than its parts: else no group to cut)
+            for i, (slot, n) in enumerate(zip(plan.slots.tolist(), reads, strict=True)):
+                if len(held := np.union1d(held, pages.host_table[slot, :n])) > room and i:
+                    cuts, held = [*cuts, i], np.unique(pages.host_table[slot, :n])
         cuts += [len(reads)]
         if len(cuts) > 2 and self.staging.split_at != plan.step:
             self.staging.split_steps, self.staging.split_at = self.staging.split_steps + 1, plan.step
