@@ -1071,7 +1071,7 @@ only. The floor is today's two checks, factored.
 tree; model build 3260a77d = `@b0d5080f9d920c25` for every Qwen4 arm).
 - **Today's lock (T)** at `main` 6b5bdc78: RTX 5090 3.lock, RTX 5080 2.lock, RTX 3090 2.lock, RTX 4090 3.lock. **The
   opt-in (O)** is T at `--max-model-len 262144` (on the RTX 3090, T itself). **The reference (R)** is a748c69c's
-  33,792-token 8.lock (`@1de1def5`), the new shard under it, as bundle A.
+  33,792-token 8.lock (`@1de1def5`; RTX 4090: 6.lock), the new shard under it, as bundle A.
 - **Product heads.** The acceptance head fc3c60ae (the build as designed). The fix stack's round two, product
   0eb023e6 (FIX_HEAD 54ce5335; acceptance heads 12b48119 for the RTX 3090, d50e7eb4 for the RTX 5080). Round three,
   product 61e76f43 (FIX_HEAD d08919f8; acceptance heads c2bff865 for the RTX 3090, 8e648091 for the RTX 5080). The
@@ -1117,7 +1117,7 @@ tree; model build 3260a77d = `@b0d5080f9d920c25` for every Qwen4 arm).
   parks 1, returns 1, `taken` 0; `split_steps` 0.
 - **RTX 4090 (f095929c, 5.lock): met**, bar 1 and the exact-262,144 request (coordinator, 2026-12-17): ready after
   142 s, 262,144 unclamped (1 of 2), "Paris". The readings and the served-memory criterion (least free ≥ the lock's
-  0.23 GiB slack, ≈ 235 MiB, no OOM, no restart; least 258 MiB) are under round three's propagation below.
+  0.23 GiB slack, ≈ 235 MiB, no OOM, no restart; least 256 MiB) are under round three's propagation below.
 
 **Bar 2, no slowdown on short prompts** (§1's statistics; no cell came within 0.003 of a floor on any card):
 
@@ -1173,7 +1173,7 @@ tree; model build 3260a77d = `@b0d5080f9d920c25` for every Qwen4 arm).
 
 - **TTFT and MTP-off decode: met** (≥ 0.97, ≥ 0.98; predicted 0.99–1.01 and 1.00–1.02). Absolute: 131K 7,465 tok/s in
   both arms (17.6 s), 254K 6,477 / 6,488 tok/s (39.2 s).
-- **MTP-on decode: not met as written**, under either reading (coordinator, 2026-12-17): by tok/s 131K misses, by ms
+- **MTP-on decode: not met as written**, under either reading (coordinator, 2026-12-16): by tok/s 131K misses, by ms
   per verify pass (bar 2's rule for MTP decode) 254K misses. Each cell is one span, and H and O verify different text
   (outputs part at token 2 at 131K and token 8 at 254K, in every round): tokens per pass H / O 2.26 / 2.46 at 131K
   (where ms per pass is 1.0369, in H's favour) and 2.71 / 2.25 at 254K.
@@ -1192,11 +1192,13 @@ tree; model build 3260a77d = `@b0d5080f9d920c25` for every Qwen4 arm).
   every round): held peak / end 199.7 / 190.7 and 530.9 / 525.2 MiB (MTP), 179.8 / 170.7 and 480.9 / 477.0 (off);
   grows 11 and 21 a group; staging lends 31 and 61; refilled 0. Recorded as not met as written, both readings
   (coordinator, 2026-12-17); not the parked-partition cause (equal hit rates); no tuning in this bundle.
-- **Tokens per pass on the long single-span cells, H / O:** lower in H in 4 of 5 — RTX 5080 254K 2.09 / 2.73, RTX
-  4090 131K 1.99 / 2.43, RTX 4090 254K 2.14 / 2.35, RTX 5080 131K 2.26 / 2.46 — and higher in the RTX 3090's 3b (2.06
-  / 1.99); bar 2's multi-span cells are mixed (H / O 1.039 at 4K, 0.981 at 32K). **The cause is unproven.** Likely
-  divergent text after D7 (the outputs part at token 2 and token 30), but not shown: a systematic lowering of draft
-  acceptance at long context by D7 is not ruled out (a follow-up below).
+- **Tokens per pass on the long single-span cells, H / O:** lower in H in 5 of 7 (corrected at final review; the
+  coordinator's ruling text read 4 of 5, mislabelling one cell) — bar 3's RTX 5080 131K 2.26 / 2.46, RTX 4090 131K 1.99
+  / 2.43 and RTX 4090 254K 2.14 / 2.35; 3b at 253,952 on the RTX 5080 2.09 / 2.73 and the RTX 4090 2.23 / 2.41 — and
+  higher in two: bar 3's RTX 5080 254K (2.71 / 2.25) and the RTX 3090's 3b (2.06 / 1.99 in the defect's session; H / O
+  1.036 at c2bff865); bar 2's multi-span cells are mixed (H / O 1.039 at 4K, 0.981 at 32K). **The cause is unproven.**
+  Likely divergent text after D7 (the outputs part at token 2 and token 30), but not shown: a systematic lowering of
+  draft acceptance at long context by D7 is not ruled out (a follow-up below).
 
 **Bar 3b, follow-up turns at depth** (6 ABBA rounds, 8 tails a round; round value the median over the tails):
 - **RTX 5080, C = 129,792 against T (fc3c60ae): met, 1.0021** (rounds 1.0006 1.0058 1.0009 1.0032 1.0001 1.0061;
@@ -1210,9 +1212,9 @@ tree; model build 3260a77d = `@b0d5080f9d920c25` for every Qwen4 arm).
   0.9998; predicted 0.995–1.01); tails H 442.3–442.9 ms against O 441.6–442.6; spreads H 0.13 %, O 0.22 %; clocks pass
   before and after; `split_steps` 0 on 60 of 60 H requests; refilled 0 on every tail; 356.2 MiB held parked on all 48
   tails. The first tail after a short request, per round, 0.9502 0.9569 0.9494 0.9462 0.9639 0.9396 (median 0.950;
-  predicted ≈ 0.95–0.97; rounds 3 and 6 under it), H +20–25 ms for the regrow and the 15,872-page refill. Decode is not
-  gated: H / O 0.798 in tok/s, tokens per pass 2.09 against 2.73, outputs equal on 0 of 48 tails (parted at tokens 4–52,
-  D7), ms per verify pass 1.036 in H's favour; expert hit rate on the tails H 0.986, O 0.979.
+  predicted ≈ 0.95–0.97; rounds 3, 4 and 6 under it), H +20–25 ms for the regrow and the 15,872-page refill. Decode is
+  not gated: H / O 0.798 in tok/s, tokens per pass 2.09 against 2.73, outputs equal on 0 of 48 tails (parted at tokens
+  4–52, D7), ms per verify pass 1.036 in H's favour; expert hit rate on the tails H 0.986, O 0.979.
 - **RTX 3090, C = 253,952 against O.** At 12b48119 on the first RTX 3090 desktop: 0.9669 (rounds 0.9666 0.9673 0.9641
   0.9690 0.9659 0.9685; tails H ≈ 556.5 ms against O ≈ 538.5, +18 ms a tail), the same defect on a second card; the
   session's after-screen failed, so it is **void as timed evidence** and stands as the defect's evidence only. At
@@ -1275,21 +1277,21 @@ T at rest):
   entries. Held: 0 at rest → 18.1 MiB at the long request's first chunk → 347.4 MiB from the end of its prompt (idx
   170 / 173, mtp.idx 17 / 18; slots 0 / 64 / 187 / 123) → 347.4 parked → 0 after the short request's first step; S
   holds 0 between steps. The mirror's 347.4 MiB against §7's 352.
-- **The loan clause on the RTX 5080: not met as written, met in substance** (coordinator, 2026-12-17; no code change).
+- **The loan clause on the RTX 5080: not met as written, met in substance** (coordinator, 2026-12-16; no code change).
   The start log prints no positive line for the activation loan: the store prints only its refusal ("the tail's class
   cannot hold the step-peak loan …"), absent in both logs. The ledger shows 1,327,497,216 B granted, the layout line
   says "lends", and the GPU line's peak is 0.42 GiB. Against §7: the loan is 1.236 GiB, under the 1.35–1.55 predicted
   (today's 2.lock gets 1.264 GiB); the room left after R + S and the loan, ≈ 1,666 MiB, is inside §7's 1.6–1.8 GiB.
   The fix stack's one extra S unit tipped no entry on any card (S 147 entries; R and S to 0.1 MiB at every relock).
-- **RTX 3090 (12b48119, 3.lock against 2.lock, both at 262,144): met as written.** On the first desktop H − T =
-  **+701.6 MiB** against §7's +682 (+19.6). The same-node breakdown, on a second RTX 3090 desktop: H − T **+697.6 MiB**
-  (+15.6, met); §7's baseline error, main at 131,072 less main at 262,144, **436.0 MiB against the 382 §7 assumes
-  (+54.0**; an RTX A5000 read +40.9 at step 4); so K2's own part is 697.6 − 54.0 = **643.6 MiB**, −38.4 against the
-  card's +682 (−24.4 against 764 − 96 = 668). Cross-checks between the desktops: main at 262,144 18,423.7 against
-  18,435.7 MiB (+12.0), H 19,125.4 against 19,133.4 (+8.0). Tenants as the RTX 5080's (R 709.1, S 273.1); held 0 →
-  18.1 → 347.4 → 0; no activation loan on this lock (lending on, `loan_bytes` 0), so no loan clause. Step 4 had read
-  the pair on an RTX A5000 emulating the card at +717.6 (+35.6: baseline +40.9, K2 −5.3); per the coordinator's ruling
-  of 2026-12-16 the cell is measured on the card with this breakdown, and §7 is not restated.
+- **RTX 3090 (12b48119, 3.lock against 2.lock, both at 262,144): met as written.** On the first desktop H − T = **+701.6
+  MiB** against §7's +682 (+19.6). On a second RTX 3090 desktop: H − T **+697.6 MiB** (+15.6, met). T here is `main` at
+  262,144, so H − T is K2's own part, with no baseline term; `main` at 131,072 less `main` at 262,144 read 436.0 MiB
+  against the 382 §7 assumes (+54.0; an RTX A5000 +40.9 at step 4), which enters only against a 131,072-token T (the RTX
+  4090 below). Cross-checks between the desktops: main at 262,144 18,423.7 against 18,435.7 MiB (+12.0), H 19,125.4
+  against 19,133.4 (+8.0). Tenants as the RTX 5080's (R 709.1, S 273.1); held 0 → 18.1 → 347.4 → 0; no activation loan
+  on this lock (lending on, `loan_bytes` 0), so no loan clause. Step 4 had read the pair on an RTX A5000 emulating the
+  card at +717.6 (+35.6); per the coordinator's ruling of 2026-12-16 the cell is measured on the card with this
+  breakdown, and §7 is not restated.
 - **RTX 4090 (f095929c, 5.lock against 3.lock): not met as written** (coordinator, 2026-12-17): the rest arena is
   17,628.9 against 17,305.3 MiB, **+323.6 MiB** (+326 slots) against §7's ≈ +286, so +37.6 against the 32 MiB
   tolerance. By class, H − T: gate_up.q5_k +60 slots (+82.5 MiB), down.q6_k +102 (+83.7), gate_up.q4_k +103 (+115.9),
@@ -1300,7 +1302,7 @@ T at rest):
   +128 / +207 / +214 / +135 slots, +176.0 / +169.8 / +240.8 / +92.8 MiB). The miss comes from §7's baseline, not
   K2: 37.6 = 9.6 − (−28.0).
   Tenants as the other cards' (R 709.1, S 273.1 MiB); the tail class lends (room 4,172 against 256; panel C predicted
-  2,300–2,900); held 18.1 MiB at the long request's first chunk → 347.4 at its end → 356.2 parked → 0 after the
+  2,300–2,900); held 18.1 MiB at the long request's first chunk → 347.4 at its end → 347.4 parked → 0 after the
   return; no activation loan on this lock. Free VRAM: H least 260 MiB, T 794 after the start.
 
 **Bar 7, the bimodality.**
@@ -1329,12 +1331,12 @@ temporary directory on a network file system on an RTX A5000: caught on the head
 
 **Bar 9, generality and size.**
 - Core 5,884 lines (≤ 5,940), `check_core_denylist` ok, ABI 1.14 (additive), `run_all.sh` rc 0 at fc3c60ae.
-- **Suite time at fc3c60ae: missed on both parts.** Bundle A's protocol (the default run, one process, a GPU visible,
-  4 ABAB rounds after a cool-down, junit per-id times, stalls over 3× an id's median excluded): the ratio of sums over
-  2,085 shared ids **1.0195** (1,141.01 against 1,119.14 s; rounds 1.0108 1.0218 0.9962 1.0517, round 4 the outlier),
-  against ≤ 1.01; **new ids 20.27 s** (30 ids) against ≤ 15 s. Where it sits:
-  `test_streamed_is_bitwise_resident_through_the_trace` 7.27 → 18.39 s (+11.11; §8 predicted ≈ +8: its third engine,
-  the arena home, over a longer trace), and the down-tails loan test +4.32 s (its GLM-shaped fixture's setup; the test
+- **Suite time at fc3c60ae: missed on both parts** (coordinator, 2026-12-16). Bundle A's protocol (the default run, one
+  process, a GPU visible, 4 ABAB rounds after a cool-down, junit per-id times, stalls over 3× an id's median excluded):
+  the ratio of sums over 2,085 shared ids **1.0195** (1,141.01 against 1,119.14 s; rounds 1.0108 1.0218 0.9962 1.0517,
+  round 4 the outlier), against ≤ 1.01; **new ids 20.27 s** (30 ids) against ≤ 15 s. Where it sits:
+  `test_streamed_is_bitwise_resident_through_the_trace` 7.27 → 18.39 s (+11.11; §8 predicted ≈ +8: its third engine, the
+  arena home, over a longer trace), and the down-tails loan test +4.32 s (its GLM-shaped fixture's setup; the test
   alone, head against `main`, 23.4 against 22.6 s: noise); without those two the excess is ≈ 0.57 %. An earlier dev
   figure, 18.1 s for the new ids at 80f0eac1, was taken with `-n 4` and `--durations` sums, not the protocol.
 - **One bounded attempt** (coordinator, ≈ 1 h, tests only): the reference experts kernel dequantizes a slot list in one
@@ -1348,14 +1350,14 @@ temporary directory on a network file system on an RTX A5000: caught on the head
   here), so fc3c60ae's ratio miss was that test plus noise. Of the new ids, fc3c60ae's 30 take 19.91 s; the 12.09 s
   added since are the crash fix's regression sweep (39e29144: `test_a_partition_never_holds_past_its_rows_columns`, 3
   cases, 4.43 + 3.61 + 2.74 s) and the staging region's materialize test (0eb023e6, 1.30 s), both asked for by the
-  coordinator's rulings. Recorded as missed with the number, as ruled. **After the trim (same procedure, those ids
-  re-timed): new ids ≈ 27.2 s**, still missed: the sweep's tight 160-token point joined the 60-token one under the slow
-  marker (a marker-only change), and the ids left re-timed at 3.82 + 2.70 s (sweep) and 0.74 s (materialize), median of
-  4 runs of the file, over fc3c60ae's 30 at 19.91 s. `run_all.sh` rc 0, `check_core_denylist` ok, core 5,884 lines. The
-  sharded full suite at 988a7f03: 2,348 passed, 164 skipped, 0 failed (`-m ""`, four workers a GPU each); the QSA GPU
-  harness and the tenants, loan, expert-I/O, tiered and kernel files: 286 passed, 2 skipped (sm_89-only cases), 0
-  failed. `check_locks.py --release` at the final head: ok (every newest lock pins this tree's unit sources;
-  superseded builds' successors current).
+  coordinator's rulings. Recorded as missed with the number (coordinator, 2026-12-17). **After the trim (same procedure,
+  those ids re-timed): new ids ≈ 27.2 s**, still missed: the sweep's tight 160-token point joined the 60-token one under
+  the slow marker (a marker-only change), and the ids left re-timed at 3.82 + 2.70 s (sweep) and 0.74 s (materialize),
+  median of 4 runs of the file, over fc3c60ae's 30 at 19.91 s. `run_all.sh` rc 0, `check_core_denylist` ok, core 5,884
+  lines. The sharded full suite at 988a7f03: 2,348 passed, 164 skipped, 0 failed (`-m ""`, four workers a GPU each); the
+  QSA GPU harness and the tenants, loan, expert-I/O, tiered and kernel files: 286 passed, 2 skipped (one sm_89-only, one
+  the CPU arm of a CUDA-only case), 0 failed. `check_locks.py --release` at the final head: ok (every newest lock pins
+  this tree's unit sources; superseded builds' successors current).
 
 **Bar 10, against Strata** (reported; RTX 4090, f095929c's 5.lock against Strata's RTX 4090 build as served, 2 rounds
 a cell, H / Strata at its default 131,072 (Sd) and at 262,144 (S262)):
@@ -1421,7 +1423,7 @@ the same arguments, so the numbers stay comparable with bundle A's.
   taken until parked or returned, no window — at the arena's cost, with bars 2–4 re-measured. **It was never
   triggered**: panel A found no stop in hold, growth or park in rounds 1–5 (`mirror.py` untouched after b29448b3), the
   fuzz test's 200 seeds passed on both later heads, and no acceptance run crashed (supervisor crashes 0; the
-  exact-262,144 requests served on the RTX 5080 and 3090).
+  exact-262,144 requests served on the RTX 5080, 3090 and 4090).
 
 **M2, the staging overflow: a bundle-B regression.**
 - Two long rows staged in one step read more host blocks than S holds: "a staged step reads 80 blocks, the staging
@@ -1455,7 +1457,7 @@ the same arguments, so the numbers stay comparable with bundle A's.
     S's lend and the activation loan are unchanged; at most `max_seqs` passes. The fallback pool is a fixed device pool
     of `least` units. Counter `std.mixers.qsa.staging[<unit>].split_steps` in the engine's stats and `/metrics`: **0 on
     every request of every acceptance run on the fix heads** (the RTX 5080's bar 1, exact-262,144 and 3b requests; the
-    RTX 3090's bars 1, 2, 2b and 3b and its exact-262,144 request).
+    RTX 3090's bars 1, 2, 2b and 3b and its exact-262,144 request; every RTX 4090 run at f095929c).
     Eager cost of an overflow step (RTX A5000, a copy pair, against the same step in one pass): +16 / +17 / +19 ms
     (+1.6–1.9 % of ≈ 1.0 s) and +100–119 launches; other steps unchanged.
 - **The S premise, checked at materialize** (coordinator's condition): one row always fits the region. In the arena,
@@ -1518,7 +1520,8 @@ two copy-prompt rows (repeated 500-token segments), 64 greedy tokens each, max |
 **The 3b defect, found at acceptance.**
 - The fix stack's grouping (2d405180, 0eb023e6) computed `np.union1d` of each row's `host_table` blocks in
   `staging_plan` for every row, the first included, twice a step, on the host before the step's kernels, with the GPU
-  idle — even when everything fit. A one-row tail at 253,952 sorted and deduplicated ≈ 255K blocks twice.
+  idle — even when everything fit. A one-row tail at 253,952 sorted and deduplicated ≈ 64K blocks (≈ 254K tokens,
+  4 a block) twice.
 - **Bar 3b found it**: the RTX 5080 read 0.9709 (above) and the first RTX 3090 desktop ≈ 0.966 (0.9669; void as timed
   evidence after a failed after-screen). No fc3c60ae baseline exists at 253,952: that cell crashed.
 - **Profiled on the RTX 5080 (diagnosis only;** per-step timers and nsys perturb timing, and none of these numbers
@@ -1544,8 +1547,8 @@ two copy-prompt rows (repeated 500-token segments), 64 greedy tokens each, max |
 - **The fix, 61e76f43** (coordinator: fix in the bundle): the grouping loop runs only `if sum(reads) > room:` (a union
   is no larger than its parts, so otherwise it could never cut); the sweep gains a shared-prefix case in which the
   summed reads pass the room while the union fits. Panel A round 5: clean, the guard never changes cuts. 200 fuzz seeds
-  pass (67 split, as on 0eb023e6); the GPU harness 16 / 16. Round three re-propagated the 12 locks and re-timed 3b at
-  253,952: the RTX 5080's 0.9994 above; the RTX 3090's 0.9960.
+  pass (67 split, as on 0eb023e6); the GPU harness 16 / 16. Round three re-propagated the 8 current locks and re-timed
+  3b at 253,952: the RTX 5080's 0.9994 above; the RTX 3090's 0.9960.
 
 **D7 and the outputs against `main`** (coordinator, 2026-12-16; judged before propagation). QSA's rotary table moved to
 the shared `rope.cos_sin` (D7), ≤ 1 ulp (1.19e-7) from QSA's own. Outputs then split from `main`'s at near-ties:
@@ -1557,7 +1560,8 @@ the shared `rope.cos_sin` (D7), ≤ 1 ulp (1.19e-7) from QSA's own. Outputs then
   later KV; the drift (Flash-Next 32K top-1 97.2 %, KL p99 0.23) is smaller than `main` against itself with a
   2,048-token prefill step (95.2 %, 0.43).
 - With D7 reverted the new tree equals `main` on all three Flash-Next spans (256 / 256); the split margins are 0.03–0.13
-  nats.
+  nats on spans 0 and 1; span 2's moved from 0.45 to −0.26 nats, a swing no larger than `main`'s own 2,048-token-step
+  control's (+0.75).
 - D7 is kept. Bar 5's bitwise comparisons are new against new; the passes' tolerance above isolates D7's share.
 
 **Propagation, round one** (80f0eac1, then e263b53f after the tools fix below; hand L2s on the newest lock where the
@@ -1646,13 +1650,13 @@ trace byte-identical, lockdiff 0, nothing approved by hand):
   verify reused 4.lock's pools, so they printed no peak-free figure; the memory stop is carried by 4.lock's tune (0.482
   and 0.443 GiB free at the trace's peak) and by bar 1's served free-memory readings below (coordinator's ruling). The
   acceptance's gate script asked for a peak-free line such a run never prints and stopped falsely; the relaunch stands.
-  Bar 1's served free memory, as measured: 786 MiB after the start (4.lock's served run: 790), 256 after the
-  253,952-token request, the least over the run 258; `restarts` 0 and `split_steps` 0 at rest, parked and returned; the
-  request served (TTFT 30.9 s, 167.3 tok/s). The RTX 3090 read 798 and 290 MiB at the same points. The served criterion
-  is the lock's slack: the least free over a run at or above 0.23 GiB (≈ 235 MiB, from the start line 17.85 = 18.75 −
-  0.66 − 0.23 GiB), with no OOM and no restart. A 300 MiB stop first applied here carried the tune-time peak-free floor
-  over to a served reading that also holds the parked mirror partition and the allocator's cache; it was miscalibrated
-  (the coordinator's, corrected by the coordinator before the relaunch), stopped the chain once at bar 1, and the chain
+  Bar 1's served free memory, as measured: 786 MiB after the start (4.lock's served run: 790), 260 at the 253,952-token
+  request's end and 256 after its client; `restarts` 0 and `split_steps` 0 at rest, parked and returned; the request
+  served (TTFT 30.9 s, 167.3 tok/s). The RTX 3090 read 798 and 290 MiB at the same points. The served criterion is the
+  lock's slack: the least free over a run at or above 0.23 GiB (≈ 235 MiB, from the start line 17.85 = 18.75 − 0.66 −
+  0.23 GiB), with no OOM and no restart. A 300 MiB stop first applied here carried the tune-time peak-free floor over to
+  a served reading that also holds the parked mirror partition and the allocator's cache; it was miscalibrated (the
+  coordinator's, corrected by the coordinator before the relaunch), stopped the chain once at bar 1, and the chain
   resumed from the exact-262,144 request. The exact-262,144 request (261,888 prompt + 256 output tokens, `max_model_len`
   exactly): completed (TTFT 32.3 s, 148.1 tok/s), the short request after it answered and the engine survived; 790 MiB
   free after the start, 258 after the request, the least 258 (≥ 235); `restarts` 0, `split_steps` 0.

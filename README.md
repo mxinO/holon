@@ -79,7 +79,7 @@ measured; "other use" counts Holon's own processes, ≈ 3 GiB, est.):
 | Qwen3.8-Flash-Next IQ3_S, RTX 5090 | the same, ≈ 74.5 GiB | 96 GB, ≤ ≈ 10 GiB other use | the same |
 | GLM-5.3-Flash, RTX 5090 | the experts and the token embeddings, ≈ 81 GiB | 88 GiB (measured: the lock starts under an 88 GiB cap) | mode (ii): the share of the experts the host fits in RAM, the rest read from the model file on the SSD ([GLM-5.3-Flash](#glm-53-flash)); refused below 60 GiB of RAM |
 | GLM-5.3-Flash, RTX 5080 | the same | ≈ 88 GiB (est., as the RTX 5090) | std's generic spill, as the Qwen3-30B-A3B row; refused below 60 GiB of RAM |
-| Qwen4-35B-A3B, RTX 5080, RTX 4090 and RTX 3090 | the experts, the PLE table and the token embeddings, 31.4 GiB (measured on the RTX 5080), an 8 GiB state tier ([KV tiers](#kv-tiers)) and the KV the lock streams (`qsa.kv=host`: 3.6 GiB at 262,144 tokens); the host's RAM dropped 43.5–43.8 GiB serving an agent (at 33,792 tokens, before the KV streamed); the server's peak RSS 47.7 GiB serving the long agent trace on the RTX 3090's lock (262,144, host) | 64 GB | the tier takes what is left, down to its floor; a host without RAM for the experts beside that floor serves through std's generic spill without the tier (and without the drafter at a 20 GiB budget; the PLE table read from the model file on local SSD storage, byte-identical) |
+| Qwen4-35B-A3B, RTX 5080, RTX 4090 and RTX 3090 | the experts, the PLE table and the token embeddings, 31.4 GiB (measured on the RTX 5080), an 8 GiB state tier ([KV tiers](#kv-tiers)) and the KV the lock streams (`qsa.kv=host`: ≈ 3.95 GiB at 262,144 tokens); the host's RAM dropped 43.5–43.8 GiB serving an agent (at 33,792 tokens, before the KV streamed); the server's peak RSS 47.7 GiB serving the long agent trace on the RTX 3090's previous lock (262,144, host; this version's pins ≈ 0.34 GiB more) | 64 GB | the tier takes what is left, down to its floor; a host without RAM for the experts beside that floor serves through std's generic spill without the tier (and without the drafter at a 20 GiB budget; the PLE table read from the model file on local SSD storage, byte-identical) |
 | Qwen4-35B-A3B, RTX 5090 | the PLE table and the token embeddings, 11.0 GiB (measured; the experts in VRAM), and an 8 GiB state tier (the KV in VRAM); the host's RAM dropped 23.0–23.2 GiB serving the long agent trace (the 8 GiB tier) | 32 GB (est.) | the tier takes what is left, down to its floor; the PLE table read from the model file on local SSD storage (byte-identical) |
 
 On every offload lock the RAM-short retry is std's generic spill (`moe.ram=fit`: the RAM tier sized from the host
@@ -500,38 +500,39 @@ re-reading their prompts (`docs/dev/v1-qwen4-35b.md` §12, `docs/dev/v1-qwen4-ag
 - **Long context** (`docs/dev/v1-long-context.md`, `docs/dev/v1-arena-tables.md`): every lock serves the model's native
   262,144 tokens. The RTX 5090's keeps the KV in VRAM (`qsa.kv=device`), one 262K conversation at a time;
   `--plugin-options qsa.kv=host` streams the KV from host RAM instead and holds four at once (1,048,576 tokens), for
-  14.4 GiB more pinned host RAM and some prompt speed (with MTP, a 32K prompt's prefill at 0.912 of the 33,792-token
-  lock's speed). The RTX 5080's, RTX 4090's and RTX 3090's stream the KV from host RAM (`qsa.kv=host`), which pins
-  14,784 B a token (plus ≈ 0.14–0.2 GB measured once a card outside the pools, not yet known to be fixed) beside the
-  lock's other host RAM: 3.6 GiB at 262,144. On these cards QSA's context tables (its pooled keys, rotary rows and the
-  staging a long step borrows) live in the expert cache's memory: they take expert slots only while a long request needs
-  them, and give them back when a short one runs (the RTX 4090's lock also keeps a smaller block cache,
-  `qsa.cache_tokens` 24,576). Short prompts keep their speed at the longer context: against each card's previous lock
-  (131,072 tokens on the RTX 5080 and RTX 4090), the geometric mean of the 1K / 4K / 32K prefill and decode ratios,
-  drafting off and with MTP, is 1.0004 on the RTX 5090, 1.0068 on the RTX 5080, 1.0037 on the RTX 3090 and 1.0124 on the
-  RTX 4090, no cell under 0.99, and the RTX 4090's 1K prompts no longer fall to a slow prefill level (its 1K prefill
-  1.079 drafting off, 1.040 with MTP). Against the 33,792-token locks, a 1K / 4K / 32K prompt's prefill with MTP runs at
-  1.000 / 0.990 / 1.000 on the RTX 5080, 0.988 / 0.995 / 1.007 on the RTX 3090 and 1.080 / 0.978 / 0.995 on the RTX
-  4090. A card with less free memory than the card its lock was tuned on keeps the lock's context with fewer expert
-  slots, and its short prompts can be slower. Each lock starts with no clamp and serves one 253,952-token request: the
-  first token at 18.9 s on the RTX 5090, 39.3 s on the RTX 5080, 30.9 s on the RTX 4090 and 60.2 s on the RTX 3090. On
-  the streaming cards a request that reaches exactly 262,144 tokens (261,888 prompt + 256 generated) is served too: its
-  first token at 41.1 s on the RTX 5080 and 32.3 s on the RTX 4090, the whole request in 63.6 s on the RTX 3090. A
-  follow-up turn on a 253,952-token conversation prefills at 0.999 / 1.009 / 0.996 of the earlier 262,144-token speed on
-  the RTX 5080 / 4090 / 3090; the first one after a short request at 0.94–0.97, while the conversation's tables regrow.
-  The long agent trace (prompts to 186,213 tokens) completes on all four cards with no clamp or OOM; on the RTX 5080 and
-  RTX 4090 its time to first token and decode are within 0.2% of the earlier 262,144-token opt-in's or better. **MTP
-  decode of a long request is lower on some cells** than the same context gave before this version: one request decodes
-  at 0.95 of the earlier speed on the RTX 5080 at 131,072 tokens and at 0.83 / 0.89 on the RTX 4090 at 131,072 /
-  253,952; follow-up turns at 253,952 at 0.80 on the RTX 5080 and 0.91 on the RTX 4090 (it is higher on the RTX 5080's
-  single 253,952-token request, 1.155, and on the RTX 3090's follow-ups, 1.015). The time per verify pass stays within
-  5%; fewer drafted tokens are accepted a pass (on the RTX 4090 at 131,072, 1.99 against 2.43). The cause is unproven:
-  the replies part early (by token 2 to 52), so the two versions verify different text, and a lower draft acceptance at
-  long context is not ruled out. The record, card by card: `docs/dev/v1-arena-tables.md` §11. The start log's context
-  line states what the pools hold (`holon: context: the state pools hold N tokens: …`). An agent client must be told the
-  served context, or it compacts against its own default window and meets the server's limit first: set the client's
-  context window to the context the start log states (pi: the model's `contextWindow` in `models.json`, compacting
-  16,384 tokens below it; Claude Code: see [Claude Code](#claude-code) above).
+  ≈ 15.8 GiB more pinned host RAM and some prompt speed (with MTP, a 32K prompt's prefill at 0.912 of the 33,792-token
+  lock's speed, measured at the previous version). The RTX 5080's, RTX 4090's and RTX 3090's stream the KV from host RAM
+  (`qsa.kv=host`), which pins 16,192 B a token (plus ≈ 0.14–0.2 GB measured once a card outside the pools, not yet known
+  to be fixed) beside the lock's other host RAM: ≈ 3.95 GiB at 262,144. On these cards QSA's context tables (its pooled
+  keys' device copy and the staging a long step borrows) live in the expert cache's memory: they take expert slots only
+  while a long request needs them, and give them back when a short one runs (the RTX 4090's lock also keeps a smaller
+  block cache, `qsa.cache_tokens` 24,576). Short prompts keep their speed at the longer context: against each card's
+  previous lock (131,072 tokens on the RTX 5080 and RTX 4090), the geometric mean of the 1K / 4K / 32K prefill and
+  decode ratios, drafting off and with MTP, is 1.0004 on the RTX 5090, 1.0068 on the RTX 5080, 1.0037 on the RTX 3090
+  and 1.0124 on the RTX 4090, no cell under 0.99, and the RTX 4090's 1K prompts no longer fall to a slow prefill level
+  (its 1K prefill 1.079 drafting off, 1.040 with MTP). Against the 33,792-token locks, a 1K / 4K / 32K prompt's prefill
+  with MTP runs at 1.000 / 0.990 / 1.000 on the RTX 5080, 0.988 / 0.995 / 1.007 on the RTX 3090 and 1.080 / 0.978 /
+  0.995 on the RTX 4090. A card with less free memory than the card its lock was tuned on keeps the lock's context with
+  fewer expert slots, and its short prompts can be slower. Each lock starts with no clamp and serves one 253,952-token
+  request: the first token at 18.9 s on the RTX 5090, 39.3 s on the RTX 5080, 30.9 s on the RTX 4090 and 60.2 s on the
+  RTX 3090. On the streaming cards a request that reaches exactly 262,144 tokens (261,888 prompt + 256 generated) is
+  served too: its first token at 41.1 s on the RTX 5080 and 32.3 s on the RTX 4090, the whole request in 63.6 s on the
+  RTX 3090. A follow-up turn on a 253,952-token conversation prefills at 0.999 / 1.009 / 0.996 of the earlier
+  262,144-token speed on the RTX 5080 / 4090 / 3090; the first one after a short request at 0.94–0.97, while the
+  conversation's tables regrow. The long agent trace (prompts to 186,213 tokens) completes with no clamp or OOM at this
+  version's locks on the RTX 5080 and RTX 4090, and completed on the RTX 5090 and RTX 3090 at their previous locks; on
+  the RTX 5080 and RTX 4090 its time to first token and decode are within 0.2% of the earlier 262,144-token opt-in's or
+  better. **MTP decode of a long request is lower on some cells** than the same context gave before this version: one
+  request decodes at 0.95 of the earlier speed on the RTX 5080 at 131,072 tokens and at 0.83 / 0.89 on the RTX 4090 at
+  131,072 / 253,952; follow-up turns at 253,952 at 0.80 on the RTX 5080 and 0.91 on the RTX 4090 (it is higher on the
+  RTX 5080's single 253,952-token request, 1.155, and on the RTX 3090's follow-ups, 1.015). The time per verify pass
+  stays within 5%; fewer drafted tokens are accepted a pass (on the RTX 4090 at 131,072, 1.99 against 2.43). The cause
+  is unproven: the replies part early (by token 2 to 52), so the two versions verify different text, and a lower draft
+  acceptance at long context is not ruled out. The record, card by card: `docs/dev/v1-arena-tables.md` §11. The start
+  log's context line states what the pools hold (`holon: context: the state pools hold N tokens: …`). An agent client
+  must be told the served context, or it compacts against its own default window and meets the server's limit first: set
+  the client's context window to the context the start log states (pi: the model's `contextWindow` in `models.json`,
+  compacting 16,384 tokens below it; Claude Code: see [Claude Code](#claude-code) above).
 
 - **Replies that copy their context** (a file rewritten, an agent's edit call, quoted tool output; `bench/edit_trace.py`):
   the RTX 5090's lock decodes them 1.34–1.37× as fast as MTP alone (rewrites 1.94–1.95×); on the RTX 5080, 4090 and
@@ -653,12 +654,12 @@ outside the HF cache is hashed once to find its lock; the hash is remembered in 
 - One GPU per server. Offload covers a MoE model's experts (and Qwen3.8-Flash-Next's and Qwen4-35B-A3B's PLE tables
   and token embeddings); the rest of the model and its KV cache must fit the card.
 - **Host RAM:** the offload and KV-tier locks pin host RAM for the server's lifetime (Host RAM under Supported GPUs and
-  models): ≈ 61 GiB for Qwen3.8-Flash-Next on the RTX 5080 and ≈ 74.5 GiB on the RTX 5090, ≈ 81 GiB for GLM-5.3-Flash (≈
-  50 GiB in its mode (ii)) (est.), 39.4 GiB for Qwen4-35B-A3B on the RTX 5080, RTX 4090 and RTX 3090 (its experts, PLE
-  table and token embeddings, 31.4 GiB, and its 8 GiB state tier; 19.0 GiB on the RTX 5090), plus the KV it streams: 3.6
-  GiB at 262,144 tokens. The budget is read from `MemAvailable` and a cgroup v2 limit: under cgroup v1, or with ZFS
-  (whose ARC `MemAvailable` does not count), pass `--host-memory`. Starts on one host queue behind each other while one
-  reads the RAM and pins. A desktop's systemd-oomd may kill a server whose host runs short regardless.
+  models): ≈ 61 GiB for Qwen3.8-Flash-Next on the RTX 5080 and ≈ 74.5 GiB on the RTX 5090, ≈ 81 GiB for GLM-5.3-Flash
+  (≈ 50 GiB in its mode (ii)) (est.), 39.4 GiB for Qwen4-35B-A3B on the RTX 5080, RTX 4090 and RTX 3090 (its experts,
+  PLE table and token embeddings, 31.4 GiB, and its 8 GiB state tier; 19.0 GiB on the RTX 5090), plus the KV it streams:
+  ≈ 3.95 GiB at 262,144 tokens. The budget is read from `MemAvailable` and a cgroup v2 limit: under cgroup v1, or with
+  ZFS (whose ARC `MemAvailable` does not count), pass `--host-memory`. Starts on one host queue behind each other while
+  one reads the RAM and pins. A desktop's systemd-oomd may kill a server whose host runs short regardless.
 - **Offload locks serve one sequence** (`max_seqs` 1), except Qwen4-35B-A3B's (2): concurrent requests wait their
   turn. `--max-seqs N` serves more at a smaller expert cache, its speed unmeasured; the RTX 5080's Qwen3.8-Flash-Next
   deployment ran 2 sequences at `--memory-fraction 0.9` in its exactness checks and did not start at 64
