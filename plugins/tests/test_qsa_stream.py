@@ -699,7 +699,7 @@ def test_the_mirror_table_follows_its_partitions_rows():
     taken by another row at the same hold (the trace's parks and takes all change a hold too), or its hold resized;
     a hold grows past a row's columns by the hold window, but never past `max_model_len`'s columns (a partition is
     whole arena entries, so it may have more pages), and a verify row padded into the overflow column (the null
-    unit) holds no page for it."""
+    unit) holds no page for it — nor would a real unit there: a row's columns stop at `max_model_len`'s."""
     m = object.__new__(mirror.Mirror)
     m.slots, m.group, m.map, m.table, m.built, m.rows = 2, "idx", None, None, None, {}
     m.counts, m.tags, m.answered = collections.Counter(), np.full((12, 2), -1), set()
@@ -722,6 +722,8 @@ def test_the_mirror_table_follows_its_partitions_rows():
     assert m.mirror_table(plan)[:2].tolist() == [[6, 7, 8, -1], [-1] * 4]
     verify = types.SimpleNamespace(**vars(plan) | dict(start_upper=np.array([47]), n_query=np.array([4]), step=2))
     assert m.need(verify) is None and len(m.pages_of(0, m._cols(0, 51))) == 3
+    m.live[0][1] = [0, 1, 2, 5]                 # (a real unit past them: the clamp, not the null trim, stops it)
+    assert m._cols(1, 51) == 3
 
 
 def _splits(engine: Engine) -> int:
