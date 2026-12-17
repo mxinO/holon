@@ -1,7 +1,8 @@
 """grammar.xgrammar's `apply` reads and writes only inside its tensors (docs/dev/m05-grammar.md §5, L0-mask, per class):
 
     cd plugins
-    PYTORCH_NO_CUDA_MEMORY_CACHING=1 compute-sanitizer --tool memcheck python -m tests.memcheck_grammar_apply
+    PYTORCH_NO_CUDA_MEMORY_CACHING=1 compute-sanitizer --tool memcheck --show-backtrace device \
+        python -m tests.memcheck_grammar_apply
 
 Without torch's caching allocator every tensor is its own cudaMalloc of exactly its size, so a read past the mask's
 last word (a vocabulary that is not a multiple of 32, the last block of words) or a write past a logits row is

@@ -2,7 +2,8 @@
 class):
 
     cd plugins
-    PYTORCH_NO_CUDA_MEMORY_CACHING=1 compute-sanitizer --tool memcheck python -m tests.memcheck_triton_fp8
+    PYTORCH_NO_CUDA_MEMORY_CACHING=1 compute-sanitizer --tool memcheck --show-backtrace device \
+        python -m tests.memcheck_triton_fp8
 
 Without torch's caching allocator every tensor is its own cudaMalloc of exactly its size, so an access past the
 weight, its block scales, the activations, their e4m3 copy and scales, the split-K partials or the output is outside

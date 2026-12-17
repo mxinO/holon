@@ -348,14 +348,15 @@ def _pair(home: str) -> dict:
     return out
 
 
-PAIR_TOLERANCE = 5e-3   # |Δ logprob| of a generated token; main's batch-shape floor 1.3e-3, the passes' 2.3-3.7e-3
+PAIR_TOLERANCE = 4.4e-3   # a generated token's |Δ logprob|: twice main's floor at the passes' shapes (2.2e-3)
 
 
 def test_a_step_past_s_runs_in_passes_within_the_batch_shape_noise():
     """Steps whose blocks pass S run in passes on the arena (`split_steps` > 0, one with a row starting mid-block,
     nothing compiled or loaded in them) and give the resident engine's tokens, their logprobs within `PAIR_TOLERANCE`:
     not bitwise, as a pass projects and attends fewer tokens than the step (the kernels' tiles and splits follow the
-    token count); the tolerance is from what the same rows served alone rather than together differ by on main."""
+    token count); the tolerance is twice what main's own runs of the same rows at the passes' step sizes differ by
+    (2.2e-3), since a head-against-main pair spans two batch shapes; the passes against one pass were 2.33e-3."""
     arena, device = _pair("arena"), _pair("device")
     assert arena["splits"] > 0 and device["splits"] == 0 and not arena["loaded"], arena
     assert any(s % 4 for step in arena["starts"] for s in step), arena["starts"]

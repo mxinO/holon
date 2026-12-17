@@ -3612,7 +3612,7 @@ process, which replaces §6's per-change propagation and the release's re-checks
 |---|---|
 | lock impact (`scripts/ci/check_lock_impact.py`, run by `run_all.sh`) | every branch: warns when merging it would outdate committed locks (any `core/holon` change outdates all of them); such a branch merges at a release or a milestone's close, with the propagation round |
 | L0 (kernel against its oracle, `pytest -m l0`) | on all three SMs (sm_86, sm_89, sm_120) for a Triton, FP8 or FP4 change; on sm_86 and sm_120 for a ggml-only change |
-| `compute-sanitizer` memcheck | for a new kernel shape, and at a release |
+| `compute-sanitizer` memcheck (`--show-backtrace device`: the default host backtrace keeps every Triton launch's frame, and with it its tensors, so an engine run fills the GPU) | for a new kernel shape, and at a release |
 | plants | one per new check, on the CPU or a tiny model where possible |
 | bounded checks (`holon_judge bounded`) | at a release only; the exact tier audits (`holon_judge tiers`) stay where they run |
 | paired performance (ABBA) | 3 rounds; 6 only when within 3% of a bar |
