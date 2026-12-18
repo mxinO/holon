@@ -868,12 +868,15 @@ Caveats:
   Strata's, all of it kernel time (hyper-connections, glue, activation quantization and the router), with slightly
   fewer tokens per pass (2.23 / 2.50 against 2.29 / 2.56).
 - **On the RTX 3090** (24 GB, reported; at an earlier code, `95fc31dd`, pooled medians; its cards thermally throttled)
-  Holon prefills faster in every cell (1.11–1.42×) and decodes below S-rec everywhere (0.86–0.93), which serves some
-  expert misses from its CPU pool; against Strata with every expert computed on the GPU, as Holon does, decode is
-  1.005 / 0.946 / 0.957 drafting off and 1.020 / 1.017 / 1.084 with MTP.
-- **The RTX 4090's decode misses its bar at 4K and 32K drafting off and at 1K and 32K with MTP** (24 GB, as the RTX
-  3090: S-rec serves some expert misses from its CPU pool, which Holon never computes on the CPU); against Strata with
-  every expert computed on the GPU, decode is 1.076 / 1.028 / 1.001 drafting off and 1.042 / 1.097 / 1.131 with MTP
+  Holon prefills faster in every cell (1.11–1.42×) and decodes below S-rec everywhere (0.86–0.93). The gap is mostly
+  kernel time and, with MTP, verify width and draft count; Holon's misses cost 0.15–0.25 ms of a 10–11 ms pass, and
+  S-rec's CPU pool mostly recovers its own PCIe path's cost (`docs/dev/v1-decode-path.md` §2.2). Against Strata with
+  every expert computed on the GPU, as Holon does, decode is 1.005 / 0.946 / 0.957 drafting off and 1.020 / 1.017 /
+  1.084 with MTP.
+- **The RTX 4090's decode misses its bar at 4K and 32K drafting off and at 1K and 32K with MTP** (24 GB; as on the RTX
+  3090, the gap is mostly kernel time and, with MTP, verify width and draft count; the GPU waits 0.18–0.29 ms a pass on
+  expert I/O); against Strata with every expert computed on the GPU, decode is 1.076 / 1.028 / 1.001 drafting off and
+  1.042 / 1.097 / 1.131 with MTP
   (pooled medians); tokens per pass 2.23 / 2.57 / 2.39 against S-rec's 2.37 / 2.44 / 2.43.
 
 ### Qwen4-35B-A3B serving an agent with subagents
