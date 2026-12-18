@@ -1193,6 +1193,43 @@ def test_a_forked_dense_linear_writes_no_q8_1_buffer_the_expert_pass_touches(ctx
     assert not [p for p in written if len(streams[p]) > 1], log
 
 
+@pytest.mark.parametrize("mode", ["q8_1", "fp4"])
+def test_dense_and_expert_kernels_of_one_in_bind_no_buffer_in_common(monkeypatch, mode):
+    """std.ffn.sum's fork runs a dense linear (`qlinear@2`, `qlinear_glu@1`: a shared expert) on a side stream beside
+    the expert pass (`linear_experts@2`, `linear_experts_arena@1`, `moe_router@1`, `moe_combine@1`): the buffers their
+    instances of one `in` bind by name (`ctx.static`, which `ctx.workspace` names through) have none in common, in
+    either activation mode (q8_1; native FP4, sm_120's, built here on any SM, without its precision check). A
+    512-token step budget gives the dense mmq calls the experts' 512-row pass, so a buffer named by size alone would
+    be one."""
+    from holon_plugins.kernels.ggml_cuda import plugin as ggml
+
+    ctx = BuildContext(PluginSet(discover()), torch.device("cuda"), options={"max_step_tokens": CHUNK})
+    act, name = {"q8_1": (ggml.Q8_1, "q4_k"), "fp4": (ggml.NATIVE_FP4, "mxfp4")}[mode]
+    layout = f"ggml.{name}/gguf.native"
+    if act is ggml.NATIVE_FP4:
+        monkeypatch.setattr(ggml._Matmul, "_uses_mmq", lambda *_: None)
+    names, static, side = collections.defaultdict(set), ctx.static, ["dense"]
+
+    def recorded(name, *a, **kw):
+        names[side[0]].add(name)
+        return static(name, *a, **kw)
+    monkeypatch.setattr(ctx, "static", recorded)
+    ext = ggml.Extension()
+    for k, out in ((H, 2 * INTER), (INTER, H)):
+        facts = {"layout": layout, "in": k, "out": out, "act_dtype": "bfloat16", "out_dtype": "bfloat16"}
+        ggml.QLinear(ext, act, ctx, **facts), ggml.QLinearGlu(ext, act, ctx, glu="swiglu", **facts)
+    side[0] = "experts"
+    for arena in (False, True):
+        ggml.LinearExperts(ext, act, ctx, arena, layout=layout, experts=EQ, top_k=K, rows_per_token=1, glu="swiglu",
+                           act_dtype="bfloat16", **{"in": H, "out": 2 * INTER})
+        ggml.LinearExperts(ext, act, ctx, arena, layout=layout, experts=EQ, top_k=K, rows_per_token=K, glu="none",
+                           act_dtype="float32", **{"in": INTER, "out": H})
+    ggml.MoeRouter(ext, ctx, hidden=H, experts=EQ, top_k=K, renormalize=True, dtype="bfloat16")
+    ggml.MoeCombine(ext, ctx, hidden=H, top_k=K, dtype="bfloat16", y_dtype="float32")
+    assert names["dense"] and names["experts"]
+    assert not names["dense"] & names["experts"], sorted(names["dense"] & names["experts"])
+
+
 def bitwise(a: torch.Tensor, b: torch.Tensor) -> bool:
     """Equal bits, NaN in the same places."""
     return a.dtype == b.dtype and torch.equal(a.isnan(), b.isnan()) and torch.equal(a.nan_to_num(), b.nan_to_num())
