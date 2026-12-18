@@ -17,7 +17,10 @@ Shared quantization (D6): `prepare_input(x)` quantizes `x` once, on the mmvq pat
 same for every type), into the buffer every instance with the same `in` shares (`ggml_cuda.q8_1[in=…]`, its own:
 not the workspace above); the handle (`Prepared`) names it with the host-side generation of that write, and an
 mmvq call of the same `in` and rows reads it while the buffer's last write is still that generation (`Extension`
-counts them), else quantizes `x` itself. `qlinear_glu` (D6): mmvq's fused gate at one row on a merged gate/up
+counts them), else quantizes `x` itself. `linear_experts`' prepared inputs (the router's, `route_prepare`) go into a
+buffer of their own per `in`, `ggml_cuda.q8_1[in=…,experts]`: a dense linear's `prepare_input` on another stream
+beside an expert pass (a shared expert, `ffn.fork`) never writes what that pass reads. `qlinear_glu` (D6): mmvq's
+fused gate at one row on a merged gate/up
 (`silu(gate) · up` from the f32 sums, NVFP4's scale2 on both halves), None at more rows (std's SwiGLU composes).
 
 `linear_experts` is llama.cpp's MUL_MAT_ID per call of up to `pass_rows` rows (docs/dev/v1-moe-prefill.md D0): mmvq with
@@ -339,7 +342,8 @@ def _device(ctx) -> int:
 
 class Extension:
     """The prebuilt module, loaded once per SM on first use (never compiled here); and the generation of each prepared
-    input buffer's last write (`QLinear.prepare_input`), by its address, from one count."""
+    input buffer's last write (`QLinear.prepare_input`, and `LinearExperts.prepared`: the router's), by its address,
+    from one count."""
     def __init__(self) -> None:
         self.modules: dict[int, object] = {}
         self.generations, self.written = itertools.count(1), {}
@@ -546,8 +550,9 @@ class LinearExperts(_Matmul):
             f"ggml_cuda.id[in={self.k},top_k={self.top_k},experts={self.experts},rows={rows}]",
             self.lib.workspace_bytes_id(self.device, self.k, rows, self.top_k, self.slots))
         self.f32 = self._f32_workspace(ctx, self.pass_rows * facts["rows_per_token"], facts["act_dtype"])
-        # prepared inputs (`MoeRouter.route_prepare`): QLinear's buffer for this `in`, the same generations
-        self.q8_1 = ctx.workspace(f"ggml_cuda.q8_1[in={self.k}]", q8_1_bytes(MMVQ_MAX, self.k))
+        # prepared inputs (`MoeRouter.route_prepare`): the experts' own buffer for this `in`, not QLinear's, which a
+        # dense linear beside the expert pass (a shared expert on `ffn.fork`'s stream) may rewrite while it reads
+        self.q8_1 = ctx.workspace(f"ggml_cuda.q8_1[in={self.k},experts]", q8_1_bytes(MMVQ_MAX, self.k))
 
     def prepare_buffer(self, tokens: int) -> torch.Tensor | None:
         """Where `tokens` tokens' q8_1 activations go for this instance's mmvq to read (one input row per token, on

@@ -42,6 +42,7 @@ and mmq with ids) against the q8_1 emulator, `moe_topk` and `moe_combine` agains
 
 Skips without a GPU; conftest builds the extension (prebuild) into the user cache if it is missing.
 """
+import collections
 import dataclasses
 import math
 import re
@@ -517,6 +518,13 @@ def moe_layer(ctx, gate_up: str, down: str):
         if hasattr(module, "bind_kernels"):
             module.bind_kernels(ctx)
     return unit, stacks
+
+
+@pytest.fixture(scope="module")
+def q4k_layer(ctx):
+    """`moe_layer(ctx, "q4_k", "q4_k")`'s unit, built once for the tests that only call it (what they change of it,
+    monkeypatched)."""
+    return moe_layer(ctx, "q4_k", "q4_k")[0]
 
 
 def test_ids_from_moe_topk(ctx, qwen_stacks):
@@ -1109,13 +1117,13 @@ def test_glm_routing(ctx, lib, n, k, hidden):
         select(ctx, "moe_topk@1", experts=n, top_k=k, renormalize=True)(logits, bias)
 
 
-def test_the_router_prepares_the_gate_up_input(ctx, lib):
+def test_the_router_prepares_the_gate_up_input(q4k_layer, lib):
     """`route_prepare` (step 3c): at every token count on the gate/up's mmvq path the handle it returns gives the
     gate/up output bitwise that of the layer input itself (its q8_1 written by the router's launch, read in place of
     a quantize: other activations written into the handle's buffer are what it reads); a handle whose buffer a later
     write took falls back to its x; another provider's handle is read as its `.x`; above the path it returns the
     tensor."""
-    unit, _ = moe_layer(ctx, "q4_k", "q4_k")
+    unit = q4k_layer
     gate_up = unit._gate_up.kernel
     assert unit._prepare is not None and 0 < gate_up.mmvq_tokens <= 8
     for t in range(1, gate_up.mmvq_tokens + 2):
@@ -1132,6 +1140,57 @@ def test_the_router_prepares_the_gate_up_input(ctx, lib):
         assert torch.equal(unit._gate_up(xin, ids), unit._gate_up(other[:, None], ids)), "the handle's q8_1 unread"
         unit._prepare(other, unit.router, gate_up)                     # the buffer's next write
         assert torch.equal(unit._gate_up(xin, ids), want), "a stale handle read the buffer"
+
+
+def test_a_forked_dense_linear_writes_no_q8_1_buffer_the_expert_pass_touches(ctx, q4k_layer, monkeypatch):
+    """std.ffn.sum's fork (a shared expert beside the routed experts): the dense linear's `prepare_input` of the same
+    `in` on the side stream, enqueued first, then the router's prepared input and gate/up on the main stream. A
+    recorder of the prepared-input buffers' writes (`Extension.written`) and reads (a handle's q8_1 taken) by stream
+    finds no buffer written on one stream and touched on the other (the experts' buffer is their own,
+    `ggml_cuda.q8_1[in=…,experts]`), both reads taken, and each output its unforked call's, bitwise."""
+    from holon_plugins.kernels.ggml_cuda import plugin as ggml
+
+    unit = q4k_layer
+    gate_up = unit._gate_up.kernel
+    facts = {"layout": "ggml.q4_k/gguf.native", "in": H, "out": 512, "act_dtype": "bfloat16",
+             "out_dtype": "bfloat16", "act_quant": "a8"}
+    dense = ctx.select_kernel("qlinear@2", site="l0", **facts).impl(ctx, **facts)
+    parts = {"blocks": torch.from_numpy(random_blocks("q4_k", 512, H, seed=20)).cuda()}
+    assert dense.ext is gate_up.ext
+    log = []
+
+    class Written(dict):                         # the buffers' writes, by stream
+        def __setitem__(self, ptr, generation):
+            log.append(("write", ptr, torch.cuda.current_stream().stream_id))
+            super().__setitem__(ptr, generation)
+
+    def reads(method):                           # a handle's q8_1 taken, by stream
+        def read(self, x, *a):
+            got = method(self, x, *a)
+            if got is not None:
+                log.append(("read", x.buffer.data_ptr(), torch.cuda.current_stream().stream_id))
+            return got
+        return read
+    monkeypatch.setattr(dense.ext, "written", Written(dense.ext.written))
+    monkeypatch.setattr(ggml.QLinear, "_prepared", reads(ggml.QLinear._prepared))
+    monkeypatch.setattr(ggml.LinearExperts, "_prepared", reads(ggml.LinearExperts._prepared))
+    side, main = torch.cuda.Stream(), torch.cuda.current_stream()
+    for t in (1, 4):
+        x = layer_input(t, seed=30 + t)
+        side.wait_stream(main)
+        with torch.cuda.stream(side):
+            shared = dense(dense.prepare_input(x), parts)
+        _, ids, xin = unit._prepare(x, unit.router, gate_up)
+        h = unit._gate_up(xin, ids)
+        main.wait_stream(side)
+        assert torch.equal(h, unit._gate_up(x[:, None], ids)) and torch.equal(shared, dense(x, parts)), f"T={t}"
+    streams, written = collections.defaultdict(set), collections.defaultdict(set)
+    for kind, ptr, stream in log:
+        streams[ptr].add(stream)
+        if kind == "write":
+            written[ptr].add(stream)
+    assert {s for kind, _, s in log if kind == "read"} == {side.stream_id, main.stream_id}, log
+    assert not [p for p in written if len(streams[p]) > 1], log
 
 
 def bitwise(a: torch.Tensor, b: torch.Tensor) -> bool:
@@ -1261,12 +1320,12 @@ def test_glm_plants_fail_their_l0(ctx, lib):
     assert usage >= 10
 
 
-def test_router_logits_within_the_fp32_budget(ctx, monkeypatch):
+def test_router_logits_within_the_fp32_budget(q4k_layer, monkeypatch):
     # D3: the router is an f32 product of the bf16 hidden states (an f64 reference at the fp32 budget); a bf16
     # router or TF32 (`allow_tf32`, e.g. via `set_float32_matmul_precision("high")`) must miss it. The layer routes
     # through `moe_router@1`: its fused path's logits are test_moe_router's; its prompt chunks (here 300 rows) compose
     # the f32 linear and `moe_topk`, held here.
-    unit, _ = moe_layer(ctx, "q4_k", "q4_k")
+    unit = q4k_layer
     assert unit._router is not None and unit._topk is None
     x = torch.randn(300, H, generator=torch.Generator().manual_seed(17)).bfloat16().cuda()
     want = x.double() @ unit.router.double().T
@@ -1288,8 +1347,8 @@ def test_router_logits_within_the_fp32_budget(ctx, monkeypatch):
     assert not l0.check(logits(), want, torch.float32, H).passed
 
 
-def test_moe_layer_binds_its_activation_dtypes_and_f32_outputs(ctx):
-    unit, _ = moe_layer(ctx, "q4_k", "q4_k")
+def test_moe_layer_binds_its_activation_dtypes_and_f32_outputs(ctx, q4k_layer):
+    unit = q4k_layer
     sites = {v["facts"]["glu"]: v for k, v in ctx.kernels.items()
              if k.endswith("/linear_experts@2") and "experts=128" in k}
     assert set(sites) == {"swiglu", "none"} and all(v["provider"] == "kernels.ggml_cuda"
