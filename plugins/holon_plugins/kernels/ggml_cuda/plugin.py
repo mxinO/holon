@@ -17,7 +17,10 @@ Shared quantization (D6): `prepare_input(x)` quantizes `x` once, on the mmvq pat
 same for every type), into the buffer every instance with the same `in` shares (`ggml_cuda.q8_1[in=…]`, its own:
 not the workspace above); the handle (`Prepared`) names it with the host-side generation of that write, and an
 mmvq call of the same `in` and rows reads it while the buffer's last write is still that generation (`Extension`
-counts them), else quantizes `x` itself. `qlinear_glu` (D6): mmvq's fused gate at one row on a merged gate/up
+counts them), else quantizes `x` itself. `linear_experts`' prepared inputs (the router's, `route_prepare`) go into a
+buffer of their own per `in`, `ggml_cuda.q8_1[in=…,experts]`: a dense linear's `prepare_input` on another stream
+beside an expert pass (a shared expert, `ffn.fork`) never writes what that pass reads. `qlinear_glu` (D6): mmvq's
+fused gate at one row on a merged gate/up
 (`silu(gate) · up` from the f32 sums, NVFP4's scale2 on both halves), None at more rows (std's SwiGLU composes).
 
 `linear_experts` is llama.cpp's MUL_MAT_ID per call of up to `pass_rows` rows (docs/dev/v1-moe-prefill.md D0): mmvq with
@@ -44,9 +47,10 @@ Activation modes (docs/dev/m06-lowp.md D3, D8, §4.5, §4.7): one spec per mode,
 activation format. `q8_1` (every class, every type, `act_quant` a4 or a8): q8_1 activations on both paths, so
 W4A8 for the FP4 types. `fp4` (sm_120, FP4 types, `act_quant` a4): mmq at llama.cpp's native W4A4 (its own
 dynamic FP4 quantizer, which reads f32 only: bf16 activations are first copied, exactly, into the named workspace
-`ggml_cuda.f32[…]`), mmvq at q8_1. Every mmq call passes its mode's precision in dst's `op_params[3]` (zero is
-llama.cpp's default, native W4A4 on Blackwell), and each instance asks llama.cpp, before any launch or capture,
-which precision it will use (`mmq_prec`): a mismatch is an error.
+`ggml_cuda.f32[…]`; `linear_experts`' own, `ggml_cuda.f32[…,experts]`, as its q8_1 above), mmvq at q8_1. Every mmq
+call passes its mode's precision in dst's `op_params[3]` (zero is llama.cpp's default, native W4A4 on Blackwell),
+and each instance asks llama.cpp, before any launch or capture, which precision it will use (`mmq_prec`): a mismatch
+is an error.
 
 FP4 (D8): `prepare` repacks the HF layouts losslessly into ggml blocks (`repack`, llama.cpp's converter layouts);
 NVFP4's per-tensor or per-expert `scale2` ([1]; [E]; [2, E] for a merged gate/up stack) is applied in f32 before SwiGLU
@@ -339,7 +343,8 @@ def _device(ctx) -> int:
 
 class Extension:
     """The prebuilt module, loaded once per SM on first use (never compiled here); and the generation of each prepared
-    input buffer's last write (`QLinear.prepare_input`), by its address, from one count."""
+    input buffer's last write (`QLinear.prepare_input`, and `LinearExperts.prepared`: the router's), by its address,
+    from one count."""
     def __init__(self) -> None:
         self.modules: dict[int, object] = {}
         self.generations, self.written = itertools.count(1), {}
@@ -391,11 +396,12 @@ class _Matmul:
         out.copy_(x)
         return out
 
-    def _f32_workspace(self, ctx, rows: int, act_dtype: str):
-        """Native FP4's f32 copy of `rows` activation rows (named by its size: shared, fixed for graph capture)."""
+    def _f32_workspace(self, ctx, rows: int, act_dtype: str, owner: str = ""):
+        """Native FP4's f32 copy of `rows` activation rows (named by its size: shared, fixed for graph capture; `owner`
+        names a class's own, as the experts' q8_1)."""
         if self.act["mmq"] != "fp4" or act_dtype == "float32":
             return None
-        return ctx.workspace(f"ggml_cuda.f32[in={self.k},rows={rows}]", rows * self.k * 4)
+        return ctx.workspace(f"ggml_cuda.f32[in={self.k},rows={rows}{owner}]", rows * self.k * 4)
 
     def _mmq_blocks(self, parts: dict[str, torch.Tensor]) -> torch.Tensor:
         blocks = parts["blocks"]
@@ -545,9 +551,11 @@ class LinearExperts(_Matmul):
         self.workspace = ctx.workspace(
             f"ggml_cuda.id[in={self.k},top_k={self.top_k},experts={self.experts},rows={rows}]",
             self.lib.workspace_bytes_id(self.device, self.k, rows, self.top_k, self.slots))
-        self.f32 = self._f32_workspace(ctx, self.pass_rows * facts["rows_per_token"], facts["act_dtype"])
-        # prepared inputs (`MoeRouter.route_prepare`): QLinear's buffer for this `in`, the same generations
-        self.q8_1 = ctx.workspace(f"ggml_cuda.q8_1[in={self.k}]", q8_1_bytes(MMVQ_MAX, self.k))
+        # prepared inputs (`MoeRouter.route_prepare`) and native FP4's f32 copy: the experts' own buffers for this
+        # `in`, not QLinear's, which a dense linear beside the expert pass (a shared expert on `ffn.fork`'s stream) may
+        # rewrite while it reads
+        self.f32 = self._f32_workspace(ctx, self.pass_rows * facts["rows_per_token"], facts["act_dtype"], ",experts")
+        self.q8_1 = ctx.workspace(f"ggml_cuda.q8_1[in={self.k},experts]", q8_1_bytes(MMVQ_MAX, self.k))
 
     def prepare_buffer(self, tokens: int) -> torch.Tensor | None:
         """Where `tokens` tokens' q8_1 activations go for this instance's mmvq to read (one input row per token, on
