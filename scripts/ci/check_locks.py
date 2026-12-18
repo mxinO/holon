@@ -24,12 +24,14 @@ else of them is checked, and they are not propagated.
 `--release` (before a release tag) also checks that every newest lock pins the unit sources of this tree, and that
 every superseded build's successor has a lock history of each class it had, whose newest lock pins this tree.
 `--plans <dir>` checks another tree of lock histories (default: the repository's `plans/`). Run in the project
-environment."""
+environment: `--release` refuses an environment whose holon or holon_plugins is installed from another tree (another
+worktree's), whose unit sources it would compare instead."""
 from __future__ import annotations
 
 import collections
 import dataclasses
 import hashlib
+import importlib.util
 import pathlib
 import sys
 import tomllib
@@ -114,6 +116,10 @@ def check(root: pathlib.Path, release: bool, installed: dict | None = None, curr
 
 if __name__ == "__main__":
     release = "--release" in sys.argv
+    if release and not all(pathlib.Path(importlib.util.find_spec(m).origin).is_relative_to(ROOT)
+                           for m in ("holon", "holon_plugins")):
+        sys.exit("check_locks --release: holon or holon_plugins is installed from another tree; run it in this tree's "
+                 "environment, or it compares the locks with that tree's sources")
     fail(check(pathlib.Path(sys.argv[sys.argv.index("--plans") + 1]) if "--plans" in sys.argv else ROOT / "plans",
                release),
          "locks read back, one servable model id per build, no test-only plugins, declared options, no fit, no CPU "
