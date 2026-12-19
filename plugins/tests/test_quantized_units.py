@@ -301,28 +301,44 @@ def test_a_linear_permutes_its_rows(weight):
 
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="needs CUDA")
-def test_gathered_and_merged_parts_reach_the_device_once():
-    """A load's q/k row gathers and q/k/v merge (D4, m06-lowp D5) run before the parts reach the device: adopted
+@pytest.mark.parametrize("k_type", ["Q4_K", "Q8_0"], ids=["merged", "merge-refused"])
+def test_gathered_and_merged_parts_reach_the_device_once(k_type):
+    """A load's q/k row gathers (D4) and q/k/v/gate merge (m06-lowp D5) run before the parts reach the device: adopted
     parts stay where the source gave them, a merge writes them into its own device tensor, and nothing placed is
-    freed — a freed part is a hole the allocator keeps reserved past `empty_cache` (1.4 GiB of a 30B's q/k/v/gate)."""
+    freed — a freed part is a hole the allocator keeps reserved past `empty_cache` (1.4 GiB of a 30B's q/k/v/gate).
+    Gathers no merge takes (k of another type) are placed at the end of their layer's `finalize_weights`, so the
+    pinned host memory the gathers use is one layer's, not every layer's until bind. Three model-only gqa layers,
+    built on the CPU (which has their attention kernel), with a CUDA build's linears."""
     from .test_hyper_units import _blocks
 
-    ctx = BuildContext(PluginSet(discover()), torch.device("cuda"), torch.bfloat16)
-    rows, cols, layout = {"q": 1024, "k": 256, "v": 256}, 2048, Layout(Scheme("ggml.q4_k"), "gguf.native")
-    blocks = {n: torch.from_numpy(_blocks("Q4_K", r, cols, seed=i)) for i, (n, r) in enumerate(rows.items())}
-    torch.cuda.synchronize()
-    before = torch.cuda.memory_stats()
-    units = [_linear(ctx, QTensor(layout, (r, cols), {"blocks": blocks[n]})) for n, r in rows.items()]
-    flip = {n: torch.arange(rows[n]).flip(0) for n in "qk"}
-    assert all(u.permute_rows(flip[n]) for u, n in zip(units[:2], "qk", strict=True))
-    merged = type(units[0]).merge(*units)
-    torch.cuda.synchronize()
-    after = torch.cuda.memory_stats()
-    assert after["allocated_bytes.all.freed"] == before["allocated_bytes.all.freed"]
-    assert after["allocated_bytes.all.current"] - before["allocated_bytes.all.current"] == \
-        sum(b.nbytes for b in blocks.values())
-    assert merged.weight.is_cuda and torch.equal(merged.weight.cpu(), torch.cat(
-        [blocks["q"][flip["q"]], blocks["k"][flip["k"]], blocks["v"]]))
+    cuda, cpu = BuildContext(PluginSet(discover()), torch.device("cuda"), torch.bfloat16), _ctx()
+    heads, kv_heads, d, hidden = 8, 2, 128, 2048
+    rows = {"q": heads * d, "k": kv_heads * d, "v": kv_heads * d, "gate": heads * d}
+    types = {"q": "Q4_K", "k": k_type, "v": "Q4_K", "gate": "Q4_K"}
+    pinned = []
+    for layer in range(3):
+        unit = cpu.unit(Ref("std.mixers.gqa@1", heads=heads, kv_heads=kv_heads, head_dim=d, output_gate="sigmoid",
+                            gate_proj=True, qk_rows="interleaved", rope=None), layer=layer, hidden=hidden)
+        hf = {n: torch.from_numpy(_blocks(types[n], r, hidden, seed=10 * layer + i))
+              for i, (n, r) in enumerate(rows.items())}
+        torch.cuda.synchronize()
+        freed, allocated = torch.cuda.memory_stats()["allocated_bytes.all.freed"], torch.cuda.memory_allocated()
+        for n, b in hf.items():
+            file = _llama_cpp_rows(b, {"q": heads, "k": kv_heads}[n]) if n in ("q", "k") else b
+            setattr(unit, f"{n}_proj", _linear(cuda, QTensor(Layout(Scheme(f"ggml.{types[n].lower()}"), "gguf.native"),
+                                                             (len(b), hidden), {"blocks": file})))
+        unit.finalize_weights(cpu)
+        torch.cuda.synchronize()
+        pinned.append(torch.cuda.host_memory_stats()["allocated_bytes.current"])
+        if k_type == "Q4_K":            # one q/k/v/gate weight on the device
+            assert torch.equal(unit._qkv.weight.cpu(), torch.cat(list(hf.values())))
+        else:                           # q and k gathered, each on the device; v and gate wait for bind
+            assert unit._qkv is None and unit._qk is None and not unit.v_proj.weight.is_cuda
+            assert all(torch.equal(getattr(unit, f"{n}_proj").weight.cpu(), hf[n]) for n in ("q", "k"))
+        assert torch.cuda.memory_stats()["allocated_bytes.all.freed"] == freed
+        assert torch.cuda.memory_allocated() - allocated == sum(
+            b.nbytes for n, b in hf.items() if k_type == "Q4_K" or n in ("q", "k"))
+    assert pinned[2] == pinned[0]                   # the gathers' pinned buffers reused layer to layer
 
 
 HEADS, KV_HEADS, D, HIDDEN = 4, 2, 16, 64

@@ -256,9 +256,14 @@ class GQA(nn.Module):
     def finalize_weights(self, ctx) -> None:
         if self._qk_rows == "interleaved":
             self._restore_qk_rows()
-        merge = getattr(type(self.q_proj), "merge", None)          # one matmul for q, k, v where the linears allow
-        if merge is None:
-            return
+        if (merge := getattr(type(self.q_proj), "merge", None)) is not None:
+            self._merge(merge)
+        for unit in (self.q_proj, self.k_proj) if self._qk_rows == "interleaved" else ():
+            if unit.weight is not None and hasattr(unit, "place"):      # gathered, merged by none: placed now
+                unit.place()
+
+    def _merge(self, merge) -> None:
+        """One matmul for q, k, v where the linears allow (`merge`)."""
         kv = self.kv_heads * self.head_dim
         if self.gate_proj is not None:      # the gate too where its per-tensor parts are q/k/v's, else apart (D3)
             groups = ((self.q_proj, self.k_proj, self.v_proj, self.gate_proj), (self.q_proj, self.k_proj, self.v_proj))

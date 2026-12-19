@@ -171,7 +171,10 @@ def _same_bits(a: torch.Tensor, b: torch.Tensor) -> bool:
 
 
 def _rows_on(parts: list[torch.Tensor], device: torch.device) -> torch.Tensor:
-    """`torch.cat(parts)`, written into one new tensor on `device`."""
+    """`torch.cat(parts)`, written into one new tensor on `device` (as `cat`, refusing other trailing shapes or dtypes,
+    which `copy_` would broadcast or convert)."""
+    if len({(p.shape[1:], p.dtype) for p in parts}) > 1:
+        raise ValueError(f"rows of other shapes or dtypes do not concatenate: {[(*p.shape, p.dtype) for p in parts]}")
     out, at = torch.empty((sum(len(p) for p in parts), *parts[0].shape[1:]), dtype=parts[0].dtype, device=device), 0
     for p in parts:
         out[at:at + len(p)].copy_(p)
@@ -300,6 +303,13 @@ class Linear(nn.Module):
         for u in units:
             u.weight = u.parts = None
         return merged
+
+    def place(self) -> None:
+        """Its quantized parts on the device now rather than at bind: a composite's, for a row gather no merge took
+        (`permute_rows` gathers into pinned host memory, which then holds one layer's gathers at a time, not every
+        layer's until bind). Optional capability of `unit.std.ops.linear@1` providers."""
+        if self._q is not None and self.weight is not None:
+            self.parts = _hold(self.weight, self.parts, self._ctx.device)
 
     def permute_rows(self, index: torch.Tensor) -> bool:
         """Output row r becomes today's row `index[r]` (weight and bias) — ggml rows are independent block runs, as
