@@ -660,10 +660,13 @@ Not gated; recorded as an observation. Its cause (`local/evidence/muse_maxgap-di
 `chunk_with_decode`'s staggered admission, by design: Holon starts the first requests at once and admits the rest one
 512-token prefill chunk a step beside the running decodes, and each such mixed step is one ≈ 146 ms gap on Muse
 (≈ 128 ms of prefill plus a decode step). `llama-server` prefills the whole burst first (every first token at
-≈ 640 ms), then decodes with 30–37 ms gaps. Not the sampler (Holon's gap is 148 ms at T 0 and T 1) and not graphs:
+≈ 660 ms, 653.5–668.4), then decodes with 30–37 ms gaps. Not the sampler (Holon's gap is 148 ms at T 0 and T 1) and not graphs:
 once all eight requests decode, Holon's worst gap is 22.6–23.3 ms against `llama-server`'s 30.5–34.5. On Muse the gap
-halves with the chunk and becomes one long stall without chunking; Holon trails `llama-server` the same way on
-Qwen3.8-27B and Qwen3-8B, so it is Holon-wide, not Muse's (`decode_b8` max gap p99 ms, 2 rounds):
+halves with the chunk (256 fails long_prompt's TTFT p99 bar) and becomes one long stall without chunking: Holon's
+first step catches only the first 1–2 arrivals (first tokens at 155–221 ms) and the next admits the rest (≈ 490 ms),
+while `llama-server`'s eight first tokens land within ≈ 10 ms. Holon trails `llama-server` the same way on
+Qwen3.8-27B and Qwen3-8B, so it is Holon-wide, not Muse's (`decode_b8` max gap p99 ms, the diagnosis runs, 2 rounds;
+Muse's 147 here is the serving table's 148):
 
 | Model | `chunk_with_decode` 512 | 256 | 0 | `llama-server` |
 |---|---|---|---|---|
@@ -672,14 +675,18 @@ Qwen3.8-27B and Qwen3-8B, so it is Holon-wide, not Muse's (`decode_b8` max gap p
 | Qwen3-8B, Q4_K_M | 43 | — | 113 | 14 |
 
 In return Holon's TTFT p50 is 433 against 627 ms (Muse), 510 against 1,840 (27B) and 131 against 330 (8B); it ends
-the Muse burst at 6.25 s against 7.69 and serves 327 against 268 tokens a second. The lever, if one is ever wanted, is
-admitting a whole burst in one step (§9).
+the Muse burst at 6.25 s against 7.69 and serves 327 against 268 tokens a second (the diagnosis runs; the serving
+table's show 313 / 267). The lever, if one is ever wanted, is to coalesce a burst's arrivals into the first step: a
+few-ms admission window on an idle engine, or deferring the first decode while the queued prefill still fits the step
+budget. `chunk_with_decode` 0 is not that lever: it admits the rest in one step after the first. Predicted on this
+burst, not measured: a max gap of ≈ 23 ms, for a TTFT p50 of ≈ 490 ms instead of 433 (LM's 627) (§9).
 
 **The agent trace** (acceptance 5's serving item; reported, not gated;
 `local/evidence/muse_serving-agent_rtx-4090_20261219.json`): RTX 4090 (ECC on), matched as above (KV 223,712 tokens at
 q8_0, `max_seqs` 4, `chunk_with_decode` 512, the table on the host), greedy, 4 ABBA rounds. Holon / `llama-server`:
 TPOT p50 21.3 / 28.9 ms, TTFT p50 151 / 309 ms (paired, LM / Holon: 1.97), max gap p99 157 / 887 ms, throughput
-72.6 / 70.5 tokens a second.
+72.6 / 70.5 tokens a second (set mostly by the trace's own pacing between turns, so not comparable with `decode_b8`'s,
+while TPOT is 26% lower).
 
 The real-client smoke (`bench/client_smoke.py`, the lock's settings): pi and
 Claude Code pass; the OpenAI chat check failed on its 32-token cap (Muse has no reasoning-off, so D7 maps
@@ -706,11 +713,13 @@ which the smoke now uses.
   repetition at that depth take it from the prefix cache (the tool already checks the reuse), then re-run the RTX
   5090's pp512 @ d8192: back to ≈ 1.0 proves the clock attribution; ≈ 0.96 is Holon's prefill at the power cap, a
   real result. Matched clocks or cool-downs would hide that second effect. The cell passes the bar either way.
-- **Admitting a whole burst in one step — Holon-wide** (§8's serving note): `chunk_with_decode` admits a burst one
-  chunk a step beside the running decodes, so each admission is one long gap for the requests already decoding (batch
-  8's max gap p99 147 ms on Muse, 156 on Qwen3.8-27B, 43 on Qwen3-8B, against `llama-server`'s 55, 95 and 14). When
-  the burst fits the step budget and few rows are decoding, prefilling it whole in one step would trade those gaps for
-  one, at some cost to the first requests' TTFT. Not needed for any bar.
+- **Coalescing a burst's arrivals into the first step — Holon-wide** (§8's serving note): Holon's first step takes
+  only the first 1–2 arrivals of a burst and `chunk_with_decode` admits the rest a chunk a step beside their decodes,
+  so each admission is one long gap for the requests already decoding (batch 8's max gap p99 147 ms on Muse, 156 on
+  Qwen3.8-27B, 43 on Qwen3-8B, against `llama-server`'s 55, 95 and 14). A few-ms admission window on an idle engine,
+  or deferring the first decode while the queued prefill still fits the step budget, would put the whole burst in
+  the first step: predicted on Muse's burst, a max gap of ≈ 23 ms for a TTFT p50 of ≈ 490 ms instead of 433 (LM's
+  627). `chunk_with_decode` 0 is not it (one step for the rest after the first: 353 ms). Not needed for any bar.
 
 ## 10. Risks
 
