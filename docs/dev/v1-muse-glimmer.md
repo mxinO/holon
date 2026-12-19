@@ -615,3 +615,6 @@ no-reasoning render (D7): no existing lock or render changes. The `general.sampl
 | C r3-m1 (2(g)'s estimate 18.5–24.6 GPU-hours reaches the 24 GPU-hour stop line) | 2(g): the estimate beside a 30 GPU-hour line (set before any measurement) |
 | C nits (fp8 L0 needs sm_89+; Holon's AIME context per sequence) | step 1 / step 4; 2(g): 67,584 a sequence |
 | A nits (LM's line cite; D7's `"reasoning_effort" not in kwargs` and its three sources; Muse's `render_chat` bypasses the bundle's `encode`; `retokenize --bos` without `--source-model`) | D6, D7 |
+
+**Round 4** (rev 4 `763ecf3b`; B and C confirm their round-3 items; `review-{B,C}/findings-rev4.md`): A, B and C
+clean. The design is frozen; later changes come back to the panel.
