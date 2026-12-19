@@ -120,8 +120,10 @@ as llama.cpp on the same file and card.
      share: Holon is further from it than from bf16 (KL 0.0076 vs 0.0051 on v1, 0.0126 vs 0.0097 long; the emulated
      q8_1 perturbation and Holon's deviation from bf16 at cos ≈ 0.22 / 0.35), so it is no tighter reference.
    - (f) **Hard questions:** the 72 items (`judge/tasks/fn_tasks.jsonl`), Holon and LM (CUDA, same file), greedy,
-     effort `high` on both (`judge/tasks/run.py`'s `--template-kwargs reasoning_effort=high`: the same rendered ids),
-     16,384 new tokens at most: Holon within 5 items of llama.cpp; pooled degenerate rate no higher.
+     effort `high` on both, the template's date pinned (`judge/tasks/run.py`'s
+     `--template-kwargs 'reasoning_effort=high current_date=2026-12-18'`, the date step 4's run rendered: the same
+     rendered ids, which `score` checks), 16,384 new tokens at most: Holon within 5 items of llama.cpp; pooled
+     degenerate rate no higher.
    - (g) **Benchmarks** (ModelOpt's public eval skill, NEL; one config for both engines, `docs/dev/v1-qwen4-evals.md`'s
      method): AIME 2026 × 16 at the model card's sampling (T 1.0, top_p 0.95, top_k 64) and effort `xhigh`,
      `max_tokens` 65,536 on both (the precedent's); the paired per-problem bootstrap CI of Holon − llama.cpp inside
@@ -493,7 +495,7 @@ unchanged `[sites]` on every existing lock.
 | 2(g) AIME 2026 × 16, paired bootstrap | 95% CI of Holon − LM inside ± 5 points; truncation and degenerate gates | `equivalent` |
 | 2(g) RULER 32K / 128K, pilot length-finish < 2% | pooled paired CI inside ± 3 points per length | pass |
 | 3 snapshot × 3 per lock | identical | pass |
-| 4 L0, 3 SMs, memcheck; plant `window_left_off_by_one` at W 16 | the oracles' budgets; the plant fails | pass; fail; **measured** (sm_86, sm_89, sm_120): L0 and memcheck clean, the plant fails; 1 pre-existing failure, not in Muse's serving geometry, also on main 94dea6cd: `plugins/tests/test_attention_kv_quant.py::test_qk_rope_kv_is_the_composition` (fp16, (32, 2, 128, 128, gated False)), tracked as a separate follow-up |
+| 4 L0, 3 SMs, memcheck; plant `window_left_off_by_one` at W 16 | the oracles' budgets; the plant fails | pass; fail; **measured** (sm_86, sm_89, sm_120): L0 and memcheck clean, the plant fails; 1 pre-existing failure, not in Muse's serving geometry, also on main 94dea6cd, a data-dependent rounding-boundary case (one q8_0 code off by one): `plugins/tests/test_attention_kv_quant.py::test_qk_rope_kv_is_the_composition` (fp16, (32, 2, 128, 128, gated False)), tracked as a separate follow-up |
 | D9 NVFP4: 2(c), 2(d) on the RTX 5090 | 2(c)'s and 2(d)'s bars | pass, 2(d) KL 0.01–0.05 (LM runs the FFN W4A4 on sm_120, Holon W4A8) |
 | D12 drafter: L0-drafter, bounded spec vs plain; plant `dflash_wrapped_head` | the judge's existing bars; the plant changes drafts | pass; changes |
 | bf16(3.87) = 3.875 for the q-norm weight in the model dtype | recorded, not gated | +0.13% on every attention logit; KL ≈ 3e-7 a head (reviewer A) |
