@@ -259,15 +259,18 @@ weights and its own KV; this was the largest part.
   beside the verifier's p, so a verify tail's pool grows by about a logits buffer: Muse Glimmer + DFlash2 112 → 152 MiB
   (budget 5.314 → 5.280 GiB, about 1K tokens), Qwen3.8-27B + DFlash2 128 → 168 MiB (2.756 → 2.723 GiB), the RTX 4090's
   projected margin +0.19 → ≈ +0.155 GiB; chosen for the default path's speed (T 1 verify, filtered decode at bb22638d's
-  speed). TPOT against bb22638d (ABBA, 3 rounds, a fresh process per arm; filtered rows on this branch's final tree,
-  plain and greedy rows on 647dd4dc, whose paths the later commits leave alone): Muse Glimmer + DFlash2 at 4 × 8,
-  filtered +1.5% (647dd4dc +1.2%, d8188600 +3.2%), plain +0.1%, greedy −0.1%; Qwen3-8B decode, filtered −0.05% at batch
-  8 and +0.1% at 64, plain +0.04% and −0.4%. At batch 4 and 8 the A5000 runs at its power cap: the clock screen (p10 ≥
-  0.9 · p50) fails narrowly in some cells (≈ 0.88), with both arms' clocks within 15 MHz. Follow-up (D2): the verifier
-  calls `distribution` and `sample` apart, so `sample` cannot reuse p; drawing the plain token from p would bring the
-  pool back near 112 MiB, but it needs a Sampler protocol method (the core API: e.g. the law and the step's draws from
-  one call), as a std-only draw from p in vocabulary order would leave the sorted-order draw a filtered row takes
-  without a drafter (an unfiltered row already draws p's vocabulary order, bit for bit);
+  speed). TPOT against bb22638d (ABBA, 3 rounds unless noted, a fresh process per arm; filtered rows on this branch's
+  final tree, plain and greedy rows on 647dd4dc, whose paths the later commits leave alone): Muse Glimmer + DFlash2 at 4
+  × 8, filtered +1.5% (6 rounds: median 1.0149, rounds 1.0142–1.0172 but for a first at 0.9953, as in the 3-round run;
+  647dd4dc +1.2%, d8188600 +3.2%), plain +0.1%, greedy −0.1%; Qwen3-8B decode, filtered −0.05% at batch 8 and +0.1% at
+  64, plain +0.04% and −0.4%. At batch 4 and 8 the A5000 runs at its power cap: the clock screen (p10 ≥ 0.9 · p50) fails
+  narrowly in some cells (≈ 0.88), with both arms' clocks within 15 MHz. The filtered verify's +1.5% is the trade taken;
+  two follow-ups remove it: a fused Triton filter over the sort's own values in place of the gather (D2's entry, §3),
+  and the p reuse below. Follow-up (D2): the verifier calls `distribution` and `sample` apart, so `sample` cannot reuse
+  p; drawing the plain token from p would bring the pool back near 112 MiB, but it needs a Sampler protocol method (the
+  core API: e.g. the law and the step's draws from one call), as a std-only draw from p in vocabulary order would leave
+  the sorted-order draw a filtered row takes without a drafter (an unfiltered row already draws p's vocabulary order,
+  bit for bit);
 - a temperature below `GREEDY_BELOW` (1e-5, in `reference.py`; the oracle agrees) is greedy, as 0 is. `admit` stores the
   row's temperature as 0, so its token, law and graph variant are a T 0 row's, bit for bit, beside sampled rows too, and
   no step decides it. Before, a temperature of 1e-38 (the HTTP schemas accept it) overflowed the scaled logits to
