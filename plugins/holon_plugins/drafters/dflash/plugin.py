@@ -205,9 +205,10 @@ class StartNote:
     shared object for its `after_materialize` (`hooks.ResetsState`: after every materialize, the startup profile's on
     minimum pools included), which reads the engine's paged device pools as sized: the drafter's own
     (`state.dflash.*`) and the target's, at their bytes a token. Said once the drafter's pools are past their minimum
-    (not the profile's), and again only if the line changes. The tokens are an estimate: the freed bytes at the
-    target's KV bytes a token, before the slack and the activation peak, which change a little without the drafter
-    (measured on an RTX A5000: ≈ 4% low)."""
+    (not the profile's), and again only if the line changes; a start sized exactly at the paged floor reads like the
+    startup profile and prints no note. The tokens are an estimate: the freed bytes at the target's KV bytes a token,
+    before the slack and the activation peak, which change a little without the drafter (measured on an RTX A5000:
+    ≈ 4% low)."""
 
     def __init__(self, held: int) -> None:
         self.held, self.line = held, ""

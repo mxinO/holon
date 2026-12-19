@@ -426,7 +426,9 @@ def test_windowed_attention_reads_the_stored_format(layout, geometry, window, op
     """docs/dev/v1-muse-glimmer.md §3: Triton's prefill, verify and decode with a `window` against the oracle on the
     same stored cache, in every KV layout; run-to-run identical; keys no row of the batch's rows sees, made NaN, change
     no bit (the prefill's walk starts at the first key a tile's first row sees; no kernel reads a key before the
-    window). The plant `window_left_off_by_one` (the prefill one key wider on the left) fails W 16."""
+    window), and the first key each row's earliest query sees, made NaN, reaches that query (no kernel's window is a
+    key short): the left edge pinned from both sides at every W. The plant `window_left_off_by_one` (the prefill one
+    key wider on the left) fails W 16."""
     from holon_judge.planted import PLANTS
 
     rows = WINDOW_ROWS[op]
@@ -437,14 +439,21 @@ def test_windowed_attention_reads_the_stored_format(layout, geometry, window, op
     kernel = _kernel(op, TRITON, *geometry, layout=layout, window=window)
     ours, want = _run(kernel, q, cache, batch, pages), _run(PagedAttention(None, window=window), q, cache, batch, pages)
     assert usage(ours, want) <= 1 and torch.equal(ours, _run(kernel, q, cache, batch, pages))
-    unseen = [(int(slot), p) for slot, (start, _) in zip(batch.plan.slots, rows, strict=True)
-              for p in range(start - window + 1)]
-    if unseen and layout != FP8:                  # (a NaN e4m3 reads back finite)
-        unit = torch.tensor([int(pages.host_table[s, p // PAGE]) for s, p in unseen], device="cuda")
-        off = torch.tensor([p % PAGE for _, p in unseen], device="cuda")
-        poisoned = cache.clone() if layout == MODEL else (cache[0], cache[1].clone())
-        (poisoned if layout == MODEL else poisoned[1])[unit, :, :, off] = float("nan")
-        assert torch.equal(_run(kernel, q, poisoned, batch, pages), ours)
+    def poisoned(keys: list[tuple[int, int]]) -> torch.Tensor:          # the kernel over `keys` made NaN
+        unit = torch.tensor([int(pages.host_table[s, p // PAGE]) for s, p in keys], device="cuda")
+        off = torch.tensor([p % PAGE for _, p in keys], device="cuda")
+        nan = cache.clone() if layout == MODEL else (cache[0], cache[1].clone())
+        (nan if layout == MODEL else nan[1])[unit, :, :, off] = float("nan")
+        return _run(kernel, q, nan, batch, pages)
+
+    slots = batch.plan.slots.tolist()
+    unseen = [(slot, p) for slot, (start, _) in zip(slots, rows, strict=True) for p in range(start - window + 1)]
+    if layout != FP8:                             # (a NaN e4m3 reads back finite)
+        if unseen:
+            assert torch.equal(poisoned(unseen), ours)
+        edge = poisoned([(slot, max(start - window + 1, 0)) for slot, (start, _) in zip(slots, rows, strict=True)])
+        first = batch.dev.query_start.tolist()[:len(rows)]
+        assert all(edge[t].isnan().any() for t in first)
     if window == 16 and op == PREFILL:
         with PLANTS["window_left_off_by_one"]():
             planted = _run(kernel, q, cache, batch, pages)
