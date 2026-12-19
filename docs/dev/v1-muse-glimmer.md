@@ -145,12 +145,20 @@ as llama.cpp on the same file and card.
 5. **Speed vs llama.cpp (LM, same file, same card; D13), UD-Q4_K_XL:** in-process decode (tg128) ≥ 1.0×
    `llama-bench` at depth 0 and 8192, prefill (pp512) ≥ 0.9× at depth 0 and 8192, 3 ABBA rounds, on the RTX 4090,
    RTX 3090 and RTX 5090. Below 0.8× is plan §9's kill line. NVFP4 and Q8_0 on the RTX 5090, and serving (`holon
-   serve` vs `llama-server`, TPOT p50 batch 1 and 8, the agent trace): reported, not gated.
+   serve` vs `llama-server`, TPOT p50 batch 1 and 8, the agent trace): reported, not gated. **Measured** (step 5,
+   §8): all 12 cells pass; decode 1.031–1.111×, prefill 1.008–1.058× except the RTX 5090's pp512 @ d8192, 0.934
+   (0.966 over 6 rounds; power-cap clock drift, §8). Serving (RTX 4090): Holon's TPOT p50 is lower at batch 1 and 8;
+   its batch-8 max gap p99 trails (§8).
 6. **Memory and context** (auto defaults, no hand-set memory flag; D8, D10): each UD-Q4_K_XL lock serves ≥ 131,072
    tokens on the 24 GB cards and ≥ 262,144 on the RTX 5090, `max_seqs` 4. A 24 GB lock takes 262,144 where its
    measured pool (the start log) holds 262,144 plus one step's tokens with the token table on the host (§5;
    coordinator's question), else 131,072; reported either way. `holon serve unsloth/Muse-Glimmer-1.5-30B-GGUF` with
-   no lock serves at the auto defaults (min(trained, 32,768), clamped to the pools).
+   no lock serves at the auto defaults (min(trained, 32,768), clamped to the pools). **Measured** (step 5,
+   `local/evidence/muse_fit-262144_rtx-3090_20261219.json`; a bare `holon serve` at 262,144, `max_seqs` 4, q8_0, the
+   table on the host): the RTX 3090's pool is 7.41 GiB, **281,168 tokens against the 266,240 bar** (262,144 + one
+   4,096-token step; +14,928, ≈ 0.39 GiB): 262,144 holds. The RTX 4090s available were ECC-on (23,028 MiB): 5.89 GiB,
+   223,712 tokens, clamped at start as §5 says; the ECC-off 4090 stays projected (R8). The GeForce reserve outside the
+   allocator: RTX 3090 CUDA context 0.30 GiB at start, 0.35 at sizing; RTX 4090 (ECC on) 0.46 / 0.51.
 7. **Chat protocol and tools** (D6, D7): reasoning to OpenAI's `reasoning_content` (chat), the Responses API's
    reasoning items and Anthropic's `thinking` blocks; the answer and commentary to `content` / text blocks; tool
    calls to `tool_calls` / `tool_use`, streaming and not; a conversation round-trips (parse, then re-render from the
@@ -322,7 +330,9 @@ keeps it on the device. `tune` checks decode and prefill within 1% of the device
 placement; if not, the 24 GB locks keep the table on the device and 131,072. llama.cpp does the same by default (it
 keeps `token_embd` in host memory: ≈ 721 MiB of VRAM on this file, step 0's `embd-gpu` arm), so the 24 GB comparison
 is like for like. Cost: `std.tiered` (high-churn) enters
-every Muse lock's closure (reviewer B's m2), accepted for the larger default.
+every Muse lock's closure (reviewer B's m2), accepted for the larger default. **Measured** (step 5, RTX 3090,
+`local/evidence/muse_d10-placement_rtx-3090_20261219.json`; 3 ABBA rounds of `bench/llama_bench.py`, the planned
+lock's settings): host / device 0.999 (pp512), 1.001 (pp512 @ d8192), 0.999 (tg128, tg128 @ d8192): inside 1%.
 
 **D11 — The RTX 5080 when a quant of ≤ ≈ 13 GB exists** (coordinator: conditional, not a close blocker). UD-Q4_K_XL
 needs ≈ 13.9 GiB of device weights with the table on the host, leaving no KV on 16 GB. Unsloth's 2- and 3-bit quants
@@ -449,7 +459,8 @@ top_p 0.95, top_k 64), but the server does not read them and `FrontendBundle` ha
 (`core/holon/api/frontend.py:96-108`): supplying them is an ABI change, out of a 0-core milestone. The server's
 default T 1.0 is the card's; top_p and top_k apply when a client sends them (the evals and D12 send them).
 Recorded as a follow-up (a general `holon.api` item for every GGUF carrying the keys). The lock carries `max_seqs` 4,
-`chunk_with_decode` 512 (M0.7's measure on the 27B, re-measured in step 5), CUDA graphs, the grammar processor.
+`chunk_with_decode` 512 (M0.7's measure on the 27B, re-measured in step 5: kept, §8), CUDA graphs, the grammar
+processor.
 
 **D16 — One locked file per repository per class** (reviewer B's M4). `holon serve <repo>` resolves a bare repository
 to the one file with a lock for the card, and refuses several (`core/holon/core/cli.py:367-382`); on a card with no
@@ -591,6 +602,59 @@ corpus, greedy and T = 1. Every record names the GPU only.
 range); against LM 1.00–1.10× (the release gate's range on Qwen, 1.04–1.11×). Prefill pp512: 0.95–1.10× at depth 0,
 0.90–1.05× at 8192. The lm_head GEMV (0.757 GB, 5% of a token) is in the 14.9 GB; the softcap in place is < 0.1%.
 
+**Measured** (step 5; `local/evidence/muse_speed-vs-llama_rtx-{4090,3090,5090}_20261219.json`; LM `e922afc6`). Holon
+at the planned lock's settings: q8_0 KV, `max_seqs` 4, `chunk_with_decode` 512, step 4,096, CUDA graphs, the token
+table on the host on the 24 GB cards, on the device on the RTX 5090; LM at q8_0 KV, `-fa on -b 4096 -ub 512`. `bench/bars.py`'s method run by hand (it needs a
+lock, and its gate pin's llama.cpp cannot load this file): fresh processes, per round the median of repetitions 2–5,
+the median over 3 ABBA rounds; clock screen before and after, steady on every card. Holon / LM tokens a second:
+
+| Card | pp512 (≥ 0.9) | pp512 @ d8192 (≥ 0.9) | tg128 (≥ 1.0) | tg128 @ d8192 (≥ 1.0) | Decode ms a token, Holon / LM |
+|---|---|---|---|---|---|
+| RTX 4090 (ECC on) | 1.030 pass | 1.015 pass | 1.031 pass | 1.058 pass | 19.68 / 20.30 |
+| RTX 3090 | 1.041 pass | 1.008 pass | 1.046 pass | 1.111 pass | 19.91 / 20.83 |
+| RTX 5090 | 1.058 pass | 0.934 pass (6 rounds: 0.966) | 1.082 pass | 1.097 pass | 10.58 / 11.45 |
+
+Against the prediction: decode 1.03–1.11× (predicted 1.00–1.10×), the RTX 3090 at depth 8192 just above; the RTX
+4090's 19.68 ms just above its 17–19.5 ms range, the others inside theirs; prefill inside its ranges. No cell was
+within 3% of its bar, so none needed 6 rounds, and none needed the closure loop. The 24 GB cards' in-process runs
+passed `--host-memory` 2 GiB by hand (the bench did not then derive `holon serve`'s host budget; it does now).
+
+- **The RTX 5090's pp512 @ d8192 (0.934 over 3 rounds, 0.966 over 6) is power-cap clock drift from unequal arm
+  lengths.** Over 3 rounds Holon fell from 4,262 to 3,880 tokens a second while LM stayed flat; a 6-round re-check on
+  a second card, the SM clock, power and temperature sampled every 250 ms per arm, gave 0.966 (per round 1.001 →
+  0.959). Both engines run at
+  the 600 W cap. `bench/llama_bench.py` fills the 8K context untimed before each repetition, so a Holon arm keeps the
+  card busy ≈ 38 s against LM's ≈ 18 s; on a hot card (85–90 °C) the SM clock sinks 2557 → 2325 MHz across Holon's
+  arm and each later repetition lands lower, while LM's are flat at 2557–2820 MHz. Cold (round 0, Holon at ≈ 2610 MHz)
+  the cell is 1.001; pp512 at depth 0 holds 1.06 and decode 1.08–1.10 throughout. It passes either way. A
+  matched-clock method (equal-length arms or cool-downs between them) is a recorded follow-up (§9).
+- **The RTX 4090 rows are from an ECC-on card** (23,028 MiB; every RTX 4090 available reported ECC enabled), as are
+  its `chunk_with_decode` and serving runs below; its memory is §5's ECC-on row (acceptance 6).
+- **`chunk_with_decode`** (RTX 4090, ECC on; M0.7 §15.4's method, 4 rounds, the agent and long_prompt traces,
+  `local/evidence/muse_chunk-with-decode_rtx-4090_20261219.json`): **512 kept**, the only value passing every bar on
+  both traces. 512: agent max gap p99 365 → 158 ms (2.32×), paired TTFT 1.010, TTFT p99 +11.5%, throughput +0.1%;
+  long_prompt gap 8,365 → 180 ms (46×), paired TTFT 0.996, TTFT p99 +17.1%, throughput −0.8%. 256 fails long_prompt's
+  TTFT p99 (+32.5% > +25%); 1024 fails the agent's gap bar (1.55× < 2×). The same pick as M0.7's on every class.
+
+**Serving** (RTX 4090, ECC on; reported, not gated; `local/evidence/muse_serving_rtx-4090_20261219.json`): `holon
+serve` vs `llama-server` with its KV matched to Holon's pool at 262,144 (223,712 tokens), `decode_b1` / `decode_b8`
+over the Muse corpus, 2 rounds, through `holon_http` (token ids, as `llamaserver` sends; `holon_http_text` needed a
+tokenizer.json beside the GGUF then, and reads the GGUF's own now). The agent trace was not run against
+`llama-server`.
+
+| Batch, T | TPOT p50 ms, Holon / LM | Output tokens a second, Holon / LM | Paired TTFT, LM / Holon | Max gap p99 ms, Holon / LM |
+|---|---|---|---|---|
+| 1, 0 | 19.6 / 20.8 | 50.5 / 47.2 | 1.58 | 20 / 24 |
+| 1, 1 | 19.7 / 22.8 | 50.3 / 43.2 | 1.60 | 20 / 29 |
+| 8, 0 | 23.8 / 27.6 | 313 / 267 | 1.46 | 148 / 55 |
+| 8, 1 | 24.0 / 36.5 | 310 / 206 | 1.45 | 148 / 103 |
+
+Holon trails on one serving number: batch 8's max gap p99, 148 ms against `llama-server`'s 103 ms at T 1 (55 at T 0).
+Not gated; recorded as an observation. The real-client smoke (`bench/client_smoke.py`, the lock's settings): pi and
+Claude Code pass; the OpenAI chat check failed on its 32-token cap (Muse has no reasoning-off, so D7 maps
+`enable_thinking=False` to effort low, whose reasoning took the cap: content empty), and passed with the cap at 1,024,
+which the smoke now uses.
+
 ## 9. Follow-ups (recommended, not built)
 
 - **Request sampling defaults from the file — affects every model's default quality** (D15; coordinator: to raise
@@ -605,6 +669,9 @@ range); against LM 1.00–1.10× (the release gate's range on Qwen, 1.04–1.11�
   `<|patch|>` / `<|video|>` placeholders and embedding injection in the frontend: its own milestone (a new input
   modality for Holon).
 - **Meta's INT4 / ModelOpt NVFP4 safetensors**, an HF map; separate global/SWA KV types (LM PR #35154, open).
+- **A matched-clock speed method** (§8's RTX 5090 note): equal-length arms, or cool-downs between them, in the
+  ABBA comparison against `llama-bench`. `bench/llama_bench.py`'s untimed context fills make a Holon arm about twice
+  as long as LM's, and on a power-capped, heat-soaked card the longer arm runs at a lower SM clock.
 
 ## 10. Risks
 
@@ -626,7 +693,9 @@ range); against LM 1.00–1.10× (the release gate's range on Qwen, 1.04–1.11�
   prefill constexpr.
 - **R8 — The 262,144 fit on 24 GB is thin** (§5, measured): at the locks' `max_seqs` 4, +0.23 GiB (RTX 4090, ECC
   off, projected) to +0.39 (RTX 3090) with the token table on the host, after the load-hole fix; none with the table on the device or on an ECC-on
-  card. The bar is 131,072; 262,144 only on the measured pool (the start log).
+  card. The bar is 131,072; 262,144 only on the measured pool (the start log). **Measured** (step 5, acceptance 6):
+  the RTX 3090 holds 281,168 tokens at 262,144, +14,928 (≈ 0.39 GiB) over the 266,240 bar, as projected; the ECC-on
+  RTX 4090 holds 223,712 (clamped); the ECC-off RTX 4090 stays projected.
 
 ## 11. Review log
 
