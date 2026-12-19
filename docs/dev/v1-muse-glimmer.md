@@ -159,7 +159,7 @@ as llama.cpp on the same file and card.
    first locks judged in L2's reference form (`--reference`, D14), each approved on a passing verdict; every existing
    lock propagated once (R1), advancing on identical traces with unchanged `[sites]` facts (§3);
    `scripts/ci/check_locks.py --release` passing.
-9. **Core:** no change (§3).
+9. **Core:** +6 lines (D12's hub sources, 5,890 / 6,000); nothing else (§3).
 
 **Non-goals** (§9): the vision tower and video; the DFlash2 drafter in a lock where D12's rule fails; bounded sliding-window KV (D8); request sampling defaults from the file (D15); the HF safetensors
 checkpoints (BF16, ModelOpt NVFP4, Meta's INT4); multi-GPU.
@@ -376,15 +376,16 @@ Escalated when a file appears.
   Holon's step-6 measurement improves single-stream TPOT ≥ 1.20× on chat + code at the server's defaults on both
   cards (the decision above) and acceptance 6 still holds with it. Otherwise it is reported with the measurement and stays out of that card's lock. The RTX 3090 gets it by
   the same rule if measured there.
-- **Serving the locked drafter from the hub** (reviewer B's delta Major; **open, escalated to the coordinator**).
+- **Serving the locked drafter from the hub** (reviewer B's delta Major; **decided (a)**, coordinator 2026-12-19).
   `tune` records the drafter as a `[sources]` identity; for a hub file that is `<org>/<repo>/<stem>@<hash>`, which
-  `holon serve` refuses (`source_file` takes `[A-Za-z0-9._+-]+@[0-9a-f]{16}` in `CACHE/sources/` only,
-  `core/holon/core/cli.py:284-294`) and then turns speculation off (`:238-245`): a bare `holon serve <repo>` would
-  serve the locked RTX 4090 / 5090 without the drafter. (a) ≈ 8 core lines: `source_file` resolves a hub identity
-  through the weight sources' resolve hook, fetches it and checks the identity (in the budget, but not 0-core);
-  (b) 0 core: tune from a local copy, a `drafters.dflash` `source_hint` naming the copy step, no drafter by default.
-  The lead recommends (a) (ease of use). Acceptance (with (a)): from an empty Holon cache, a bare `holon serve
-  unsloth/Muse-Glimmer-1.5-30B-GGUF` on the RTX 4090 starts with the drafter on.
+  `holon serve` refused (`source_file` took `[A-Za-z0-9._+-]+@[0-9a-f]{16}` in `CACHE/sources/` only) and then
+  turned speculation off: a bare `holon serve <repo>` would have served the locked RTX 4090 / 5090 without the
+  drafter. Built (`602d037c`, its own commit, **+6 core lines: 5,884 → 5,890**): an identity with "/" goes to the
+  weight source claiming its name (`ResolvesRefs`, the hook `holon serve <repo>` already uses), is fetched, and serves
+  only if the fetched file's identity is the lock's; a missing, unfetchable (offline: the source's hint) or
+  re-uploaded file keeps the warning and speculation off, never a crash. Core names no model, drafter or hub. Tested
+  by one CPU test (hit, another build, offline). Acceptance: from an empty Holon cache, a bare `holon serve
+  unsloth/Muse-Glimmer-1.5-30B-GGUF` on the RTX 4090 starts with the drafter on (step 6).
 
 **D13 — The yardstick is llama.cpp master (LM `e922afc6`), not Holon's vendored pin (`cbe28bb3`).** Only LM loads
 `inkling2` files and applies the NVFP4 gate/FFN scales (spec-refs §2.3). Built per class by
@@ -428,10 +429,10 @@ name at auto defaults.
 
 ## 3. Core seams
 
-None. Every piece is std (D2, D3, D4's `Linear.permute_rows` and gqa knob, D5's block, D6's BOS, D9; `_PRE["inkling2"]
+One: D12's hub sources in `source_file` (+6 lines, `602d037c`). Every other piece is std (D2, D3, D4's `Linear.permute_rows` and gqa knob, D5's block, D6's BOS, D9; `_PRE["inkling2"]
 = (None, <regex>, True)` in `std/holon_std/weights/gguf/tokenizer.py`, no `llama4` alias), a kernel plugin (the
 windowed prefill, below), the frontend plugin (D6, D7), the drafter plugin (D12), the model package (D1, D5's units)
-and the judge (D14). Core stays at 5,884 / 6,000 lines.
+and the judge (D14). Core: 5,884 → 5,890 / 6,000 lines.
 
 **Windowed prefill: Triton, every KV layout.** FlashInfer refuses `window` and Triton's prefill has no masking today
 (`kernels/flashinfer/plugin.py:107-112`, `kernels/triton_attn/plugin.py:224-241`). Step 1 adds a `WINDOW` constexpr to
