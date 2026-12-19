@@ -127,3 +127,17 @@ def test_a_per_shape_floor_routes_as_the_table_does(floor):
                                  sm=CLASS_SM[meta["crossover"]], vram_gib=0, toolchain=""))
     routes = {f"{t}/{k}x{o}": paths[n] for n, (t, k, o) in judge_gguf.engine_shapes(path).items()}
     assert meta["routes"] == routes
+
+
+def test_a_hub_cache_files_sha256_is_the_blob_its_snapshot_names(tmp_path):
+    """A hub-cache file's recorded sha256 is the name of the blob its snapshot link names (an LFS file's etag: its
+    content's sha256), not of a store behind that blob (huggingface_hub's shared store names its files otherwise)."""
+    import hashlib
+
+    sha, other = hashlib.sha256(b"gguf").hexdigest(), "0" * 64
+    for d in ("store", "blobs", "snapshots"):
+        (tmp_path / d).mkdir()
+    (tmp_path / "store" / other).write_bytes(b"gguf")
+    (tmp_path / "blobs" / sha).symlink_to(f"../store/{other}")
+    (tmp_path / "snapshots" / "m.gguf").symlink_to(f"../blobs/{sha}")
+    assert judge_gguf._digest(tmp_path / "snapshots" / "m.gguf") == sha

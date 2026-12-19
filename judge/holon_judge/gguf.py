@@ -8,6 +8,7 @@ from __future__ import annotations
 import functools
 import hashlib
 import json
+import os
 import pathlib
 import re
 from collections.abc import Callable, Iterator
@@ -523,7 +524,8 @@ def file_meta(path: str | pathlib.Path) -> dict:
 
 
 def _digest(p: pathlib.Path) -> str:
-    if p.is_symlink() and re.fullmatch(r"[0-9a-f]{64}", p.resolve().name):
-        return p.resolve().name
+    """The sha256 of `p`: a hub-cache file's is the name of the blob its link names (not of a store behind it)."""
+    if p.is_symlink() and re.fullmatch(r"[0-9a-f]{64}", blob := os.path.basename(os.readlink(p))):
+        return blob
     with open(p, "rb") as f:
         return hashlib.file_digest(f, "sha256").hexdigest()
