@@ -116,10 +116,12 @@ as llama.cpp on the same file and card.
      streamed (`holon_judge golden --dtype bfloat16 --device cuda`) with an f32 head applying M9, on the dev host's
      A5000s or the RTX PRO 6000; whole prompts to 31K tokens: the long-range check, independent of the ggml kernels
      Holon and llama.cpp share. Reported beside it, not gated: the same recording with q8_1-emulated activations
-     (`golden.py`'s `--q8-1`), which removes the ≈ 0.011 activation term.
+     (`golden.py`'s `--q8-1`), which removes the ≈ 0.011 activation term. Measured, it does not isolate Holon's q8_1
+     share: Holon is further from it than from bf16 (KL 0.0076 vs 0.0051 on v1, 0.0126 vs 0.0097 long; the emulated
+     q8_1 perturbation and Holon's deviation from bf16 at cos ≈ 0.22 / 0.35), so it is no tighter reference.
    - (f) **Hard questions:** the 72 items (`judge/tasks/fn_tasks.jsonl`), Holon and LM (CUDA, same file), greedy,
-     effort `high` on both, 16,384 new tokens at most: Holon within 5 items of llama.cpp; pooled degenerate rate no
-     higher.
+     effort `high` on both (`judge/tasks/run.py`'s `--template-kwargs reasoning_effort=high`: the same rendered ids),
+     16,384 new tokens at most: Holon within 5 items of llama.cpp; pooled degenerate rate no higher.
    - (g) **Benchmarks** (ModelOpt's public eval skill, NEL; one config for both engines, `docs/dev/v1-qwen4-evals.md`'s
      method): AIME 2026 × 16 at the model card's sampling (T 1.0, top_p 0.95, top_k 64) and effort `xhigh`,
      `max_tokens` 65,536 on both (the precedent's); the paired per-problem bootstrap CI of Holon − llama.cpp inside
@@ -424,6 +426,11 @@ not compared.
   head applying M9** (the streamed driver calls `lm_head` directly, `golden.py:273-283`, which would skip the
   softcap, and bf16 logits of |z| ≈ 100 round by ≈ 0.1 nats: reviewer C), recorded as a documented deviation in the
   meta. Streamed it needs < 24 GB: it can run on the dev host's GPUs 0–1.
+- The 2(e) recording's venv `local/envs/golden-muse-cuda` (77 MB): an overlay on the dev env. `uv venv` on the dev
+  env's Python, `uv pip install --no-deps transformers==5.19.0 tokenizers==0.23.3`, and a `.pth` sorting after its
+  own (`zz_dev_overlay.pth`: `import site; site.addsitedir('<dev env>/lib/python3.12/site-packages')`), so CUDA
+  torch, Holon and the judge come from the dev env and transformers 5.19.0 from the overlay. The tiny fixtures stay
+  in `local/envs/golden-muse` (CPU torch).
 - Not taken: an L2 golden of the BF16 checkpoint (it measures Meta's QAT loss, not Holon; a 60 GB download on a full
   disk).
 
@@ -476,17 +483,17 @@ unchanged `[sites]` on every existing lock.
 | 2(b) tokenizer, completion and chat-render ids vs HF | identical | pass |
 | D6 every locked GGUF's `add_bos_token` and template (headers; evidence record at the propagation round) | False or absent; no `bos_token` read | **measured**: as predicted (D6) |
 | D7 every locked template's no-reasoning render, before vs after | byte-identical | **measured**: identical (D7) |
-| 2(c) decode vs prefill; chunked vs one-shot (UD-Q4_K_XL, lock KV) | KL mean ≤ 0.13, p50 ≤ 0.007 (`consistency.py`'s bars) | pass: KL mean 0.005–0.03, p50 ≤ 0.002 (dense, no routing flips) |
-| 2(c) plant `prefill_window_off` (the windowed prefill unmasked, decode right) | fails 2(c) | fail (every prefill position past 2048 in 39 layers) |
-| 2(d) vs LM `llama-perplexity` base, both sets, BOS-substituted | KL mean ≤ 0.08, top-1 ≥ 88%, \|ΔPPL\| ≤ max(2%, 0.25% + 2.5 SE) (Qwen4's 2(e)) | pass: KL mean 0.005–0.03, top-1 94–98%, \|ΔPPL\| ≤ 1% (same weights and q8_1 activations). A gross gate: 3–16× the prediction; moderate bugs are 2(a)'s |
-| 2(e) vs TF bf16, dequantized weights, f32 head, both sets | KL mean ≤ 0.05, top-1 ≥ 90% (top-1 binds first: KL 0.05 ↔ ≈ 90%) | pass: KL mean 0.012–0.03, top-1 92–95% (UG: q8_1 activations add ≈ 0.011 over weight-only) |
-| 2(e) the q8_1-emulated recording | reported | KL mean ≤ 0.015 |
-| 2(e) plant `window_off` on the long set (full scale, the windowed kernels) | fails 2(e) | fail |
-| 2(f) 72 items vs LM | within 5; degenerate rate ≤ LM's | pass |
+| 2(c) decode vs prefill; chunked vs one-shot (UD-Q4_K_XL, lock KV) | KL mean ≤ 0.13, p50 ≤ 0.007 (`consistency.py`'s bars) | pass: KL mean 0.005–0.03, p50 ≤ 0.002 (dense, no routing flips); **measured** (RTX A5000): pass, decode KL mean / p50 0.0083 / 0.0013, chunked 0.0098 / 0.0019 |
+| 2(c) plant `prefill_window_off` (the windowed prefill unmasked, decode right) | fails 2(c) | fail (every prefill position past 2048 in 39 layers); **measured**: fail, decode KL mean / p50 0.90 / 0.28 |
+| 2(d) vs LM `llama-perplexity` base, both sets, BOS-substituted | KL mean ≤ 0.08, top-1 ≥ 88%, \|ΔPPL\| ≤ max(2%, 0.25% + 2.5 SE) (Qwen4's 2(e)) | pass: KL mean 0.005–0.03, top-1 94–98%, \|ΔPPL\| ≤ 1% (same weights and q8_1 activations). A gross gate: 3–16× the prediction; moderate bugs are 2(a)'s; **measured** (RTX 4090): pass, KL mean 0.00646, top-1 97.64%, ΔPPL +0.251% (SE 0.252%) |
+| 2(e) vs TF bf16, dequantized weights, f32 head, both sets | KL mean ≤ 0.05, top-1 ≥ 90% (top-1 binds first: KL 0.05 ↔ ≈ 90%) | pass: KL mean 0.012–0.03, top-1 92–95% (UG: q8_1 activations add ≈ 0.011 over weight-only); **measured** (RTX A5000): pass, v1 KL mean 0.0051, top-1 97.7%; long 0.0097, 96.5% |
+| 2(e) the q8_1-emulated recording | reported | KL mean ≤ 0.015; **measured**: Holon vs it 0.0076 (v1) / 0.0126 (long); TF bf16 vs TF q8_1 0.0047 / 0.0096 (not Holon's q8_1 share: 2(e)) |
+| 2(e) plant `window_off` on the long set (full scale, the windowed kernels) | fails 2(e) | fail; **measured**: fail, KL mean 0.78, top-1 65.5% |
+| 2(f) 72 items vs LM | within 5; degenerate rate ≤ LM's | pass; **measured** (RTX 5090): pass, Holon 71/72, LM 71/72, degenerate 1 each (math-04 on both) |
 | 2(g) AIME 2026 × 16, paired bootstrap | 95% CI of Holon − LM inside ± 5 points; truncation and degenerate gates | `equivalent` |
 | 2(g) RULER 32K / 128K, pilot length-finish < 2% | pooled paired CI inside ± 3 points per length | pass |
 | 3 snapshot × 3 per lock | identical | pass |
-| 4 L0, 3 SMs, memcheck; plant `window_left_off_by_one` at W 16 | the oracles' budgets; the plant fails | pass; fail |
+| 4 L0, 3 SMs, memcheck; plant `window_left_off_by_one` at W 16 | the oracles' budgets; the plant fails | pass; fail; **measured** (sm_86, sm_89, sm_120): L0 and memcheck clean, the plant fails; 1 pre-existing failure, not in Muse's serving geometry, also on main 94dea6cd: `plugins/tests/test_attention_kv_quant.py::test_qk_rope_kv_is_the_composition` (fp16, (32, 2, 128, 128, gated False)), tracked as a separate follow-up |
 | D9 NVFP4: 2(c), 2(d) on the RTX 5090 | 2(c)'s and 2(d)'s bars | pass, 2(d) KL 0.01–0.05 (LM runs the FFN W4A4 on sm_120, Holon W4A8) |
 | D12 drafter: L0-drafter, bounded spec vs plain; plant `dflash_wrapped_head` | the judge's existing bars; the plant changes drafts | pass; changes |
 | bf16(3.87) = 3.875 for the q-norm weight in the model dtype | recorded, not gated | +0.13% on every attention logit; KL ≈ 3e-7 a head (reviewer A) |
