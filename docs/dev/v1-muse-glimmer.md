@@ -380,10 +380,11 @@ Escalated when a file appears.
   `tune` records the drafter as a `[sources]` identity; for a hub file that is `<org>/<repo>/<stem>@<hash>`, which
   `holon serve` refused (`source_file` took `[A-Za-z0-9._+-]+@[0-9a-f]{16}` in `CACHE/sources/` only) and then
   turned speculation off: a bare `holon serve <repo>` would have served the locked RTX 4090 / 5090 without the
-  drafter. Built (`602d037c`, then `8ce346c2` after reviewer B's code review; **+9 core lines: 5,884 → 5,893**): an
-  identity with "/" goes to the weight source claiming its name (`ResolvesRefs`, the hook `holon serve <repo>` already
-  uses), at the model's pinned revision when in the model's repository, is fetched, and serves only if the fetched
-  file's identity is the lock's; a missing, unfetchable (offline: the source's hint) or
+  drafter. Built (`602d037c`, then `8ce346c2` and `58698473` after reviewers B's and A's code review; **+9 core lines:
+  5,884 → 5,893**): an identity with "/" goes to the weight source claiming its name (`ResolvesRefs`, the hook
+  `holon serve <repo>` already uses), at the model's pinned revision first and else the latest (another repository's
+  source, or one added after that revision), is fetched, and serves only if the fetched file's identity is the
+  lock's; a missing, unfetchable (offline: the source's hint) or
   re-uploaded file keeps the warning and speculation off, never a crash. Core names no model, drafter or hub. Tested
   by one CPU test (hit, another build, offline). `tune` opens the drafter from its HF-cache path, so the lock records
   the "/" identity (a local copy would record `<stem>@<hash>`); step 7 checks each written `[sources]`. Acceptance: from an empty Holon cache, a bare `holon serve
@@ -431,7 +432,7 @@ name at auto defaults.
 
 ## 3. Core seams
 
-One: D12's hub sources in `source_file` / `fit_lock` (+9 lines, `602d037c`, `8ce346c2`). Every other piece is std (D2, D3, D4's `Linear.permute_rows` and gqa knob, D5's block, D6's BOS, D9; `_PRE["inkling2"]
+One: D12's hub sources in `source_file` / `fit_lock` (+9 lines, `602d037c`, `8ce346c2`, `58698473`). Every other piece is std (D2, D3, D4's `Linear.permute_rows` and gqa knob, D5's block, D6's BOS, D9; `_PRE["inkling2"]
 = (None, <regex>, True)` in `std/holon_std/weights/gguf/tokenizer.py`, no `llama4` alias), a kernel plugin (the
 windowed prefill, below), the frontend plugin (D6, D7), the drafter plugin (D12), the model package (D1, D5's units)
 and the judge (D14). Core: 5,884 → 5,893 / 6,000 lines.
