@@ -232,18 +232,16 @@ def fit_lock(found: tuple | None, flags: Mapping[str, object], owners: list, che
              ) -> tuple[dict[str, object], dict[str, str], list[str], list[str]]:
     """What fits the lock to this machine (docs/dev/v1-auto-config.md D1, D5), asking `owners` (the model plugin, the
     plugins declaring the lock's options and sources): settings giving the lock's `[sources]` no flag gives
-    (`source_file`, through `plugins`; one in the model's repository at the model's revision `rev`; when one is
+    (`source_file`, through `plugins`, a hub file first at the model's revision `rev`; when one is
     missing, fails to fetch or the cache cannot be read, speculation off instead: they are drafters' heads), the
     spill (`spills`, given the lock's class) with its notes, and the notes of manual alternatives."""
     if found is None:
         return {}, {}, [], []
     given, extra = flags.get("plugin_options", {}), {"plugin_options": {}}
-    repo = found[0].plan.model_id.split("/")[:2]
     for key, identity in found[0].plan.sources.items() if flags.get("max_draft_tokens") != 0 else ():
         try:
             if key not in given:
-                extra["plugin_options"][key] = source_file(identity, owners, plugins,
-                                                           rev if identity.split("/")[:2] == repo else "")
+                extra["plugin_options"][key] = source_file(identity, owners, plugins, rev)
         except Exception as e:  # noqa: BLE001 — missing, unfetchable (any hub or network error) or another build
             _say(f"WARNING: {key} {identity} unavailable ({e}): speculation off")
             extra = {"max_draft_tokens": 0}
@@ -286,15 +284,18 @@ def spills(options: Mapping[str, object], given: Mapping[str, object], owners: l
 
 def source_file(identity: str, owners: list, plugins: PluginSet | None = None, rev: str = "") -> str:
     """The file `identity` names: a hub file's (a name with "/", `<org>/<repo>/<stem>@<build>`) as the weight source
-    claiming its name (at revision `rev`; "": the latest) fetches it (`ResolvesRefs`, through `plugins`), refused
-    unless the fetched file's identity is it; else the one in `CACHE/sources/<identity>/`. ValueError why not, with
+    claiming its name fetches it (`ResolvesRefs`, through `plugins`) at revision `rev` (the model's: one in its
+    repository) or else the latest (another repository's, or one added since), refused unless the fetched file's
+    identity is it; else the one in `CACHE/sources/<identity>/`. ValueError why not, with
     how to make it from the first owner whose `source_hint` knows."""
     if plugins is not None and "/" in identity:
-        claim = claim_ref(plugins, identity.rpartition("@")[0] + (f"@{rev}" if rev else ""))
-        _say(f"{identity}: {claim.what}")
-        if (got := open_source(plugins, path := claim.fetch()).identity()) != identity:
-            raise ValueError(f"the hub's file is {got}")
-        return path
+        with contextlib.suppress(Exception) if rev else contextlib.nullcontext():   # at `rev`; failing, the latest
+            claim = claim_ref(plugins, identity.rpartition("@")[0] + (f"@{rev}" if rev else ""))
+            _say(f"{identity}: {claim.what}")
+            if (got := open_source(plugins, path := claim.fetch()).identity()) != identity:
+                raise ValueError(f"the hub's file is {got}")
+            return path
+        return source_file(identity, owners, plugins)
     if not re.fullmatch(r"[A-Za-z0-9._+-]+@[0-9a-f]{16}", identity):
         raise ValueError("not a file identity")
     directory = CACHE / "sources" / identity

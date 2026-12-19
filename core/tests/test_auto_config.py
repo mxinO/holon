@@ -114,29 +114,31 @@ def test_the_slack_is_measured_only_where_a_cache_is_short(monkeypatch, case, lo
 def _found(sources=None, options=None, drafts=3):
     plan = types.SimpleNamespace(sources=sources or {}, engine={"max_draft_tokens": drafts,
                                                                 "plugin_options": options or {}}, sites={},
-                                 fingerprint_class="rtx-5090/cu130-torch2.11", model_id="org/repo/m@0123456789abcdef")
+                                 fingerprint_class="rtx-5090/cu130-torch2.11")
     return types.SimpleNamespace(plan=plan), False, "plans/m/1.lock"
 
 
 def test_a_lock_s_hub_source_is_fetched_and_checked(tmp_path, monkeypatch, capsys):
     """A lock's hub file (`<org>/<repo>/<stem>@<build>`, a drafter in the model's repository) is fetched through the
-    weight source claiming its name, at the model's revision when in its repository, and served when the fetched
-    file's identity is the lock's; another build, or a fetch that fails (offline: the source's hint), serves without
-    speculation, warned, never a crash."""
+    weight source claiming its name, at the model's revision, else (another repository's, or one added since) the
+    latest, and served when the fetched file's identity is the lock's; another build, or a fetch that fails
+    (offline: the source's hint), serves without speculation, warned, never a crash."""
     ident, path = "org/repo/head@0123456789abcdef", str(tmp_path / "head.gguf")
-    built = [ident]
+    built, asked = [ident], []
 
     def claim(plugins, ref):
-        if ref not in ("org/repo/head@abc", "other/repo/head") or plugins == "offline":
+        asked.append(ref)
+        if ref not in ("org/repo/head@abc", "org/repo/head", "other/repo/head") or plugins == "offline":
             raise cli.PluginError(f"{ref}: no weight source resolves it\n  gguf: HF_HUB_OFFLINE is set")
         return Resolved("org/repo/head.gguf", 4, lambda: path)
     monkeypatch.setattr(cli, "claim_ref", claim)
     monkeypatch.setattr(cli, "open_source", lambda plugins, p: types.SimpleNamespace(identity=lambda: built[0]))
     found = _found({"dflash.path": ident})
     assert cli.fit_lock(found, {}, [], "m", "plugins", "abc")[0] == {"plugin_options": {"dflash.path": path}}
-    built[0] = ident = "other/repo/head@0123456789abcdef"                         # another repository: its latest
+    assert asked == ["org/repo/head@abc"]                                       # the model's revision first
+    built[0] = ident = "other/repo/head@0123456789abcdef"            # not at the revision (another repository's)
     assert cli.fit_lock(_found({"dflash.path": ident}), {}, [], "m", "plugins", "abc")[0] == {
-        "plugin_options": {"dflash.path": path}}
+        "plugin_options": {"dflash.path": path}} and asked[1:] == ["other/repo/head@abc", "other/repo/head"]
     built[0] = "org/repo/head@fedcba9876543210"                                  # re-uploaded since the lock
     assert cli.fit_lock(found, {}, [], "m", "plugins", "abc")[0] == {"max_draft_tokens": 0}
     assert "the hub's file is org/repo/head@fedcba9876543210" in capsys.readouterr().err
