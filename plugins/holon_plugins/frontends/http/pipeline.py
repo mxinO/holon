@@ -50,13 +50,15 @@ class Conversation:
 
 class Efforts:
     """The reasoning-effort levels the bundle's chat template takes (its `reasoning_effort` variable), read off the
-    template once, when a request first names an effort: the levels of `SCALE` it renders, if it refuses an unknown
-    one; every level, if some level changes the prompt but nothing is refused; none, if no level changes it (the
-    template has no effort setting)."""
+    template once, when a request first needs them: the levels of `SCALE` it renders, if it refuses an unknown one;
+    every level, if some level changes the prompt but nothing is refused; none, if no level changes it (the template
+    has no effort setting). `switch`, read once too: whether the template turns thinking off (`enable_thinking=False`
+    changes the prompt); where it does not, `Chat` asks for the lowest level instead (D7)."""
 
     def __init__(self, bundle: FrontendBundle) -> None:
         self.bundle = bundle
         self._levels: tuple[str, ...] | None = None
+        self._switch: bool | None = None
         self._read = False
 
     @property
@@ -65,16 +67,23 @@ class Efforts:
             self._levels, self._read = self._probe(), True
         return self._levels
 
+    @property
+    def switch(self) -> bool:
+        if self._switch is None:
+            self._switch = self._render(enable_thinking=False) != self._render()
+        return self._switch
+
+    def _render(self, **kw: Any) -> list[int] | None:
+        try:
+            return self.bundle.render_chat([{"role": "user", "content": "Hi"}], **kw)
+        except Exception:  # noqa: BLE001 — a template refusing the value
+            return None
+
     def _probe(self) -> tuple[str, ...] | None:
-        def render(**kw: Any) -> list[int] | None:
-            try:
-                return self.bundle.render_chat([{"role": "user", "content": "Hi"}], **kw)
-            except Exception:  # noqa: BLE001 — a template refusing the value
-                return None
-        rendered = {level: render(reasoning_effort=level) for level in SCALE}
-        if render(reasoning_effort="holon-unknown-level") is None:
+        rendered = {level: self._render(reasoning_effort=level) for level in SCALE}
+        if self._render(reasoning_effort="holon-unknown-level") is None:
             return tuple(level for level, ids in rendered.items() if ids is not None) or None
-        return SCALE if any(ids != render() for ids in rendered.values()) else None
+        return SCALE if any(ids != self._render() for ids in rendered.values()) else None
 
     def resolve(self, value: str) -> str | None:
         """The template's level for a requested effort (OpenAI's "none" turns thinking off instead, in `Chat`): the
@@ -110,12 +119,15 @@ class Chat:
             raise BadRequest(f"tool_choice {conv.tool_choice!r} needs tools")
         if named is not None and named not in names:
             raise BadRequest(f"tool_choice names {named!r}, which is not among the tools")
-        kwargs = conv.template_kwargs
+        kwargs, efforts = conv.template_kwargs, efforts or Efforts(bundle)
         if conv.reasoning_effort == "none":           # OpenAI's no reasoning: thinking off, as Anthropic's disabled
             kwargs = {"enable_thinking": False} | kwargs
         elif conv.reasoning_effort is not None and "reasoning_effort" not in kwargs:     # the raw knob wins
-            level = (efforts or Efforts(bundle)).resolve(conv.reasoning_effort)
+            level = efforts.resolve(conv.reasoning_effort)
             kwargs = kwargs | ({"reasoning_effort": level} if level else {})
+        if kwargs.get("enable_thinking") is False and "reasoning_effort" not in kwargs and not efforts.switch \
+                and efforts.levels:                   # thinking off where only levels say how much: the lowest
+            kwargs = kwargs | {"reasoning_effort": efforts.levels[0]}
         self.messages = system_first(conv.messages)
         self.render = functools.partial(bundle.render_chat, tools=tools or None, **kwargs)
         try:

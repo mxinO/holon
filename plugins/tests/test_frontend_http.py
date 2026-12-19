@@ -281,7 +281,8 @@ def test_chat(http, bundle):
     assert body["object"] == "chat.completion"
     assert body["choices"][0]["message"] == {"role": "assistant", "content": OUTPUTS[0]}
     assert body["choices"][0]["finish_reason"] == "stop"
-    assert bundle.rendered == [([{"role": "user", "content": "Hi"}], tools, {"enable_thinking": False})]
+    assert bundle.rendered[-1] == ([{"role": "user", "content": "Hi"}], tools, {"enable_thinking": False})   # after
+    # the template's effort probes (`Efforts`: thinking off, read once)
     assert body["usage"]["prompt_tokens"] == len("<user>Hi<assistant>")
 
 
@@ -303,7 +304,8 @@ def test_developer_messages_are_system_messages(http, bundle):
 
 
 class EffortBundle(Bundle):
-    """A template with effort levels, as Qwen3.8's: it refuses any other level and writes the one it gets."""
+    """A template with effort levels and no off switch, as Muse Glimmer's: it refuses any other level and writes the
+    one it gets."""
 
     def render_chat(self, messages, tools=None, add_generation_prompt=True, **kw):
         if kw.get("reasoning_effort", "xhigh") not in ("low", "medium", "xhigh"):
@@ -312,11 +314,21 @@ class EffortBundle(Bundle):
         return [*ids, *self.tokenizer.encode(kw.get("reasoning_effort", ""))]
 
 
-@pytest.mark.parametrize("bundle_type", [EffortBundle, Bundle])
+class SwitchBundle(EffortBundle):
+    """Levels and an off switch, as Qwen3.8's."""
+
+    def render_chat(self, messages, tools=None, add_generation_prompt=True, **kw):
+        ids = super().render_chat(messages, tools, add_generation_prompt, **kw)
+        return ids + self.tokenizer.encode("/no_think" if kw.get("enable_thinking") is False else "")
+
+
+@pytest.mark.parametrize("bundle_type", [EffortBundle, SwitchBundle, Bundle])
 def test_reasoning_effort_reaches_the_template(bundle_type):
     """Each dialect's effort field sets the template's level: a level the template takes as it is, another one of
     the clients' scale as the nearest it takes (`minimal` the lowest), anything else a 400 naming the levels; none
-    keeps the template's default, and `chat_template_kwargs` wins. A template without levels ignores the scale."""
+    keeps the template's default, and `chat_template_kwargs` wins. A template without levels ignores the scale. No
+    reasoning — OpenAI's `none`, Anthropic's `disabled`, `enable_thinking: false` — turns thinking off, and where the
+    template has levels but no off switch asks for the lowest level too, unless an effort is given (D7)."""
     bundle = bundle_type()
     http = TestClient(build_app(FakeEngine(max_prompt=4096), bundle))
     user = [{"role": "user", "content": "Hi"}]
@@ -325,18 +337,27 @@ def test_reasoning_effort_reaches_the_template(bundle_type):
         r = http.post("/v1/chat/completions", json={"messages": user} | fields)
         return r.status_code, bundle.rendered[-1][2] if r.status_code == 200 else r.json()["error"]["message"]
 
-    levels = bundle_type is EffortBundle
+    def messages(**fields):
+        assert http.post("/v1/messages", json={"max_tokens": 8, "messages": user} | fields).status_code == 200
+        return bundle.rendered[-1][2]
+
+    levels = bundle_type is not Bundle
     assert chat() == (200, {})
     for asked, level in (("medium", "medium"), ("minimal", "low"), ("high", "xhigh"), ("max", "xhigh")):
         assert chat(reasoning_effort=asked) == (200, {"reasoning_effort": level} if levels else {})
     assert chat(reasoning_effort="high", chat_template_kwargs={"reasoning_effort": "low"}) == (
         200, {"reasoning_effort": "low"})
-    assert chat(reasoning_effort="none") == (200, {"enable_thinking": False})        # OpenAI's no reasoning
+    off = {"enable_thinking": False} | ({"reasoning_effort": "low"} if bundle_type is EffortBundle else {})
+    assert chat(reasoning_effort="none") == chat(chat_template_kwargs={"enable_thinking": False}) == (200, off)
+    assert messages(thinking={"type": "disabled"}) == off
+    assert chat(reasoning_effort="none", chat_template_kwargs={"reasoning_effort": "medium"}) == (
+        200, {"enable_thinking": False, "reasoning_effort": "medium"})                # an effort given wins
+    assert messages(thinking={"type": "disabled"}, output_config={"effort": "high"}) == {
+        "enable_thinking": False} | ({"reasoning_effort": "xhigh"} if levels else {})
     status, message = chat(reasoning_effort="banana")
     assert status == 400 and "minimal, low, medium, high, xhigh, max" in message
     assert ("takes low, medium, xhigh" in message) == levels
-    r = http.post("/v1/messages", json={"max_tokens": 8, "messages": user, "output_config": {"effort": "high"}})
-    assert r.status_code == 200 and bundle.rendered[-1][2] == ({"reasoning_effort": "xhigh"} if levels else {})
+    assert messages(output_config={"effort": "high"}) == ({"reasoning_effort": "xhigh"} if levels else {})
     r = http.post("/v1/responses", json={"input": "Hi", "reasoning": {"effort": "low"}})
     assert r.status_code == 200 and bundle.rendered[-1][2] == ({"reasoning_effort": "low"} if levels else {})
 
@@ -913,7 +934,7 @@ ANTHROPIC = {
 def test_anthropic_request_as_a_conversation():
     http, engine, bundle = _app([XML_CALL], tail=CLOSED)
     assert http.post("/v1/messages", json=ANTHROPIC).status_code == 200
-    messages, tools, kwargs = bundle.rendered[0]
+    messages, tools, kwargs = bundle.rendered[-1]                         # after `Efforts`' probes (thinking off)
     assert messages == [
         {"role": "system", "content": "You are terse.\nUse tools."},      # the billing header dropped
         {"role": "user", "content": "Weather in Paris?"},
