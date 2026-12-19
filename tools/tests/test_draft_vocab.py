@@ -255,7 +255,12 @@ def test_the_draft_ab_candidates_and_rerun(qwen4, tmp_path, monkeypatch, capsys)
             (short, 1 << 30, "OutOfUnits: host memory <n> GiB too small: x (<n> GiB), <n> GiB left. Short by <n> GiB "
                              "at least: free that much RAM, or --host-memory <n> or more"),
             (fit, 1 << 30, "moe.ram_min: this host's RAM, <n> GiB, is below the model's minimum, <n> GiB "
-                           "(moe.ram_min)")):
+                           "(moe.ram_min)"),
+            ("host memory: budget 17.7 GiB; 23.7 GiB available (meminfo), 6.0 kept free (max 6 GiB, 5% of 62.7)",
+             1 << 30, "host memory: budget <n> GiB; <n> GiB available (meminfo), <n> kept free (max <n> GiB, 5% of "
+                      "<n>)"),                                  # (a worker killed while pinning: its last line)
+            (short[:short.index("Short by") + 10], 1 << 30, "OutOfUnits: host memory <n> GiB too small: x (<n> GiB), "
+                                                             "<n> GiB left. Short by <n>")):   # (cut in a figure)
         runs.clear()
         with pytest.raises(SystemExit, match=r"tune-k-r1-0: arms failed: \[.round 0 k3: " + re.escape(said)):
             ab.session("tune-k", k, str(path), 0, "qwen4", 4096, tmp_path / "failed", run=lambda cmd, e=error: failing(
