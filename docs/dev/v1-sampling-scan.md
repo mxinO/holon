@@ -206,17 +206,32 @@ weights and its own KV; this was the largest part.
 - `distribution` builds the greedy one-hot per chunk, into its output;
 - a filtered row is renormalized by its row scan's last sum (`kernel.cumsum` on CUDA), not torch's `sum`, whose
   association depends on the call's row count: at 202,048 columns a 4-, 8- and 16-row call give the same row sums
-  1.2e-7 apart. The law of a filtered row is now the same bits alone and in any chunk, as its draw already was.
+  1.2e-7 apart. The law of a filtered row is now the same bits alone and in any chunk, as its draw already was;
+- each row takes its own path (a device mask of the rows with top-k, top-p or min-p): in a step with a filtered row,
+  a plain row (T > 0, no filter) keeps its vocabulary-order softmax and draw, as in a step without one. Before, the
+  step-wide flag sent it down the sorted path, where the same uniform lands on another token: the token differed in
+  392 of 464 such rows (A5000, the cases below), and the plain row of request A depended on whether a filtered
+  request B shared its steps (both draws exact, so losslessness held). A filtered step now also takes each chunk's
+  softmax, its scan and a draw in vocabulary order; no new graph variant.
+
+So greedy, plain and filtered rows are each the same bits (token and law) alone, in any chunk, beside rows of any
+other kind and run to run.
 
 **Bits.** Against the previous commit (A5000, 128 cases: 1–40 rows, 16 to 248,320 columns, mixes of greedy, plain
 and filtered rows, bf16-rounded logits): every `sample` token is the same (draws do not renormalize; the sort, the
 softmax and the scan are row-count invariant), and so are the laws of greedy rows and of steps with no filtered row.
-In a step with a filtered row every sampled row takes the filtered path, and its law's total moves from torch's `sum`
+In a step with a filtered row every sampled row took the filtered path, and its law's total moves from torch's `sum`
 to the scan's: 1,224 of 1,664 such rows bitwise, the rest within 3.8e-7 relative (an ulp or two), as the old code
 already varied between an 8-row and a 16-row chunk. Filtered laws are now bitwise alone, in any chunk and run to run.
 Engines (Muse Glimmer and Qwen3.8-27B with DFlash2, 4 prompts at once at greedy, T 1, T 1 top-p 0.95 top-k 64 and
 T 0.7 min-p 0.05): the same tokens, spec counters and drafts; the drafter's published laws move by those ulps.
 
-**Tests.** `test_a_filtered_law_is_the_same_alone_and_in_a_chunk` (fails before: the 16-row `sum`) and
-`test_a_verify_tails_sampler_peaks_at_a_few_rows` (32 × 202,048 filtered, law and draw: 247 MB before, 75 MB after; the bound 104 MB).
+The per-row path, against the commit before it (A5000, 192 cases: 1–40 rows at 16 to 248,320 columns, including
+plain-only and greedy-and-plain steps): greedy rows (316), plain rows in steps without a filtered row (660) and
+filtered rows (1,200) keep their tokens and laws bit for bit; the 464 plain rows beside a filtered row now equal
+themselves alone, token and law.
+
+**Tests.** `test_a_sampled_row_is_the_same_alone_and_in_a_chunk` (fails before: the 16-row `sum`; then a plain row
+beside filtered rows against alone) and `test_a_verify_tails_sampler_peaks_at_a_few_rows` (32 × 202,048 filtered,
+law and draw: 247 MB before, 75 MB after, 78 MB with the per-row path's softmax; the bound 104 MB).
 

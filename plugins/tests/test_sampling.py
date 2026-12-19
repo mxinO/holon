@@ -203,27 +203,31 @@ def test_a_row_scans_and_draws_alone_as_in_a_chunk(std, vocab):
 @pytest.mark.l0
 @GPU
 @pytest.mark.parametrize("vocab", [248_320, 202_048])
-def test_a_filtered_law_is_the_same_alone_and_in_a_chunk(std, vocab):
-    """A filtered row's law (top-k, top-p, min-p: renormalized after the drop) is the same bits alone and in any step
-    around it: the total that renormalizes it is the row scan's, where torch's `sum` rounded by the call's row count
-    (an ulp apart between a 4-, 8- and 16-row call at 202,048 columns)."""
+def test_a_sampled_row_is_the_same_alone_and_in_a_chunk(std, vocab):
+    """A sampled row's law and draw are the same bits alone and in any step around it. A filtered row's law (top-k,
+    top-p, min-p: renormalized after the drop) takes the row scan's total, where torch's `sum` rounded by the call's
+    row count (an ulp apart between a 4-, 8- and 16-row call at 202,048 columns). A plain row (row 4: T 1, no filter)
+    keeps vocabulary order beside filtered rows, as alone; the step's sorted order drew another token from the same
+    uniform."""
     from holon_std.sampling import sampler as module
     plugin, _ = std
     n = 2 * module._chunk(vocab) + 3
     logits = torch.randn(n, vocab, device="cuda", generator=torch.Generator("cuda").manual_seed(8)) * 3
-    filters = [SamplingParams(temperature=1.0, top_p=0.95, top_k=64), SamplingParams(temperature=0.7, top_p=0.9),
-               SamplingParams(temperature=1.3, min_p=0.05), SamplingParams(temperature=1.0, top_k=1_000)]
-    s = plugin.sampler(len(filters), torch.device("cuda"))
-    for slot, params in enumerate(filters):
-        s.admit(slot, dataclasses.replace(params, seed=slot))
+    params = [SamplingParams(temperature=1.0, top_p=0.95, top_k=64), SamplingParams(temperature=0.7, top_p=0.9),
+              SamplingParams(temperature=1.3, min_p=0.05), SamplingParams(temperature=1.0, top_k=1_000),
+              SamplingParams(temperature=1.0)]
+    s = plugin.sampler(len(params), torch.device("cuda"))
+    for slot, p in enumerate(params):
+        s.admit(slot, dataclasses.replace(p, seed=slot))
 
-    def law(rows: list[int]) -> torch.Tensor:
-        ctx = _ctx([r % len(filters) for r in rows], [9] * len(rows))
+    def step(rows: list[int]) -> tuple[torch.Tensor, torch.Tensor]:
+        ctx = _ctx([r % len(params) for r in rows], [9] * len(rows))
         ctx.batch.dev = _Dev(*(t.cuda() for t in dataclasses.astuple(ctx.batch.dev)))
-        return s.distribution(logits[rows], ctx)
-    step = law(list(range(n)))
-    for rows in ([0], [n - 1], list(range(5)), list(range(n - 8, n))):
-        assert torch.equal(law(rows), step[rows]), rows
+        return s.distribution(logits[rows], ctx), s.sample(logits[rows], ctx).tokens
+    law, tokens = step(list(range(n)))
+    for rows in ([0], [4], [n - 1], list(range(5)), list(range(n - 8, n))):
+        alone = step(rows)
+        assert torch.equal(alone[0], law[rows]) and torch.equal(alone[1], tokens[rows]), rows
 
 
 @GPU

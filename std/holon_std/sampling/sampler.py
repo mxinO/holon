@@ -2,7 +2,9 @@
 
 Random draws are counter-based: one uniform per row, a hash of (seed, position), picks the token by inverse CDF
 over the row's (filtered) distribution. A request's samples therefore depend on neither batching nor preemption,
-there is no generator state, and the step is capturable in a graph. Semantics: `reference.probs`.
+there is no generator state, and the step is capturable in a graph. Semantics: `reference.probs`. Each row takes its
+own path: greedy rows the argmax; plain rows (no top-k, top-p or min-p) the softmax in vocabulary order, beside a
+filtered row too; filtered rows the sorted distribution.
 
 Resolution: the uniform has 24 bits and the CDF is an fp32 cumulative sum, so tokens are drawn with their oracle
 probability up to about 1e-7 absolute (one fp32 step of the running sum); rarer tokens may be over- or under-drawn.
@@ -89,6 +91,7 @@ class Sampler:
         self.top_p = torch.ones(max_seqs, dtype=torch.float32, device=device)
         self.min_p = torch.zeros(max_seqs, dtype=torch.float32, device=device)
         self.seed = torch.zeros(max_seqs, dtype=torch.int64, device=device)
+        self.filtered = torch.zeros(max_seqs, dtype=torch.bool, device=device)     # top-k, top-p or min-p set
         # Host mirrors decide which work a step needs (shapes and branches stay host-side).
         self._greedy = np.ones(max_seqs, dtype=bool)
         self._filtered = np.zeros(max_seqs, dtype=bool)
@@ -107,7 +110,7 @@ class Sampler:
         self.top_p[slot], self.min_p[slot] = params.top_p, params.min_p
         self.seed[slot] = params.seed
         self._greedy[slot] = params.temperature == 0
-        self._filtered[slot] = params.top_k > 0 or params.top_p < 1 or params.min_p > 0
+        self._filtered[slot] = self.filtered[slot] = params.top_k > 0 or params.top_p < 1 or params.min_p > 0
         self._logprobs[slot] = -1 if params.logprobs is None else params.logprobs
 
     def variant(self, slots: np.ndarray) -> tuple:
@@ -134,6 +137,7 @@ class Sampler:
                                           (None, None, None)), self._cumsum)
             if order is not None:                       # filters drop mass: renormalize what is left
                 q = out[a:a + n].scatter_(-1, order, q / self._cumsum(q)[:, -1:])
+                q = torch.where(self.filtered[r][:, None], q, x.softmax(-1))    # plain rows: as in a plain step
             greedy = torch.zeros_like(q).scatter_(-1, logits[a:a + n].argmax(-1, keepdim=True), 1.0)
             out[a:a + n] = torch.where((t == 0)[:, None], greedy, q)
         return out
@@ -170,7 +174,10 @@ class Sampler:
                 q, order = _distribution(x, *((self.top_k[r], self.top_p[r], self.min_p[r]) if filtered else
                                               (None, None, None)), self._cumsum)
                 d = self._draw(q, u[a:a + n])
-                drawn[a:a + n] = d if order is None else order.gather(-1, d[:, None])[:, 0]
+                if order is not None:                   # plain rows draw in vocabulary order, as in a plain step
+                    d = torch.where(self.filtered[r], order.gather(-1, d[:, None])[:, 0],
+                                    self._draw(x.softmax(-1), u[a:a + n]))
+                drawn[a:a + n] = d
             t = self.temperature[rows]
             tokens = torch.where(t == 0, tokens, drawn)
         k = int(self._logprobs[slots].max())
