@@ -604,9 +604,11 @@ range); against LM 1.00–1.10× (the release gate's range on Qwen, 1.04–1.11�
 
 **Measured** (step 5; `local/evidence/muse_speed-vs-llama_rtx-{4090,3090,5090}_20261219.json`; LM `e922afc6`). Holon
 at the planned lock's settings: q8_0 KV, `max_seqs` 4, `chunk_with_decode` 512, step 4,096, CUDA graphs, the token
-table on the host on the 24 GB cards, on the device on the RTX 5090; LM at q8_0 KV, `-fa on -b 4096 -ub 512`. `bench/bars.py`'s method run by hand (it needs a
-lock, and its gate pin's llama.cpp cannot load this file): fresh processes, per round the median of repetitions 2–5,
-the median over 3 ABBA rounds; clock screen before and after, steady on every card. Holon / LM tokens a second:
+table on the host on the 24 GB cards, on the device on the RTX 5090; LM at q8_0 KV, `-fa on -b 4096 -ub 512`.
+`bench/bars.py`'s method run by hand (it needs a lock, and its gate pin's llama.cpp cannot load this file): fresh
+processes, per round the median of repetitions 2–5, the median over 3 ABBA rounds; clock screen before and after,
+each run steady by the screen's within-run rule (p10 / p50 ≥ 0.9), though the RTX 5090 changed across the bench (its
+note below). Holon / LM tokens a second:
 
 | Card | pp512 (≥ 0.9) | pp512 @ d8192 (≥ 0.9) | tg128 (≥ 1.0) | tg128 @ d8192 (≥ 1.0) | Decode ms a token, Holon / LM |
 |---|---|---|---|---|---|
@@ -615,19 +617,24 @@ the median over 3 ABBA rounds; clock screen before and after, steady on every ca
 | RTX 5090 | 1.058 pass | 0.934 pass (6 rounds: 0.966) | 1.082 pass | 1.097 pass | 10.58 / 11.45 |
 
 Against the prediction: decode 1.03–1.11× (predicted 1.00–1.10×), the RTX 3090 at depth 8192 just above; the RTX
-4090's 19.68 ms just above its 17–19.5 ms range, the others inside theirs; prefill inside its ranges. No cell was
+4090's 19.68 ms just above its 17–19.5 ms range (likely a little high from ECC; the ratios are unaffected, both
+engines on the same card), the others inside theirs; prefill inside its ranges. No cell was
 within 3% of its bar, so none needed 6 rounds, and none needed the closure loop. The 24 GB cards' in-process runs
 passed `--host-memory` 2 GiB by hand (the bench did not then derive `holon serve`'s host budget; it does now).
 
 - **The RTX 5090's pp512 @ d8192 (0.934 over 3 rounds, 0.966 over 6) is power-cap clock drift from unequal arm
-  lengths.** Over 3 rounds Holon fell from 4,262 to 3,880 tokens a second while LM stayed flat; a 6-round re-check on
-  a second card, the SM clock, power and temperature sampled every 250 ms per arm, gave 0.966 (per round 1.001 →
-  0.959). Both engines run at
-  the 600 W cap. `bench/llama_bench.py` fills the 8K context untimed before each repetition, so a Holon arm keeps the
-  card busy ≈ 38 s against LM's ≈ 18 s; on a hot card (85–90 °C) the SM clock sinks 2557 → 2325 MHz across Holon's
-  arm and each later repetition lands lower, while LM's are flat at 2557–2820 MHz. Cold (round 0, Holon at ≈ 2610 MHz)
-  the cell is 1.001; pp512 at depth 0 holds 1.06 and decode 1.08–1.10 throughout. It passes either way. A
-  matched-clock method (equal-length arms or cool-downs between them) is a recorded follow-up (§9).
+  lengths.** Over 3 rounds Holon's per-round medians fell from 4,262 to 3,880 tokens a second, while LM's ended where
+  they began (4,178 → 4,000 → 4,185). The card drifted across the bench: the clock screen's SM p50 went 2,452 →
+  2,130 MHz before and after, and its throughput 878 → 819 tokens a second (−6.7%). A 6-round re-check on a second
+  card, the SM clock, power and temperature sampled every 250 ms per arm, gave 0.966 (per round 1.001 → 0.959), with
+  LM's repetitions flat (≈ 4,420) at 2,557–2,820 MHz. Both engines run at the 600 W cap. The arms differ because
+  `bench/llama_bench.py` fills a new 8K context, untimed, before every pp and tg @ d8192 repetition (≈ 12 fills,
+  ≈ 23 s an arm), where `llama-bench` fills once per depth and restores the state; so a Holon arm keeps the card busy
+  ≈ 38 s against LM's ≈ 18 s. On a hot card (85–90 °C) the SM clock sinks 2,557 → 2,325 MHz across Holon's arm and
+  each later repetition lands lower. Cold (round 0, Holon at ≈ 2,610 MHz) the cell is 1.001; pp512 at depth 0 holds
+  1.06 and decode 1.08–1.10 throughout. The per-arm figures mix the timed cells with the fills, so a real power-cap
+  effect is not ruled out (Holon's arm at 591 W and 2,570 MHz, LM's at 572 W and 2,820 MHz). It passes the bar either
+  way. The follow-up (§9): reuse one depth context through the prefix cache, then re-run the cell.
 - **The RTX 4090 rows are from an ECC-on card** (23,028 MiB; every RTX 4090 available reported ECC enabled), as are
   its `chunk_with_decode` and serving runs below; its memory is §5's ECC-on row (acceptance 6).
 - **`chunk_with_decode`** (RTX 4090, ECC on; M0.7 §15.4's method, 4 rounds, the agent and long_prompt traces,
@@ -642,15 +649,17 @@ over the Muse corpus, 2 rounds, through `holon_http` (token ids, as `llamaserver
 tokenizer.json beside the GGUF then, and reads the GGUF's own now). The agent trace was not run against
 `llama-server`.
 
-| Batch, T | TPOT p50 ms, Holon / LM | Output tokens a second, Holon / LM | Paired TTFT, LM / Holon | Max gap p99 ms, Holon / LM |
+| Batch, T | TPOT p50 ms, Holon / LM | Output tokens a second, Holon / LM | Paired TTFT, LM / Holon (> 1: Holon faster) | Max gap p99 ms, Holon / LM |
 |---|---|---|---|---|
 | 1, 0 | 19.6 / 20.8 | 50.5 / 47.2 | 1.58 | 20 / 24 |
 | 1, 1 | 19.7 / 22.8 | 50.3 / 43.2 | 1.60 | 20 / 29 |
 | 8, 0 | 23.8 / 27.6 | 313 / 267 | 1.46 | 148 / 55 |
 | 8, 1 | 24.0 / 36.5 | 310 / 206 | 1.45 | 148 / 103 |
 
-Holon trails on one serving number: batch 8's max gap p99, 148 ms against `llama-server`'s 103 ms at T 1 (55 at T 0).
-Not gated; recorded as an observation. The real-client smoke (`bench/client_smoke.py`, the lock's settings): pi and
+Holon trails on one serving number: batch 8's max gap p99, 148 ms against `llama-server`'s 55 (T 0) and 103 (T 1).
+Not gated; recorded as an observation.
+
+The real-client smoke (`bench/client_smoke.py`, the lock's settings): pi and
 Claude Code pass; the OpenAI chat check failed on its 32-token cap (Muse has no reasoning-off, so D7 maps
 `enable_thinking=False` to effort low, whose reasoning took the cap: content empty), and passed with the cap at 1,024,
 which the smoke now uses.
@@ -669,9 +678,12 @@ which the smoke now uses.
   `<|patch|>` / `<|video|>` placeholders and embedding injection in the frontend: its own milestone (a new input
   modality for Holon).
 - **Meta's INT4 / ModelOpt NVFP4 safetensors**, an HF map; separate global/SWA KV types (LM PR #35154, open).
-- **A matched-clock speed method** (§8's RTX 5090 note): equal-length arms, or cool-downs between them, in the
-  ABBA comparison against `llama-bench`. `bench/llama_bench.py`'s untimed context fills make a Holon arm about twice
-  as long as LM's, and on a power-capped, heat-soaked card the longer arm runs at a lower SM clock.
+- **Equal arms in `bench/llama_bench.py`** (§8's RTX 5090 note): it fills a new 8K context before every pp and tg @
+  d8192 repetition (≈ 12 fills, ≈ 23 s an arm), where `llama-bench` fills once per depth and restores the state, so a
+  Holon arm runs about twice as long as LM's on a power-capped card. Fill one context per depth and let every later
+  repetition at that depth take it from the prefix cache (the tool already checks the reuse), then re-run the RTX
+  5090's pp512 @ d8192: back to ≈ 1.0 proves the clock attribution; ≈ 0.96 is Holon's prefill at the power cap, a
+  real result. Matched clocks or cool-downs would hide that second effect. The cell passes the bar either way.
 
 ## 10. Risks
 
