@@ -337,10 +337,8 @@ Escalated when a file appears.
   2.01× single-stream greedy on the RTX 4090 (`docs/plan.md` §7.1), i.e. a verify plus its draft ≈ 1.46 decode
   steps. UG's "24% acceptance", read as accepted / drafted at 15, is ≈ 4.6 tokens a verify (step 0's N1 measures the
   definition). Predicted here: greedy 3.0–4.5 tokens a verify, 1.8–2.6×; T = 1 (top_p 0.95, top_k 64, rejection
-  sampling) 2.0–3.0 tokens, **1.3–1.9×**. The low end is the likelier: the 27B over-predicted (3.5–5 tokens a verify
-  predicted, 2.93 measured, `docs/plan.md:456`), and the RTX 5090's verify costs relatively more decode steps than
-  the 4090's (int8 compute to bandwidth ≈ 0.47 TOPS per GB/s against ≈ 0.65), so the 5090 is the likelier card to
-  miss the rule's 1.20× (reviewer C). No bar change.
+  sampling) 2.0–3.0 tokens, **1.3–1.9×** (rev 4; N1 then measured above it, below, and a verify costs ≈ 1.55 decode
+  steps on both cards alike, so rev 4's "the RTX 5090 likelier to miss" is struck: reviewer C).
 - **Step 0's N1, measured** (LM `e922afc6`, UD-Q4_K_XL + the Q4_K_M drafter, `judge/prompts/v1.jsonl`'s 12 chat and
   code items and 6 recall items, 512 tokens each, single stream, effort `xhigh`, clock-screened;
   `local/evidence/muse_dflash-*`): TPOT speed-up over plain decode, **chat + code** (the primary subset; recall is
@@ -358,17 +356,35 @@ Escalated when a file appears.
   text), rendered by the template at the default effort, outputs ≥ 512 tokens, depth recorded; ABBA, clock screen,
   same seeds and prompts; tokens a verify and TPOT per subset, **chat + code primary**, recall apart. Two sampling
   settings, both measured: **the server's defaults** (T 1, no top_p / top_k: D15; what an unconfigured client gets,
-  the rule's setting) and **the file's** (T 1.0, top_p 0.95, top_k 64, which clients often send); LM's
-  `probabilistic` arm is the like-for-like yardstick for the second.
+  the rule's setting) and **the file's** (T 1.0, top_p 0.95, top_k 64, which clients often send). LM runs both too,
+  `probabilistic`: the file's as in N1, and the server defaults as `--temp 1 --top-k 0 --top-p 1 --min-p 0`
+  (llama-server's own defaults filter). Predicted at the server defaults (the unfiltered tail lowers acceptance):
+  ≈ 3.0 tokens a verify, ≈ 1.9× (reviewer C).
+- **Decision** (fixed now, reviewer C): a bootstrap 95% CI of the per-prompt TPOT ratios over the 12 chat + code
+  prompts (18 × 512 tokens gives ≈ ± 14% on the mean). Pass if the lower bound is ≥ 1.20, fail if the upper bound is
+  < 1.20; in between, a pre-declared second run of 32 prompts (`--corpus` natural text with the 12) × 3 seeds ×
+  1,024 tokens (≈ ± 5%) decides by the same test. 512 tokens at `xhigh` measure mostly early reasoning text; the
+  second run's 1,024 reach further.
 - **Memory, per 24 GB card** (coordinator): the drafter's weights, its KV and its buffers, read from the start log
-  with and without it, and the context each leaves. Predicted ≈ 2.0 GiB and ≈ 150K tokens left (q8_0 drafter KV), so
-  a 24 GB lock with the drafter defaults to **131,072**: the 262,144 that acceptance 6 allows without it is not
+  with and without it, and the context each leaves. The drafter's KV takes the lock's `kv.format` (q8_0). Predicted
+  ≈ 2.0 GiB and ≈ 150K tokens left (5.48 GiB / 39,168 B a token) with the token table on the host; with the table on
+  the device ≈ 131.0K (no margin), with bf16 drafter KV ≈ 121K (below the bar), so a drafter lock on 24 GB needs both
+  the host table and q8_0 drafter KV. A 24 GB lock with the drafter defaults to **131,072**: the 262,144 that acceptance 6 allows without it is not
   available with it, which is reported as a drop of the default if the measured pool would otherwise have taken
   262,144. The RTX 5090 keeps 262,144.
 - **Rule** (coordinator: approved, the OK given in advance): the drafter enters the RTX 4090 and RTX 5090 locks if
   Holon's step-6 measurement improves single-stream TPOT ≥ 1.20× on chat + code at the server's defaults on both
-  cards. Otherwise it is reported with the measurement and stays out of that card's lock. The RTX 3090 gets it by
+  cards (the decision above) and acceptance 6 still holds with it. Otherwise it is reported with the measurement and stays out of that card's lock. The RTX 3090 gets it by
   the same rule if measured there.
+- **Serving the locked drafter from the hub** (reviewer B's delta Major; **open, escalated to the coordinator**).
+  `tune` records the drafter as a `[sources]` identity; for a hub file that is `<org>/<repo>/<stem>@<hash>`, which
+  `holon serve` refuses (`source_file` takes `[A-Za-z0-9._+-]+@[0-9a-f]{16}` in `CACHE/sources/` only,
+  `core/holon/core/cli.py:284-294`) and then turns speculation off (`:238-245`): a bare `holon serve <repo>` would
+  serve the locked RTX 4090 / 5090 without the drafter. (a) ≈ 8 core lines: `source_file` resolves a hub identity
+  through the weight sources' resolve hook, fetches it and checks the identity (in the budget, but not 0-core);
+  (b) 0 core: tune from a local copy, a `drafters.dflash` `source_hint` naming the copy step, no drafter by default.
+  The lead recommends (a) (ease of use). Acceptance (with (a)): from an empty Holon cache, a bare `holon serve
+  unsloth/Muse-Glimmer-1.5-30B-GGUF` on the RTX 4090 starts with the drafter on.
 
 **D13 — The yardstick is llama.cpp master (LM `e922afc6`), not Holon's vendored pin (`cbe28bb3`).** Only LM loads
 `inkling2` files and applies the NVFP4 gate/FFN scales (spec-refs §2.3). Built per class by
