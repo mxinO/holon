@@ -14,6 +14,8 @@ from pydantic import BaseModel, Field, field_validator, model_validator
 
 from .pipeline import Conversation
 
+MAX_TEMPERATURE = 3.4028234663852886e38   # fp32's largest: the engine holds temperatures in fp32, and a larger one
+                                          # (or inf) overflows writing it, failing the step for every request
 _UNSUPPORTED = {"logit_bias": None, "suffix": None, "best_of": 1, "response_format": {"type": "text"},
                 "tool_choice": "auto"}   # field → the one value that means "feature not used"
 
@@ -27,7 +29,7 @@ class GenerationRequest(BaseModel):
     stream: bool = False
     stream_options: StreamOptions | None = None
     n: int = Field(1, ge=1)
-    temperature: float = Field(1.0, ge=0)
+    temperature: float = Field(1.0, ge=0, le=MAX_TEMPERATURE)
     top_p: float = Field(1.0, gt=0, le=1)
     top_k: int = Field(0, ge=-1)            # 0 or -1: off
     min_p: float = Field(0.0, ge=0, le=1)
