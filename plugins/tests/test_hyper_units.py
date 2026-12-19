@@ -135,7 +135,8 @@ def test_expand_and_the_output_mixer():
 def test_qsa_sparse_path_selecting_every_block_is_the_dense_attention():
     """`std.mixers.qsa@1` in a model-only build: with a budget above every sequence, the sparse path (pages made for
     the call, index, select, attend with the output gate) selects every block, so it equals gqa's dense attention.
-    It reads gqa's KV by the name "kv": another `state` is refused (docs/dev/v1-muse-glimmer.md D2)."""
+    It reads gqa's KV by the name "kv" and builds gqa with no gate projection or q / k row order: another `state`,
+    `gate_proj` or `qk_rows` is refused (docs/dev/v1-muse-glimmer.md D2)."""
     ctx = _ctx()
     norm = Ref("std.ops.rmsnorm@1", eps=EPS, offset=1.0)
     qsa = ctx.unit(Ref("std.mixers.qsa@1", heads=4, kv_heads=2, head_dim=64, qk_norm=norm, output_gate="sigmoid",
@@ -148,8 +149,9 @@ def test_qsa_sparse_path_selecting_every_block_is_the_dense_attention():
     dense = qsa(x, step)
     qsa.limit = 0                                             # every step sparse
     torch.testing.assert_close(qsa(x, step), dense, rtol=1e-5, atol=1e-5)
-    with pytest.raises(ValueError, match="std.mixers.qsa: its attention's state is 'kv', not 'kv_full'"):
-        type(qsa).state_specs({"state": "kv_full"}, (0,), ctx)
+    for key, value in (("state", "kv_full"), ("gate_proj", True), ("qk_rows", "interleaved")):
+        with pytest.raises(ValueError, match=rf"std.mixers.qsa: its attention's {key} is .*, not {value!r}"):
+            type(qsa).state_specs({key: value}, (0,), ctx)
 
 
 @torch.no_grad()

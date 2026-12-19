@@ -133,11 +133,12 @@ KV_DTYPE = {"kv.hnd": None, "kv.hnd.fp8": "float8_e4m3fn", "kv.hnd.q8_0": "q8_0"
 FORMAT = {"kv.hnd": MODEL.value, "kv.hnd.fp8": FP8.value, "kv.hnd.q8_0": Q8_0.value}
 
 
-def _supports(layout: str, masks: tuple[str, ...] = ("causal", "window"), device_only: bool = False):
+def _supports(layout: str, masks: tuple[str, ...] = ("causal", "window"), beyond_flashinfer: bool = False):
     """`masks`: the mask facts the kernel implements (decode and verify both; the prefill `window`, not `causal`
-    False); `device_only`: offered only with the `device_table` or `window` fact (FlashInfer serves neither)."""
+    False); `beyond_flashinfer`: offered only where FlashInfer cannot serve, with the `device_table` or `window`
+    fact."""
     def supports(f: dict) -> bool:
-        return ((not device_only or f.get("device_table", False) or "window" in f)
+        return ((not beyond_flashinfer or f.get("device_table", False) or "window" in f)
                 and f["layout"] == layout and f["kv_dtype"] == (KV_DTYPE[layout] or f["q_dtype"])
                 and f["q_dtype"] in ("bfloat16", "float16") and f["head_dim"] in (64, 128, 256)
                 and f["heads"] % f["kv_heads"] == 0 and not ({"causal", "window"} - set(masks)) & f.keys())
@@ -236,6 +237,6 @@ class Plugin:
             regs.kernels.add(op, KernelSpec(
                 op=op, provider="kernels.triton_attn", impl=impl, requires=requires,
                 supports=_supports(layout, masks=("window",) if impl is Prefill else ("causal", "window"),
-                                   device_only=impl is Prefill and layout != "kv.hnd.q8_0"),
+                                   beyond_flashinfer=impl is Prefill and layout != "kv.hnd.q8_0"),
                 props=props if impl is not Prefill else frozenset({"deterministic"}),
                 priority=10))

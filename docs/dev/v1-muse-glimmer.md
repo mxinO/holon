@@ -453,7 +453,7 @@ and the judge (D14). Core: 5,884 → 5,893 / 6,000 lines.
 reviewer C). Triton's `kv.hnd` and `kv.hnd.fp8` prefill specs are offered today only with `device_table`
 (`triton_attn/plugin.py:135-143, 238-251`), so without a lock (bf16 KV, `gqa/kernels.py:71`: `holon serve` with no
 lock, `:NVFP4`, `:Q8_0`) the sliding layers would have no prefill and the build would fail (reviewers A, B). So they
-are offered with `device_table` **or `window`** (`supports`: `not device_only or device_table or "window" in f`), and
+are offered with `device_table` **or `window`** (`beyond_flashinfer` specs: `device_table or "window" in f`), and
 the prefill's mask rule becomes "`window` yes, `causal=False` no" (≈ 3 lines). No existing site has either fact, so no
 selection moves; FlashInfer, its prebuild and the pip overlays are untouched; the full layers keep FlashInfer. L0 runs
 the windowed prefill at bf16, fp8 and q8_0, and step 5 records its pp512 at bf16 beside FlashInfer's causal prefill at

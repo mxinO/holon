@@ -18,11 +18,11 @@ class Embed(nn.Module):
     def __init__(self, ctx, *, vocab: int, hidden: int, inner: Ref, eps: float) -> None:
         super().__init__()
         self.inner = ctx.unit(inner, vocab=vocab, hidden=hidden)
-        # A weightless norm: std's rmsnorm op at offset 1 over a zero weight (x̂ · (1 + 0)), a static buffer: no
-        # parameter for the checkpoint to fill.
+        # A weightless norm: std's rmsnorm op at offset 1 over a zero weight (x̂ · (1 + 0)), a static buffer zeroed
+        # here: no parameter for the checkpoint to fill.
         facts = {"dim": hidden, "eps": eps, "offset": 1.0, "dtype": str(ctx.dtype).removeprefix("torch.")}
         self._norm = ctx.select_kernel(RMSNORM, site=f"muse_glimmer.embed[dim={hidden}]", **facts).impl(ctx, **facts)
-        self._zero = ctx.static(f"muse_glimmer.embed.zero.{hidden}", (hidden,), ctx.dtype)
+        self._zero = ctx.static(f"muse_glimmer.embed.zero.{hidden}", (hidden,), ctx.dtype).zero_()
 
     def raw(self, ids: torch.Tensor) -> torch.Tensor:
         return self.inner(ids)

@@ -273,8 +273,9 @@ def test_a_linear_permutes_its_rows(weight):
 
     ctx, index = _ctx(), torch.tensor([2, 0, 3, 1])
     if weight in ("Q8_0", "Q4_K"):
-        blocks = torch.from_numpy(_blocks(weight, 4, 256, seed=3))
-        unit = _linear(ctx, QTensor(Layout(Scheme(f"ggml.{weight.lower()}"), "gguf.native"), (4, 256),
+        cols = 512 if weight == "Q4_K" else 256                 # Q4_K: two super-blocks a row, as Q8_0 has 8 blocks
+        blocks = torch.from_numpy(_blocks(weight, 4, cols, seed=3))
+        unit = _linear(ctx, QTensor(Layout(Scheme(f"ggml.{weight.lower()}"), "gguf.native"), (4, cols),
                                     {"blocks": blocks}))
         assert unit.permute_rows(index) and unit.parts["blocks"] is unit.weight
         qt = constants.GGMLQuantizationType[weight]
@@ -315,7 +316,8 @@ def test_gqa_with_a_gate_projection_and_interleaved_qk_rows(weights, rope):
     with q/k/v where the per-tensor parts agree, else q/k/v merged and the gate apart on one prepared input), with
     rotation or NoPE, equals the std oracles composed on HF's rows; with `qk_rows="interleaved"` the file holds q, k and
     the q/k norm weights in llama.cpp's order and the unit restores HF's (dense and Q8_0) — reading them as HF's rows
-    rotates wrongly. A layout `permute_rows` refuses (the toy's scale per 2 rows) fails the build naming the unit."""
+    rotates wrongly. A layout `permute_rows` refuses (the toy's scale per 2 rows), or a q/k norm with no weight, fails
+    the build naming the unit."""
     from holon.core.build import StepContext
     from holon_std.mixers.gqa import reference as gqa
     from holon_std.ops import reference as ops
@@ -339,7 +341,7 @@ def test_gqa_with_a_gate_projection_and_interleaved_qk_rows(weights, rope):
 
     interleaved = not weights.startswith("toy")                  # the file's q/k rows: llama.cpp's order
 
-    def built(qk_rows: str):
+    def built(qk_rows: str, weightless_norm: bool = False):
         ctx = _ctx()
         unit = ctx.unit(Ref("std.mixers.gqa@1", heads=HEADS, kv_heads=KV_HEADS, head_dim=D, output_gate="sigmoid",
                             gate_proj=True, qk_norm=Ref("std.ops.rmsnorm@1", eps=1e-6), qk_rows=qk_rows,
@@ -354,6 +356,8 @@ def test_gqa_with_a_gate_projection_and_interleaved_qk_rows(weights, rope):
                 linear.weight.copy_(_llama_cpp_rows(t, heads) if heads else t)
         for n, w in norms.items():
             getattr(unit, n).weight.copy_(_llama_cpp_rows(w[:, None], 1)[:, 0] if interleaved else w)
+        if weightless_norm:
+            del unit.k_norm.weight
         unit.finalize_weights(ctx)
         for m in unit.modules():
             if hasattr(m, "bind_kernels"):
@@ -381,6 +385,9 @@ def test_gqa_with_a_gate_projection_and_interleaved_qk_rows(weights, rope):
     else:
         unit = built("interleaved")
         assert len(unit._split) == 4 and not unit.gated
+        if weights == "dense":
+            with pytest.raises(ValueError, match=r"gqa\[layer=0\]: qk_rows='interleaved' cannot reorder k_norm's"):
+                built("interleaved", weightless_norm=True)
         if rope:                                                  # NoPE: the same order for q and k is no change
             assert not torch.allclose(built("hf")(x, step), want, rtol=1e-3, atol=1e-3)
     torch.testing.assert_close(unit(x, step), want, rtol=1e-4, atol=1e-4)

@@ -272,7 +272,8 @@ class GQA(nn.Module):
         """`qk_rows="interleaved"` (D4): llama.cpp's converter gathers each q and k head's rows i · D/2 + j (rope half
         i, pair j) to row 2j + i; the inverse gather restores HF's order before any merge or kernel `prepare` — of q's
         queries (an interleaved gate's rows stay), k, and the q/k norm weights. A linear that cannot gather (no
-        `permute_rows`, or a layout it refuses) fails the build: a skipped gather would rotate wrongly, silently."""
+        `permute_rows`, or a layout it refuses) or a q/k norm without a `weight` fails the build: a skipped gather would
+        rotate wrongly, silently."""
         d = self.head_dim
         inverse = torch.arange(d).view(d // 2, 2).t().reshape(-1)
         q = torch.arange(self.q_width).view(self.heads, -1)
@@ -283,8 +284,12 @@ class GQA(nn.Module):
             if permute is None or not permute(index.reshape(-1)):
                 raise ValueError(f"{self._site}: qk_rows='interleaved' cannot reorder {name}'s rows (its linear unit "
                                  "has no `permute_rows`, or refuses its weight's layout)")
-        for norm in (self.q_norm, self.k_norm) if self.q_norm is not None else ():
-            norm.weight.copy_(norm.weight[inverse.to(norm.weight.device)])
+        for name in ("q_norm", "k_norm") if self.q_norm is not None else ():
+            weight = getattr(getattr(self, name), "weight", None)
+            if not isinstance(weight, torch.Tensor):
+                raise ValueError(f"{self._site}: qk_rows='interleaved' cannot reorder {name}'s weight (its unit has "
+                                 "no `weight` tensor)")
+            weight.copy_(weight[inverse.to(weight.device)])
 
     def _projections(self, x: torch.Tensor) -> tuple[torch.Tensor, ...]:
         """q [T, heads, D] (gated: [T, heads, 2D], each head's queries, then its gate values), k and v [T, kv_heads, D]
