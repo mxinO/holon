@@ -207,21 +207,25 @@ weights and its own KV; this was the largest part.
 - a filtered row is renormalized by its row scan's last sum (`kernel.cumsum` on CUDA), not torch's `sum`, whose
   association depends on the call's row count: at 202,048 columns a 4-, 8- and 16-row call give the same row sums
   1.2e-7 apart. The law of a filtered row is now the same bits alone and in any chunk, as its draw already was;
-- each row takes its own path (a device mask of the rows with top-k, top-p or min-p): in a step with a filtered row,
-  a plain row (T > 0, no filter) keeps its vocabulary-order softmax and draw, as in a step without one. Before, the
-  step-wide flag sent it down the sorted path, where the same uniform lands on another token: the token differed in
-  392 of 464 such rows (A5000, the cases below), and the plain row of request A depended on whether a filtered
-  request B shared its steps (both draws exact, so losslessness held). In a filtered step a plain row now sorts by
-  its index instead of its logits: its order is the identity, its softmax and draw are a plain step's, bit for bit,
-  and no other pass runs; no new graph variant. The cost is two passes over each chunk (the sort's keys, and the
-  plain rows' logits back in place of the sorted ones). Graph-replayed `sample` of 64 filtered rows of 151,936 on
-  the A5000: 4.79 ms with 16-row chunks (bb22638d), 5.57 ms with 4-row chunks, 6.64 ms with a second softmax and
-  draw for the plain rows (622ab3ba; +2.7% TPOT on Qwen3-8B decode at batch 64, +2.0% at 32, +0.2% at 8), 6.02 ms
-  with the index sort;
+- each row takes its own path (a device mask of the rows with top-k, top-p or min-p): in a step with a filtered row, a
+  plain row (T > 0, no filter) keeps its vocabulary-order softmax and draw, as in a step without one. Before, the
+  step-wide flag sent it down the sorted path, where the same uniform lands on another token: the token differed in 392
+  of 464 such rows (A5000, the cases below), and the plain row of request A depended on whether a filtered request B
+  shared its steps (both draws exact, so losslessness held). In a filtered step a plain row now sorts by its index
+  instead of its logits: its order is the identity, its softmax and draw are a plain step's, bit for bit, and no other
+  pass runs; no new graph variant. The cost is two passes over each chunk (the sort's keys, and the plain rows' logits
+  back in place of the sorted ones). The keys overwrite the scaled logits, which are made again after the sort, so the
+  sort's peak holds no extra chunk buffer: with a separate keys buffer the verify tails' pool grew 20 MiB (Muse Glimmer
+  with DFlash2: 112 → 132 MiB, budget 5.319 → 5.296 GiB; Qwen3.8-27B with DFlash2: 128 → 148 MiB); in place, 112 and 128
+  MiB again (5.314 and 2.756 GiB, against 5.319 and 2.760 before the per-row path). Graph-replayed `sample` of 64
+  filtered rows of 151,936 on the A5000: 4.79 ms with 16-row chunks (bb22638d), 5.57 ms with 4-row chunks, 6.64 ms with
+  a second softmax and draw for the plain rows (622ab3ba; +2.7% TPOT on Qwen3-8B decode at batch 64, +2.0% at 32, +0.2%
+  at 8), 6.02 ms with the index sort, 5.24 ms with it in place and the decode chunk below;
 - a decode-only step (every sequence one logits row) chunks up to 4 × `ELEMENTS` logits, at most `DECODE` (16) rows:
   16 rows at 152K–248K columns, the previous decode chunking. Torch's softmax runs one CTA per row, so a 4-row chunk
   costs nearly what a 16-row one does: at 64 decode rows the 4-row chunks cost ≈ 3% TPOT on Qwen3-8B (filtered
-  `sample` 6.02 → 5.11 ms against 4.79 ms with 16-row chunks; plain 1.19 → 0.85 ms against 0.83 ms). Verify steps
+  `sample` 6.02 → 5.11 ms against 4.79 ms with 16-row chunks, 5.24 ms with the keys in place; plain 1.19 → 0.85 ms
+  against 0.83 ms). Verify steps
   keep the 4-row chunk, so the verify tails' pool does not move (Muse Glimmer + DFlash2 at `max_seqs` 4: the same
   start peak and graph pool with and without the decode chunk); nor do decode tails of at most 4 rows (one chunk
   either way). The start's memory profile samples a filtered decode step of every slot, so the bigger chunk is in
@@ -250,5 +254,5 @@ themselves alone, token and law.
 **Tests.** `test_a_sampled_row_is_the_same_alone_and_in_a_chunk`: greedy, plain and filtered rows, on CUDA and the
 CPU (fails before: the 16-row `sum`; then a plain row beside filtered rows against alone).
 `test_a_verify_tails_sampler_peaks_at_a_few_rows` (32 × 202,048 filtered, law and draw): 247 MB before, 75 MB after,
-80 MB with the per-row path's index sort; the bound 104 MB.
+76 MB with the per-row path's index sort; the bound 104 MB.
 

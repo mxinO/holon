@@ -65,18 +65,23 @@ def _cumsum(q: torch.Tensor) -> torch.Tensor:
     return q.cumsum(-1)
 
 
-def _distribution(x: torch.Tensor, filters: tuple[torch.Tensor, ...] | None,
+def _distribution(logits: torch.Tensor, t: torch.Tensor, filters: tuple[torch.Tensor, ...] | None,
                   cumsum: Scan = _cumsum) -> tuple[torch.Tensor, torch.Tensor | None]:
-    """(probabilities, token order) of rows of temperature-scaled logits [R, V]. Without `filters` (top_k, top_p,
-    min_p, filtered: per row) every row keeps vocabulary order (order None). With them, filtered rows are sorted by
-    logit, with dropped tokens at probability 0; the other rows sort by their index (order the identity), so their
-    softmax is the one they get without filters, bit for bit."""
+    """(probabilities, token order) of logits rows [R, V] at temperatures `t` (greedy rows' at 1). Without `filters`
+    (top_k, top_p, min_p, filtered: per row) every row keeps vocabulary order (order None). With them, filtered rows
+    are sorted by logit, with dropped tokens at probability 0; the other rows sort by their index (order the
+    identity), so their softmax is the one they get without filters, bit for bit."""
+    def scaled() -> torch.Tensor:
+        return logits / torch.where(t == 0, 1.0, t)[:, None]
+    x = scaled()
     if filters is None:
         return x.softmax(-1), None
     top_k, top_p, min_p, filtered = filters
     rank = torch.arange(x.shape[-1], device=x.device)[None, :]
-    keys, order = torch.where(filtered[:, None], x, -rank.float()).sort(-1, descending=True)
-    sorted_x = torch.where(filtered[:, None], keys, x)
+    # the keys overwrite x, and the other rows' x is made again once x is freed: one chunk buffer less at the peak
+    keys, order = torch.where(filtered[:, None], x, -rank.float(), out=x).sort(-1, descending=True)
+    del x
+    sorted_x = torch.where(filtered[:, None], keys, scaled(), out=keys)
     sorted_x = sorted_x.masked_fill((top_k[:, None] > 0) & (rank >= top_k[:, None]), float("-inf"))
     q = sorted_x.softmax(-1)
     drop = ((top_p[:, None] < 1) & (cumsum(q) - q > top_p[:, None])) | (q < min_p[:, None] * q[:, :1])
@@ -144,8 +149,7 @@ class Sampler:
         for a in range(0, len(logits), n):              # (a chunk of rows at a time: the same rows, bit for bit)
             r = rows[a:a + n]
             t = self.temperature[r]
-            x = logits[a:a + n] / torch.where(t == 0, 1.0, t)[:, None]
-            q, order = _distribution(x, self._filters(r) if filtered else None, self._cumsum)
+            q, order = _distribution(logits[a:a + n], t, self._filters(r) if filtered else None, self._cumsum)
             if order is not None:                       # filters drop mass: renormalize what is left
                 q = out[a:a + n].scatter_(-1, order, torch.where(self.filtered[r][:, None],
                                                                  q / self._cumsum(q)[:, -1:], q))
@@ -181,8 +185,7 @@ class Sampler:
             for a in range(0, len(logits), n):          # (a chunk of rows at a time: the same draws, bit for bit)
                 r = rows[a:a + n]
                 t = self.temperature[r]
-                x = logits[a:a + n] / torch.where(t == 0, 1.0, t)[:, None]
-                q, order = _distribution(x, self._filters(r) if filtered else None, self._cumsum)
+                q, order = _distribution(logits[a:a + n], t, self._filters(r) if filtered else None, self._cumsum)
                 d = self._draw(q, u[a:a + n])
                 drawn[a:a + n] = d if order is None else order.gather(-1, d[:, None])[:, 0]
             t = self.temperature[rows]
