@@ -20,6 +20,7 @@ from holon.api import EngineClient, FrontendBundle, SamplingParams
 from pydantic import BaseModel, Field
 
 from .pipeline import Block, Blocks, Chat, Conversation, Efforts, pieces
+from .schemas import MAX_TEMPERATURE
 from .stream import Piece, cached
 from .warm import Warm
 from .web import BadRequest, EventStream, collect, failure, rejected, unless_disconnected
@@ -42,7 +43,7 @@ class MessagesRequest(CountRequest):
     max_tokens: int = Field(ge=1)
     stop_sequences: list[str] | None = None
     stream: bool = False
-    temperature: float = Field(1.0, ge=0)
+    temperature: float = Field(1.0, ge=0, le=MAX_TEMPERATURE)
     top_p: float = Field(1.0, gt=0, le=1)
     top_k: int = Field(0, ge=0)
 

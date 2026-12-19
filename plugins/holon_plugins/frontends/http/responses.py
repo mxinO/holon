@@ -18,7 +18,7 @@ from holon.api import EngineClient, FrontendBundle, SamplingParams
 from pydantic import BaseModel, Field, field_validator, model_validator
 
 from .pipeline import Block, Blocks, Chat, Conversation, Efforts, pieces
-from .schemas import response_format, tool_choice
+from .schemas import MAX_TEMPERATURE, response_format, tool_choice
 from .stream import Piece, cached
 from .warm import Warm
 from .web import BadRequest, EventStream, collect, failure, rejected, unless_disconnected
@@ -34,7 +34,7 @@ class ResponsesRequest(BaseModel):
     text: dict[str, Any] | None = None
     reasoning: dict[str, Any] | None = None             # its `effort`: the template's level (pipeline.Efforts)
     max_output_tokens: int | None = Field(None, ge=1)
-    temperature: float = Field(1.0, ge=0)
+    temperature: float = Field(1.0, ge=0, le=MAX_TEMPERATURE)
     top_p: float = Field(1.0, gt=0, le=1)
     stream: bool = False
 
