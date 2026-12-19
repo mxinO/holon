@@ -276,6 +276,26 @@ class Linear(nn.Module):
             u.weight = u.parts = None
         return merged
 
+    def permute_rows(self, index: torch.Tensor) -> bool:
+        """Output row r becomes today's row `index[r]` (weight and bias) — ggml rows are independent block runs, as
+        for `merge`. Of a quantized weight's parts, those with `out` rows are gathered and a per-tensor value ([] or
+        [1]) is kept; False, nothing changed, for any other part (a block scale over several rows: FP8's [out/128,
+        …]). Before `merge` and every kernel's `prepare` (a composite's `finalize_weights`, e.g. std.mixers.gqa's
+        `qk_rows`). Optional capability of `unit.std.ops.linear@1` providers."""
+        parts = {"weight": self.weight} if self._q is None else self.parts
+        per_row = {r: p.dim() > 0 and p.shape[0] == self.out_features for r, p in parts.items()}
+        if not all(per_row[r] or (p.dim() <= 1 and p.numel() == 1) for r, p in parts.items()):
+            return False
+        index = index.to(self.weight.device)
+        if self._q is None:
+            self.weight.copy_(self.weight[index])
+        else:              # new tensors: an adopted part may be the file's read-only bytes
+            self.parts = _hold(self.weight, {r: p[index] if per_row[r] else p for r, p in parts.items()},
+                               self._ctx.device)
+        if self.bias is not None:
+            self.bias.copy_(self.bias[index])
+        return True
+
 
 class Embedding(nn.Module):
     """The token table: dense, or a quantized one adopted at load (its parts as `Linear`'s), read by `qembedding@1`

@@ -158,6 +158,8 @@ class MirrorPlanner(IndexPlanner):
 
 
 def _gqa(params: dict, mirror: bool = False) -> Ref:
+    if params.get("state", "kv") != "kv":           # QSA reads gqa's KV by its spec's name, "kv"
+        raise ValueError(f"std.mixers.qsa: its attention's state is 'kv', not {params['state']!r}")
     keys = ("heads", "kv_heads", "head_dim", "rope", "qk_norm", "output_gate", "causal", "window")
     return Ref(GQA, **{k: params[k] for k in keys if k in params}, **({"mirror": True} if mirror else {}))
 

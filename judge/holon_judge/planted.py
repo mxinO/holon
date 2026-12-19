@@ -1719,13 +1719,13 @@ def qwen35_gate_one_block() -> Iterator[None]:
     projections = units.GQA._projections
 
     def planted(self, x):
-        q, k, v = projections(self, x)
+        q, k, v, gate = projections(self, x)
         if self.gated:            # each head's [queries, gate] taken from the block split instead
             t, width = q.shape[0], self.heads * self.head_dim
             flat = q.reshape(t, 2 * width)
             q = torch.cat([flat[:, :width].reshape(t, self.heads, self.head_dim),
                            flat[:, width:].reshape(t, self.heads, self.head_dim)], dim=-1)
-        return q, k, v
+        return q, k, v, gate
     with mock.patch.object(units.GQA, "_projections", planted):
         yield
 
