@@ -317,7 +317,8 @@ and recorded.
 **D10 — Placement: all weights resident; the token table on the host on the 24 GB cards.** The UD-Q4_K_XL table is
 0.70 GiB; on the host a prompt token costs one 3,744 B row over PCIe (a 32K prompt ≈ 0.12 GB). The recipe's
 `std.tiered.rows@1` makes the place an option (`rows.place=token_embd:host`), which is what lets a 24 GB lock reach
-262,144 tokens (§5); the RTX 5090 keeps it on the device. `tune` checks decode and prefill within 1% of the device
+262,144 tokens, and 131,072 with the drafter (§5, measured: with the table on the device neither fits); the RTX 5090
+keeps it on the device. `tune` checks decode and prefill within 1% of the device
 placement; if not, the 24 GB locks keep the table on the device and 131,072. llama.cpp does the same by default (it
 keeps `token_embd` in host memory: ≈ 721 MiB of VRAM on this file, step 0's `embd-gpu` arm), so the 24 GB comparison
 is like for like. Cost: `std.tiered` (high-churn) enters
@@ -385,6 +386,13 @@ Escalated when a file appears.
   the host table and q8_0 drafter KV. A 24 GB lock with the drafter defaults to **131,072**: the 262,144 that acceptance 6 allows without it is not
   available with it, which is reported as a drop of the default if the measured pool would otherwise have taken
   262,144. The RTX 5090 keeps 262,144.
+  **Measured pools** (§5, on the load-hole fix; the drafter at this estimate until step 6 loads it): with the host
+  table ≈ 144K tokens left on an RTX 4090 (ECC off, projected) and ≈ 149K on the RTX 3090; with the device table
+  ≈ 127K / 132K (no margin). So the trade-off on 24 GB is (a) the drafter, ≈ 2× decode, at 131,072 or (b) none, at
+  262,144; both meet acceptance 6, and the rule below picks (a) when step 6 clears it (coordinator 2026-12-19; the
+  owner informed). **Discoverable without this doc:** a drafter lock's start log says that `--max-draft-tokens 0`
+  serves up to the context the pool holds without it (262,144 on these cards); built at step 6, in the drafter's
+  plugin where it can be (any core line goes to the coordinator first).
 - **Rule** (coordinator: approved, the OK given in advance): the drafter enters the RTX 4090 and RTX 5090 locks if
   Holon's step-6 measurement improves single-stream TPOT ≥ 1.20× on chat + code at the server's defaults on both
   cards (the decision above) and acceptance 6 still holds with it. Otherwise it is reported with the measurement and stays out of that card's lock. The RTX 3090 gets it by
@@ -495,14 +503,14 @@ unchanged `[sites]` on every existing lock.
 | 2(g) AIME 2026 × 16, paired bootstrap | 95% CI of Holon − LM inside ± 5 points; truncation and degenerate gates | `equivalent` |
 | 2(g) RULER 32K / 128K, pilot length-finish < 2% | pooled paired CI inside ± 3 points per length | pass |
 | 3 snapshot × 3 per lock | identical | pass |
-| 4 L0, 3 SMs, memcheck; plant `window_left_off_by_one` at W 16 | the oracles' budgets; the plant fails | pass; fail; **measured** (sm_86, sm_89, sm_120): L0 and memcheck clean, the plant fails; 1 pre-existing failure, not in Muse's serving geometry, also on main 94dea6cd, a data-dependent rounding-boundary case (one q8_0 code off by one): `plugins/tests/test_attention_kv_quant.py::test_qk_rope_kv_is_the_composition` (fp16, (32, 2, 128, 128, gated False)), tracked as a separate follow-up |
+| 4 L0, 3 SMs, memcheck; plant `window_left_off_by_one` at W 16 | the oracles' budgets; the plant fails | pass; fail; **measured** (sm_86, sm_89, sm_120): L0 and memcheck clean, the plant fails; 1 pre-existing failure, also on main 94dea6cd: a data-dependent rounding-boundary case (one q8_0 code off by one) in `plugins/tests/test_attention_kv_quant.py::test_qk_rope_kv_is_the_composition` (fp16, (32, 2, 128, 128, gated False)); Muse's serving shape (bf16, 32/2/128) passes on every SM; tracked as a separate follow-up |
 | D9 NVFP4: 2(c), 2(d) on the RTX 5090 | 2(c)'s and 2(d)'s bars | pass, 2(d) KL 0.01–0.05 (LM runs the FFN W4A4 on sm_120, Holon W4A8) |
 | D12 drafter: L0-drafter, bounded spec vs plain; plant `dflash_wrapped_head` | the judge's existing bars; the plant changes drafts | pass; changes |
 | bf16(3.87) = 3.875 for the q-norm weight in the model dtype | recorded, not gated | +0.13% on every attention logit; KL ≈ 3e-7 a head (reviewer A) |
 
 A failure is escalated with its numbers; a bar is never moved after a measurement.
 
-## 5. Memory fit (est.; `tune` measures)
+## 5. Memory fit (estimated, then measured in step 4)
 
 Device weights: UD-Q4_K_XL 14.61 GiB (13.91 with the table on the host); NVFP4 15.24 (13.91); Q8_0 27.58 (26.25).
 The rest, estimated ≈ 2.6 GiB ± 0.5: outside the allocator ≈ 0.75 (FN measured 0.86 GiB on the RTX 5090; the 24 GB
@@ -526,6 +534,26 @@ help (D8). Bounded sliding-window KV (§9) would make it safe with room for seve
 ≈ 1.7 GiB at 262K). At full depth decode reads the 13 full layers' KV: 0.86 GiB a token at 131K (+6%), 1.73 GiB at
 262K (+12%), beside 13.9 GiB of weights; the sliding layers read ≤ 2048 keys each.
 
+**Measured** (step 4; `local/evidence/muse_memory-breakdown*_20261219.json`; q8_0 KV, `chunk_with_decode` 512, CUDA
+graphs, today's slack rule, 262,144 requested and clamped). The estimate's "rest" was 1.2 GiB low: the start left
+**1.50 GiB of load holes**, q/k/v/gate parts freed on the device by D4's row gather and the q/k/v/gate merge inside
+the live weights segment, where `empty_cache` cannot return them (main has them too: Qwen3-8B 0.34 GiB, Qwen3-30B-A3B
+0.29). Fixed in std.ops (`bb339074`: parts reach the device once, gathered on the host, merged into one device
+tensor): 0.02 GiB left. On the fix, the rest is CUDA context 0.46 GiB, activation peak 0.67, graphs 0.05 (`max_seqs`
+2) / 0.07 (4), and the slack, 10% of the free memory (0.67–0.90; D2's reserve rule applies to fill pools only); the
+weights take 0.29 GiB more than above. The drafter columns take D12's ≈ 2.0 GiB estimate and 39,168 B a token (target
+and drafter KV at q8_0); 131,072 with it needs 4.78 GiB.
+
+| Card, `max_seqs` 2 | Pool, table on device / host | Tokens, no drafter | 262,144 | Tokens, with the drafter | ≥ 131,072 |
+|---|---|---|---|---|---|
+| RTX 3090 (24,576 MiB) | 6.80 / 7.43 GiB | 258K / 262,144 (+0.42 GiB) | host only | 132K (+0.01 GiB) / 149K | host (device: no margin) |
+| RTX 4090, ECC off (projected: + 0.9 × 1.5 GiB) | 6.64 / 7.27 | 252K / 262,144 (+0.26) | host only | 127K / 144K | host only |
+| RTX 4090, ECC on (23,028 MiB, measured) | 5.29 / 5.92 | 201K / 225K | no | 90K / 107K | no |
+
+`max_seqs` 4 takes 0.03 GiB more (graphs). The 24 GB posture: the token table on the host (D10); 262,144 without
+the drafter, measured-only (R8); with it 131,072 (D12). An ECC-on card (≈ 1.5 GiB less) is served by the context
+clamp at start, the lock unchanged; acceptance 6 reads the ECC-off cards (step 5: an RTX 3090 or an ECC-off 4090).
+
 ## 6. Step 0 — measure before freezing
 
 | # | Measure | Decides |
@@ -544,8 +572,8 @@ help (D8). Bounded sliding-window KV (§9) would make it safe with room for seve
 | 2 | `models.muse_glimmer` (recipe, units with `raw`, bundle); `testing/holon_testing/museglimmer_files.py` + committed fixtures (golden-only venv, TF 5.19.0 pinned); `plugins/tests/test_muse_glimmer_cpu.py` with the parametrized plants | 2(a), 2(b); **stop 2: tiny model exact** | 2 |
 | 3 | D6, D7: formats, bundle decode, efforts, the grammar header check on xgrammar 0.2.8; conformance tests from recorded real outputs (parse ∘ render round trip on OpenAI and Anthropic messages) | acceptance 7 (unit level) | 2 |
 | 4 | First output on GPUs 0–1 (A5000, UD-Q4_K_XL fits); 2(c) with its plant; the judge module and 2(e) (streamed, GPUs 0–1); `llama_kld` BOS change and 2(d) on the RTX PRO 6000 or a 24 GB card; L0 on sm_89 and sm_120 (incl. the fp8 windowed prefill), memcheck; 2(f) | 2(c)–(f), 4; **stop 4: first correct output** | 3 |
-| 5 | Speed (§1.5) on the 4090, 3090, 5090; closure loop per losing cell; the fit (§5), D10's placement and the 262,144 read; `chunk_with_decode`; serving vs `llama-server` reported; a real-client smoke | acceptance 5, 6; **stop 5: the speed table** | 3 |
-| 6 | D9 NVFP4 and Q8_0 on the RTX 5090 (Q8_0 fetched only now, free space checked); D12 in Holon (the `raw` change, L0-drafter with its plant, bounded, the measurement); escalation for the drafter | 2(c), 2(d) on each; D12's rule | 2 |
+| 5 | Speed (§1.5) on the 4090, 3090, 5090; closure loop per losing cell; the fit (§5), D10's placement and the 262,144 read (an RTX 3090 or an ECC-off 4090); `chunk_with_decode`; serving vs `llama-server` reported; a real-client smoke | acceptance 5, 6; **stop 5: the speed table** | 3 |
+| 6 | D9 NVFP4 and Q8_0 on the RTX 5090 (Q8_0 fetched only now, free space checked); D12 in Holon (the `raw` change, L0-drafter with its plant, bounded, the measurement, the drafter's memory per 24 GB card, the start log's `--max-draft-tokens 0` line); escalation for the drafter | 2(c), 2(d) on each; D12's rule | 2 |
 | 7 | 2(g) (AIME × 16, RULER) on the RTX 5090 / PRO 6000, both engines; locks (`tune --new-model --reference`) per class; the propagation dry-run's `[sites]` check, then the round (its order set by the coordinator, R1); full suite (GPU-sharded, and once with no GPU visible); `run_all.sh`; `check_locks.py --release`; the agent-style smoke; the panel's code review; plan §10, README, `docs/design.md:443` | acceptance 2(g), 3, 7, 8, 9; **stop 7: ready for the close** | 3 + the evals' wall time |
 
 ## 8. Comparison protocol
@@ -593,8 +621,9 @@ range); against LM 1.00–1.10× (the release gate's range on Qwen, 1.04–1.11�
   of the locked file is a new build.
 - **R7 — Another team edits the same kernels** (device width): rebase before the close; the kernel diff here is one
   prefill constexpr.
-- **R8 — The 262,144 fit on 24 GB is inside the estimate's error** (§5): the bar is 131,072; 262,144 only on the
-  measured pool.
+- **R8 — The 262,144 fit on 24 GB is thin** (§5, measured): +0.26 GiB (RTX 4090, ECC off, projected) to +0.42 (RTX
+  3090) with the token table on the host, after the load-hole fix; none with the table on the device or on an ECC-on
+  card. The bar is 131,072; 262,144 only on the measured pool (the start log).
 
 ## 11. Review log
 
@@ -679,3 +708,9 @@ no-reasoning render (D7): no existing lock or render changes. The `general.sampl
 
 **Round 4** (rev 4 `763ecf3b`; B and C confirm their round-3 items; `review-{B,C}/findings-rev4.md`): A, B and C
 clean. The design is frozen; later changes come back to the panel.
+
+**Step 4's code and evidence review** (`review-{A,B,C}/findings-step4a*.md`, `findings-holes.md`): one design change.
+
+| Finding | Change |
+|---|---|
+| C-4a-M1 (the "rest" 1.2 GiB above §5's estimate: 262,144 out of reach on 24 GB, the drafter below 131,072) | §5 measured (RTX 4090, RTX 3090): 1.50 GiB of load holes, fixed in std.ops (`bb339074`); the 24 GB posture: host table, 262,144 without the drafter (R8), 131,072 with it (D12, coordinator: the rule applies; the start log names `--max-draft-tokens 0`) |
