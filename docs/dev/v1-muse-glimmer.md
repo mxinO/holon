@@ -1,6 +1,6 @@
 # v1 — Muse Glimmer 1.5 (30B, dense) on Holon, compared with llama.cpp
 
-Status: **rev 3, design** (the panel's rounds 1 and 2 applied, §11; the coordinator's rulings of 2026-12-19 recorded
+Status: **rev 4, design, panel clean** (the panel's rounds 1–3 applied, §11; the coordinator's rulings of 2026-12-19 recorded
 in place, marked "coordinator").
 
 **Scope.** Serve `unsloth/Muse-Glimmer-1.5-30B-GGUF` (revision `29b3d2c34632b7d5f2df1a915c00cba1657d00b2`) text-only
@@ -123,11 +123,12 @@ as llama.cpp on the same file and card.
      method): AIME 2026 × 16 at the model card's sampling (T 1.0, top_p 0.95, top_k 64) and effort `xhigh`,
      `max_tokens` 65,536 on both (the precedent's); the paired per-problem bootstrap CI of Holon − llama.cpp inside
      ± 5 points (`equivalent`), a `nonzero` escalated; the truncation and degenerate-rate gates as there.
-     `llama-server -c` is slots × (prompt + `max_tokens`), since `-c` is shared across `-np` (4 slots: 270,336; Holon
-     the same `max_seqs` and context). Cost (reviewer C): 480 replies an engine at ≈ 15–20K tokens, ≈ 7–10M tokens,
+     `llama-server -c` is slots × (prompt + `max_tokens`), since `-c` is shared across `-np` (4 slots: 270,336 in
+     total; Holon `max_seqs` 4 at 67,584 a sequence). Cost (reviewer C): 480 replies an engine at ≈ 15–20K tokens, ≈ 7–10M tokens,
      ≈ 6–8 h an engine on an RTX 5090 at 4 slots (≈ 340 tokens a second), less on the RTX PRO 6000 at 8 slots. A
-     one-repeat pilot measures the output length and rate first; the estimate is recorded before × 16. Stop line:
-     24 GPU-hours for 2(g) (both engines, AIME and RULER); a projection past it is escalated before going on. RULER at 32K and 128K
+     one-repeat pilot measures the output length and rate first; the estimate is recorded before × 16. Estimated
+     18.5–24.6 GPU-hours for 2(g) (both engines, AIME and RULER; reviewer C); stop line 30 GPU-hours, a projection
+     past it escalated before going on. RULER at 32K and 128K
      (a Muse copy of `judge/nel/ruler-long.yaml` with `reasoning_effort: low` and a fixed reasoning allowance on
      `max_tokens` for both engines; a one-sample-per-subtask pilot whose length-finish rate must be < 2% first),
      the precedent's pooled paired CI inside ± 3 points per length. Both on the RTX 5090 or the RTX PRO 6000.
@@ -248,13 +249,17 @@ reason, "std.ops' src would move", was false: `std.ops` moves for `Linear.permut
   every special (`qwen3_5/bundle.py:18-19`); the stop token is cut before decode (`stream.py:45`).
 - **BOS** (reviewers A, B): `std.weights.gguf` builds the tokenizer with `bos_token` from `tokenizer.ggml.bos_token_id`
   (today it sets only `eos_token`, `std/holon_std/weights/gguf/tokenizer.py:53`; setting `bos_token` alone does not
-  change `encode`) and exposes `add_bos_token` as a **source attribute**, a missing key meaning False (llama.cpp's BPE
-  default, `llama-vocab.cpp:1957`). It is not handed to the `PreTrainedTokenizerFast` (which would make every default
+  change `encode`) and passes `add_bos_token` through the declared `config()` (`cfg["add_bos_token"]` when the key is
+  present, as `mask_token_id` is, `std/holon_std/weights/gguf/source.py:83-84`; not an undeclared member of the core
+  `WeightSource` Protocol, `core/holon/api/model.py:199-219`: reviewer B); the bundle reads
+  `source.config().get("add_bos_token", False)`, a missing key meaning False (LM's BPE default,
+  `llama-vocab.cpp:2469`, the key's override at `:3336-3341`). No recipe reads the key, so no spec moves. It is not handed to the `PreTrainedTokenizerFast` (which would make every default
   `encode(text)` add BOS, reviewer A) nor given a `TemplateProcessing` post-processor (reviewer B's alternative,
   declined for the same reason). The Muse bundle's tokenizer `encode` (raw prompts: `openai.py:51`) prepends BOS when
-  the source says so; its `render_chat` encodes the template's text, which holds `{{- bos_token -}}`, without the
+  the source says so; its `render_chat` encodes the template's text, which holds `{{- bos_token -}}`, through the
+  underlying tokenizer directly (`_tok.encode`, not the bundle's `encode` as `qwen3_5`'s does), so without the
   prepend (2(b) catches a double BOS). The judge's `retokenize` reads an HF `tokenizer.json`, not a GGUF, so it takes
-  its own `--bos` switch, shifts `gen_start` by one, and keeps its round-trip check on the ids without BOS.
+  its own `--bos` switch, shifts `gen_start` by one (with or without `--source-model`), and keeps its round-trip check on the ids without BOS.
 - **Other models** (coordinator's check, `local/tmp/muse-glimmer/scripts/bos_keys.py`, `tmpl_keys.py`): every locked
   GGUF has `add_bos_token` False (Qwen3-30B-A3B MXFP4_MOE / Q4_K_M / UD-IQ3_XXS, Qwen3.8-Flash-Next IQ2_XS / IQ3_S,
   Qwen3-8B Q4_K_M / UD-IQ3_XXS, Qwen4-35B-A3B UD-Q4_K_XL) or absent (GLM-5.3-Flash-Maya IQ2_XXS, Qwen3.8-27B UD-IQ3_S /
@@ -269,8 +274,8 @@ values, so the levels resolve to low/medium/high/xhigh and `minimal` maps to `lo
 (`anthropic.py:129-132`), as can a client's `chat_template_kwargs`. This template ignores it: a client asking for no
 reasoning would get `xhigh`. Fix, generic (reviewer B's m3), keyed on the kwarg from any source (reviewer A): `Efforts`
 also probes once whether `enable_thinking=False` changes the render; in `Chat.__init__`, after the kwargs are
-assembled, if `enable_thinking` is False, no `reasoning_effort` is set, and the template has levels and no off switch,
-the lowest level is set. An explicit effort wins over `disabled`. ≈ 8 lines, frontend: in no lock. Checked on every
+assembled, if `enable_thinking` is False, `"reasoning_effort" not in kwargs`, and the template has levels and no off
+switch, the lowest level is set (tested for OpenAI's `none`, Anthropic's `disabled` and `chat_template_kwargs`). An explicit effort wins over `disabled`. ≈ 8 lines, frontend: in no lock. Checked on every
 locked template (coordinator; `scripts/d7_check.py`, the probes rendered): the no-reasoning prompt is byte-identical
 before and after for all of them. The Qwen-family templates switch on `enable_thinking`, so the fix does not apply;
 GLM's ignores it and accepts every level, so no reasoning maps to `minimal`, which GLM renders as `Max`, as today.
@@ -473,10 +478,10 @@ help (D8). Bounded sliding-window KV (§9) would make it safe with room for seve
 | Step | Work | Checks | Days |
 |---|---|---|---|
 | 0 | N0, N1 (cluster desktops; one at a time) | evidence; denominators | 1.5 |
-| 1 | Std and kernels: gqa `state`, `gate_proj`, `rope=None`, `qk_rows` + `Linear.permute_rows` (D2–D4); `std.blocks.sandwich@1` (D5); Triton windowed prefill with block skip, offered for every KV layout (§3); `inkling2` and BOS in `std.weights.gguf` (D6); reference oracles and CPU providers; unit tests parametrized into the existing gqa / ops / block / attention-mask tests, incl. D4's quantized `permute_rows` CPU case | L0 on sm_86 at the new shapes incl. the windowed prefill at W 16 (bf16, fp8, q8_0) with its plant; affected tests | 3 |
+| 1 | Std and kernels: gqa `state`, `gate_proj`, `rope=None`, `qk_rows` + `Linear.permute_rows` (D2–D4); `std.blocks.sandwich@1` (D5); Triton windowed prefill with block skip, offered for every KV layout (§3); `inkling2` and BOS in `std.weights.gguf` (D6); reference oracles and CPU providers; unit tests parametrized into the existing gqa / ops / block / attention-mask tests, incl. D4's quantized `permute_rows` CPU case | L0 on sm_86 at the new shapes incl. the windowed prefill at W 16 (bf16, q8_0; fp8 needs sm_89+, in step 4) with its plant; affected tests | 3 |
 | 2 | `models.muse_glimmer` (recipe, units with `raw`, bundle); `testing/holon_testing/museglimmer_files.py` + committed fixtures (golden-only venv, TF 5.19.0 pinned); `plugins/tests/test_muse_glimmer_cpu.py` with the parametrized plants | 2(a), 2(b); **stop 2: tiny model exact** | 2 |
 | 3 | D6, D7: formats, bundle decode, efforts, the grammar header check on xgrammar 0.2.8; conformance tests from recorded real outputs (parse ∘ render round trip on OpenAI and Anthropic messages) | acceptance 7 (unit level) | 2 |
-| 4 | First output on GPUs 0–1 (A5000, UD-Q4_K_XL fits); 2(c) with its plant; the judge module and 2(e) (streamed, GPUs 0–1); `llama_kld` BOS change and 2(d) on the RTX PRO 6000 or a 24 GB card; L0 on sm_89 and sm_120, memcheck; 2(f) | 2(c)–(f), 4; **stop 4: first correct output** | 3 |
+| 4 | First output on GPUs 0–1 (A5000, UD-Q4_K_XL fits); 2(c) with its plant; the judge module and 2(e) (streamed, GPUs 0–1); `llama_kld` BOS change and 2(d) on the RTX PRO 6000 or a 24 GB card; L0 on sm_89 and sm_120 (incl. the fp8 windowed prefill), memcheck; 2(f) | 2(c)–(f), 4; **stop 4: first correct output** | 3 |
 | 5 | Speed (§1.5) on the 4090, 3090, 5090; closure loop per losing cell; the fit (§5), D10's placement and the 262,144 read; `chunk_with_decode`; serving vs `llama-server` reported; a real-client smoke | acceptance 5, 6; **stop 5: the speed table** | 3 |
 | 6 | D9 NVFP4 and Q8_0 on the RTX 5090 (Q8_0 fetched only now, free space checked); D12 in Holon (the `raw` change, L0-drafter with its plant, bounded, the measurement); escalation for the drafter | 2(c), 2(d) on each; D12's rule | 2 |
 | 7 | 2(g) (AIME × 16, RULER) on the RTX 5090 / PRO 6000, both engines; locks (`tune --new-model --reference`) per class; the propagation dry-run's `[sites]` check, then the round (its order set by the coordinator, R1); full suite (GPU-sharded, and once with no GPU visible); `run_all.sh`; `check_locks.py --release`; the agent-style smoke; the panel's code review; plan §10, README, `docs/design.md:443` | acceptance 2(g), 3, 7, 8, 9; **stop 7: ready for the close** | 3 + the evals' wall time |
@@ -584,7 +589,7 @@ Nit, B 0 / 0 / 2 / 4, C 0 / 1 / 4 / 2. Every round-1 finding resolved. Applied i
 | A2-m1 (BOS substitution trips `clusters()`' spelling check) | D14: the BOS id spells as empty bytes |
 | A2-m2 (`thinking: disabled` arrives as `enable_thinking=False`, not `none`) | D7: keyed on the kwarg from any source, in `Chat.__init__`; explicit effort wins |
 | A2-m3, B r2-m1 (Triton's `kv.hnd` prefill is `device_table`-only: no bf16 sliding prefill) | §3: offered with `device_table` or `window`; the FlashInfer branch dropped (R3, step 1) |
-| A2-m4 (BOS as a tokenizer setting changes every default `encode`; absent = False; `retokenize` reads `tokenizer.json`) | D6: a source attribute; `retokenize --bos` |
+| A2-m4 (BOS as a tokenizer setting changes every default `encode`; absent = False; `retokenize` reads `tokenizer.json`) | D6: through the source's `config()` (round 3, B r3-m1); `retokenize --bos` |
 | A2-m5 (NVFP4's norms are f32 `1 + w`: `offset=0` rounds them) | D1: `minus_one` with `offset=1` kept |
 | A2-m6, B r2-m2 (`permute_rows`: dense too; exact refusal rule; a skip is silent) | D4: the rule, a build error naming the unit, the quantized CPU case |
 | B r2-n1 (keep today's merge cascade when the gate is off) | D3 |
@@ -600,3 +605,13 @@ Nit, B 0 / 0 / 2 / 4, C 0 / 1 / 4 / 2. Every round-1 finding resolved. Applied i
 
 Coordinator's checks (2026-12-19): every locked GGUF's `add_bos_token` and template (D6) and every locked template's
 no-reasoning render (D7): no existing lock or render changes. The `general.sampling.*` follow-up is first in §9.
+
+**Round 3** (rev 3 `5872a145`; `review-{A,B,C}/findings-rev3.md`): A 0 / 0 / 0 / 4 Nit (clean), B 0 / 0 / 1 / 0, C
+0 / 0 / 1 / 2. Applied in rev 4:
+
+| Finding | Change |
+|---|---|
+| B r3-m1 (`add_bos_token` as an undeclared `WeightSource` member) | D6: through `config()`, as `mask_token_id` |
+| C r3-m1 (2(g)'s estimate 18.5–24.6 GPU-hours reaches the 24 GPU-hour stop line) | 2(g): the estimate beside a 30 GPU-hour line (set before any measurement) |
+| C nits (fp8 L0 needs sm_89+; Holon's AIME context per sequence) | step 1 / step 4; 2(g): 67,584 a sequence |
+| A nits (LM's line cite; D7's `"reasoning_effort" not in kwargs` and its three sources; Muse's `render_chat` bypasses the bundle's `encode`; `retokenize --bos` without `--source-model`) | D6, D7 |
