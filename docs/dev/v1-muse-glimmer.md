@@ -1,27 +1,30 @@
 # v1 — Muse Glimmer 1.5 (30B, dense) on Holon, compared with llama.cpp
 
-Status: **rev 1, design** (before the panel's first round; §11 logs the rounds).
+Status: **rev 2, design** (the panel's round 1 applied, §11; the coordinator's rulings of 2026-12-19 recorded in
+place, marked "coordinator").
 
 **Scope.** Serve `unsloth/Muse-Glimmer-1.5-30B-GGUF` (revision `29b3d2c34632b7d5f2df1a915c00cba1657d00b2`) text-only
-on single consumer cards: UD-Q4_K_XL on the RTX 4090, RTX 3090 and RTX 5090; NVFP4 and Q8_0 where they fit (§5);
-the RTX 5080 once a quant of ≤ ≈ 13 GB is published (D11). Its chat protocol (recipients, reasoning, `atem` tool
-calls, reasoning effort) is parsed by the server as Holon parses its other models'. Decode and prefill are compared
-with llama.cpp on the same file and card. The DFlash2 drafter in the repository is assessed and measured (D12); the
-vision tower is not served (§9).
+on single consumer cards: UD-Q4_K_XL locked on the RTX 4090, RTX 3090 and RTX 5090; NVFP4 and Q8_0 load and are
+measured, not locked (D9, D16); the RTX 5080 once a quant of ≤ ≈ 13 GB is published (D11). Its chat protocol
+(recipients, reasoning, `atem` tool calls, reasoning effort) is parsed by the server as Holon parses its other
+models'. Decode and prefill are compared with llama.cpp on the same file and card. The DFlash2 drafter in the
+repository is measured and enters the locks only by D12's rule; the vision tower is not served (§9).
 
-**Builds on** Qwen3.8-27B's dense GGUF serving (`models.qwen3_5`, paged KV, the KV tier, locks with a 49,152-token
-context), GLM's GGUF-only recipe with wrapper units and a host embedding table (`models.glm5_next`,
-`std.tiered.rows@1`), Qwen4's judge forms (llama.cpp's logits on the same file, `judge/llama_kld.py`; the reference
-form of `docs/dev/v1-glm.md` D15a), and M0.4's `drafters.dflash`.
+**Builds on** Qwen3.8-27B's dense GGUF serving (`models.qwen3_5`, paged KV, the KV tier, locks), GLM's GGUF-only
+recipe and its host-capable token table (`models.glm5_next`, `std.tiered.rows@1`), Qwen4's model-owned units
+(`unit.qwen4_exp.ple@1`) and judge forms (llama.cpp's logits on the same file, `judge/llama_kld.py`; the reference
+form, `docs/dev/v1-glm.md` D15a; the paired-bootstrap evals, `docs/dev/v1-qwen4-evals.md`), and M0.4's
+`drafters.dflash`.
 
 **References** (`file:line` below cite them; research notes, untracked: `local/tmp/muse-glimmer/spec-refs.md`,
-`holon-gap-map.md`, the parsed GGUF headers):
+`holon-gap-map.md`, the parsed GGUF headers, the panel's `review-{A,B,C}/`):
 
 | Abbreviation | Reference | Version |
 |---|---|---|
-| **TF** | transformers `src/transformers/models/muse_glimmer/` (+ `masking_utils.py`) | main `71c2a8c1` (2026-12-18; last model change `6829bfa6a3`) |
+| **TF** | transformers `src/transformers/models/muse_glimmer/` (+ `masking_utils.py`, `generation/candidate_generator.py`) | main `71c2a8c1` (2026-12-18; last model change `6829bfa6a3`); 5.19.0 has the same math (refactors only) |
 | **LC** | llama.cpp (`src/models/muse-glimmer.cpp`, `conversion/muse_glimmer.py`) | `27c7a76` (the local reference clone) |
 | **LM** | llama.cpp master | `e922afc6` (2026-12-18) |
+| **SG** | SGLang PR #59492 (the model's release PR, open; DFlash2) | `871b8b4` |
 | **HF** | `meta-models/Muse-Glimmer-1.5-30B` (config, tokenizer, template, model card, GETTING_STARTED) | `4bc2b405` |
 | **U** | `unsloth/Muse-Glimmer-1.5-30B-GGUF` | `29b3d2c3` |
 | **UG** | Unsloth's guide, unsloth.ai/docs/models/muse-glimmer | read 2026-12-19 |
@@ -33,7 +36,8 @@ form of `docs/dev/v1-glm.md` D15a), and M0.4's `drafters.dflash`.
 1,048,576. Layers repeat [sliding, sliding, sliding, full] × 13: 39 sliding layers (window 2048) and 13 full layers
 (3, 7, …, 51). 27.85 B text parameters (25.16 B in the trunk, 2 × 1.345 B embedding and head).
 
-**Math** (TF `modeling_muse_glimmer.py`, line for line with LC's graph; spec-refs §1–§2):
+**Math** (TF `modeling_muse_glimmer.py`, line for line with LC's and LM's graph; spec-refs §1–§2; reviewer A
+re-verified each row):
 
 | # | Piece | TF | GGUF form (LC converter) |
 |---|---|---|---|
@@ -41,7 +45,7 @@ form of `docs/dev/v1-glm.md` D15a), and M0.4's `drafters.dflash`.
 | M2 | sandwich block: `x += post_attn(attn(in(x)))`, `x += post_ffn(ffn(pre_ffn(x)))`; the four norms centred `(1 + w)`, pre eps 1e-5, **post eps 1e-8** | `:349-393`, `:108-122` | `w + 1` stored (`norm_shift`, LC conv `:31-33`); post eps hard-coded 1e-8 (LC `:63`), no GGUF key |
 | M3 | q, k, v, and a **separate** gate projection (6656 → 4096), all from the same normed input | `:280-296` | `attn_q/k/v`, `attn_gate` |
 | M4 | q and k: one weightless RMSNorm per head (eps 1e-5), q then × 3.87; softmax scale 1/√128 | `:297, 316-317, 338` | `attn_q_norm` = 3.87 × 128 and `attn_k_norm` = 1 synthesized (LC conv `:64-76`) |
-| M5 | RoPE θ 5e5 on the sliding layers only; **NoPE** on the full layers (`layer_rope_theta` 0) | `:319-322, 498-499` | Q/K rows **un-permuted to the interleaved layout** (LC conv `:14-23, 58-62`): LC rotates adjacent pairs (`LLAMA_ROPE_TYPE_NORM`, LC `llama-model.cpp:3506, 3531`) |
+| M5 | RoPE θ 5e5 (rotate-half) on the sliding layers only; **NoPE** on the full layers (`layer_rope_theta` 0) | `:319-322, 498-499` | Q/K rows **un-permuted to the interleaved layout** on every layer (LC conv `:14-23, 58-62`): a per-head row gather of HF's rows |
 | M6 | sliding mask: a query at p sees keys p − 2047 … p (2048 keys) | `masking_utils.py:91-100` | LC `p − p_k < n_swa` (`llama-hparams.h:506-518`): identical |
 | M7 | per-element output gate `attn · sigmoid(gate)` before `o_proj` | `:344-345` | LC `:101-102, 132-137` |
 | M8 | final RMSNorm with a **plain** weight (not centred) | `:443, 505` | stored as is (shift 0) |
@@ -57,309 +61,378 @@ refactors only (spec-refs §2.3).
 | UD-Q4_K_XL | 15.69 | **every matrix Q4_K** incl. `token_embd` and `output` (a near-lossless re-encoding of Meta's INT4 QAT, group 256 replicated over Q4_K's sub-blocks; UG: 99.90% of codes match) |
 | NVFP4 | 16.36 | matrices ggml type 40 (64-element blocks, UE4M3 per 16, E2M1) + a per-tensor f32 `<name>.scale` (≈ 7.5e-5: not a no-op); FFN `<name>.input_scale`; `token_embd` Q8_0 |
 | Q8_0 | 29.61 | every matrix Q8_0 |
-| BF16 | 55.73 | — |
-| `dflash-…-Q4_K_M` (+ BF16, NVFP4, Q8_0 in `dflash/`) | 1.88 | DFlash2 drafter, 2.8 B, 5 layers; no embedding or head (it shares the target's) |
-| `mmproj-…` | 1.66–2.06 | vision projector (not served) |
+| `dflash-…-Q4_K_M` (+ BF16, NVFP4, Q8_0 in `dflash/`) | 1.88 | DFlash2 drafter, 2.8 B, 5 non-causal sliding layers, 8 KV heads; no embedding or head (it shares the target's) |
+| BF16 (55.73), `mmproj-…` (1.66–2.06) | — | not fetched |
 
 **Tokenizer:** GPT-2 BPE, 202,048 tokens, `tokenizer.ggml.pre = "inkling2"`: LM maps it to the GPT-4o split regex
 with `ignore_merges` (LM `llama-vocab.cpp:3016-3021`); the regex is byte-identical to HF `tokenizer.json`'s, and HF
-sets `ignore_merges: true`. LC (27c7a76) does not know `inkling2` and refuses every U file: **the llama.cpp
-yardstick is LM** (D13).
+sets `ignore_merges: true`. `add_bos_token = True`, BOS 200000. LC (27c7a76) does not know `inkling2` and refuses
+every U file: **the llama.cpp yardstick is LM** (D13).
 
 **Chat protocol** (HF `chat_template.jinja`, `tokenizer_config.json` `response_template`): the prompt starts with
-BOS (200000); the generation prompt is `<|start|>assistant` and the model names the recipient:
+BOS; the generation prompt is `<|start|>assistant` and the model names the recipient:
 ` to=self<|message|>…<|eom|>` (reasoning), `<|start|>assistant to=commentary<|message|>…<|eom|>` (an interim
 message to the user), ` to=user<|message|>…<|eot|>` (the answer), ` to=NAME<|message|><atem:function_calls>
 <atem:invoke name="NAME"><atem:parameter name="K">V</atem:parameter>…</atem:invoke></atem:function_calls>` (a tool
 call, one per message; parallel calls are consecutive messages joined by `<|eom|><|start|>assistant`). Generation
-stops on `<|eot|>` (200008) and `<|end_of_text|>` (200001); `<|eom|>` (200007) continues the turn. Reasoning effort
-`low|medium|high|xhigh` (default `xhigh`) renders as a "Reasoning strength: 8|32|256|512." system line; any other
-value raises in the template. Tool-call arguments must be mappings (the template raises on strings).
+stops on `<|eot|>` (200008) and `<|end_of_text|>` (200001); `<|eom|>` (200007) continues the turn. Tool results are
+`<|start|>tool NAME<|message|><tool_output name="NAME">…</tool_output><|eot|>`, the name resolved from
+`tool_call_id` when absent. Reasoning effort `low|medium|high|xhigh` (default `xhigh`) renders as a "Reasoning
+strength: 8|32|256|512." system line; any other value raises in the template; there is no reasoning-off. Tool-call
+arguments must be mappings (the template raises on strings).
 
 ## 1. Goal and acceptance
 
 **Goal.** `holon serve unsloth/Muse-Glimmer-1.5-30B-GGUF` serves the model text-only with auto defaults on the RTX
-4090, RTX 3090 and RTX 5090, with reasoning and tool calls parsed, at least as fast as llama.cpp on the same file
-and card.
+4090, RTX 3090 and RTX 5090, with reasoning and tool calls parsed for OpenAI and Anthropic clients, at least as fast
+as llama.cpp on the same file and card.
 
 1. **Model** (`models.muse_glimmer`, new, `derived_from` `models.qwen3_5`; GGUF only, D1): the U files load as
    published (UD-Q4_K_XL, Q8_0, NVFP4 (D9)); no conversion step.
 2. **Accuracy**, by the owner's method (no fp32 runs, no full-model CPU run; bars and predictions in §4):
-   - (a) **Tiny model vs transformers on the CPU:** a random tiny Muse Glimmer (TF at `71c2a8c1`, in a golden-only
-     venv, committed fixtures, GLM's D2 precedent) converted by llama.cpp's own converter (interleaved Q/K, `w + 1`
-     norms, synthesized q/k norms): Holon's logits ≤ 1e-4 of HF's, top-1 identical, one-shot and in 13-token
-     chunks, at a length past the tiny window (window 8, so sliding and NoPE layers both bite); a prefix hit bitwise
-     equal to recomputing. Plants (§4) fail it.
-   - (b) **Tokenizer:** Holon's GGUF tokenizer (`inkling2`) encodes every `judge/prompts` text and an edge corpus to
-     HF `tokenizer.json`'s ids; the rendered chat prompt equals HF's `apply_chat_template` ids (BOS included) for a
-     conversation set covering system, tools, reasoning, commentary, parallel calls and tool results.
+   - (a) **Tiny model vs transformers on the CPU:** a random tiny Muse Glimmer (TF 5.19.0, pinned, in a golden-only
+     venv; committed fixtures, GLM's D2 precedent; `output_multiplier` 0.5, softcap 2, the head scaled to a logit std
+     ≈ 2, window 8) converted by LC's own converter (interleaved Q/K, `w + 1` norms, synthesized q/k norms; the
+     builder rewrites the converter's `tokenizer.ggml.pre = llama4` to the published `inkling2`): Holon's logits ≤ 1e-4
+     of HF's, top-1 identical, one-shot, in 13-token chunks and in 24 one-token decode steps, all past the window; a
+     prefix hit bitwise equal to recomputing. The plants of §4 fail it (one parametrized test over one module-scoped
+     file).
+   - (b) **Tokenizer and BOS:** Holon's GGUF tokenizer (`inkling2`) encodes every `judge/prompts` text and an edge
+     corpus to HF `tokenizer.json`'s ids; a raw completion's ids equal HF's `tokenizer(text)` (BOS prepended, D6); the
+     rendered chat prompt equals HF's `apply_chat_template` ids for a conversation set covering system, tools,
+     reasoning, commentary, parallel calls and tool results named by id.
    - (c) **GPU self-consistency** (`judge/consistency.py`, `--parts decode,chunked`) on UD-Q4_K_XL at the locks' KV
-     format, on prompts of 5K–20K tokens (the sliding windows and full layers both in play).
+     format, on prompts of 5K–20K tokens (the windows and full layers both in play); the plant `prefill_window_off`
+     fails it.
    - (d) **Holon vs llama.cpp's logits on the same file** (`judge/llama_kld.py`, LM, Qwen4's 2(e) method and bars),
-     `v1-muse_glimmer` then `v1-long-muse_glimmer` (texts to 31K tokens: windowed regime).
-   - (e) **Holon vs transformers bf16 on the same weights, full model, on the RTX PRO 6000** (D14): HF's model with
-     the GGUF's dequantized weights, bf16 on the GPU, recorded once by `holon_judge golden --dtype bfloat16 --device
-     cuda`; Holon scored against it with `holon_judge l2`'s comparator. The one full-scale check independent of the
-     ggml kernels Holon and llama.cpp share.
+     `v1-muse_glimmer` then `v1-long-muse_glimmer`, with `llama_kld` substituting BOS for each chunk's first id as
+     llama-perplexity does (D14). At `-c 4096` it scores positions 2,048–4,095: the window bites, attention past 4K
+     does not (that is 2(c)'s and 2(e)'s).
+   - (e) **Holon vs transformers bf16 on the GGUF's own dequantized weights** (D14; coordinator: approved), recorded
+     streamed (`holon_judge golden --dtype bfloat16 --device cuda`) with an f32 head applying M9, on the dev host's
+     A5000s or the RTX PRO 6000; whole prompts to 31K tokens: the long-range check, independent of the ggml kernels
+     Holon and llama.cpp share. Reported beside it, not gated: the same recording with q8_1-emulated activations
+     (`golden.py`'s `--q8-1`), which removes the ≈ 0.011 activation term.
    - (f) **Hard questions:** the 72 items (`judge/tasks/fn_tasks.jsonl`), Holon and LM (CUDA, same file), greedy,
-     effort `high`, 16,384 new tokens at most: Holon within 5 items of llama.cpp; pooled degenerate rate no higher.
-   - (g) **Benchmark** (ModelOpt's public eval skill, NEL; one config for both engines, the model card's sampling:
-     T 1.0, top_p 0.95, top_k 64, effort `xhigh`): AIME 2026 × 4 samples on Holon and on `llama-server` (LM), the
-     same card class; Holon's mean within 2 paired SE of llama.cpp's. A long-context check: RULER (`judge/nel/
-     ruler-long.yaml`) at 32K and 128K, effort `low`, both engines; Holon within 3 points of llama.cpp per length.
+     effort `high` on both, 16,384 new tokens at most: Holon within 5 items of llama.cpp; pooled degenerate rate no
+     higher.
+   - (g) **Benchmarks** (ModelOpt's public eval skill, NEL; one config for both engines, `docs/dev/v1-qwen4-evals.md`'s
+     method): AIME 2026 × 16 at the model card's sampling (T 1.0, top_p 0.95, top_k 64) and effort `xhigh`, a fixed
+     `max_tokens` on both; the paired per-problem bootstrap CI of Holon − llama.cpp inside ± 5 points
+     (`equivalent`), a `nonzero` escalated; the truncation and degenerate-rate gates as there. RULER at 32K and 128K
+     (a Muse copy of `judge/nel/ruler-long.yaml` with `reasoning_effort: low` and a fixed reasoning allowance on
+     `max_tokens` for both engines; a one-sample-per-subtask pilot whose length-finish rate must be < 2% first),
+     the precedent's pooled paired CI inside ± 3 points per length. Both on the RTX 5090 or the RTX PRO 6000.
 3. **Exact.** Every lock run-identical × 3 (snapshot).
-4. **Kernels.** L0 of every kernel at the new shapes and modes (windowed prefill W 2048 with and without the KV
-   wrap, interleaved RoPE, NoPE, the gate GEMM merge, Q4_K / Q8_0 / NVFP4 at 6656 / 4096 / 256 / 19,968 / 202,048) on
-   sm_86, sm_89 and sm_120; `compute-sanitizer` memcheck clean on the new shapes.
-5. **Speed vs llama.cpp (LM, same file, same card; D13):** in-process decode (tg128) ≥ 1.0× `llama-bench` at depth 0
-   and 8192, prefill (pp512) ≥ 0.9× at depth 0 and 8192, 3 ABBA rounds, on the RTX 4090, RTX 3090 and RTX 5090
-   (UD-Q4_K_XL), and the RTX 5090 for NVFP4 and Q8_0. Below 0.8× is plan §9's kill line. Serving (`holon serve` vs
-   `llama-server`, TPOT p50 batch 1 and 8, the agent trace) reported, not gated.
-6. **Memory and context** (auto defaults, no hand-set memory flag): each UD-Q4_K_XL lock serves ≥ 131,072 tokens
-   of context on 24 GB cards and ≥ 262,144 on the RTX 5090, `max_seqs` ≥ 4 (§5; D8). `holon serve
-   unsloth/Muse-Glimmer-1.5-30B-GGUF` with no lock serves at the auto defaults (min(trained, 32,768), clamped to the
-   pools; `docs/dev/v1-auto-config.md`).
-7. **Chat protocol and tools** (D6): reasoning to `reasoning_content`, the answer and commentary to `content`, tool
-   calls to `tool_calls` (streaming and not); `reasoning_effort` (OpenAI's levels and `none`, D7) maps onto the
-   template's; named / required tool choice constrained by the grammar; a real-client agent smoke (an OpenAI client
-   and Claude Code through the Anthropic endpoint) completes its fixed task.
-8. **Locks** `rtx-4090`, `rtx-3090`, `rtx-5090` (UD-Q4_K_XL; `rtx-5090` also NVFP4 if D9 holds), first locks judged
-   in L2's reference form (`--reference`, D14), each approved on a passing verdict; every existing lock propagated
-   once at the close (the std and kernel `src` moves, R1), byte-identical traces auto-advancing;
+4. **Kernels.** L0 of every kernel at the new shapes and modes (windowed prefill at W 16 and 2048 across page bounds
+   and from a prefix, every layout the windowed prefill serves; the gate's merged GEMM; Q4_K / Q8_0 / NVFP4 at 6656 /
+   4096 / 256 / 19,968 / 202,048) on sm_86, sm_89 and sm_120; the plant `window_left_off_by_one` fails the W 16
+   case; `compute-sanitizer` memcheck clean on the new shapes.
+5. **Speed vs llama.cpp (LM, same file, same card; D13), UD-Q4_K_XL:** in-process decode (tg128) ≥ 1.0×
+   `llama-bench` at depth 0 and 8192, prefill (pp512) ≥ 0.9× at depth 0 and 8192, 3 ABBA rounds, on the RTX 4090,
+   RTX 3090 and RTX 5090. Below 0.8× is plan §9's kill line. NVFP4 and Q8_0 on the RTX 5090, and serving (`holon
+   serve` vs `llama-server`, TPOT p50 batch 1 and 8, the agent trace): reported, not gated.
+6. **Memory and context** (auto defaults, no hand-set memory flag; D8, D10): each UD-Q4_K_XL lock serves ≥ 131,072
+   tokens on the 24 GB cards and ≥ 262,144 on the RTX 5090, `max_seqs` 4. A 24 GB lock takes 262,144 where its
+   measured pool (the start log) holds 262,144 plus one step's tokens with the token table on the host (§5;
+   coordinator's question), else 131,072; reported either way. `holon serve unsloth/Muse-Glimmer-1.5-30B-GGUF` with
+   no lock serves at the auto defaults (min(trained, 32,768), clamped to the pools).
+7. **Chat protocol and tools** (D6, D7): reasoning to OpenAI's `reasoning_content` (chat), the Responses API's
+   reasoning items and Anthropic's `thinking` blocks; the answer and commentary to `content` / text blocks; tool
+   calls to `tool_calls` / `tool_use`, streaming and not; a conversation round-trips (parse, then re-render from the
+   client's messages, Anthropic `tool_use` / `tool_result` by id included) to the model's own token sequence;
+   `reasoning_effort` (OpenAI's levels, `none`, Anthropic's `thinking: disabled` and `output_config.effort`) maps onto
+   the template's; named / required tool choice constrained by the grammar, recipient header included. At the
+   close, an agent-style smoke (Claude Code through the Anthropic endpoint, and an OpenAI client) completes its fixed
+   task (coordinator).
+8. **Locks** `rtx-4090`, `rtx-3090`, `rtx-5090`, UD-Q4_K_XL only (one locked file per repository per class: D16),
+   first locks judged in L2's reference form (`--reference`, D14), each approved on a passing verdict; every existing
+   lock propagated once (R1), advancing on identical traces with unchanged `[sites]` facts (§3);
    `scripts/ci/check_locks.py --release` passing.
 9. **Core:** no change (§3).
 
-**Non-goals** (§9): the vision tower and video; the DFlash2 drafter in the locks unless D12's measurement and the
-coordinator's OK put it in; bounded sliding-window KV (D8); the HF safetensors checkpoints (BF16, ModelOpt NVFP4,
-Meta's INT4); multi-GPU.
+**Non-goals** (§9): the vision tower and video; the DFlash2 drafter in the locks unless D12's rule passes and the
+coordinator agrees; bounded sliding-window KV (D8); request sampling defaults from the file (D15); the HF safetensors
+checkpoints (BF16, ModelOpt NVFP4, Meta's INT4); multi-GPU.
 
 ## 2. Decisions
 
-**D1 — A new package `models.muse_glimmer`, derived from `models.qwen3_5`, GGUF only.** qwen3_5 is the closest:
-zero-centred norms through its `minus_one` transform with rmsnorm `offset=1.0` (`qwen3_5/recipe.py:39-42, 88-91`,
-`plugin.py`), gqa with `qk_norm`, `trained_context`, and a bundle that parses tool-call arguments to mappings
-(`qwen3_5/bundle.py:40-52`), which Muse's template requires. Its GDN half, MTP head and HF map are dropped. From
-`models.glm5_next`: the GGUF-only recipe (`glm5_next/recipe.py:93-94`) and wrapper units over `inner` Refs with the
-host-capable token table (`std.tiered.rows@1`, `glm5_next/recipe.py:26, 120`). GGUF only because the target is the
-GGUF repository and the tiny-model check runs through llama.cpp's converter (acceptance 2(a)); an HF map would be
-code no gate needs. Rejected: generalizing `qwen3_5` (its recipe hash covers every Qwen3.5/3.8 lock: a Muse knob there
-moves 8+ histories for nothing).
+**D1 — A new package `models.muse_glimmer`, derived from `models.qwen3_5`, GGUF only.** Kept from qwen3_5: the
+recipe's shape, gqa with `qk_norm`, `trained_context`, and the bundle's parsing of tool-call arguments to mappings
+(`qwen3_5/bundle.py:40-52`), which Muse's template requires. Dropped: GDN, the MTP head, the HF map, the
+`minus_one` transform (the centred norms load `w + 1` as stored, with `offset=0`: bitwise the same, reviewer A). From
+`models.glm5_next`: the GGUF-only recipe (`glm5_next/recipe.py:93-94`) and the host-capable table
+(`std.tiered.rows@1`, `:120`). The model-owned units follow `qwen4_exp`'s precedent (`unit.qwen4_exp.ple@1`,
+`plugins/contracts.txt:31`). GGUF only because the target is the GGUF repository and the tiny check runs through
+LC's converter (2(a)). Rejected: generalizing `qwen3_5` (its recipe hash is in 8+ histories).
 
 **D2 — Sliding and full layers are two gqa Refs with their own state groups.** The sliding Ref (`window=2048`,
 RoPE θ 5e5) and the full Ref (no window, no RoPE) are different owners; both declare the state `"kv"` today and the
 build refuses the second (`core/holon/core/assembly.py:144-160`). gqa gains a `state` knob (the `StateSpec` name;
-default `"kv"`, emitted only when not default, so every existing recipe hash stays), std, ≈ 6 lines. Two page
-groups, two planners; the window fact reaches only the sliding group's sites. Rejected: one Ref with a per-layer
-window list (gqa's kernels take one window per site; a list is a deeper change).
+default `"kv"`, emitted only when not default), ≈ 6 lines; gqa's docstring lists it in the surface composing units may
+use, and `std.mixers.qsa` (which reads `"kv"` by name, `qsa/units.py:199, 330, 340`) refuses a non-default `state`
+in its inner Ref. Two paged groups size to one token count (`core/holon/core/memory.py:411-431`), the prefix index and
+the KV tier are generic over them (reviewer A); the context clamp takes the smaller pool
+(`core/holon/core/engine.py:367-383`).
 
-**D3 — gqa knobs for this attention: a separate gate projection and NoPE** (std, gqa minor version):
-- `output_gate="sigmoid_proj"`: a `gate_proj` Linear (hidden → heads·D), merged into the q/k/v GEMM by
-  `Linear.merge` when the four share a type (`std/holon_std/ops/units.py:254-277`), its output `sigmoid`-multiplied
-  into the attention output before `o_proj`. Today's `"sigmoid"` (the gate interleaved in a doubled `q_proj`,
-  `gqa/units.py:111-112, 182-190`) is unchanged. ≈ 12 lines plus the reference oracle.
-- `rope=None`: no rotation (≈ 4 lines); the fused `qk_rope_kv` path is not offered without RoPE (`_fusion` returns
-  None), so NoPE layers run the composed q/k-norm and KV write. Rejected: an identity-rope plugin unit (a fake
-  RoPE that the fusion would still try to fuse).
+**D3 — gqa knobs for this attention: a separate gate projection and NoPE** (std, gqa minor version; each emitted
+only when not default):
+- `gate_proj=True` (with today's `output_gate="sigmoid"`): a `gate_proj` Linear (hidden → heads·D), its output
+  `sigmoid`-multiplied into the attention output before `o_proj`. Merged with q/k/v by `Linear.merge` where the
+  per-tensor parts are bit-equal (`std/holon_std/ops/units.py:163-186`); NVFP4's per-tensor `scale2` may differ
+  between q, k, v and gate, so the unit merges by equal-part groups and falls back to q/k/v merged and the gate apart
+  (sharing the input's q8_1). The fused kernel's `gated` fact stays False (q has D rows, not 2D). Today's interleaved
+  gate is unchanged. ≈ 15 lines plus the reference oracle.
+- `rope=None`: no rotation (≈ 4 lines; NoPE is general: Llama 4, SmolLM3). `_fusion` already returns None without a
+  rope (`gqa/units.py:218-220`), so the 13 full layers run the composed q/k-norm and KV write: ≈ 2 extra launches
+  each, 0.3–0.8% of decode (reviewer C). Lever if step 5's decode is within 1% of its bar: admit `rotary_dim` 0 in
+  the fused `qk_rope_kv` (a guard and an L0 case).
 
-**D4 — RoPE in the interleaved layout as a std knob: `std.ops.rope@1(style="interleaved")`.** The GGUF stores Q/K
-rows for adjacent-pair rotation (M5) and value transforms cannot touch quantized tensors (`core/holon/core/
-build.py:342-343`), so the rotation itself changes: the oracle in `std/holon_std/ops/reference.py`, FlashInfer's
-`apply_rope` with `is_neox=False` (`kernels/flashinfer/ops.py:51-52`) and a constexpr in the Triton fused
-`qk_rope_kv` kernel (the pair index `(2i, 2i+1)` for `(i, i + D/2)`). General: every llama-family GGUF converted with
-llama.cpp's Q/K permutation uses this layout. ≈ 30 lines std + kernel. Rejected: (i) a plugin unit gathering q and k
-dims into neox order before std's RoPE (exact, since q·k is invariant under a shared permutation and the q/k norm
-weights are uniform, but an extra gather per layer and no fused kernel); (ii) permuting quantized rows at load (a
-core change to transforms on `QTensor`s). If the panel finds the fused kernel's constexpr costs more than the
-composition, (i) is the fallback and the knob is not added.
+**D4 — The interleaved Q/K rows are restored to HF's order at load: `gqa(qk_rows="interleaved")` over a
+`Linear.permute_rows` capability** (reviewer B's M1; rev 1's rope `style` knob is dropped). LC's converter applies a
+per-head row gather to q and k (M5). ggml rows are independent block runs, as `Linear.merge` already relies on
+(`ops/units.py:155-162`), so a unit can gather its own quantized rows in `finalize_weights` (no weight-map transform:
+those refuse `QTensor`s, `core/holon/core/build.py:342-343`). `Linear.permute_rows(index)` reuses `_by_rows` and
+refuses row-coupled parts (≈ 10 lines); gqa applies the inverse gather to q and k (and to dense q/k norm weights if
+not uniform) before its merge (≈ 6 lines). Reviewer B's simulation: HF's rows restored bitwise, scores equal to HF's
+at 0.0. Today's neox RoPE, fused `qk_rope_kv` and FlashInfer RoPE then serve unchanged: no kernel, no op fact, no
+prebuild change. Row-permutation leaves a per-tensor `scale2` intact. Rejected: (A) a rope `style` fact (a provider
+whose `supports()` ignores an unknown fact would rotate neox silently, score error 164 in the simulation, and it
+touches three kernels); (B') a q/k dim gather at run time (a launch per layer).
 
-**D5 — A sandwich block in std: `std.blocks.sandwich@1(norms, post_norms)`.** `docs/design.md:443` names this case
-("First model needing sandwich norm … → `std.blocks`, minor version"). Shape as prenorm's fused residual add + norm
-(`ops/units.py:28-30`): `x, h = pre_ffn.add(post_attn(mixer(in_norm(h))), h); return h + post_ffn(ffn(x))`, with
-the post norms' eps (1e-8) a Ref parameter. ≈ 25 lines, a new contract (free under the ABI rule, AGENTS.md
-invariant 6). The two model-specific pieces stay in the plugin as wrapper units (≈ 15 lines each):
-`muse_glimmer.embed@1(inner=Ref("std.tiered.rows@1", name="token_embd"), eps)` (M1: a weightless RMSNorm after the
-lookup) and `muse_glimmer.lm_head@1(inner=Ref("std.ops.lm_head@1"), scale, softcap)` (M9, on the f32 logits).
-Rejected: softcap and logit-scale knobs on `std.ops.lm_head@1` (Gemma-general, but they move `std.ops`' src under
-every lock for one model; revisit at the second model that needs them).
+**D5 — A sandwich block in std, the two model-specific pieces as plugin units exposing `raw`.**
+`std.blocks.sandwich@1(norms, post_norms)`: `docs/design.md:443` names this case. Shape as prenorm's fused
+residual add + norm (`ops/units.py:28-30`): `x, h = pre_ffn.add(post_attn(mixer(in_norm(h))), h); return h +
+post_ffn(ffn(x))`; the post norms' eps (1e-8) a Ref parameter; ≈ 25 lines, a new contract (free, AGENTS.md
+invariant 6). `docs/design.md:443`'s row is updated to record what was built. Plugin units (≈ 15 lines each):
+`unit.muse_glimmer.embed@1(inner=Ref("std.tiered.rows@1", name="token_embd"), eps)` (M1) and
+`unit.muse_glimmer.lm_head@1(inner=Ref("std.ops.lm_head@1"), scale, softcap)` (M9, on the f32 logits, in place). Each
+answers an optional `raw(x)`: the inner unit's output before the model's transform. Why plugin units and not std
+knobs: one model needs them, and the drafter needs the raw form anyway (D12); revisit at the second model. (Rev 1's
+reason, "std.ops' src would move", was false: `std.ops` moves for `Linear.permute_rows`.)
 
-**D6 — The chat protocol as two frontend formats: `REASONING["muse@1"]` and `TOOLS["atem@1"]`**
-(`plugins/holon_plugins/frontends/http/formats.py`; a bundle names one of each, `formats.py:411-412`).
-- `muse@1` is a streaming message parser over `[<|start|>assistant] to=RECIPIENT<|message|>BODY(<|eom|>|end)`:
-  `self` → reasoning; `user` and `commentary` → text; any other recipient → its body to the tool parser. Headers and
-  `<|eom|>` are dropped. Its state starts from the prompt tail (`pipeline.py:121`).
-- `atem@1` is QwenXML-shaped (`formats.py:283-293`): opener `<atem:function_calls>`; `<atem:invoke name="N">`,
-  `<atem:parameter name="K">V</atem:parameter>`, values typed by the tool's schema (strings raw, others JSON with a
-  raw fallback, as `response_template`'s `allow_non_json`), `esc_attr`'s entities unescaped in names; its `call()`
-  builds the grammar constraint for one call's body.
-- The bundle decodes with the structural special tokens kept (`<|start|>`, `<|message|>`, `<|eom|>`); today's
-  bundles skip every special (`qwen3_5/bundle.py:18-19`); the stop token is cut before decode (`stream.py:45`).
-- The bundle passes `bos_token="<|begin_of_text|>"` to the template (the GGUF tokenizer sets only `eos_token`,
-  `std/holon_std/weights/gguf/tokenizer.py:227`; the template begins with `{{- bos_token -}}`).
-- Grammar: a constrained call crosses special tokens (`<|eom|><|start|>assistant to=N<|message|>`). Step 3 checks
-  that xgrammar (`plugins/pyproject.toml:17`) emits them; if not, the constraint starts after `<|message|>`, as
-  `GlmXML.call` constrains from its free-text opener (`formats.py:404-408`), and the recipient header is checked
-  after the fact. ≈ 180 lines in the frontend, ≈ 50 in the bundle.
+**D6 — The chat protocol as two frontend formats, and BOS from the file.**
+- `REASONING["muse@1"]` (`plugins/holon_plugins/frontends/http/formats.py`): a streaming message parser over
+  `[<|start|>assistant] to=RECIPIENT<|message|>BODY(<|eom|>|end)`: `self` → reasoning; `user` and `commentary` →
+  text, consecutive messages of one channel joined by a blank line (`Parse.feed` concatenates events of one kind,
+  `pipeline.py:184-220`); any other recipient → its body to the tool parser; headers and `<|eom|>` dropped. It
+  parses the decoded text of the structural specials, which the bundle keeps (below); their plain-text spelling is
+  escaped by the template (`<|` → `< |`) in every client-supplied string, and the parser trusts only the exact
+  spelling. Its state starts from the prompt tail (`pipeline.py:121`).
+- `TOOLS["atem@1"]`: QwenXML-shaped (`formats.py:283-293`): opener `<atem:function_calls>`; `<atem:invoke
+  name="N">`, `<atem:parameter name="K">V</atem:parameter>`, values typed by the tool's schema (strings raw, others
+  JSON with a raw fallback, `response_template`'s `allow_non_json`), `esc_attr`'s entities unescaped in names.
+- Grammar: the constraint includes the recipient header `to=NAME<|message|>`: an xgrammar literal accepts the special
+  token (reviewer A on 0.2.3; step 3 re-checks the pinned 0.2.8), so named and required tool choice are enforced. If
+  0.2.8 cannot, the fallback (constraining after `<|message|>`) cannot enforce them: a recorded limitation, escalated.
+- The bundle decodes with the structural specials kept (`<|start|>`, `<|message|>`, `<|eom|>`); today's bundles skip
+  every special (`qwen3_5/bundle.py:18-19`); the stop token is cut before decode (`stream.py:45`).
+- **BOS** (reviewers A, B): `std.weights.gguf` builds the tokenizer with `bos_token` from `tokenizer.ggml.bos_token_id`
+  and records `add_bos_token` (today it sets only `eos_token`, `std/holon_std/weights/gguf/tokenizer.py:53`); the
+  Muse bundle's `encode` prepends BOS for raw prompts when the file asks; `render_chat` adds none (the template holds
+  `{{- bos_token -}}`); the judge's `retokenize` prepends it for such a file (the Muse prompt sets carry it). Every
+  other GGUF model's `add_bos_token` is read, not assumed: a CPU test renders each locked model's chat prompt before
+  and after, ids unchanged.
 
-**D7 — Reasoning effort.** `Efforts` probes the template (`pipeline.py:51-95`): it refuses unknown values, so the
-levels resolve to low/medium/high/xhigh and OpenAI's `minimal` maps to `low`. OpenAI's `"none"` becomes
-`enable_thinking=False` (`pipeline.py:114-115`), which this template ignores: a client asking for no reasoning would
-get `xhigh`, the opposite. The bundle's `render_chat` turns `enable_thinking=False` into `reasoning_effort="low"`
-(the template has no off) unless the request also names an effort. Default (no field): the template's `xhigh`, as
-the model card recommends.
+**D7 — Reasoning effort, and `none`.** `Efforts` probes the template (`pipeline.py:51-95`): it refuses unknown
+values, so the levels resolve to low/medium/high/xhigh and `minimal` maps to `low`. OpenAI's `none` and Anthropic's
+`thinking: disabled` become `enable_thinking=False` (`pipeline.py:114-115`, `anthropic.py:129`), which this template
+ignores: a client asking for no reasoning would get `xhigh`. Fix in `Efforts`, generic (reviewer B's m3): it also
+probes once whether `enable_thinking=False` changes the render; for a template with levels and no off switch, `none`
+resolves to the lowest level (≈ 6 lines, frontend: in no lock). Default (no field): the template's `xhigh`, as the
+model card recommends; reasoning is returned visibly on every API, as for the other models.
 
 **D8 — KV: full-length pages for every layer in v1; no bounded sliding-window KV.** Per token: 52 layers × 2 × 2 ×
-128 × elem = 52 KiB bf16, 27.6 KiB q8_0 (`gqa/kernels.py:79-84`); Qwen3.8-27B's is 64 KiB bf16. Bounding the 39
-sliding layers to their window would cut it to 13 KiB (bf16) but needs page release in the core (`reclaimable`,
-planned, `docs/design.md:896`; ≈ 100+ lines, with 116 lines of headroom another bundle plans to use). The windowed
-kernels never read pages before the window, so a later release is kernel-compatible. The KV format per card is
-`tune`'s choice under L2 (bf16 or q8_0); the context bars of acceptance 6 hold at q8_0 (§5). Logged as the main
-follow-up (§9).
+128 × elem = 52 KiB bf16, 28,288 B q8_0 (`gqa/kernels.py:79-84`); Qwen3.8-27B's is 64 KiB bf16. Bounding the 39
+sliding layers to their window would cut it to 13 layers' worth (≈ 7 KiB q8_0) but needs page release in the core
+(`reclaimable`, planned, `docs/design.md:896`; ≈ 100+ lines, with 116 lines of headroom another bundle plans to use).
+The windowed kernels never read pages before the window, so a later release is kernel-compatible. The locks' KV is
+q8_0 (the context bars need it, §5); `tune` may keep bf16 on the RTX 5090 under L2. The KV tier holds evicted prefix
+pages, not a live sequence's KV, so it does not raise one sequence's limit.
 
-**D9 — NVFP4: load the GGUF form in `std.weights.gguf`, reversing `docs/dev/m06-lowp.md` D1 for this file.** The
-source refuses type 40 today (`std/holon_std/weights/gguf/source.py:58-61`) though `kernels.ggml_cuda` already
-reads ggml NVFP4 blocks with a per-tensor `scale2` (`kernels/ggml_cuda/plugin.py:408-422`). The source pairs
-`<name>.weight` with `<name>.scale` into the QTensor's `scale2` and drops `.input_scale`, as the ModelOpt loader drops
-`input_scale` (`std/holon_std/weights/hf/quant/modelopt.py:1-19`): activations are quantized per row on the fly
-(q8_1, W4A8), never with a static scale. A `.scale` with no weight, or a type-40 tensor with no `.scale`, is refused.
-≈ 25 lines. m06's D1 refused GGUF NVFP4 because no file carried a per-tensor scale; this one does. Gate: 2(c), 2(d)
-on the NVFP4 file; L0 on sm_120 and sm_86. If it fails, NVFP4 is deferred and recorded, UD-Q4_K_XL unaffected.
+**D9 — NVFP4: load the GGUF form in `std.weights.gguf`; evidence, not a lock** (reviewer B's m6, M4). The source
+refuses type 40 today (`std/holon_std/weights/gguf/source.py:52-55`) though `kernels.ggml_cuda` reads ggml NVFP4
+blocks with a per-tensor `scale2` (`kernels/ggml_cuda/plugin.py:412-422`). The source pairs `<name>.weight` with
+`<name>.scale` into the QTensor's `scale2` and drops `.input_scale`, as the ModelOpt loader drops `input_scale`
+(`std/holon_std/weights/hf/quant/modelopt.py:1-19`): activations are quantized per row on the fly (q8_1, W4A8). A
+`.scale` with no weight, or a type-40 tensor with no `.scale`, is refused. ≈ 25 lines, general for GGUF NVFP4.
+m06's D1 refused GGUF NVFP4 because no file carried a per-tensor scale; this one does. Value for this model is
+modest (0.67 GB larger than UD-Q4_K_XL, re-rounds the INT4 QAT grid, W4A8 here against LM's W4A4 FFN on sm_120), so:
+L0 on sm_86 and sm_120, 2(c) and 2(d) on the RTX 5090, speed reported; no lock, no speed bar. If it fails, deferred
+and recorded.
 
-**D10 — Placement and fit: all weights resident; `rows.place=token_embd:host` where it buys context.** The UD-Q4_K_XL
-table is 0.70 GiB (Q4_K), the NVFP4 file's 1.33 GiB (Q8_0); on the host it costs one gather per prompt token over
-PCIe (a 32K prompt ≈ 0.4 GB, ≈ 20 ms). `tune` measures both placements per class and keeps the host table only if
-decode and prefill stay within 1% (the head, 0.70 GiB, stays on the device: it is read every token).
+**D10 — Placement: all weights resident; the token table on the host on the 24 GB cards.** The UD-Q4_K_XL table is
+0.70 GiB; on the host a prompt token costs one 3,744 B row over PCIe (a 32K prompt ≈ 0.12 GB). The recipe's
+`std.tiered.rows@1` makes the place an option (`rows.place=token_embd:host`), which is what lets a 24 GB lock reach
+262,144 tokens (§5); the RTX 5090 keeps it on the device. `tune` checks decode and prefill within 1% of the device
+placement; if not, the 24 GB locks keep the table on the device and 131,072. Cost: `std.tiered` (high-churn) enters
+every Muse lock's closure (reviewer B's m2), accepted for the larger default.
 
-**D11 — The RTX 5080 when a quant of ≤ ≈ 13 GB exists.** UD-Q4_K_XL needs ≈ 13.9 GiB of device weights with the
-table on the host, leaving < 0.5 GiB for KV and activations on 16 GB: not a useful fit. Unsloth's 2- and 3-bit
-quants are still uploading (UG: WIP). When one of ≤ ≈ 13 GB is published, the same plugin serves it (its ggml types
-are all supported by `kernels.ggml_cuda`), with the 27B's 5080 route: q8_0 KV and a host KV tier
-(`std.state_tier`). Its gates: 2(c), 2(d), and D8 of `v1-qwen4-35b.md`'s smaller-quant probe (KL mean ≤ 0.05, top-1
-≥ 92% against UD-Q4_K_XL, LM, RTX PRO 6000) — a smaller quant re-rounds the QAT grid (Meta: ≈ 3% perplexity), so
-the probe decides whether a 5080 lock ships. Not blocking the milestone's close; escalated when a file appears.
+**D11 — The RTX 5080 when a quant of ≤ ≈ 13 GB exists** (coordinator: conditional, not a close blocker). UD-Q4_K_XL
+needs ≈ 13.9 GiB of device weights with the table on the host, leaving no KV on 16 GB. Unsloth's 2- and 3-bit quants
+are still uploading (UG: WIP). When one of ≤ ≈ 13 GB is published, the same plugin serves it (its ggml types are all
+supported by `kernels.ggml_cuda`), with the 27B's 5080 route: q8_0 KV and a host KV tier. Its gates: 2(c), 2(d), and
+`v1-qwen4-35b.md` D8's smaller-quant probe (KL mean ≤ 0.05, top-1 ≥ 92% against UD-Q4_K_XL, LM, RTX PRO 6000): a
+smaller quant re-rounds the QAT grid (Meta: ≈ 3% perplexity), so the probe decides whether a 5080 lock ships.
+Escalated when a file appears.
 
-**D12 — DFlash2: measure first, build into the locks only with the coordinator's OK.** The drafter file reads as is
-in `drafters.dflash` (the names match `GGUF_WEIGHTS`, `drafters/dflash/plugin.py:41-59`; selector rank 256 /
-top-k 16, conv kernel 2 / group 16, 5 non-causal sliding layers, taps at target layers 1, 13, 25, 37, 49 from
-`target_layers` [2, 14, 26, 38, 50], `plugin.py:64-73, 86-91`). Two open points, settled by reading TF's
-`muse_glimmer_assistant` before any run: (a) the noise/mask embedding — the plugin takes `target.shared("embed")`,
-which would be Muse's *normed* wrapper (M1); TF's `get_input_embeddings()` is the normed module, LC's DFlash reads
-the raw table; (b) the shared head — our wrapper softcaps the draft's scores (M9); LC's DFlash applies scale and
-softcap only from the draft's own keys, which this file lacks. Greedy acceptance does not depend on (b) (a monotone
-map keeps the argmax); sampled acceptance does.
-- **Cost:** step 6, ≈ 1–2 days if the file loads with no plugin change: L0-drafter, bounded spec vs plain, the
-  drafter's 1.88 GB beside 14.6 GiB of weights (≈ 1.75 GiB less KV: −63K q8_0 tokens on 24 GB), acceptance and
-  speed at T = 1 and greedy, the same against llama.cpp's `--spec-type draft-dflash` (LM, same files).
-- **Gain** (prediction): the 27B + DFlash2 gave 2.01× single-stream greedy on the RTX 4090 (`plan.md` §7.1);
-  Unsloth reports 24% draft acceptance for this drafter (UG, definition not given). A dense 30B verify of 16 tokens
-  costs ≈ 1.5–1.8 decode steps (M0.7's measure on the 27B) plus the drafter's ≈ 0.13: break-even near 1.7 tokens a
-  verify; predicted 2.0–2.8 tokens a verify greedy and 1.6–2.3 at T = 1 (top_p 0.95, top_k 64), so 1.1–1.5× at T = 1.
-- **Rule:** the drafter enters the locks only if, at T = 1 with the server's sampling defaults, single-stream TPOT
-  improves ≥ 1.20× on the RTX 4090 and RTX 5090 with acceptance measured on natural text (`--corpus`), and the
-  coordinator agrees. Otherwise it is a documented follow-up with the measurement.
+**D12 — DFlash2: settled inputs, measure, then the coordinator's rule.**
+- **Inputs, settled from public code (N2, spec-refs §8):** the drafter embeds anchor and mask tokens with the
+  target's **raw** table, no M1 norm (TF `candidate_generator.py:1626-1642`; LM reads raw `tok_embd`; mask id 201818
+  is a reserved control token, row 201818 of that table), and scores candidates with the **raw** `lm_head`, no M9
+  (TF `:1658-1660`; LM and SG apply a scale or softcap only from the draft's own config, which sets none). The
+  DFlash2 score is unary + a low-rank predecessor/candidate term over each slot's top 16 (`drafters/dflash/
+  reference.py:112-118`): the head's form changes greedy drafts too (rev 1 said otherwise: wrong).
+- **Change:** `drafters.dflash` takes `getattr(m, "raw", m)` for the shared `embed` and `lm_head`
+  (`plugin.py:132`; ≈ 2 lines and a docstring line). `drafters.dflash` is in no lock, so nothing propagates. A plant
+  `dflash_wrapped_head` (the wrapper's output in place of `raw`) must change the L0-drafter's drafts.
+- **Memory** (coordinator): 1.75 GiB of drafter weights plus its own paged KV, 5 layers × 8 heads × 128 × 2 = 20,480 B
+  a token bf16 or 10,880 B q8_0. On 24 GB with the table on the host the pool drops from ≈ 7.5 GiB / 284K tokens to
+  ≈ 5.7 GiB: 157K tokens (drafter KV q8_0) or 126K (bf16); with the table on the device 138K / 111K. With the
+  drafter on, a 24 GB lock serves ≤ 131,072, never 262,144; on the RTX 5090 ≈ 470K tokens remain.
+- **Gain** (prediction; tokens a verify = 1 + accepted drafts): the 27B + DFlash2 measured 2.93 tokens a verify and
+  2.01× single-stream greedy on the RTX 4090 (`docs/plan.md` §7.1), i.e. a verify plus its draft ≈ 1.46 decode
+  steps. UG's "24% acceptance", read as accepted / drafted at 15, is ≈ 4.6 tokens a verify (step 0's N1 measures the
+  definition). Predicted here: greedy 3.0–4.5 tokens a verify, 1.8–2.6×; T = 1 (top_p 0.95, top_k 64, rejection
+  sampling) 2.0–3.0 tokens, **1.3–1.9×**.
+- **Measurement controls** (reviewer C): LM with `--spec-draft-sampling probabilistic` for a like-for-like T = 1;
+  prompts from `--corpus` rendered by the template at the default effort (most output is the `to=self` channel),
+  outputs ≥ 1K tokens, depth recorded; both arms checked to sample at T 1 / top_p 0.95 / top_k 64 (passed
+  explicitly, D15); ABBA, clock screen, same seeds and prompts; tokens a verify, TPOT, and the context kept.
+- **Rule** (coordinator: approved): the drafter enters the locks only if, at T = 1 with the server's sampling,
+  single-stream TPOT improves ≥ 1.20× on the RTX 4090 and RTX 5090 on natural text, and the coordinator agrees
+  (knowing the 24 GB context cost above). Otherwise a documented follow-up with the measurement.
 
 **D13 — The yardstick is llama.cpp master (LM `e922afc6`), not Holon's vendored pin (`cbe28bb3`).** Only LM loads
-`inkling2` files and applies the NVFP4 gate/FFN scales (spec-refs §2.3). Built per class (`bench/setup_baselines.sh`
-pattern; CUDA, `-DGGML_CUDA_FA_QUANTS` with q8_0, `llama-bench`, `llama-server`, `llama-perplexity`,
-`llama-tokenize`), `-fa on`, `-ngl 99`, the same KV format as Holon's lock. Strata has no Muse Glimmer engine
-(remote `main` `eb6613fa`: only its vendored converter has the file): reported, not compared.
+`inkling2` files and applies the NVFP4 gate/FFN scales (spec-refs §2.3). Built per class by
+`bench/setup_baselines.sh muse` (`6dd2bff1`; CUDA, `-DGGML_CUDA_FA_QUANTS` with q8_0, `llama-bench`,
+`llama-server`, `llama-perplexity`, `llama-tokenize`), `-fa on`, `-ngl 99`, the same KV format as Holon's lock.
+Strata has no Muse Glimmer engine (remote `main` `eb6613fa`: only its vendored converter has the file): reported,
+not compared.
 
-**D14 — Judging: the reference form for locks, plus two independent full-scale checks.**
+**D14 — Judging: the reference form for locks, plus two independent full-scale checks** (coordinator: approved).
 - Locks (acceptance 8): L2's reference form (`docs/dev/v1-glm.md` D15a): Holon's own bf16-activation recording of
-  UD-Q4_K_XL on the RTX PRO 6000, `max_seqs` 1, per prompt set (`v1-muse_glimmer`, `v1-long-muse_glimmer`), budgets
-  calibrated from the PRO 6000 vs RTX 5090 pair and committed before any candidate; its `oracle` is acceptance 2(a)'s
-  test.
-- 2(d) against llama.cpp (an independent engine on the same quantized file), 2(e) against transformers (an
-  independent implementation of the math, bf16, on the same dequantized weights). 2(e) needs a judge arch module
-  (`judge/holon_judge/museglimmer.py`, registered in `archs.py`; ≈ 150 lines): a text causal LM over TF's classes,
-  the GGUF → HF name map (Muse's `ffn_norm` is the *pre*-FFN norm; `attn_gate` → `self_attn.gate_proj`), the Q/K
-  rows re-permuted, `w + 1` undone, the synthesized q/k norms dropped. Weights from the GGUF itself, so no 60 GB BF16
-  download (the scratch disk is 98% full).
-- **Not taken:** an L2 golden of the BF16 checkpoint. It measures Meta's QAT loss (the model card's 1.3–2.0%
-  accuracy), not Holon's engine, and costs a 60 GB download. **Escalated** (§10, Q1): the coordinator's brief named
-  "the BF16 HF reference"; this design reads it as 2(e) on the GGUF's own weights.
+  UD-Q4_K_XL on the RTX PRO 6000, `max_seqs` 1, per prompt set (`v1-muse_glimmer`, `v1-long-muse_glimmer`, both
+  retokenized with BOS, D6), budgets calibrated from the PRO 6000 vs RTX 5090 pair and committed before any
+  candidate; its `oracle` is acceptance 2(a)'s test.
+- 2(d) against llama.cpp (an independent engine on the same quantized file). `judge/llama_kld.py` changes: the
+  chunk's first id becomes BOS when the file has `add_bos_token` (llama-perplexity does this and stores the original
+  ids, `perplexity.cpp:563-579, 1795-1811`; reviewer A), chunk 0 asserted to start with it; the prompt sets an
+  argument (`:48` hard-codes Qwen's).
+- 2(e) against transformers (an independent implementation of the math, bf16, on the same dequantized weights): a
+  judge arch module (`judge/holon_judge/museglimmer.py`, registered in `archs.py`; ≈ 150 lines): a text causal LM
+  over TF's classes, the GGUF → HF name map (Muse's `ffn_norm` is the *pre*-FFN norm; `attn_gate` →
+  `self_attn.gate_proj`), the Q/K rows re-permuted, `w + 1` undone, the synthesized q/k norms dropped, and an **f32
+  head applying M9** (the streamed driver calls `lm_head` directly, `golden.py:273-283`, which would skip the
+  softcap, and bf16 logits of |z| ≈ 100 round by ≈ 0.1 nats: reviewer C), recorded as a documented deviation in the
+  meta. Streamed it needs < 24 GB: it can run on the dev host's GPUs 0–1.
+- Not taken: an L2 golden of the BF16 checkpoint (it measures Meta's QAT loss, not Holon; a 60 GB download on a full
+  disk).
 
-**D15 — Defaults the lock carries.** Sampling: the GGUF's `general.sampling.*` (T 1.0, top_p 0.95, top_k 64) are
-the model card's; `holon serve` uses them as request defaults if the server reads them today, else the bundle
-supplies them (step 3 checks). `max_seqs` 4 (as the 27B), `chunk_with_decode` 512 (M0.7's measure on the 27B,
-re-measured in step 5), CUDA graphs, the grammar processor.
+**D15 — Request sampling defaults stay the server's** (reviewer B's M5). The file carries `general.sampling.*` (T 1.0,
+top_p 0.95, top_k 64), but the server does not read them and `FrontendBundle` has no sampling member
+(`core/holon/api/frontend.py:96-108`): supplying them is an ABI change, out of a 0-core milestone. The server's
+default T 1.0 is the card's; top_p and top_k apply when a client sends them (the evals and D12 send them).
+Recorded as a follow-up (a general `holon.api` item for every GGUF carrying the keys). The lock carries `max_seqs` 4,
+`chunk_with_decode` 512 (M0.7's measure on the 27B, re-measured in step 5), CUDA graphs, the grammar processor.
+
+**D16 — One locked file per repository per class** (reviewer B's M4). `holon serve <repo>` resolves a bare repository
+to the one file with a lock for the card, and refuses several (`core/holon/core/cli.py:367-382`); on a card with no
+lock, every locked file of the repository is a candidate. So only UD-Q4_K_XL is locked; `:NVFP4` and `:Q8_0` serve by
+name at auto defaults.
 
 ## 3. Core seams
 
-None. Every piece is std (D2–D5, D9, the `inkling2` pre-tokenizer: `_PRE["inkling2"] = (None, <regex>, True)` in
-`std/holon_std/weights/gguf/tokenizer.py`, plus `"llama4"` if llama.cpp's converter writes it for the tiny file,
-spec-refs §2.4), kernel plugins (windowed prefill in `kernels.flashinfer`: `window_left = W − 1` and the
-`use_sliding_window` modules prebuilt, ≈ 15 lines; a `WINDOW` constexpr in `kernels.triton_attn`'s prefill for
-q8_0 KV, ≈ 25 lines; D4's RoPE), the frontend plugin (D6), the model package (D1, D5's wrappers, D7) and the judge
-(D14). Core stays at 5,884 / 6,000 lines. Std's new knobs are emitted only when not default, so no existing recipe
-hash moves; std's and the kernels' `src` do move, so every lock goes through one propagation round (R1).
+None. Every piece is std (D2, D3, D4's `Linear.permute_rows` and gqa knob, D5's block, D6's BOS, D9; `_PRE["inkling2"]
+= (None, <regex>, True)` in `std/holon_std/weights/gguf/tokenizer.py`, no `llama4` alias), a kernel plugin (the
+windowed prefill, below), the frontend plugin (D6, D7), the drafter plugin (D12), the model package (D1, D5's units)
+and the judge (D14). Core stays at 5,884 / 6,000 lines.
+
+**Windowed prefill.** FlashInfer refuses `window` and Triton's prefill has no masking today
+(`kernels/flashinfer/plugin.py:107-110`, `kernels/triton_attn/plugin.py:224-241`). Step 1 adds a `WINDOW` constexpr to
+`kernels.triton_attn`'s prefill whose KV loop **starts at the window's first block** (as the decode kernel does,
+`triton_attn/kernel.py:99-100`), not a mask over every block (a mask-only window costs ≈ 13% of pp512 at depth 8192:
+reviewer C). It serves q8_0, the locks' KV. For bf16 KV (`kv.hnd`, the unlocked default) step 1 reads whether
+Triton's prefill serves the layout without `device_table`: if it does, Triton serves it; if not, FlashInfer's
+`plan(window_left = W − 1)` with prebuilt `use_sliding_window` modules (and the pip overlays rebuilt in step 7:
+`aot._bind` takes any present overlay directory, `aot.py:57-59`). `test_masks_select_only_kernels`
+(`plugins/tests/test_attention_kernels.py:141-156`), which asserts no prefill implements `window`, is updated.
+
+**Lock facts** (reviewer B's M3). A lock advances on an identical trace only if no `[sites]` fact changed
+(`tools/holon_tools/propagate.py:4-9, 81, 113`). Every new fact (gqa's `state`, `gate_proj`, `qk_rows`; the prefill
+`window`) is emitted only when not default; before the round, a propagation dry-run (no `--approve`) is checked for
+unchanged `[sites]` on every existing lock.
 
 ## 4. Numerics and judge (thresholds and predicted verdicts, fixed now)
 
 | Check | Threshold | Predicted |
 |---|---|---|
-| 2(a) tiny GGUF (LC converter, f32) vs TF fixtures: logits one-shot and 13-token chunks, 40 tokens past a window of 8 | max \|Δ\| ≤ 1e-4, top-1 identical | pass |
+| 2(a) tiny GGUF (LC converter, f32) vs TF fixtures: logits one-shot, 13-token chunks, 24 decode steps, past window 8 | max \|Δ\| ≤ 1e-4, top-1 identical | pass |
 | 2(a) prefix hit vs recompute (CPU) | bitwise | pass |
-| plant `rope_neox_on_interleaved` (style ignored) | 2(a) fails | fail (every sliding layer's q·k rotated wrongly) |
-| plant `nope_rotated` (RoPE on the full layers) | 2(a) fails | fail |
-| plant `window_off` (sliding layers see every key) | 2(a) fails | fail (positions ≥ 8 on the tiny model) |
-| plant `gate_off` (no output gate) | 2(a) fails | fail |
-| plant `post_norm_skipped` (sandwich's post norms off) | 2(a) fails | fail |
-| plant `softcap_off` | 2(a) fails | fail (the tiny config sets `output_multiplier` 1 and softcap 2, so the tanh bends its logits) |
-| 2(b) tokenizer ids and chat-render ids vs HF | identical | pass |
-| 2(c) decode vs prefill; chunked vs one-shot (UD-Q4_K_XL, lock KV) | KL mean ≤ 0.13, p50 ≤ 0.007 (`consistency.py`'s bars) | pass: KL mean 0.005–0.03, p50 ≤ 0.002 (a dense model, no MoE routing flips) |
-| 2(c) plant `window_off` on the GPU (decode and prefill alike) | — | not a 2(c) plant (both paths shift together); 2(d) catches it |
-| 2(d) vs LM `llama-perplexity` base, both sets | KL mean ≤ 0.08, top-1 ≥ 88%, \|ΔPPL\| ≤ max(2%, 0.25% + 2.5 SE) (Qwen4's 2(e)) | pass: KL mean 0.005–0.03, top-1 94–98%, \|ΔPPL\| ≤ 1% (same weights, same q8_1 activation quantization; differences: bf16 vs f32 between kernels, KV format) |
-| 2(d) plant `window_off` | fails `v1-long` | fail (every position past 2048 sees extra keys) |
-| 2(d) plant `post_norm_eps_1e-5` (post norms at the pre eps) | reported | likely pass (a sub-noise change unless sublayer outputs are tiny): it proves nothing and is not used as a bite check |
-| 2(e) vs TF bf16 on the dequantized weights, both sets, RTX PRO 6000 | KL mean ≤ 0.05, top-1 ≥ 90% | pass: KL mean 0.012–0.03 (UG: q8_1 activations add ≈ 0.011 mean KLD over weight-only; bf16 noise on top) |
-| 2(e) plant `gate_off` | fails | fail |
+| 2(a) plants (one parametrized test): `qk_rows_kept` (no un-permute), `nope_rotated`, `window_off`, `window_plus_one`, `gate_off`, `post_norm_skipped`, `post_norm_eps_1e-5`, `embed_norm_off`, `softcap_off`, `softcap_order_swapped`, `final_norm_centred` | each fails 2(a) | fail (reviewer C's simulation in TF: 0.41–7.9 max \|Δ\| at the rev 2 config; `post_norm_eps_1e-5` 7.9e-2, tiny sublayer outputs being small) |
+| 2(b) tokenizer, completion and chat-render ids vs HF | identical | pass |
+| 2(b) every other locked GGUF model's chat-render ids, before vs after D6's BOS change | identical | pass |
+| 2(c) decode vs prefill; chunked vs one-shot (UD-Q4_K_XL, lock KV) | KL mean ≤ 0.13, p50 ≤ 0.007 (`consistency.py`'s bars) | pass: KL mean 0.005–0.03, p50 ≤ 0.002 (dense, no routing flips) |
+| 2(c) plant `prefill_window_off` (the windowed prefill unmasked, decode right) | fails 2(c) | fail (every prefill position past 2048 in 39 layers) |
+| 2(d) vs LM `llama-perplexity` base, both sets, BOS-substituted | KL mean ≤ 0.08, top-1 ≥ 88%, \|ΔPPL\| ≤ max(2%, 0.25% + 2.5 SE) (Qwen4's 2(e)) | pass: KL mean 0.005–0.03, top-1 94–98%, \|ΔPPL\| ≤ 1% (same weights and q8_1 activations). A gross gate: 3–16× the prediction; moderate bugs are 2(a)'s |
+| 2(e) vs TF bf16, dequantized weights, f32 head, both sets | KL mean ≤ 0.05, top-1 ≥ 90% (top-1 binds first: KL 0.05 ↔ ≈ 90%) | pass: KL mean 0.012–0.03, top-1 92–95% (UG: q8_1 activations add ≈ 0.011 over weight-only) |
+| 2(e) the q8_1-emulated recording | reported | KL mean ≤ 0.015 |
+| 2(e) plant `window_off` on the long set (full scale, the windowed kernels) | fails 2(e) | fail |
 | 2(f) 72 items vs LM | within 5; degenerate rate ≤ LM's | pass |
-| 2(g) AIME 2026 × 4 | Holon mean within 2 paired SE of LM's | pass |
-| 2(g) RULER 32K / 128K | within 3 points of LM per length | pass |
+| 2(g) AIME 2026 × 16, paired bootstrap | 95% CI of Holon − LM inside ± 5 points; truncation and degenerate gates | `equivalent` |
+| 2(g) RULER 32K / 128K, pilot length-finish < 2% | pooled paired CI inside ± 3 points per length | pass |
 | 3 snapshot × 3 per lock | identical | pass |
-| 4 L0, 3 SMs, memcheck | the oracles' budgets | pass |
-| D9 NVFP4: 2(c), 2(d) on the NVFP4 file | 2(c)'s and 2(d)'s bars | pass, with 2(d) KL higher than Q4_K's (llama.cpp on sm_120 runs the FFN W4A4, Holon W4A8): 0.01–0.05 |
-| D12 drafter: L0-drafter, bounded spec vs plain | the judge's existing bars | pass if (a) and (b) are read right |
+| 4 L0, 3 SMs, memcheck; plant `window_left_off_by_one` at W 16 | the oracles' budgets; the plant fails | pass; fail |
+| D9 NVFP4: 2(c), 2(d) on the RTX 5090 | 2(c)'s and 2(d)'s bars | pass, 2(d) KL 0.01–0.05 (LM runs the FFN W4A4 on sm_120, Holon W4A8) |
+| D12 drafter: L0-drafter, bounded spec vs plain; plant `dflash_wrapped_head` | the judge's existing bars; the plant changes drafts | pass; changes |
+| bf16(3.87) = 3.875 for the q-norm weight in the model dtype | recorded, not gated | +0.13% on every attention logit; KL ≈ 3e-7 a head (reviewer A) |
 
 A failure is escalated with its numbers; a bar is never moved after a measurement.
 
 ## 5. Memory fit (est.; `tune` measures)
 
 Device weights: UD-Q4_K_XL 14.61 GiB (13.91 with the table on the host); NVFP4 15.24 (13.91); Q8_0 27.58 (26.25).
-The rest, estimated ≈ 2.6 GiB: outside the allocator ≈ 0.75, activations and logits at a 4K step ≈ 1.0 (6656-wide
-residual, the 19,968 FFN, 202,048 f32 logits per sampled row), graphs and workspace ≈ 0.3, slack ≈ 0.5.
+The rest, estimated ≈ 2.6 GiB ± 0.5: outside the allocator ≈ 0.75 (FN measured 0.86 GiB on the RTX 5090; the 24 GB
+cards' is measured in step 5), activations and logits at a 4K step ≈ 1.0, graphs and workspace ≈ 0.3, slack ≈ 0.5.
+KV: 28,288 B a token q8_0 (53,248 bf16); the two groups' pools split by their per-token bytes (39 : 13) at one token
+count.
 
-| Card (MiB) | Left for KV, table on device / host | KV tokens, q8_0 (27.6 KiB) | bf16 (52 KiB) | Default context (the bar) |
-|---|---|---|---|---|
-| RTX 4090, 3090 (24,564 / 24,576), UD-Q4_K_XL | ≈ 6.8 / 7.5 GiB | ≈ 259K / 286K | ≈ 138K / 152K | 131,072 at q8_0 (3.45 GiB a full-length sequence; 4 sequences share the pool) |
-| RTX 5090 (32,607), UD-Q4_K_XL | ≈ 14.6 / 15.3 GiB | ≈ 556K / 582K | ≈ 295K / 309K | 262,144 (q8_0, or bf16 if `tune` keeps it) |
-| RTX 5090, NVFP4 | ≈ 14.0 / 15.3 GiB | ≈ 532K / 582K | — | 262,144 |
-| RTX 5090, Q8_0 | ≈ 1.7 / 3.0 GiB | ≈ 63K / 114K | — | 65,536 (table on the host); a fit below 32K defers Q8_0 |
-| RTX 5080 (16,303) | < 0 (host table) | — | — | none (D11) |
+| Card (MiB), file | Pool for KV, table on device / host | KV tokens q8_0 | bf16 | One 262,144 sequence (6.91 GiB q8_0) | Bar |
+|---|---|---|---|---|---|
+| RTX 4090, 3090 (24,564 / 24,576), UD-Q4_K_XL | ≈ 6.78 / 7.48 GiB | ≈ 257K / 284K | ≈ 137K / 151K | device: no (clamped to ≈ 257K); host: yes, 0.57 GiB (≈ 21K tokens) to spare, inside the estimate's error | 131,072; 262,144 if measured (acceptance 6) |
+| the same + DFlash2 (D12) | ≈ 5.0 / 5.7 GiB | 138K / 157K (drafter KV q8_0) | — | no | ≤ 131,072 |
+| RTX 5090 (32,607), UD-Q4_K_XL | ≈ 14.6 GiB (device) | ≈ 556K | ≈ 295K | yes | 262,144 |
+| RTX 5090, NVFP4 | ≈ 14.0 / 15.3 GiB | ≈ 532K / 582K | — | yes | (no lock) |
+| RTX 5090, Q8_0 | ≈ 1.7 / 3.0 GiB | ≈ 63K / 114K | — | no | (no lock; auto defaults) |
+| RTX 5080 (16,303) | < 0 (host table) | — | — | — | none (D11) |
 
-Long contexts read KV at decode: at 131K tokens the 13 full layers read 1.7 GiB (q8_0) a token beside 13.9 GiB of
-weights (+12% per token); the sliding layers read ≤ 2048 keys each.
+**The coordinator's question, 262,144 on 24 GB:** only at q8_0, with the token table on the host (D10), without the
+drafter, and as one full-length sequence (the four `max_seqs` then share ≈ 284K). The 0.57 GiB margin is inside the
+± 0.5 GiB of the "rest" estimate, so the lock takes it only on the measured pool (acceptance 6); the KV tier does not
+help (D8). Bounded sliding-window KV (§9) would make it safe with room for several long sequences (13 layers at q8_0:
+≈ 1.7 GiB at 262K). At full depth decode reads the 13 full layers' KV: 0.86 GiB a token at 131K (+6%), 1.73 GiB at
+262K (+12%), beside 13.9 GiB of weights; the sliding layers read ≤ 2048 keys each.
 
 ## 6. Step 0 — measure before freezing
 
 | # | Measure | Decides |
 |---|---|---|
-| N0 | LM `e922afc6` built per class (sm_86, sm_89, sm_120) under `bench/.envs/`; `llama-bench` UD-Q4_K_XL tg128 / pp512 at depth 0 and 8192 on the RTX 4090, 3090 and 5090 (clock-screened); `llama-tokenize` on the judge prompts | §1.5's denominators; 2(b)'s second witness |
-| N1 | LM's DFlash2 acceptance on natural text at T = 1 and greedy (`llama-server --spec-type draft-dflash`, `--spec-draft-n-max 15`), RTX 4090 | D12's prediction checked before any Holon work on it |
-| N2 | TF `muse_glimmer_assistant`: the drafter's embedding (normed or raw) and its head (scaled and softcapped or raw) | D12 (a), (b) |
+| N0 | LM `e922afc6` built per class (sm_86, sm_89, sm_120); `llama-bench` UD-Q4_K_XL tg128 / pp512 at depth 0 and 8192, f16 and q8_0 KV, on the RTX 4090, 3090 and 5090 (clock-screened); llama.cpp's VRAM at load | §1.5's denominators |
+| N1 | LM's DFlash2 on natural text: tokens a verify, TPOT with and without, at T = 1 (greedy drafting and `probabilistic`) and greedy; the drafter's VRAM; RTX 4090 (and 5090) | D12's prediction checked before any Holon work on it |
+| N2 | the drafter's embedding and head | **done** (D12, spec-refs §8) |
 
 ## 7. Steps
 
 | Step | Work | Checks | Days |
 |---|---|---|---|
-| 0 | N0–N2 (one cluster desktop at a time; LM builds in the persistent container) | evidence; denominators | 1.5 |
-| 1 | Std and kernels: gqa `state`, `output_gate="sigmoid_proj"`, `rope=None` (D2, D3); rope `style="interleaved"` (D4); `std.blocks.sandwich@1` (D5); windowed prefill in FlashInfer and Triton; `inkling2`; reference oracles and CPU providers; unit tests (parametrized into the existing gqa / rope / block tests) | L0 on sm_86 at the new shapes; affected tests | 3 |
-| 2 | `models.muse_glimmer` (recipe, wrappers, bundle); `testing/holon_testing/museglimmer_files.py` + committed fixtures from a golden-only venv (TF `71c2a8c1` pinned); `plugins/tests/test_muse_glimmer_cpu.py`; the plants | 2(a), 2(b); **stop 2: tiny model exact** | 2 |
-| 3 | D6, D7: formats, bundle decode, BOS, efforts, grammar check; conformance tests from recorded real outputs (parse ∘ render round trip) | acceptance 7 (unit level) | 2 |
-| 4 | First output on GPUs 0–1 (A5000, UD-Q4_K_XL fits); 2(c); 2(d) and 2(e) on the RTX PRO 6000 (judge module D14); L0 on sm_89 and sm_120, memcheck; 2(f) | 2(c)–(f), 4; **stop 4: first correct output** | 3 |
-| 5 | Speed (§1.5) on the 4090, 3090, 5090; closure loop per losing cell; the fit (§5), D10's placement; `chunk_with_decode`; serving vs `llama-server` reported; real-client smoke | acceptance 5, 6, 7; **stop 5: the speed table** | 3 |
-| 6 | D9 NVFP4 and Q8_0 on the RTX 5090; D12's drafter measurement in Holon (if N1 is promising) | 2(c), 2(d) on each; D12's rule; escalation for the drafter | 2 |
-| 7 | 2(g) (AIME, RULER) on cluster cards, both engines; locks (`tune --new-model --reference`) per class; propagation of every existing lock; full suite (GPU-sharded, and once with no GPU visible); `run_all.sh`; `check_locks.py --release`; the panel's code review; plan §10, README | acceptance 2(g), 3, 8, 9; **stop 7: ready for the close** | 3 |
+| 0 | N0, N1 (cluster desktops; one at a time) | evidence; denominators | 1.5 |
+| 1 | Std and kernels: gqa `state`, `gate_proj`, `rope=None`, `qk_rows` + `Linear.permute_rows` (D2–D4); `std.blocks.sandwich@1` (D5); Triton windowed prefill with block skip (+ FlashInfer's only if §3's read requires it); `inkling2` and BOS in `std.weights.gguf` (D6); reference oracles and CPU providers; unit tests parametrized into the existing gqa / ops / block / attention-mask tests | L0 on sm_86 at the new shapes incl. the windowed prefill at W 16 with its plant; affected tests | 3 |
+| 2 | `models.muse_glimmer` (recipe, units with `raw`, bundle); `testing/holon_testing/museglimmer_files.py` + committed fixtures (golden-only venv, TF 5.19.0 pinned); `plugins/tests/test_muse_glimmer_cpu.py` with the parametrized plants | 2(a), 2(b); **stop 2: tiny model exact** | 2 |
+| 3 | D6, D7: formats, bundle decode, efforts, the grammar header check on xgrammar 0.2.8; conformance tests from recorded real outputs (parse ∘ render round trip on OpenAI and Anthropic messages) | acceptance 7 (unit level) | 2 |
+| 4 | First output on GPUs 0–1 (A5000, UD-Q4_K_XL fits); 2(c) with its plant; the judge module and 2(e) (streamed, GPUs 0–1); `llama_kld` BOS change and 2(d) on the RTX PRO 6000 or a 24 GB card; L0 on sm_89 and sm_120, memcheck; 2(f) | 2(c)–(f), 4; **stop 4: first correct output** | 3 |
+| 5 | Speed (§1.5) on the 4090, 3090, 5090; closure loop per losing cell; the fit (§5), D10's placement and the 262,144 read; `chunk_with_decode`; serving vs `llama-server` reported; a real-client smoke | acceptance 5, 6; **stop 5: the speed table** | 3 |
+| 6 | D9 NVFP4 and Q8_0 on the RTX 5090 (Q8_0 fetched only now, free space checked); D12 in Holon (the `raw` change, L0-drafter with its plant, bounded, the measurement); escalation for the drafter | 2(c), 2(d) on each; D12's rule | 2 |
+| 7 | 2(g) (AIME × 16, RULER) on the RTX 5090 / PRO 6000, both engines; locks (`tune --new-model --reference`) per class; the propagation dry-run's `[sites]` check, then the round (its order set by the coordinator, R1); full suite (GPU-sharded, and once with no GPU visible); `run_all.sh`; `check_locks.py --release`; the agent-style smoke; the panel's code review; plan §10, README, `docs/design.md:443` | acceptance 2(g), 3, 7, 8, 9; **stop 7: ready for the close** | 3 + the evals' wall time |
 
 ## 8. Comparison protocol
 
@@ -369,42 +442,84 @@ depth 0 and 8192, tg128 and pp512, 3 ABBA rounds (6 within 3% of a bar), clock s
 corpus, greedy and T = 1. Every record names the GPU only.
 
 **Predicted (decode, batch 1, UD-Q4_K_XL, 14.9 GB read a token):** RTX 4090 17–19.5 ms, RTX 3090 18.5–21 ms, RTX 5090
-9.5–11.5 ms; against LM 1.00–1.10× (the release gate's range on Qwen, 1.04–1.11×). Prefill pp512: 0.95–1.10× at
-depth 0, 0.90–1.05× at 8192.
+9.5–11.5 ms (reviewer C, from the 27B's ≈ 78% of peak bandwidth: 19.0 / 20.5 / 10.7 ms; the 4090 at the top of its
+range); against LM 1.00–1.10× (the release gate's range on Qwen, 1.04–1.11×). Prefill pp512: 0.95–1.10× at depth 0,
+0.90–1.05× at 8192. The lm_head GEMV (0.757 GB, 5% of a token) is in the 14.9 GB; the softcap in place is < 0.1%.
 
 ## 9. Follow-ups (recommended, not built)
 
 - **Bounded sliding-window KV** (D8): page release behind the window, a general core mechanism (`reclaimable`) with
-  a toy proof; ≈ 4× more context per GiB for this model. Needs core lines the core does not have now.
+  a toy proof; ≈ 4× more context per GiB for this model, 262,144 on 24 GB with room, and the drafter's KV bounded to
+  its window too. Needs core lines the core does not have now.
 - **Vision and video** (`mmproj`, ViT-G/14 50 layers, `use_ij_pos_encoding`, LM PR #35153): an encoder plugin, the
   `<|patch|>` / `<|video|>` placeholders and embedding injection in the frontend: its own milestone (a new input
   modality for Holon).
+- **Request sampling defaults from the file** (D15): a `holon.api` item for every GGUF with `general.sampling.*`.
 - **DFlash2 in the locks** if D12's rule passes late or the coordinator defers it.
 - **Meta's INT4 / ModelOpt NVFP4 safetensors**, an HF map; separate global/SWA KV types (LM PR #35154, open).
 
-## 10. Risks and open questions
+## 10. Risks
 
-- **R1 — A propagation round for every lock.** std (`gqa`, `ops`, `blocks`, `weights.gguf`) and kernel plugin
-  (`flashinfer`, `triton_attn`) `src` change; recipe hashes do not. Every lock is re-traced; byte-identical traces
-  auto-advance. Mitigation: knobs default to today's code paths; one round at the close, coordinated with the
-  device-width bundle's round (one cluster pass for both if they close together).
-- **R2 — xgrammar and special tokens** (D6): fallback recorded in D6.
-- **R3 — FlashInfer's sliding-window modules** must prebuild on three SMs (`kernels/flashinfer/prebuild.py:34`);
-  fallback: Triton prefill with `WINDOW` for every KV format.
-- **R4 — Disk:** the scratch filesystem is 98% full (≈ 288 GB free). Downloads: UD-Q4_K_XL (done), NVFP4, Q8_0, the
-  drafter; no BF16.
+- **R1 — A propagation round for every lock.** `std.ops` (in all 35 newest histories), `std.mixers.gqa` (33),
+  `kernels.triton_attn` (33), `std.weights.gguf` (26), `std.blocks` (24) move; recipe hashes do not. Every lock is
+  re-traced; it advances when the trace is identical and its `[sites]` unchanged (§3). Not coupled to the
+  device-width round: the coordinator sets the order; within about a day of each other, one shared round, run by
+  whichever merges second.
+- **R2 — xgrammar 0.2.8 and the special tokens** (D6): checked in step 3; the fallback is a recorded limitation.
+- **R3 — The windowed prefill's speed:** block skipping is required (§3); a FlashInfer path, if needed, adds prebuilt
+  modules and rebuilt overlays.
+- **R4 — Disk:** the scratch filesystem is 98% full. Fetched: UD-Q4_K_XL, the drafter's Q4_K_M; later NVFP4, then
+  Q8_0 at the RTX 5090 leg only, free space checked before each; no BF16.
 - **R5 — The yardstick is not Holon's vendored pin** (D13): a gap may be llama.cpp's newer kernels; the closure loop
   reads LM's kernel choice first.
 - **R6 — The upload is still changing** (U: "other quants are still uploading"): the revision is pinned; a re-upload
-  of a file we lock is a new build.
-- **R7 — Interleaved RoPE in the fused kernel** (D4): if it slows `qk_rope_kv`, D4's fallback.
-- **R8 — Another team edits the same kernels** (device width): rebase before the close; the kernel diffs here are
-  small and local.
-- **Q1 (to the coordinator)** — D14: 2(e) on the GGUF's own weights in place of a BF16-checkpoint golden. Default
-  if no answer: D14 as written.
-- **Q2 (to the coordinator)** — D12: the drafter enters v1 only by its rule and your OK.
-- **Q3 (to the coordinator)** — D11: the RTX 5080 waits for a ≤ 13 GB file; not a close blocker.
+  of the locked file is a new build.
+- **R7 — Another team edits the same kernels** (device width): rebase before the close; the kernel diff here is one
+  prefill constexpr.
+- **R8 — The 262,144 fit on 24 GB is inside the estimate's error** (§5): the bar is 131,072; 262,144 only on the
+  measured pool.
 
 ## 11. Review log
 
-(empty: rev 1 goes to the panel after the coordinator's read.)
+**Round 1** (rev 1 `a740c4d3`; panel A correctness, B architecture, C numerics/performance/testability; findings in
+`local/tmp/muse-glimmer/review-{A,B,C}/findings-rev1.md`): A 0 Blocker / 3 Major / 7 Minor / 6 Nit, B 0 / 7 / 7 / 5,
+C 0 / 9 / 12 / 2. Applied in rev 2:
+
+| Finding | Change |
+|---|---|
+| A-M1 (2(d) compares different tokens: llama-perplexity substitutes BOS; sets hard-coded) | D14: `llama_kld` substitutes BOS per chunk, sets an argument |
+| A-M2, B-M6 (no BOS outside chat; BOS is a GGUF-source gap) | D6: BOS from the file in `std.weights.gguf`, the bundle's `encode`, `retokenize`; 2(b) completion case; other models' render unchanged (test) |
+| A-M3, B-M2, C-M4 (the drafter needs raw embedding and head; greedy depends on (b)) | D5's units expose `raw`; D12 settled and corrected; plant `dflash_wrapped_head` |
+| B-M1 (D4: un-permute at load is not core and is smaller; the style fact can fail silently) | D4 rewritten: `Linear.permute_rows` + gqa `qk_rows`; no rope kernel change |
+| B-M3 (auto-advance needs unchanged `[sites]`) | §3 "Lock facts"; dry-run check before the round |
+| B-M4 (two locked files break `holon serve <repo>`) | D16: one locked file; NVFP4 / Q8_0 unlocked, reported |
+| B-M5 (D15 needs an ABI change) | D15: sampling defaults out of scope, a follow-up |
+| B-M7 (D5's reason false; precedent is qwen4_exp) | D5 restated; D1 cites `unit.qwen4_exp.ple@1` |
+| C-M1, A-m3, C-m1 (tiny config blind to the multiplier; post-norm eps plant belongs in 2(a)) | 2(a) config: multiplier 0.5, scaled head; plants `softcap_order_swapped`, `post_norm_eps_1e-5` in 2(a); 2(d)'s row dropped |
+| C-M2 (window bugs: prefill-only; off-by-one only in L0) | 2(c) plant `prefill_window_off`; L0 windowed prefill at W 16 with `window_left_off_by_one`; "KV wrap" dropped |
+| C-M3 (Triton window must skip blocks) | §3: KV loop starts at the window's first block |
+| C-M5 (drafter KV omitted) | D12 memory, §5 row |
+| C-M6 (2(e)'s head: softcap skipped, bf16 rounding) | D14: f32 head with M9 in the judge module; q8_1-emulated recording reported (C-m11) |
+| C-M7 (AIME "within 2 SE" at × 4) | 2(g): × 16, paired bootstrap, ± 5 points (Qwen4's form) |
+| C-M8 (RULER unequal efforts, vacuous pass) | 2(g): Muse yaml, effort `low` both, allowance, pilot < 2% length-finish, on the 5090 |
+| C-M9, B (262,144 on 24 GB) | §5 table and answer; acceptance 6: 131,072 bar, 262,144 on the measured pool; D10 justified by it |
+| A-m1 (style must be a fact) | moot under D4 rev 2 |
+| A-m2, B-n5 (tiny pre-tokenizer `llama4`; venv) | the builder rewrites to `inkling2`; no alias; TF 5.19.0 pinned |
+| A-m4, C-m7 (gate merge conditions, `gated`) | D3 |
+| A-m5 (FlashInfer overlays) | §3, only if FlashInfer's path is taken |
+| A-m6 (message joins; marker spelling) | D6 |
+| A-m7 (grammar: header constrainable; fallback cannot enforce) | D6, R2 |
+| B-m1 (Triton window first) | §3 |
+| B-m2 (`std.tiered` in the closure) | D10: accepted for the 262,144 default, stated |
+| B-m3 (`none` mapping belongs in `Efforts`) | D7 |
+| B-m4, C-m6 (NoPE loses the fused path; rejection reason) | D3: cost stated, `rotary_dim` 0 as the lever |
+| B-m5 (QSA and the `state` knob) | D2 |
+| B-m6 (NVFP4 weak value) | D9: evidence, no lock, no speed bar |
+| B-m7 (plants parametrized; drop the one that proves nothing) | §4 |
+| C-m2 (KV read at 131K) | §5: 0.86 GiB, +6% |
+| C-m3, C-m4 (2(d)'s range; top-1 binds) | 2(d) text; §4 |
+| C-m5 (2(e)'s `gate_off` redundant) | `window_off` on the long set |
+| C-m8, C-m9 (D12 prediction and controls) | D12 |
+| C-m10 (2(a) decode steps) | 2(a): 24 decode steps |
+| C-m12 (two page groups) | D2, §5 |
+| Nits (A: line cites, 0.12 GB, bf16(3.87), `offset=0`; B: lineage, design.md:443, names; C: §8 numbers) | applied (`gate_proj=True` for the knob name; `muse@1` kept, as `glm_xml` / `qwen_xml`) |
