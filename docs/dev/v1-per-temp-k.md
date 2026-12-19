@@ -299,3 +299,55 @@ tokens a pass. So the gain needs its own width.
 **Lesson.** §4's layout bar borrowed D3's slot slack (16), and §5 predicted "one more width's pool, within 16 slots",
 without sizing a width's graphs. A pre-registered layout bar must be sized from a measured cost (one capture's held
 and exec memory on the card), not borrowed from a slack constant.
+
+## 9. Round 2: the memory-for-speed trade (coordinator's choice (b))
+
+**What stands.** B1 and B3 stand as measured (§8); nothing is re-read. B2's text half passed. **B2's layout half is
+replaced** by check 1 (a greedy cost tolerance, τ) and the tune's guards. **The price, as stated to the owner:** on an
+offload card about 110 MiB of expert cache (B2: 112 slots of 17,268) and about 0.2% greedy decode, with 0.5% the
+ceiling check 1 enforces; that buys the T = 1 gain of §8 (B1 ×1.054, B3 ×1.032).
+
+**Check 1: the greedy cost on the RTX 4090** (pre-registered, frozen before it runs; reviewer C's design B and floors:
+`local/tmp/bundle-d/panel/C/ptk_r2_round2.md`, `c_r2_design3.py`).
+- Arms: the lock's `--auto` against `spec.k=3;t1=2`, at T = 0, the lock as served (its context and `max_seqs`). At
+  T = 0 the `t1` table is unused, so both decode the same greedy text at the same width.
+- Session: one D3 session (a fresh process per arm and round, 3 rounds in alternating order, slot-skew reruns) on
+  `qwen4-long`, spans 0-54 at each of 1K / 4K / 32K (end to end: 55 is the most the corpus lays out without overlap).
+- Statistic: per span, the paired log ratio of decode tok/s, averaged over the rounds; per context, the 10% trimmed
+  mean over its spans; the geomean over the contexts; one pooled decision. A span's cost is fixed across rounds (its
+  misses repeat exactly), so only more spans, not more rounds, narrow it.
+- Bar (τ = 0.5%): pass iff the geomean ≥ 0.995 and every context ≥ 0.990 (1 − 2τ). Odds at C's three scatter levels
+  (1×, 2×, the data's): a false fail of 0.000 at a true 0.21% or 0.27%; power 1.000 at 1.0%; 0.53-0.55 at τ itself,
+  as a tolerance bar sits there by construction.
+- Prediction (reported, not gating): **0.16-0.27%, central 0.21%**. 56 fewer experts (0.67% of the cache) raise
+  misses by 6.5% (relative, from the lock's routing profile), 0.39-0.62 more a pass, at **47 us a miss**: the ladder's
+  marginal cost of a miss (docs/dev/evidence/lc_ladder_rtx-4090_2026-12-12.json, spans' paired ms against their
+  misses). A first figure, 0.13%, priced a miss at the average 26-30 us (docs/dev/v1-decode-path.md §2.1: the expert
+  I/O wait over the misses), which counts the fetches that overlap compute; an added miss is mostly exposed. The
+  profile's absolute change (1.14 misses a pass) at 47 us is about 0.5%: the ceiling τ sits there.
+- Reported beside the verdict: the in-run misses a pass added per context and the in-run cost of a miss, against
+  0.39-0.62 and 47 us. Void: text not identical, slots not constant across rounds, a gap outside 112 ± 16, captured
+  widths other than base's plus 3, or the context guard failing.
+- Pass: the layout half is replaced and the branch joins the shared propagation round. Fail: the item stops before
+  merge and returns to the coordinator.
+
+**The tune's guards** (`ab.held`, `ab.greedy_held`; stage `k-t1`). An extra width's exec memory comes out of the
+expert cache on an offload card and out of paged KV elsewhere, where under `clamp_context` it can shorten the context
+served or the requests held at once. Stage `k-t1` runs every arm, base included, at the lock's `max_seqs` (not
+`offload_ctx`'s default of one sequence), so the A/B sees the batch the lock serves.
+- Context and concurrency. Each arm's served context is read from its worker log. A candidate is declined if its
+  engine served a shorter `max_model_len` than base's, if its state pools held less than the lock's context, or if it
+  held fewer full-length requests at once than base.
+- Greedy. The `t1` winner then meets base in a greedy session: the same arms at `max_seqs`, T = 0, D3's 8 spans and
+  paired median, every round. It must hold `GREEDY_FLOOR` 0.9932 on each round's geomean and `GREEDY_CTX_FLOOR` 0.980
+  on each context, or it is declined, the floor missed and by how much recorded. The two arms decode the same greedy
+  text, so a mismatch is a defect and stops the tune. Derivation (C, same files): at the RTX 4090's measured scatter,
+  the floors false-decline 0.05 at a true 0.5% cost and catch 1.0% with power 1.000. This floor catches gross costs
+  only; the precise measurement is check 1 on the RTX 4090.
+- The floors were derived on the RTX 4090 and are assumed to hold on other cards. The in-tune floor's 0.05 false
+  decline holds only up to the RTX 4090's measured scatter: a noisier card false-declines more often.
+
+The tune record says why a candidate was declined, and the lock keeps its `spec.k`. One rule for offload and dense
+locks.
+
+**Then** the branch joins the shared propagation round: tune decides per lock, and nothing is adopted outside tune.
