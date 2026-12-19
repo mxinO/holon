@@ -13,6 +13,8 @@ from holon_judge.planted import PLANTS
 CONFIGS = {"prefix on, depth 1": {"prefix_cache": True, "overlap": True},
            "prefix on, depth 0": {"prefix_cache": True, "overlap": False},
            "prefix off, depth 1": {"prefix_cache": False, "overlap": True}}
+SPEC = {"max_draft_tokens": 3, "plugin_options": {"spec.k": "3"},                     # n-gram drafts, greedy verify
+        "slots": {"drafter": "drafters.ngram", "draft_policy": "std.spec.fixed_k", "verifier": "std.spec.rejection"}}
 MIXED = {"mixed 8": {"prefix_cache": False, "overlap": False, "chunk_with_decode": 8},       # docs/dev/m07-perf.md §3.1
          "mixed 8, one sequence": {"prefix_cache": False, "overlap": False, "chunk_with_decode": 8, "max_seqs": 1}}
 
@@ -61,14 +63,16 @@ def test_kl_quantile_standard_errors_resample_whole_clusters():
 def run(tiny_checkpoint, tiny_prompts):
     trace = Trace.from_prompts(tiny_prompts, sessions=8, turns=3, system_len=24, chunk_len=5, max_tokens=12)
 
-    def build(**overrides):
-        return Engine(EngineConfig(model=str(tiny_checkpoint), device="cpu", dtype=torch.float32, page_size=4,
-                                   max_model_len=trace.max_len, state_memory=1 << 21,
-                                   **{"max_step_tokens": 32, "max_seqs": 4} | overrides))
+    def compare(plant=None, configs=CONFIGS, spec=False):
+        def build(**overrides):
+            return Engine(EngineConfig(model=str(tiny_checkpoint), device="cpu", dtype=torch.float32, page_size=4,
+                                       max_model_len=trace.max_len, state_memory=1 << 21,
+                                       **{"max_step_tokens": 32, "max_seqs": 4} | (SPEC if spec else {}) | overrides))
 
-    def compare(plant=None, configs=CONFIGS):
+        args = bounded.spec_vs_plain(4, len(trace.chunks)) if spec else (bounded.BASELINE, configs, None, None)
+        baseline, configs, against, reference = args
         with PLANTS[plant]() if plant else contextlib.nullcontext():
-            return bounded.compare_configs(build, configs, trace, k=5)
+            return bounded.compare_configs(build, configs, trace, 5, baseline, reference, against)
     return compare
 
 
@@ -92,3 +96,19 @@ def test_configurations_agree_with_the_reference_and_the_prefix_cache_saves(run)
 def test_a_planted_bug_fails_exactly_the_configurations_using_its_path(run, plant, broken):
     report = run(plant)
     assert {name for name, r in report["results"].items() if not r["passed"]} == broken, bounded.table(report)
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("plant", [None, "adoption-off-by-one"])
+def test_speculation_is_judged_one_sequence_at_a_time_and_against_the_worst_batch_class(run, plant):
+    # Plain decoding at one sequence and at every session at once are floors only; the speculating arms at one
+    # sequence are judged against plain at one, the batched ones against the loosest of the three plain classes.
+    # A planted prefix-adoption bug fails both judgements of the arm that adopts prefixes.
+    report = run(plant, spec=True)
+    results = report["results"]
+    assert results["plain, 1 seq"]["against"] == results["plain, 8 seqs"]["against"] == []
+    assert results["spec, depth 0, 1 seq"]["against"] == ["plain, 1 seq"]
+    assert results["spec, depth 0"]["against"] == ["baseline", "plain, 1 seq", "plain, 8 seqs"]
+    failed = {name for name, r in results.items() if not r["passed"]}
+    assert failed == ({"spec, prefix on, depth 1", "spec, prefix on, depth 1, 1 seq"} if plant else set()), \
+        bounded.table(report)

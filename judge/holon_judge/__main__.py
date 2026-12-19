@@ -417,7 +417,7 @@ def _bounded(a: argparse.Namespace) -> int:
             config = dataclasses.replace(config, slots={k: v for k, v in config.slots.items() if k != "tier"})
         return Engine(config)
 
-    reference = None
+    reference = against = None
     if sum(map(bool, (a.graphs_vs_eager, a.spec_vs_plain, a.mixed, a.policies))) > 1:
         raise SystemExit("bounded: --graphs-vs-eager, --spec-vs-plain, --mixed and --policies are separate comparisons")
     if a.graphs_vs_eager:                                # every decode step a batch of `sessions` rows, padded
@@ -426,10 +426,7 @@ def _bounded(a: argparse.Namespace) -> int:
     elif a.spec_vs_plain:                                # the engine args speculate; the baseline does not
         if not base.max_draft_tokens:
             raise SystemExit("--spec-vs-plain: the engine args must speculate (--max-draft-tokens, --slots)")
-        reference = {"max_draft_tokens": 0}
-        baseline = bounded.BASELINE | reference
-        configs = {"spec, prefix on, depth 1": {"prefix_cache": True, "overlap": True},
-                   "spec, depth 0": dict(bounded.BASELINE)}
+        baseline, configs, against, reference = bounded.spec_vs_plain(base.max_seqs, a.sessions)
     elif a.policies:                                     # the checkpoint policies with the state tier (K, §6)
         baseline = bounded.BASELINE
         opts = base.plugin_options
@@ -448,7 +445,7 @@ def _bounded(a: argparse.Namespace) -> int:
         if a.chunked:                                    # prefill in chunks of `chunked` tokens vs one shot
             configs[f"chunked {a.chunked}"] = bounded.BASELINE | {"max_step_tokens": a.chunked}
     with PLANTS[a.plant]() if a.plant else contextlib.nullcontext() as fired:
-        report = bounded.compare_configs(build, configs, trace, a.k, baseline, reference)
+        report = bounded.compare_configs(build, configs, trace, a.k, baseline, reference, against)
     meta = gguf.file_meta(path) if path.suffix == ".gguf" else golden.model_meta(path)
     report |= {"model": meta["model"], "dtype": a.dtype, "graphs_vs_eager": a.graphs_vs_eager,
                "spec_vs_plain": a.spec_vs_plain, "mixed": a.mixed, "policies": a.policies, "late": late,
