@@ -186,9 +186,10 @@ def system_first(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
 
 class Parse:
     """One choice's parser: reasoning first, then tool calls in what is not reasoning, unless the reasoning format
-    knows it is no call (`formats.Said`, returned as `Text`); each run of text or reasoning is stripped at both ends
-    (the formats put newlines around their markers) — holding back only trailing whitespace, so the events still do
-    not depend on how the text is cut."""
+    knows it is no call (`formats.Said`, returned as `Text`) — an event the tool format does not see first ends what
+    it holds (a call the tool text left open is closed before it); each run of text or reasoning is stripped at both
+    ends (the formats put newlines around their markers) — holding back only trailing whitespace, so the events still
+    do not depend on how the text is cut."""
 
     def __init__(self, reasoning: Any, tools: Any) -> None:
         self.reasoning, self.tools = reasoning, tools
@@ -203,7 +204,8 @@ class Parse:
     def feed(self, text: str, final: bool = False) -> list[ParseEvent]:
         events = self.reasoning.feed(text, final) if self.reasoning else [Text(text)]
         if self.tools:
-            events = [x for e in events for x in (self.tools.feed(e.text) if type(e) is Text else [e])]   # not Said
+            events = [x for e in events for x in (self.tools.feed(e.text) if type(e) is Text else   # not Said:
+                                                  [*self.tools.feed("", True), e])]   # what the tool text left, first
             events += self.tools.feed("", True) if final else []
         out: list[ParseEvent] = []
         for e in events:

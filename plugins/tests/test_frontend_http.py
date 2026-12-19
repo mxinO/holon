@@ -709,6 +709,10 @@ PARSES = {   # format, prompt tail, tools, output -> the answer: (kind, text) an
     "muse, cut inside a call's value": (
         "atem@1", MUSE, [WEATHER], _turn(("get_weather", _atem("get_weather", days=2)[:-37] +
                                           '<atem:parameter name="city">Par')), [("call", "get_weather", {"days": 2})]),
+    "muse, a call its message's end cuts is closed before the next message": (
+        "atem@1", MUSE, [WEATHER], _turn(("get_weather", _atem("get_weather", days=2)[:-37] +
+                                          '<atem:parameter name="city">Par'), ("commentary", "Oops.")),
+        [("call", "get_weather", {"days": 2}), ("text", "Oops.")]),
     "muse, a header cut by the end is dropped": (
         "atem@1", MUSE, [WEATHER], _turn(("self", "Hm.")) + "<|eom|><|start|>assistant to=us", [("reasoning", "Hm.")]),
     "muse, text to the user is never a call, whatever it quotes": (
