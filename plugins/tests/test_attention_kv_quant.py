@@ -411,28 +411,33 @@ def test_verify_masks_read_the_stored_format(layout, masks):
     assert usage(_run(kernel, q, cache, batch, pages), _run(PagedAttention(None, **masks), q, cache, batch, pages)) <= 1
 
 
-# Prompt chunks from an empty context and from a prefix, across page bounds and past both windows (W 16, 2048)
-WINDOW_ROWS = [(0, 37), (5, 40), (16, 16), (100, 7), (2000, 129), (2040, 70), (3000, 64)]
+# Prompt chunks from an empty context and from a prefix, across page bounds and past both windows (W 16, 2048); a
+# sliding-window target's verify rows (1 + k = 8) and decode rows, at and past both windows
+WINDOW_ROWS = {PREFILL: [(0, 37), (5, 40), (16, 16), (100, 7), (2000, 129), (2040, 70), (3000, 64)],
+               VERIFY: [(0, 8), (5, 8), (16, 8), (2040, 8), (2041, 8), (2047, 8), (3000, 8)],
+               DECODE: [(0, 1), (15, 1), (16, 1), (2047, 1), (2048, 1), (4096, 1)]}
 
 
+@pytest.mark.parametrize("op", [PREFILL, VERIFY, DECODE], ids=["prefill", "verify", "decode"])
 @pytest.mark.parametrize("window", [16, 2048])
 @pytest.mark.parametrize("geometry", [(32, 2, 128), (16, 4, 256)])          # Muse Glimmer's; head_dim 256
 @pytest.mark.parametrize("layout", [MODEL, Q8, pytest.param(FP8, marks=needs_fp8)])
-def test_windowed_prefill_reads_the_stored_format(layout, geometry, window):
-    """docs/dev/v1-muse-glimmer.md §3: Triton's prefill with a `window` against the oracle on the same stored cache, in
-    every KV layout; run-to-run identical; its walk starts at the first key a tile's first row sees — keys no row of
-    the chunk sees, made NaN, change no bit (no block before the window is read). The plant `window_left_off_by_one`
-    (one key more on the left) fails W 16."""
+def test_windowed_attention_reads_the_stored_format(layout, geometry, window, op):
+    """docs/dev/v1-muse-glimmer.md §3: Triton's prefill, verify and decode with a `window` against the oracle on the
+    same stored cache, in every KV layout; run-to-run identical; keys no row of the batch's rows sees, made NaN, change
+    no bit (the prefill's walk starts at the first key a tile's first row sees; no kernel reads a key before the
+    window). The plant `window_left_off_by_one` (the prefill one key wider on the left) fails W 16."""
     from holon_judge.planted import PLANTS
 
+    rows = WINDOW_ROWS[op]
     if layout == MODEL:
-        q, cache, batch, pages = _case(WINDOW_ROWS, *geometry)
+        q, cache, batch, pages = _case(rows, *geometry)
     else:
-        q, _, cache, batch, pages = quant_case(WINDOW_ROWS, *geometry, layout)
-    kernel = _kernel(PREFILL, TRITON, *geometry, layout=layout, window=window)
+        q, _, cache, batch, pages = quant_case(rows, *geometry, layout)
+    kernel = _kernel(op, TRITON, *geometry, layout=layout, window=window)
     ours, want = _run(kernel, q, cache, batch, pages), _run(PagedAttention(None, window=window), q, cache, batch, pages)
     assert usage(ours, want) <= 1 and torch.equal(ours, _run(kernel, q, cache, batch, pages))
-    unseen = [(int(slot), p) for slot, (start, _) in zip(batch.plan.slots, WINDOW_ROWS, strict=True)
+    unseen = [(int(slot), p) for slot, (start, _) in zip(batch.plan.slots, rows, strict=True)
               for p in range(start - window + 1)]
     if unseen and layout != FP8:                  # (a NaN e4m3 reads back finite)
         unit = torch.tensor([int(pages.host_table[s, p // PAGE]) for s, p in unseen], device="cuda")
@@ -440,7 +445,7 @@ def test_windowed_prefill_reads_the_stored_format(layout, geometry, window):
         poisoned = cache.clone() if layout == MODEL else (cache[0], cache[1].clone())
         (poisoned if layout == MODEL else poisoned[1])[unit, :, :, off] = float("nan")
         assert torch.equal(_run(kernel, q, poisoned, batch, pages), ours)
-    if window == 16:
+    if window == 16 and op == PREFILL:
         with PLANTS["window_left_off_by_one"]():
             planted = _run(kernel, q, cache, batch, pages)
         print(f"plant window_left_off_by_one ({layout}, {geometry}): usage {usage(planted, want):.1f}")
