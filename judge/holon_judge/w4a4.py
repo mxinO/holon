@@ -25,8 +25,10 @@ import itertools
 
 import torch
 
-E2M1 = torch.tensor([0.0, 0.5, 1.0, 1.5, 2.0, 3.0, 4.0, 6.0, -0.0, -0.5, -1.0, -1.5, -2.0, -3.0, -4.0, -6.0])
-_BOUNDS = torch.tensor([0.25, 0.75, 1.25, 1.75, 2.5, 3.5, 5.0])            # between e2m1 magnitudes
+# On the CPU whatever the device context at import (a meta one leaves them unusable).
+E2M1 = torch.tensor([0.0, 0.5, 1.0, 1.5, 2.0, 3.0, 4.0, 6.0, -0.0, -0.5, -1.0, -1.5, -2.0, -3.0, -4.0, -6.0],
+                    device="cpu")
+_BOUNDS = torch.tensor([0.25, 0.75, 1.25, 1.75, 2.5, 3.5, 5.0], device="cpu")   # between e2m1 magnitudes
 GROUP = {"mxfp4": 32, "nvfp4": 16}
 NUDGE = 4                                                                  # ulps a fast-math result may be off
 
