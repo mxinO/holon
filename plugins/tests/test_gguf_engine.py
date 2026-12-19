@@ -176,6 +176,39 @@ def test_nvfp4_tensors_and_nan_mxfp4_scales_are_refused(tiny_checkpoint, tmp_pat
         list(GGUFSource(file).tensors())
 
 
+@pytest.mark.parametrize("add_bos", [True, False, None])
+def test_bos_and_the_inkling2_split_come_from_the_file(tmp_path, add_bos):
+    """docs/dev/v1-muse-glimmer.md D6: the tokenizer names the file's BOS token (a template's `bos_token`) without
+    adding it to a default `encode`; whether a prompt starts with it is the file's `add_bos_token`, in `config()` when
+    the file has the key (a bundle reads a missing one as False). `inkling2` splits as GPT-4o: a contraction stays on
+    its word, numbers in threes."""
+    from holon_std.weights.gguf.source import GGUFSource
+
+    file, tokens = tmp_path / "inkling2.gguf", ["<|begin_of_text|>", "<|eot|>", *"abcdefghijklmnopqrstuvwxyz", "ab"]
+    w = gguf.GGUFWriter(file, "muse-glimmer")
+    w.add_tokenizer_model("gpt2")
+    w.add_tokenizer_pre("inkling2")
+    w.add_token_list(tokens)
+    w.add_token_types([3, 3] + [1] * 27)
+    w.add_token_merges(["a b"])
+    w.add_bos_token_id(0)
+    w.add_eos_token_id(1)
+    if add_bos is not None:
+        w.add_add_bos_token(add_bos)
+    w.add_tensor("output_norm.weight", np.ones(4, np.float32))
+    w.write_header_to_file()
+    w.write_kv_data_to_file()
+    w.write_tensors_to_file()
+    w.close()
+    source = GGUFSource(file)
+    assert source.config().get("add_bos_token", "absent") == ("absent" if add_bos is None else add_bos)
+    tok = source.tokenizer()
+    assert (tok.bos_token, tok.bos_token_id, tok.eos_token) == ("<|begin_of_text|>", 0, "<|eot|>")
+    assert tok.encode("abc") == [28, 4]                                 # never BOS by default
+    split = [p for p, _ in tok.backend_tokenizer.pre_tokenizer.pre_tokenize_str("Hello World12345 don't")]
+    assert split == ["Hello", "ĠWorld", "123", "45", "Ġdon't"]
+
+
 def test_the_reference_kernels_decode_mxfp4_as_gguf_py():
     """The reference kernels' vectorized MXFP4 decode (ref_kernels.ggml_mxfp4) is gguf-py's by value (its code 8 is
     +0, ours −0), over every scale byte (but NaN's 0xFF) and code."""
