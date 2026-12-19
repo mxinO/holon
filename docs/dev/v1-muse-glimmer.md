@@ -8,7 +8,8 @@ on single consumer cards: UD-Q4_K_XL locked on the RTX 4090, RTX 3090 and RTX 50
 measured, not locked (D9, D16); the RTX 5080 once a quant of ≤ ≈ 13 GB is published (D11). Its chat protocol
 (recipients, reasoning, `atem` tool calls, reasoning effort) is parsed by the server as Holon parses its other
 models'. Decode and prefill are compared with llama.cpp on the same file and card. The DFlash2 drafter in the
-repository is measured and enters the locks only by D12's rule; the vision tower is not served (§9).
+repository is in scope (coordinator, after step 0's N1): served by `drafters.dflash`, measured, and in the RTX 4090
+and RTX 5090 locks if Holon's own measurement passes D12's rule; the vision tower is not served (§9).
 
 **Builds on** Qwen3.8-27B's dense GGUF serving (`models.qwen3_5`, paged KV, the KV tier, locks), GLM's GGUF-only
 recipe and its host-capable token table (`models.glm5_next`, `std.tiered.rows@1`), Qwen4's model-owned units
@@ -160,8 +161,7 @@ as llama.cpp on the same file and card.
    `scripts/ci/check_locks.py --release` passing.
 9. **Core:** no change (§3).
 
-**Non-goals** (§9): the vision tower and video; the DFlash2 drafter in the locks unless D12's rule passes and the
-coordinator agrees; bounded sliding-window KV (D8); request sampling defaults from the file (D15); the HF safetensors
+**Non-goals** (§9): the vision tower and video; the DFlash2 drafter in a lock where D12's rule fails; bounded sliding-window KV (D8); request sampling defaults from the file (D15); the HF safetensors
 checkpoints (BF16, ModelOpt NVFP4, Meta's INT4); multi-GPU.
 
 ## 2. Decisions
@@ -305,7 +305,9 @@ and recorded.
 0.70 GiB; on the host a prompt token costs one 3,744 B row over PCIe (a 32K prompt ≈ 0.12 GB). The recipe's
 `std.tiered.rows@1` makes the place an option (`rows.place=token_embd:host`), which is what lets a 24 GB lock reach
 262,144 tokens (§5); the RTX 5090 keeps it on the device. `tune` checks decode and prefill within 1% of the device
-placement; if not, the 24 GB locks keep the table on the device and 131,072. Cost: `std.tiered` (high-churn) enters
+placement; if not, the 24 GB locks keep the table on the device and 131,072. llama.cpp does the same by default (it
+keeps `token_embd` in host memory: ≈ 721 MiB of VRAM on this file, step 0's `embd-gpu` arm), so the 24 GB comparison
+is like for like. Cost: `std.tiered` (high-churn) enters
 every Muse lock's closure (reviewer B's m2), accepted for the larger default.
 
 **D11 — The RTX 5080 when a quant of ≤ ≈ 13 GB exists** (coordinator: conditional, not a close blocker). UD-Q4_K_XL
@@ -339,13 +341,34 @@ Escalated when a file appears.
   predicted, 2.93 measured, `docs/plan.md:456`), and the RTX 5090's verify costs relatively more decode steps than
   the 4090's (int8 compute to bandwidth ≈ 0.47 TOPS per GB/s against ≈ 0.65), so the 5090 is the likelier card to
   miss the rule's 1.20× (reviewer C). No bar change.
-- **Measurement controls** (reviewer C): LM with `--spec-draft-sampling probabilistic` for a like-for-like T = 1;
-  prompts from `--corpus` rendered by the template at the default effort (most output is the `to=self` channel),
-  outputs ≥ 1K tokens, depth recorded; both arms checked to sample at T 1 / top_p 0.95 / top_k 64 (passed
-  explicitly, D15); ABBA, clock screen, same seeds and prompts; tokens a verify, TPOT, and the context kept.
-- **Rule** (coordinator: approved): the drafter enters the locks only if, at T = 1 with the server's sampling,
-  single-stream TPOT improves ≥ 1.20× on the RTX 4090 and RTX 5090 on natural text, and the coordinator agrees
-  (knowing the 24 GB context cost above). Otherwise a documented follow-up with the measurement.
+- **Step 0's N1, measured** (LM `e922afc6`, UD-Q4_K_XL + the Q4_K_M drafter, `judge/prompts/v1.jsonl`'s 12 chat and
+  code items and 6 recall items, 512 tokens each, single stream, effort `xhigh`, clock-screened;
+  `local/evidence/muse_dflash-*`): TPOT speed-up over plain decode, **chat + code** (the primary subset; recall is
+  reported apart, inflated by copying from the prompt):
+
+  | Card | T 1, top_p 0.95, top_k 64, `probabilistic` | T 1, greedy drafting | greedy |
+  |---|---|---|---|
+  | RTX 4090 | **2.13×** (3.31 tokens a verify) | 1.93× (2.99) | 2.35× (3.67) |
+  | RTX 5090 | **2.19×** (3.38) | 2.02× (3.11) | 2.41× (3.72) |
+  | recall, 4090 / 5090 (`probabilistic`) | 8.7× / 7.4× | 5.3× / 5.9× | 9.0× / 8.8× |
+
+  Above the prediction (1.3–1.9× at T 1): llama.cpp's drafter is worth having. The drafter adds ≈ 2.3 GiB to
+  llama.cpp's VRAM at `-c 16384` (weights 1.75 GiB, its KV, buffers).
+- **Holon's measurement (step 6), controls** (reviewer C, coordinator): the same 18 prompts (and `--corpus` natural
+  text), rendered by the template at the default effort, outputs ≥ 512 tokens, depth recorded; ABBA, clock screen,
+  same seeds and prompts; tokens a verify and TPOT per subset, **chat + code primary**, recall apart. Two sampling
+  settings, both measured: **the server's defaults** (T 1, no top_p / top_k: D15; what an unconfigured client gets,
+  the rule's setting) and **the file's** (T 1.0, top_p 0.95, top_k 64, which clients often send); LM's
+  `probabilistic` arm is the like-for-like yardstick for the second.
+- **Memory, per 24 GB card** (coordinator): the drafter's weights, its KV and its buffers, read from the start log
+  with and without it, and the context each leaves. Predicted ≈ 2.0 GiB and ≈ 150K tokens left (q8_0 drafter KV), so
+  a 24 GB lock with the drafter defaults to **131,072**: the 262,144 that acceptance 6 allows without it is not
+  available with it, which is reported as a drop of the default if the measured pool would otherwise have taken
+  262,144. The RTX 5090 keeps 262,144.
+- **Rule** (coordinator: approved, the OK given in advance): the drafter enters the RTX 4090 and RTX 5090 locks if
+  Holon's step-6 measurement improves single-stream TPOT ≥ 1.20× on chat + code at the server's defaults on both
+  cards. Otherwise it is reported with the measurement and stays out of that card's lock. The RTX 3090 gets it by
+  the same rule if measured there.
 
 **D13 — The yardstick is llama.cpp master (LM `e922afc6`), not Holon's vendored pin (`cbe28bb3`).** Only LM loads
 `inkling2` files and applies the NVFP4 gate/FFN scales (spec-refs §2.3). Built per class by
@@ -469,8 +492,9 @@ help (D8). Bounded sliding-window KV (§9) would make it safe with room for seve
 
 | # | Measure | Decides |
 |---|---|---|
-| N0 | LM `e922afc6` built per class (sm_86, sm_89, sm_120); `llama-bench` UD-Q4_K_XL tg128 / pp512 at depth 0 and 8192, f16 and q8_0 KV, on the RTX 4090, 3090 and 5090 (clock-screened); llama.cpp's VRAM at load | §1.5's denominators |
-| N1 | LM's DFlash2 on natural text: tokens a verify, TPOT with and without, at T = 1 (greedy drafting and `probabilistic`) and greedy; the drafter's VRAM; RTX 4090 (and 5090) | D12's prediction checked before any Holon work on it |
+| N0 | LM `e922afc6` built per class (sm_86, sm_89, sm_120); `llama-bench` UD-Q4_K_XL tg128 / pp512 at depth 0 and 8192, f16 and q8_0 KV, on the RTX 4090, 3090 and 5090 (clock-screened); llama.cpp's VRAM at load | **done** (`local/evidence/muse_llama-bench-*`): §1.5's denominators |
+| N0′ | Holon's GGUF tokenizer vs LM's `llama-tokenize` (`--no-bos --no-escape`) on the same file, every unique `judge/prompts` text and 2(b)'s edge corpus | **done**: 50 texts, 151,726 tokens, 0 mismatches; BOS 200000 prepended by both by default (`local/evidence/muse_tokenizer-vs-llama-tokenize_20261219.json`). With 2(b) (Holon = HF `tokenizer.json`), the three agree |
+| N1 | LM's DFlash2 on natural text: tokens a verify, TPOT with and without, at T = 1 (greedy drafting and `probabilistic`) and greedy; the drafter's VRAM; RTX 4090 (and 5090) | **done**: D12's table; DFlash in scope (coordinator) |
 | N2 | the drafter's embedding and head | **done** (D12, spec-refs §8) |
 
 ## 7. Steps
@@ -511,7 +535,6 @@ range); against LM 1.00–1.10× (the release gate's range on Qwen, 1.04–1.11�
 - **Vision and video** (`mmproj`, ViT-G/14 50 layers, `use_ij_pos_encoding`, LM PR #35153): an encoder plugin, the
   `<|patch|>` / `<|video|>` placeholders and embedding injection in the frontend: its own milestone (a new input
   modality for Holon).
-- **DFlash2 in the locks** if D12's rule passes late or the coordinator defers it.
 - **Meta's INT4 / ModelOpt NVFP4 safetensors**, an HF map; separate global/SWA KV types (LM PR #35154, open).
 
 ## 10. Risks
