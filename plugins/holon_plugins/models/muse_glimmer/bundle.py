@@ -1,18 +1,20 @@
-"""Muse Glimmer's frontend bundle (docs/dev/v1-muse-glimmer.md D6): the GGUF's tokenizer and chat template.
+"""Muse Glimmer's frontend bundle (docs/dev/v1-muse-glimmer.md D6): the GGUF's tokenizer and chat template, and the
+formats its turns are written in: `muse@1` (messages addressed to a recipient: reasoning, text, calls) and `atem@1`
+(the calls).
 
 BOS comes from the file: `encode` (a raw prompt) prepends it when the source's `config()` says `add_bos_token`; the
 template writes `{{- bos_token -}}` itself, so `render_chat` encodes its text through the underlying tokenizer, with
-no prepend (one BOS). Tool-call arguments sent as JSON text are parsed to mappings first: the template raises on text.
-
-TODO(step 3, D6): the formats — `reasoning_format = "muse@1"` (the recipient-addressed messages), `tool_format =
-"atem@1"` — and a decode that keeps the structural specials (`<|start|>`, `<|message|>`, `<|eom|>`). Until then both
-formats are unset (raw text, no tools offered to the template) and decode drops every special token.
+no prepend (one BOS). Decode keeps the specials that structure a turn (`STRUCTURE`) for `muse@1` to parse and skips
+the others; the stop token is cut before decode. Tool-call arguments sent as JSON text are parsed to mappings first:
+the template raises on text.
 
 `_parsed` is carried over from `models.qwen3_5`'s bundle (`derived_from`)."""
 from __future__ import annotations
 
 import json
 from typing import Any
+
+STRUCTURE = ("<|start|>", "<|message|>", "<|eom|>")      # the specials decode keeps
 
 
 class Tokenizer:
@@ -23,17 +25,19 @@ class Tokenizer:
             if self._tok.bos_token_id is None:
                 raise ValueError(f"{source.name}: add_bos_token is set but the file names no BOS token")
             self._bos = [self._tok.bos_token_id]
+        keep = set(self._tok.convert_tokens_to_ids(list(STRUCTURE)))
+        self._skip = {i for i, t in self._tok.added_tokens_decoder.items() if t.special and i not in keep}
 
     def encode(self, text: str) -> list[int]:
         return self._bos + self._tok.encode(text, add_special_tokens=False)
 
     def decode(self, ids: list[int]) -> str:
-        return self._tok.decode(ids, skip_special_tokens=True)
+        return self._tok.decode([i for i in ids if i not in self._skip])
 
 
 class Bundle:
-    reasoning_format = None          # TODO(step 3): "muse@1"
-    tool_format = None               # TODO(step 3): "atem@1"
+    reasoning_format = "muse@1"
+    tool_format = "atem@1"
 
     def __init__(self, source: Any) -> None:
         self.model_name = source.name
