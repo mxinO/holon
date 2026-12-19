@@ -388,7 +388,7 @@ Escalated when a file appears.
   262,144. The RTX 5090 keeps 262,144.
   **Measured pools** (§5, on the load-hole fix; the drafter at this estimate until step 6 loads it): with the host
   table ≈ 144K tokens left on an RTX 4090 (ECC off, projected) and ≈ 149K on the RTX 3090; with the device table
-  ≈ 127K / 132K (no margin). So the trade-off on 24 GB is (a) the drafter, ≈ 2× decode, at 131,072 or (b) none, at
+  ≈ 127K (below 131,072) / 131K (131,449: + 0.01 GiB at `max_seqs` 2, below at 4). So the trade-off on 24 GB is (a) the drafter, ≈ 2× decode, at 131,072 or (b) none, at
   262,144; both meet acceptance 6, and the rule below picks (a) when step 6 clears it (coordinator 2026-12-19; the
   owner informed). **Discoverable without this doc:** a drafter lock's start log says that `--max-draft-tokens 0`
   serves up to the context the pool holds without it (262,144 on these cards); built at step 6, in the drafter's
@@ -539,18 +539,20 @@ graphs, today's slack rule, 262,144 requested and clamped). The estimate's "rest
 **1.50 GiB of load holes**, q/k/v/gate parts freed on the device by D4's row gather and the q/k/v/gate merge inside
 the live weights segment, where `empty_cache` cannot return them (main has them too: Qwen3-8B 0.34 GiB, Qwen3-30B-A3B
 0.29). Fixed in std.ops (`bb339074`: parts reach the device once, gathered on the host, merged into one device
-tensor): 0.02 GiB left. On the fix, the rest is CUDA context 0.46 GiB, activation peak 0.67, graphs 0.05 (`max_seqs`
+tensor): 0.02 GiB of them left on the RTX A5000; the 24 GB records still show one 120–126 MiB free block at sizing
+(0.12 GiB, being attributed). On the fix, the rest is CUDA context 0.31–0.46 GiB, activation peak 0.67, graphs 0.05 (`max_seqs`
 2) / 0.07 (4), and the slack, 10% of the free memory (0.67–0.90; D2's reserve rule applies to fill pools only); the
 weights take 0.29 GiB more than above. The drafter columns take D12's ≈ 2.0 GiB estimate and 39,168 B a token (target
-and drafter KV at q8_0); 131,072 with it needs 4.78 GiB.
+and drafter KV at q8_0); both rules include one 4,096-token step: 262,144 needs 7.01 GiB, 131,072 with the drafter
+4.93 GiB.
 
 | Card, `max_seqs` 2 | Pool, table on device / host | Tokens, no drafter | 262,144 | Tokens, with the drafter | ≥ 131,072 |
 |---|---|---|---|---|---|
-| RTX 3090 (24,576 MiB) | 6.80 / 7.43 GiB | 258K / 262,144 (+0.42 GiB) | host only | 132K (+0.01 GiB) / 149K | host (device: no margin) |
-| RTX 4090, ECC off (projected: + 0.9 × 1.5 GiB) | 6.64 / 7.27 | 252K / 262,144 (+0.26) | host only | 127K / 144K | host only |
+| RTX 3090 (24,576 MiB) | 6.80 / 7.43 GiB | 258K / 262,144 (+0.42 GiB) | host only | 131K / 149K (+0.50 GiB) | host only (device: below with the step) |
+| RTX 4090, ECC off (projected: + 0.9 × 1.5 GiB) | 6.64 / 7.27 | 252K / 262,144 (+0.26) | host only | 127K / 144K (+0.34) | host only |
 | RTX 4090, ECC on (23,028 MiB, measured) | 5.29 / 5.92 | 201K / 225K | no | 90K / 107K | no |
 
-`max_seqs` 4 takes 0.03 GiB more (graphs). The 24 GB posture: the token table on the host (D10); 262,144 without
+`max_seqs` 4, the locks', takes 0.03 GiB more (graphs): every margin 0.03 GiB less. The 24 GB posture: the token table on the host (D10); 262,144 without
 the drafter, measured-only (R8); with it 131,072 (D12). An ECC-on card (≈ 1.5 GiB less) is served by the context
 clamp at start, the lock unchanged; acceptance 6 reads the ECC-off cards (step 5: an RTX 3090 or an ECC-off 4090).
 
@@ -621,8 +623,8 @@ range); against LM 1.00–1.10× (the release gate's range on Qwen, 1.04–1.11�
   of the locked file is a new build.
 - **R7 — Another team edits the same kernels** (device width): rebase before the close; the kernel diff here is one
   prefill constexpr.
-- **R8 — The 262,144 fit on 24 GB is thin** (§5, measured): +0.26 GiB (RTX 4090, ECC off, projected) to +0.42 (RTX
-  3090) with the token table on the host, after the load-hole fix; none with the table on the device or on an ECC-on
+- **R8 — The 262,144 fit on 24 GB is thin** (§5, measured): at the locks' `max_seqs` 4, +0.23 GiB (RTX 4090, ECC
+  off, projected) to +0.39 (RTX 3090) with the token table on the host, after the load-hole fix; none with the table on the device or on an ECC-on
   card. The bar is 131,072; 262,144 only on the measured pool (the start log).
 
 ## 11. Review log
