@@ -114,29 +114,33 @@ def test_the_slack_is_measured_only_where_a_cache_is_short(monkeypatch, case, lo
 def _found(sources=None, options=None, drafts=3):
     plan = types.SimpleNamespace(sources=sources or {}, engine={"max_draft_tokens": drafts,
                                                                 "plugin_options": options or {}}, sites={},
-                                 fingerprint_class="rtx-5090/cu130-torch2.11")
+                                 fingerprint_class="rtx-5090/cu130-torch2.11", model_id="org/repo/m@0123456789abcdef")
     return types.SimpleNamespace(plan=plan), False, "plans/m/1.lock"
 
 
 def test_a_lock_s_hub_source_is_fetched_and_checked(tmp_path, monkeypatch, capsys):
     """A lock's hub file (`<org>/<repo>/<stem>@<build>`, a drafter in the model's repository) is fetched through the
-    weight source claiming its name and served when the fetched file's identity is the lock's; another build, or a
-    fetch that fails (offline: the source's hint), serves without speculation, warned, never a crash."""
+    weight source claiming its name, at the model's revision when in its repository, and served when the fetched
+    file's identity is the lock's; another build, or a fetch that fails (offline: the source's hint), serves without
+    speculation, warned, never a crash."""
     ident, path = "org/repo/head@0123456789abcdef", str(tmp_path / "head.gguf")
     built = [ident]
 
     def claim(plugins, ref):
-        if ref != "org/repo/head" or plugins == "offline":
+        if ref not in ("org/repo/head@abc", "other/repo/head") or plugins == "offline":
             raise cli.PluginError(f"{ref}: no weight source resolves it\n  gguf: HF_HUB_OFFLINE is set")
         return Resolved("org/repo/head.gguf", 4, lambda: path)
     monkeypatch.setattr(cli, "claim_ref", claim)
     monkeypatch.setattr(cli, "open_source", lambda plugins, p: types.SimpleNamespace(identity=lambda: built[0]))
     found = _found({"dflash.path": ident})
-    assert cli.fit_lock(found, {}, [], "m", "plugins")[0] == {"plugin_options": {"dflash.path": path}}
+    assert cli.fit_lock(found, {}, [], "m", "plugins", "abc")[0] == {"plugin_options": {"dflash.path": path}}
+    built[0] = ident = "other/repo/head@0123456789abcdef"                         # another repository: its latest
+    assert cli.fit_lock(_found({"dflash.path": ident}), {}, [], "m", "plugins", "abc")[0] == {
+        "plugin_options": {"dflash.path": path}}
     built[0] = "org/repo/head@fedcba9876543210"                                  # re-uploaded since the lock
-    assert cli.fit_lock(found, {}, [], "m", "plugins")[0] == {"max_draft_tokens": 0}
+    assert cli.fit_lock(found, {}, [], "m", "plugins", "abc")[0] == {"max_draft_tokens": 0}
     assert "the hub's file is org/repo/head@fedcba9876543210" in capsys.readouterr().err
-    assert cli.fit_lock(found, {}, [], "m", "offline")[0] == {"max_draft_tokens": 0}
+    assert cli.fit_lock(found, {}, [], "m", "offline", "abc")[0] == {"max_draft_tokens": 0}
     assert "HF_HUB_OFFLINE is set): speculation off" in capsys.readouterr().err
 
 
