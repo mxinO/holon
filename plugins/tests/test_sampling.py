@@ -66,6 +66,8 @@ def test_draws_follow_the_oracle(std, params):
     p = ref.probs(logits, params)
     assert (freq[p == 0] == 0).all()                       # filtered tokens are never drawn
     assert 0.5 * (freq - p).abs().sum() < 0.02             # total variation (expected ≈ 0.01 at this n)
+    law = sampler.distribution(logits[None], _ctx([0], [1]))[0]          # the law a verifier reads: the oracle's
+    assert torch.equal(law > 0, p > 0) and (law.double() - p).abs().max() < 1e-6
 
 
 def test_draws_depend_only_on_seed_and_position(std):
@@ -234,8 +236,8 @@ def test_a_sampled_row_is_the_same_alone_and_in_a_chunk(std, device, vocab):
 @GPU
 def test_a_verify_tails_sampler_peaks_at_a_few_rows(std):
     """A verify of 4 sequences at width 8 over a 202K vocabulary, every row filtered: the law (the verifier's p) and,
-    beside it, the plain draw take about one more logits-sized buffer, a 4-row chunk's sort and its temporaries.
-    Chunks of 16 rows, and a vocabulary-wide one-hot kept for the greedy rows, held ≈ 0.2 GB in each graphed verify
+    beside it, the plain draw's own softmax take two logits-sized buffers, plus a 4-row chunk's sort and its
+    temporaries. Chunks of 16 rows, and a vocabulary-wide one-hot kept for the greedy rows, held ≈ 0.2 GB in each graphed verify
     tail's pool: 0.2 GiB of a 24 GB card's KV with a drafter (docs/dev/v1-muse-glimmer.md)."""
     plugin, _ = std
     n, vocab = 32, 202_048
@@ -257,7 +259,8 @@ def test_a_verify_tails_sampler_peaks_at_a_few_rows(std):
     verify_like()
     torch.cuda.synchronize()
     past = torch.cuda.max_memory_allocated() - base
-    assert past < 4 * n * vocab * 4, past           # p and a chunk's sort: < 104 MB (16-row chunks: ≈ 0.25 GB)
+    # p, `sample`'s own softmax and a chunk's sort: < 129 MB (16-row chunks: ≈ 0.25 GB)
+    assert past < 5 * n * vocab * 4, past
 
 
 @pytest.mark.l0
