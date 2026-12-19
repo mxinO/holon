@@ -396,9 +396,22 @@ Escalated when a file appears.
   the host table and q8_0 drafter KV. A 24 GB lock with the drafter defaults to **131,072**: the 262,144 that acceptance 6 allows without it is not
   available with it, which is reported as a drop of the default if the measured pool would otherwise have taken
   262,144. The RTX 5090 keeps 262,144.
-  **Measured pools** (§5, on the load-hole fix; the drafter at this estimate until step 6 loads it): with the host
-  table ≈ 144K tokens left on an RTX 4090 (ECC off, projected) and ≈ 149K on the RTX 3090; with the device table
-  ≈ 127K (below 131,072) / 131K (131,449: + 0.01 GiB at `max_seqs` 2, below at 4). So the trade-off on 24 GB is (a) the drafter, ≈ 2× decode, at 131,072 or (b) none, at
+  **Measured cost** (step 6, RTX A5000, the same start with and without the drafter, `max_seqs` 4, host table): the
+  pool drops 2.30 GiB, not 2.0 (reviewer C). That is 0.9 × the drafter's 2.15 GiB held (the slack is 10% of the
+  smaller free memory) plus ≈ 0.37 GiB more activation peak, mostly in the graph pool: the verify tail sampler's
+  16-row vocabulary-wide chunks (≈ 160 MiB of sort), its logits, `p` and residual copies, and the drafter's tail
+  graphs (≈ 1,100 kernels each). Three fixes recover 0.185 GiB of it (coordinator 2026-12-19; tokens unchanged, the
+  sampler's filtered rows within the ≈ 1e-7 its row buckets already vary by): the verifier's
+  residual in place, the sampler chunked by an element budget (the bulk; on `mxinO/sampler-chunks`, with the
+  sampling-determinism work), and the walk's laws batched over slots. The drafter then costs **2.12 GiB**, the
+  figure §5 uses. The same fixes take Qwen3.8-27B with DFlash2 from 29,664 tokens to its 32,768 cap.
+  **Measured pools** (§5, on the load-hole fix, at 2.12 GiB): with the host table ≈ 141K tokens left on an RTX 4090
+  (ECC off, projected; + 0.19 GiB over 131,072 and its step at `max_seqs` 4) and ≈ 146K on the RTX 3090 (+ 0.35);
+  with the device table below 131,072 on both. **The RTX 4090 takes (a) if the rule below passes** (coordinator
+  2026-12-19): + 0.19 is within noise of the + 0.2 GiB target, the RTX 3090 (the same 24 GB board) is the measured
+  24 GB card, and a shortfall clamps the context at start, never fails. Projected, not measured: no ECC-off RTX 4090
+  is available. So the
+  trade-off on 24 GB is (a) the drafter, ≈ 2× decode, at 131,072 or (b) none, at
   262,144; both meet acceptance 6, and the rule below picks (a) when step 6 clears it (coordinator 2026-12-19; the
   owner informed). **Discoverable without this doc:** a drafter lock's start log says that `--max-draft-tokens 0`
   serves up to the context the pool holds without it (262,144 on these cards); built at step 6, in the drafter's
@@ -554,18 +567,20 @@ tensor): ≈ 0.01 GiB of them left at the sizing read. (The 24 GB records' 0.12 
 and the warm-up's freed block, snapshotted before the sizing read empties the cache; the engine's read, and so the
 pools below, already count it.) On the fix, the rest is CUDA context 0.31–0.46 GiB, activation peak 0.67, graphs 0.05 (`max_seqs`
 2) / 0.07 (4), and the slack, 10% of the free memory (0.67–0.90; D2's reserve rule applies to fill pools only); the
-weights take 0.29 GiB more than above. The drafter columns take D12's ≈ 2.0 GiB estimate and 39,168 B a token (target
+weights take 0.29 GiB more than above. The drafter columns take D12's measured 2.30 GiB less the 0.185 its step-6
+fixes recover (2.12 GiB; D12's estimate was 2.0) and 39,168 B a token (target
 and drafter KV at q8_0); both rules include one 4,096-token step: 262,144 needs 7.01 GiB, 131,072 with the drafter
 4.93 GiB.
 
 | Card, `max_seqs` 2 | Pool, table on device / host | Tokens, no drafter | 262,144 | Tokens, with the drafter | ≥ 131,072 |
 |---|---|---|---|---|---|
-| RTX 3090 (24,576 MiB) | 6.80 / 7.43 GiB | 258K / 262,144 (+0.42 GiB) | host only | 131K / 149K (+0.50 GiB) | host only (device: below with the step) |
-| RTX 4090, ECC off (projected: + 0.9 × 1.5 GiB) | 6.64 / 7.27 | 252K / 262,144 (+0.26) | host only | 127K / 144K (+0.34) | host only |
-| RTX 4090, ECC on (23,028 MiB, measured) | 5.29 / 5.92 | 201K / 225K | no | 90K / 107K | no |
+| RTX 3090 (24,576 MiB) | 6.80 / 7.43 GiB | 258K / 262,144 (+0.42 GiB) | host only | 128K / 146K (+0.38 GiB) | host only |
+| RTX 4090, ECC off (projected: + 0.9 × 1.5 GiB) | 6.64 / 7.27 | 252K / 262,144 (+0.26) | host only | 124K / 141K (+0.22) | host only |
+| RTX 4090, ECC on (23,028 MiB, measured) | 5.29 / 5.92 | 201K / 225K | no | 87K / 104K | no |
 
 `max_seqs` 4, the locks', takes 0.03 GiB more (graphs): every margin 0.03 GiB less. The 24 GB posture: the token table on the host (D10); 262,144 without
-the drafter, measured-only (R8); with it 131,072 (D12). An ECC-on card (≈ 1.5 GiB less) is served by the context
+the drafter, measured-only (R8); with it 131,072 (D12; + 0.19 GiB at `max_seqs` 4 on the RTX 4090, projected, + 0.35
+on the RTX 3090). An ECC-on card (≈ 1.5 GiB less) is served by the context
 clamp at start, the lock unchanged; acceptance 6 reads the ECC-off cards (step 5: an RTX 3090 or an ECC-off 4090).
 
 ## 6. Step 0 — measure before freezing
@@ -834,3 +849,9 @@ clean. The design is frozen; later changes come back to the panel.
 | Finding | Change |
 |---|---|
 | C-4a-M1 (the "rest" 1.2 GiB above §5's estimate: 262,144 out of reach on 24 GB, the drafter below 131,072) | §5 measured (RTX 4090, RTX 3090): 1.50 GiB of load holes, fixed in std.ops (`bb339074`); the 24 GB posture: host table, 262,144 without the drafter (R8), 131,072 with it (D12, coordinator: the rule applies; the start log names `--max-draft-tokens 0`) |
+
+**Step 6's code review** (`review-{A,B,C}/findings-step6.md`): one design change.
+
+| Finding | Change |
+|---|---|
+| C-6-M1 (the drafter's pool cost is 2.30 GiB, not 2.0: the RTX 4090's 131,072 with it at + 0.01 GiB) | D12's measured cost and its parts; three fixes to the verify tail's activation peak recover 0.185 GiB (2.12 GiB); §5's drafter columns; the RTX 4090 takes (a), projected at + 0.19 GiB (coordinator 2026-12-19) |
