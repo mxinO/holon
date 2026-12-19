@@ -238,9 +238,12 @@ def _streamed(model: torch.nn.Module, state, layers: str, prompts: PromptSet, k:
     the fp32 state entries of the source names `select` keeps, those starting `layers` + its index), `prepare(module,
     name prefix)`d (a floor's emulation), applied to every prompt's hidden states and freed; the head (also
     `prepare`d) closes. The same operations as the whole model's forward, so the same bits (judge/tests). Weights are
-    cast to `dtype` on `device`, MoE routers kept F32 if `router_f32`."""
+    cast to `dtype` on `device`, MoE routers kept F32 if `router_f32`, the architecture's own F32 ones too
+    (`archs.kept_f32`)."""
+    kept = archs.kept_f32(model)
+
     def load(module: torch.nn.Module, tensors: dict[str, torch.Tensor], strip: str = "") -> None:
-        keep = lambda name: router_f32 and name.endswith(".mlp.gate.weight")          # noqa: E731
+        keep = lambda name: router_f32 and name.endswith(".mlp.gate.weight") or name in kept    # noqa: E731
         module.load_state_dict({n.removeprefix(strip): (t if keep(n) or not t.is_floating_point() else t.to(dtype)
                                                         ).to(device) for n, t in tensors.items()},
                                strict=bool(strip), assign=True)

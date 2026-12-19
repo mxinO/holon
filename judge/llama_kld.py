@@ -1,10 +1,13 @@
 """Gate 2(e) (docs/dev/v1-qwen4-35b.md acceptance 2(e), D10): Holon against llama.cpp's own logits on the same GGUF.
 
 `llama-perplexity --kl-divergence-base` writes llama.cpp's log-probs over a text this tool lays out (`text`): every
-text of `v1-qwen3_5` then of `v1-long` (§11 row 46), with each document's byte range beside it (`<text>.json`).
-llama.cpp tokenizes it with special-token parsing off, so chat markup is plain text; `run` reads the base's token ids
-and scores those same ids in Holon (nothing is retokenized), one prefill per chunk of n_ctx, `prompt_logprobs=256`.
-The model adds no BOS (`tokenizer.ggml.add_bos_token` false), so the ids llama.cpp evaluated are the base's.
+text of two prompt sets (`--sets`; default `v1-qwen3_5` then `v1-long`, §11 row 46; Muse Glimmer's
+`v1-muse_glimmer,v1-long-muse_glimmer`, docs/dev/v1-muse-glimmer.md D14), with each document's byte range beside it
+(`<text>.json`). llama.cpp tokenizes it with special-token parsing off, so chat markup is plain text; `run` reads the
+base's token ids and scores those same ids in Holon (nothing is retokenized), one prefill per chunk of n_ctx,
+`prompt_logprobs=256`. A file with `tokenizer.ggml.add_bos_token` (Muse Glimmer's) has llama.cpp tokenize the text
+with BOS first and evaluate each chunk with its first id replaced by BOS, storing the original ids
+(perplexity.cpp:563-579, 1795-1811): Holon scores the chunks so (`chunk_ids`), chunk 0 checked to start with BOS.
 
 Compared: the second half of each chunk, positions n_ctx/2 … n_ctx − 2 (the base's rows). The golden per position
 (`golden`): the top 256 of the base's unclamped entries (a stored code 0 is an entry clamped at max − 16), padded with
@@ -14,12 +17,13 @@ is `holon_judge.compare`'s bucketed KL at k = 256: a lower bound of the full KL 
 Holon's list, an estimate where one is imputed (`missing`). llama.cpp's NLL comes from its own printout, never the
 base: per chunk NLL_k = k·av_k − (k − 1)·av_{k−1} from the running means `--ppl-output-type 1` prints (`chunk_nll`),
 the reference PPL exp of the final mean. ΔPPL is paired in `compare.py`'s form: Holon's NLL minus llama.cpp's, its SE
-across clusters (`clusters`): a chunk of `v1-qwen3_5` (several texts each) or a `v1-long` document. The printout
+across clusters (`clusters`): a chunk of the first set (several texts each) or a document of the second. The printout
 resolves chunks only, so each chunk's scored half goes whole to the cluster owning most of it (a split chunk is
 reported with its majority share): every cluster is a union of chunks and its paired ΔNLL exact. At `-c 4096
---chunks 16` that gives 13 clusters, checked. Bars: KL mean ≤ 0.08, top-1 ≥ 88%, |ΔPPL| ≤ max(2%, 0.25% + 2.5 SE).
+--chunks 16` that gives 13 clusters (Qwen's sets and Muse Glimmer's alike), checked. Bars: KL mean ≤ 0.08, top-1 ≥
+88%, |ΔPPL| ≤ max(2%, 0.25% + 2.5 SE).
 
-    python judge/llama_kld.py text --out <kld.txt>
+    python judge/llama_kld.py text --out <kld.txt> [--sets <first>,<second>]
     llama-perplexity -m <...-00001-of-00002.gguf> -f <kld.txt> -c 4096 --chunks 16 \\
         --kl-divergence-base <base.bin> --ppl-output-type 1 [GPU flags] > <ppl.log>
     python judge/llama_kld.py run --model <...-00001-of-00002.gguf> --text <kld.txt> --base <base.bin> \\
@@ -45,21 +49,22 @@ import numpy as np
 import torch
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
-SETS = ("v1-qwen3_5", "v1-long")    # in this order; the first clusters by chunk, the second by document
+SETS = ("v1-qwen3_5", "v1-long")    # the default; in order, the first clusters by chunk, the second by document
 SEP = "\n"                          # after every document
 K = 256
 BLOCK = 128                         # base rows decoded at once (≈ 1 GB of working tensors at 248,320 entries a row)
 BARS = {"kl_mean": 0.08, "top1": 0.88, "dppl": 0.02}   # and |ΔPPL| ≤ 0.25% + 2.5 SE where that is larger
 MAGIC = b"_logits_"
-CLUSTERS = {(4096, 16): 13}        # the clusters the design's layout gives (-c, --chunks)
+CLUSTERS = {(4096, 16): 13}        # the clusters the design's layouts give (-c, --chunks): Qwen's sets and Muse's
 # "%8d  %.4lf  %4lf  %4lf": i·n_ctx, the running PPL, mean NLL and its spread (perplexity.cpp:628-633)
 LINE = re.compile(r"\s*\d+\s+\d+\.\d+\s+(-?\d+\.\d+)\s+\S+\s*")
 
 
-def write_text(out: pathlib.Path) -> dict:
-    """The text llama-perplexity reads (`-f`) and its layout (`<out>.json`): each document's set, id and byte range."""
+def write_text(out: pathlib.Path, sets: tuple[str, ...] = SETS) -> dict:
+    """The text llama-perplexity reads (`-f`) and its layout (`<out>.json`): each document's set, id and byte range,
+    the `sets` in order."""
     docs, parts, at = [], [], 0
-    for name in SETS:
+    for name in sets:
         for line in (ROOT / f"judge/prompts/{name}.jsonl").read_text().splitlines():
             if line.strip():
                 r = json.loads(line)
@@ -160,14 +165,27 @@ def token_bytes(tokenizer, ids: list[int]) -> dict[int, bytes]:
             for i in ids}
 
 
-def clusters(layout: dict, text: bytes, base: Base,
-             pieces: dict[int, bytes]) -> tuple[torch.Tensor, list[str], list[dict]]:
+def chunk_ids(base: Base, bos: int | None) -> list[list[int]]:
+    """The ids llama.cpp evaluated per chunk: the base's, each chunk's first replaced by `bos` (when the file adds
+    BOS, else None), after checking chunk 0 starts with it (llama.cpp tokenized the text with BOS first)."""
+    tokens = base.tokens.reshape(base.n_chunk, base.n_ctx).tolist()
+    if bos is not None:
+        if tokens[0][0] != bos:
+            raise ValueError(f"the file adds BOS {bos}, the base's first id is {tokens[0][0]}: another tokenization")
+        for ids in tokens:
+            ids[0] = bos
+    return tokens
+
+
+def clusters(layout: dict, text: bytes, base: Base, pieces: dict[int, bytes],
+             bos: int | None = None) -> tuple[torch.Tensor, list[str], list[dict]]:
     """Each scored position's cluster, the clusters' names and the split chunks. The base's ids, as bytes, must spell
-    the start of the text file (the base is of this text; no ids are made here); a token belongs to the document its
-    first byte lies in, and a position to its target's: by chunk in `v1-qwen3_5`, by document in `v1-long`. A chunk's
-    scored half goes whole to the cluster most of its positions belong to; a chunk whose positions belong to several
-    is reported with that majority's share and the others' counts."""
-    spelled = [pieces[t] for t in base.tokens.tolist()]
+    the start of the text file (the base is of this text; no ids are made here), `bos` as nothing (llama.cpp
+    detokenizes a control token to no bytes); a token belongs to the document its first byte lies in, and a position
+    to its target's: by chunk in the first set, by document in the second. A chunk's scored half goes whole to the
+    cluster most of its positions belong to; a chunk whose positions belong to several is reported with that
+    majority's share and the others' counts."""
+    spelled = [b"" if t == bos else pieces[t] for t in base.tokens.tolist()]
     joined = b"".join(spelled)
     if not text.startswith(joined):
         at = next((i for i, (x, y) in enumerate(zip(text, joined, strict=False)) if x != y), len(text))
@@ -175,10 +193,10 @@ def clusters(layout: dict, text: bytes, base: Base,
     starts = np.cumsum([0, *map(len, spelled[:-1])])
     doc = np.searchsorted([d["start"] for d in layout["docs"]], starts, "right") - 1
     index: dict[str, int] = {}
-    out, split = [], []
+    out, split, first = [], [], layout["docs"][0]["set"]
     for c in range(base.n_chunk):
         docs = [layout["docs"][doc[t]] for t in range(c * base.n_ctx + base.first + 1, (c + 1) * base.n_ctx)]
-        counts = collections.Counter(f"{d['set']} chunk {c + 1}" if d["set"] == SETS[0] else f"{d['set']} {d['id']}"
+        counts = collections.Counter(f"{d['set']} chunk {c + 1}" if d["set"] == first else f"{d['set']} {d['id']}"
                                      for d in docs)
         name, n = counts.most_common(1)[0]
         if n < base.rows:
@@ -202,15 +220,17 @@ def run(a) -> dict:
     if len(nll) != base.n_chunk:
         raise ValueError(f"{a.ppl_log}: {len(nll)} chunk lines, the base has {base.n_chunk} chunks")
     n_ctx = base.n_ctx
-    chunks = PromptSet(base.path.name, layout["sha256"], [
-        Prompt(f"chunk-{c + 1}", "kld", base.tokens[c * n_ctx:(c + 1) * n_ctx].tolist()) for c in range(base.n_chunk)])
     with planted.PLANTS[a.plant]() if a.plant else contextlib.nullcontext():
         # one prefill per chunk: whole chunks a step, one sequence at a time
         engine = from_flags(a.model, a.holon_flags, {"max_model_len": n_ctx + 1},
                             {"max_step_tokens": n_ctx, "max_seqs": 1})
         try:
-            pieces = token_bytes(engine.source.tokenizer(), np.unique(base.tokens).tolist())
-            cluster, names, split = clusters(layout, text, base, pieces)
+            tokenizer = engine.source.tokenizer()
+            bos = tokenizer.bos_token_id if engine.source.config().get("add_bos_token", False) else None
+            chunks = PromptSet(base.path.name, layout["sha256"], [
+                Prompt(f"chunk-{c + 1}", "kld", ids) for c, ids in enumerate(chunk_ids(base, bos))])
+            pieces = token_bytes(tokenizer, np.unique(base.tokens).tolist())
+            cluster, names, split = clusters(layout, text, base, pieces, bos)
             if CLUSTERS.get((n_ctx, base.n_chunk), len(names)) != len(names):
                 raise ValueError(f"{len(names)} clusters, the layout gives {CLUSTERS[(n_ctx, base.n_chunk)]}")
             holon = score(engine, chunks, K)
@@ -272,6 +292,7 @@ def main() -> None:
     sub = ap.add_subparsers(dest="cmd", required=True)
     t = sub.add_parser("text", help="write the text llama-perplexity reads, and its layout")
     t.add_argument("--out", required=True)
+    t.add_argument("--sets", default=",".join(SETS), help="the two prompt sets in judge/prompts, in order")
     r = sub.add_parser("run", help="score the base's ids in Holon and compare")
     r.add_argument("--model", required=True)
     r.add_argument("--text", required=True, help="the text `text` wrote (its layout beside it)")
@@ -282,7 +303,7 @@ def main() -> None:
     r.add_argument("--out", required=True)
     a = ap.parse_args()
     if a.cmd == "text":
-        layout = write_text(pathlib.Path(a.out))
+        layout = write_text(pathlib.Path(a.out), tuple(a.sets.split(",")))
         print(f"{len(layout['docs'])} documents, sha256 {layout['sha256']}")
         return
     out = run(a)
