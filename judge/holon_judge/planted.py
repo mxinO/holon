@@ -30,6 +30,9 @@
   rows against the reference's teacher-forced prefill rows).
 - The windowed prefill (docs/dev/v1-muse-glimmer.md §3): kernels.triton_attn's window one key wide on the left
   (`window_left_off_by_one`); its L0 at W 16 fails (plugins/tests/test_attention_kv_quant.py).
+- Muse Glimmer's math (docs/dev/v1-muse-glimmer.md §4, `MUSE_PLANTS`): its q / k rows, NoPE, window, output gate,
+  sandwich norms, normed embedding and soft-capped head each misread; the tiny model's 2(a) fails
+  (plugins/tests/test_muse_glimmer_cpu.py).
 - Expert offload (docs/dev/v1-offload.md §6, the snapshots with adaptive placement on): a staged
   miss read from the neighbouring slot; a two-phase swap's copy unordered and unwaited (with an unseeded delay on
   the copy stream), or its map to another swap's slot; a host edit in F11's device-owned cache (with the
@@ -894,6 +897,123 @@ GLM_GPU_PLANTS = {"dsa_decode_select_shift": dsa_decode_select_shift, "kda_gate_
 # L2's reference form (docs/dev/v1-glm.md D15a): must fail / must pass / reported, against a reference's budgets
 REFERENCE_PLANTS = {"streamk_fixup_dropped": streamk_fixup_dropped, "streamk_fixup_reordered": streamk_fixup_reordered,
                     "experts_swapped_one_layer": experts_swapped_one_layer}
+
+
+# Muse Glimmer's math misread (docs/dev/v1-muse-glimmer.md §0 M1–M9, §4): the tiny model's 2(a) fails each
+# (plugins/tests/test_muse_glimmer_cpu.py). The `MUSE_BUILD_PLANTS` change how units are built, so they act on engines
+# built inside the context; the rest act on every forward, an engine built before the context included.
+@contextlib.contextmanager
+def _patched(owner: type, name: str, planted: Callable) -> Iterator[None]:
+    with mock.patch.object(owner, name, planted):
+        yield
+
+
+def _gqa(name: str, planted: Callable) -> contextlib.AbstractContextManager[None]:
+    from holon_std.mixers.gqa import units
+
+    return _patched(units.GQA, name, planted)
+
+
+def _gqa_built(edit: Callable[[dict], dict]) -> contextlib.AbstractContextManager[None]:
+    """std.mixers.gqa built with its arguments changed by `edit`."""
+    from holon_std.mixers.gqa import units
+
+    init = units.GQA.__init__
+    return _gqa("__init__", lambda self, ctx, **kw: init(self, ctx, **edit(kw)))
+
+
+def _gqa_window(edit: Callable[[int], int]) -> contextlib.AbstractContextManager[None]:
+    """std.mixers.gqa's window, as every attention kernel it selects is given it (`masks`), changed by `edit`."""
+    from holon_std.mixers.gqa import units
+
+    masks = units.GQA.masks
+    return _gqa("masks", staticmethod(lambda params: masks(params | {"window": edit(params.get("window", 0))})))
+
+
+def _nope_rotated(kw: dict) -> dict:
+    """The NoPE layers rotated, at the sliding layers' θ."""
+    from holon.api import Ref
+
+    return kw if kw.get("rope") is not None else kw | {"rope": Ref("std.ops.rope@1", theta=5e5)}
+
+
+def _post_norm_eps(eps: float) -> contextlib.AbstractContextManager[None]:
+    """std.blocks.sandwich's post norms built at `eps` (the pre norms' 1e-5, not llama.cpp's hard-coded 1e-8)."""
+    from holon_std.blocks import units
+
+    init = units.Sandwich.__init__
+    return _patched(units.Sandwich, "__init__",
+                    lambda self, ctx, **kw: init(self, ctx, **kw | {"post_norms": kw["post_norms"].with_(eps=eps)}))
+
+
+def _sandwich(forward: Callable) -> contextlib.AbstractContextManager[None]:
+    from holon_std.blocks import units
+
+    return _patched(units.Sandwich, "forward", forward)
+
+
+def _post_norms_skipped(self, h, ctx):
+    """Each half's output joins the residual unnormed (a prenorm block)."""
+    x, h = self.pre_ffn_norm.add(self.mixer(self.input_norm(h), ctx), h)
+    return h + self.ffn(x)
+
+
+def _ffn_norms_swapped() -> contextlib.AbstractContextManager[None]:
+    """`ffn_norm` read as the post-FFN norm and `post_ffw_norm` as the pre-FFN one (their weights swapped, each
+    position's eps kept)."""
+    from holon_std.blocks import units
+
+    forward = units.Sandwich.forward
+
+    def planted(self, h, ctx):
+        a, b = self.pre_ffn_norm.weight, self.post_ffn_norm.weight
+        a.data, b.data = b.data, a.data
+        try:
+            return forward(self, h, ctx)
+        finally:
+            a.data, b.data = b.data, a.data
+    return _patched(units.Sandwich, "forward", planted)
+
+
+def _final_norm_centred() -> contextlib.AbstractContextManager[None]:
+    """The final norm read as the block norms are, centred: x̂·(1 + w), not x̂·w."""
+    from holon.core import build
+
+    head = build.Model.head
+
+    def planted(self, h):
+        w = self.norm.weight
+        kept = w.clone()
+        w.add_(1)
+        try:
+            return head(self, h)
+        finally:
+            w.copy_(kept)
+    return _patched(build.Model, "head", planted)
+
+
+def _muse_unit(name: str, forward: Callable) -> contextlib.AbstractContextManager[None]:
+    from holon_plugins.models.muse_glimmer import units
+
+    return _patched(getattr(units, name), "forward", forward)
+
+
+MUSE_BUILD_PLANTS = {
+    "qk_rows_kept": lambda: _gqa("_restore_qk_rows", lambda self: None),       # the converter's rows rotated
+    "nope_rotated": lambda: _gqa_built(_nope_rotated),
+    "window_off": lambda: _gqa_window(lambda w: 0),
+    "window_plus_one": lambda: _gqa_window(lambda w: w + 1 if w else 0),
+    "post_norm_eps_1e-5": lambda: _post_norm_eps(1e-5)}
+MUSE_PLANTS = {
+    **MUSE_BUILD_PLANTS,
+    "gate_off": lambda: _gqa("_gate", lambda self, q, gate: None),
+    "post_norm_skipped": lambda: _sandwich(_post_norms_skipped),
+    "ffn_norms_swapped": _ffn_norms_swapped,
+    "final_norm_centred": _final_norm_centred,
+    "embed_norm_off": lambda: _muse_unit("Embed", lambda self, ids: self.raw(ids)),
+    "softcap_off": lambda: _muse_unit("LMHead", lambda self, x: self.raw(x).mul_(self.scale)),
+    "softcap_order_swapped": lambda: _muse_unit(                     # the cap, then the multiplier
+        "LMHead", lambda self, x: self.raw(x).div_(self.softcap).tanh_().mul_(self.softcap * self.scale))}
 
 
 @contextlib.contextmanager
@@ -4107,6 +4227,8 @@ PLANTS: dict[str, Callable[[], contextlib.AbstractContextManager[None]]] = {
     "mtp_eh_halves_swapped": mtp_eh_halves_swapped,
     # GLM-5.3-Flash (docs/dev/v1-glm.md §6.3): the tiny CPU model's
     **GLM_PLANTS, **GLM_GPU_PLANTS, **REFERENCE_PLANTS,
+    # Muse Glimmer (docs/dev/v1-muse-glimmer.md §4): the tiny CPU model's 2(a)
+    **MUSE_PLANTS,
     # Speculative decoding on a recurrent mixer (bounded --spec-vs-plain; docs/dev/m04-spec.md §5)
     "replay-off-by-one": replay_off_by_one, "verify-writes-state": verify_writes_state,
     # Speculative verification (L0-dist, plugins/tests/test_rejection.py; the n_draft cap, test_spec.py)
