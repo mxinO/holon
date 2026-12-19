@@ -1,9 +1,9 @@
 """Our Triton paged attention as `attention.paged_decode@1` and `attention.paged_verify@1` kernels, a paged prefill
-for q8_0 KV (the other layouts only with the `device_table` fact, which FlashInfer refuses), `kv_write@2` for every
-KV layout, and `attention.qk_rope_kv@2` (q/k norm, rotation and the KV write in one launch, docs/dev/m07-perf.md D3)
-for the model-dtype and q8_0 layouts, the writes at `@1` too (no mirror; op contracts: std.mixers.gqa). The
-attention kernels plan from the table's shape only and read its contents on the device, so they support the
-`device_table` fact."""
+for q8_0 KV (the other layouts only with the `device_table` or `window` fact, which FlashInfer refuses), `kv_write@2`
+for every KV layout, and `attention.qk_rope_kv@2` (q/k norm, rotation and the KV write in one launch,
+docs/dev/m07-perf.md D3) for the model-dtype and q8_0 layouts, the writes at `@1` too (no mirror; op contracts:
+std.mixers.gqa). The attention kernels plan from the table's shape only and read its contents on the device, so they
+support the `device_table` fact."""
 from __future__ import annotations
 
 import dataclasses
@@ -112,20 +112,20 @@ class Verify(Decode):
 
 
 class Prefill:
-    """Ragged chunk rows, each continuing its sequence (bottom-right causal), for KV formats FlashInfer cannot read.
-    Planned from the host's row counts alone; slots, query starts and lengths are read on the device in `run`. One
-    program walks a row's whole KV (no split), so a mixed step's decode rows go to the decode kernel instead (no
-    `serves_decode_rows`; docs/dev/m07-perf.md §15)."""
+    """Ragged chunk rows, each continuing its sequence (bottom-right causal), within a `window` if one is given, for
+    KV formats, tables and windows FlashInfer cannot serve. Planned from the host's row counts alone; slots, query
+    starts and lengths are read on the device in `run`. One program walks a row's whole KV (no split), so a mixed
+    step's decode rows go to the decode kernel instead (no `serves_decode_rows`; docs/dev/m07-perf.md §15)."""
 
-    def __init__(self, ctx, **facts) -> None:
-        pass
+    def __init__(self, ctx, *, window: int = 0, **facts) -> None:
+        self.window = window
 
     def plan(self, batch, pages) -> tuple:
         return (pages.table, batch.dev.slots, pages.lens, batch.dev.query_start), int(batch.plan.n_query.max(initial=0))
 
     def run(self, q: torch.Tensor, kv, h: tuple) -> torch.Tensor:
         (table, rows, lens, query_start), max_rows = h
-        return paged_prefill(q, kv, table, rows, lens, query_start, max_rows=max_rows)
+        return paged_prefill(q, kv, table, rows, lens, query_start, max_rows=max_rows, window=self.window)
 
 
 # KV layout -> its kv_dtype fact (None: the model dtype, q_dtype), and the stored format the kernel reads
@@ -133,14 +133,14 @@ KV_DTYPE = {"kv.hnd": None, "kv.hnd.fp8": "float8_e4m3fn", "kv.hnd.q8_0": "q8_0"
 FORMAT = {"kv.hnd": MODEL.value, "kv.hnd.fp8": FP8.value, "kv.hnd.q8_0": Q8_0.value}
 
 
-def _supports(layout: str, masks: bool = True, device_only: bool = False):
-    """`masks`: the kernel implements the `causal` / `window` facts (decode and verify; the prefill does not);
-    `device_only`: offered only with the `device_table` fact."""
+def _supports(layout: str, masks: tuple[str, ...] = ("causal", "window"), device_only: bool = False):
+    """`masks`: the mask facts the kernel implements (decode and verify both; the prefill `window`, not `causal`
+    False); `device_only`: offered only with the `device_table` or `window` fact (FlashInfer serves neither)."""
     def supports(f: dict) -> bool:
-        return ((not device_only or f.get("device_table", False))
+        return ((not device_only or f.get("device_table", False) or "window" in f)
                 and f["layout"] == layout and f["kv_dtype"] == (KV_DTYPE[layout] or f["q_dtype"])
                 and f["q_dtype"] in ("bfloat16", "float16") and f["head_dim"] in (64, 128, 256)
-                and f["heads"] % f["kv_heads"] == 0 and (masks or not {"causal", "window"} & f.keys()))
+                and f["heads"] % f["kv_heads"] == 0 and not ({"causal", "window"} - set(masks)) & f.keys())
     return supports
 
 
@@ -230,12 +230,12 @@ class Plugin:
                 ("attention.paged_verify", Verify, "kv.hnd.fp8", fp8_sms),
                 ("attention.paged_prefill", Prefill, "kv.hnd.q8_0", anywhere),
                 # the model dtype and fp8 only where FlashInfer cannot read the table (`device_table`: written on the
-                # device in the step), so no current selection moves
+                # device in the step) or mask the window, so no current selection moves
                 ("attention.paged_prefill", Prefill, "kv.hnd", anywhere),
                 ("attention.paged_prefill", Prefill, "kv.hnd.fp8", fp8_sms)):
             regs.kernels.add(op, KernelSpec(
                 op=op, provider="kernels.triton_attn", impl=impl, requires=requires,
-                supports=_supports(layout, masks=impl is not Prefill,
+                supports=_supports(layout, masks=("window",) if impl is Prefill else ("causal", "window"),
                                    device_only=impl is Prefill and layout != "kv.hnd.q8_0"),
                 props=props if impl is not Prefill else frozenset({"deterministic"}),
                 priority=10))

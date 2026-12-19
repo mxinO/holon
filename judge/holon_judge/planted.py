@@ -28,6 +28,8 @@
 - The fused q/k norm + rope + KV write (docs/dev/m07-perf.md D3, §6): a token that opens a page written one slot late
   (L2 fails; so would its L0), and decode rows rotated one position late (`bounded`: the configurations' decode
   rows against the reference's teacher-forced prefill rows).
+- The windowed prefill (docs/dev/v1-muse-glimmer.md §3): kernels.triton_attn's window one key wide on the left
+  (`window_left_off_by_one`); its L0 at W 16 fails (plugins/tests/test_attention_kv_quant.py).
 - Expert offload (docs/dev/v1-offload.md §6, the snapshots with adaptive placement on): a staged
   miss read from the neighbouring slot; a two-phase swap's copy unordered and unwaited (with an unseeded delay on
   the copy stream), or its map to another swap's slot; a host edit in F11's device-owned cache (with the
@@ -1256,6 +1258,24 @@ def qk_rope_kv_decode_position() -> Iterator[None]:
     with mock.patch.object(units.GQA, "project_and_write", planted):
         yield
     print(f"plant qk-rope-kv-decode-position fired: {dict(fired)}", file=sys.stderr)
+
+
+@contextlib.contextmanager
+def window_left_off_by_one() -> Iterator[None]:
+    """kernels.triton_attn's windowed prefill (docs/dev/v1-muse-glimmer.md §3) one key wide on the left: the row at p
+    sees the key at p − W too (its mask and its walk's first key alike). Its L0 at W 16 fails
+    (plugins/tests/test_attention_kv_quant.py). Reports how often it fired."""
+    from holon_plugins.kernels.triton_attn import plugin
+
+    prefill, fired = plugin.paged_prefill, collections.Counter()
+
+    def planted(*args, window: int = 0, **kw):
+        if window:
+            fired[_when()] += 1
+        return prefill(*args, window=window + 1 if window else 0, **kw)
+    with mock.patch.object(plugin, "paged_prefill", planted):
+        yield
+    print(f"plant window-left-off-by-one fired: {dict(fired)}", file=sys.stderr)
 
 
 @contextlib.contextmanager
@@ -4031,6 +4051,8 @@ PLANTS: dict[str, Callable[[], contextlib.AbstractContextManager[None]]] = {
     **QWEN35_PLANTS,
     # The fused q/k norm + rope + KV write (docs/dev/m07-perf.md D3)
     "qk-rope-kv-page-slot": qk_rope_kv_page_slot, "qk-rope-kv-decode-position": qk_rope_kv_decode_position,
+    # The windowed prefill (docs/dev/v1-muse-glimmer.md §3)
+    "window_left_off_by_one": window_left_off_by_one,
     # Expert offload with adaptive placement (docs/dev/v1-offload.md §6)
     "resolve-off-by-one": resolve_off_by_one, "map-before-landing": map_before_landing,
     "map-stale-slot": map_stale_slot, "owner-race": owner_race,
