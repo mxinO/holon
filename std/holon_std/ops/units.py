@@ -316,7 +316,8 @@ class Linear(nn.Module):
         for `merge`. Of a quantized weight's parts, those with `out` rows are gathered and a per-tensor value ([] or
         [1]) is kept; False, nothing changed, for any other part (a block scale over several rows: FP8's [out/128,
         …]). Before `merge` and every kernel's `prepare` (a composite's `finalize_weights`, e.g. std.mixers.gqa's
-        `qk_rows`). Optional capability of `unit.std.ops.linear@1` providers."""
+        `qk_rows`); a caller that does not then merge the unit calls `place()`, else the gathered parts stay pinned on
+        the host until bind. Optional capability of `unit.std.ops.linear@1` providers."""
         parts = {"weight": self.weight} if self._q is None else self.parts
         per_row = {r: p.dim() > 0 and p.shape[0] == self.out_features for r, p in parts.items()}
         if not all(per_row[r] or (p.dim() <= 1 and p.numel() == 1) for r, p in parts.items()):
