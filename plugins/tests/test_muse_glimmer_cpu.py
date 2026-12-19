@@ -3,9 +3,10 @@
 2(a): the tiny model (`holon_testing.museglimmer_files`: 4 layers [sliding × 3, full], window 8, multiplier 0.5,
 softcap 2, the real vocabulary) from its GGUF as llama.cpp's converter writes it, run by the engine in float32 with
 the testing CPU providers. HF's logits are its head input x in each mode through the GGUF's f32 head and M9, in
-float64 — checked against the logits HF itself returned (the fixture's top values). Each prompt (BOS and 39 ids) runs
-as its 65 fixture ids one-shot and in chunks of 13, and as its 40-token prompt then 24 one-token greedy decode steps:
-every logit within 1e-4 of HF's, the top-1 identical, the greedy tokens HF's. Holon's logits are the engine's head
+float32 — checked against the logits HF itself returned: the fixture's top values, and every row's logsumexp and sum
+over the full vocabulary. Each prompt (BOS and 39 ids) runs as its 65 fixture ids one-shot and in chunks of 13, and as
+its 40-token prompt then 24 one-token greedy decode steps: every logit within 1e-4 of HF's, the top-1 identical, the
+greedy tokens HF's. Holon's logits are the engine's head
 over each step's trunk output (the rows in position order). A prefix hit gives bitwise the recompute's tokens and
 logprobs. §4's plants (`holon_judge.planted.MUSE_PLANTS`) each fail 2(a), one-shot.
 
@@ -47,23 +48,26 @@ BAR = 1e-4
 
 @pytest.fixture(scope="module")
 def tiny():
-    """The file (its pin checked), the fixtures, and HF's logits per prompt and mode (`ref`), checked against the
-    top logits HF returned."""
+    """The file (its pin checked), the fixtures, and HF's logits per prompt and mode (`ref`, f32: ≈ 1e-7 from HF's),
+    checked against the logits HF returned: its top ones, and per row the logsumexp and the sum over the full
+    vocabulary, which cover every head row (a head misread the engine shares cannot hide in rows outside a top)."""
     path = pathlib.Path(GGUF)
     assert hashlib.sha256(path.read_bytes()).hexdigest() == m.GGUF_SHA256
     fixtures, _ = m.load_fixtures()
     from holon_std.weights.gguf.source import GGUFSource
 
     source = GGUFSource(path)
-    head, g = dict(source.tensors())["output.weight"].double(), source.config()["gguf"]
+    head, g = dict(source.tensors())["output.weight"].float(), source.config()["gguf"]
     cap, scale = g["final_logit_softcapping"], g["logit_scale"]
     ref = {}
     for p in range(m.PROMPTS):
         for mode in m.MODES:
-            logits = cap * torch.tanh(fixtures[f"p{p}.x.{mode}"].double() @ head.T * scale / cap)      # M9
-            top = logits.topk(m.TOP)
+            logits = cap * torch.tanh(fixtures[f"p{p}.x.{mode}"] @ head.T * scale / cap)      # M9
+            top, full, (lse, total) = logits.topk(m.TOP), logits.double(), fixtures[f"p{p}.vocab.{mode}"].double().T
             assert torch.equal(top.indices, fixtures[f"p{p}.top.{mode}.ids"].long())
             assert (top.values - fixtures[f"p{p}.top.{mode}.values"]).abs().max() <= 1e-6
+            assert (full.logsumexp(-1) - lse).abs().max() <= 1e-5                          # measured ≤ 5e-7
+            assert ((full.sum(-1) - total).abs() / full.norm(dim=-1)).max() <= 1e-5        # measured ≤ 3e-7
             ref[p, mode] = logits
     return types.SimpleNamespace(path=path, fixtures=fixtures, ref=ref)
 
@@ -125,9 +129,11 @@ def test_plants_fail(tiny, oneshot, plant):
     others on the shared one."""
     with MUSE_PLANTS[plant]():
         engine = _engine(tiny.path, 128) if plant in MUSE_BUILD_PLANTS else oneshot
-        stats = _check(tiny, engine, "oneshot", prompts=(0,))
-        if engine is not oneshot:
-            engine.close()
+        try:
+            stats = _check(tiny, engine, "oneshot", prompts=(0,))
+        finally:
+            if engine is not oneshot:
+                engine.close()
     print(f"plant {plant}: {stats}")
     assert stats["delta"] > BAR or stats["top1"], (plant, stats)
 

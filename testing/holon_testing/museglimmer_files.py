@@ -18,9 +18,10 @@ against `GGUF_SHA256`. What is committed is the small fixture (`FIXTURES`, writt
 tokens: the prefill's and one per one-token decode step) and HF's head input x (its final norm's output, which the
 GGUF's f32 head maps to the logits through M9) in each mode — `x.oneshot` over all the ids in one forward,
 `x.chunked` in chunks of `CHUNK` on a cache, `x.decode` the prefill's last row and each decode step's — with each
-mode's HF logits' top `TOP` (`top.<mode>.ids` / `.values`), against which a test checks its x-to-logits path. HF's
-self-consistency across the modes, the top-1 margins and the raw logit std are in its metadata. Importing this
-module needs no transformers with `muse_glimmer`; building does.
+mode's HF logits' top `TOP` (`top.<mode>.ids` / `.values`) and, per row over the full vocabulary, their logsumexp and
+sum (`vocab.<mode>`, in f64, stored f32), against which a test checks its x-to-logits path: the top on the rows that
+reach it, the two reductions on every row of the head. HF's self-consistency across the modes, the top-1 margins and
+the raw logit std are in its metadata. Importing this module needs no transformers with `muse_glimmer`; building does.
 
     python -m holon_testing.museglimmer_files --out <dir> --llama <llama.cpp 27c7a76> [--fixtures]
 """
@@ -193,6 +194,8 @@ def fixtures(model: torch.nn.Module) -> tuple[dict[str, torch.Tensor], dict[str,
                 tensors[f"p{p}.x.{mode}"] = x.float().contiguous()
                 tensors[f"p{p}.top.{mode}.ids"] = top.indices.int().contiguous()
                 tensors[f"p{p}.top.{mode}.values"] = top.values.float().contiguous()
+                full = lg.double()
+                tensors[f"p{p}.vocab.{mode}"] = torch.stack([full.logsumexp(-1), full.sum(-1)], -1).float()
                 margin = min(margin, float((top.values[:, 0] - top.values[:, 1]).min()))
             std.append(model.lm_head(modes["oneshot"][0]).std())
     finally:
