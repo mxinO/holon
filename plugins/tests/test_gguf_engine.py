@@ -1,5 +1,6 @@
 """GGUF models end to end on the CPU (the test-only reference kernels): a tiny random Qwen3 written as a GGUF with
 quantized weights serves exactly what the same model serves from its dequantized weights (M0.1 step 1)."""
+import importlib
 import re
 
 import gguf
@@ -211,10 +212,14 @@ def test_bos_and_the_inkling2_split_come_from_the_file(tmp_path, add_bos):
 
 def test_the_reference_kernels_decode_mxfp4_as_gguf_py():
     """The reference kernels' vectorized MXFP4 decode (ref_kernels.ggml_mxfp4) is gguf-py's by value (its code 8 is
-    +0, ours −0), over every scale byte (but NaN's 0xFF) and code."""
+    +0, ours −0), over every scale byte (but NaN's 0xFF) and code; also when a build first imported the table's
+    module under its meta device context (it then failed in any order after an engine test)."""
+    from holon_std.weights.hf import reference
     from holon_testing.ref_kernels.kernels import ggml_mxfp4
 
-    blocks = torch.randint(0, 256, (255, 3, 17), dtype=torch.uint8)
+    with torch.device("meta"):
+        importlib.reload(reference)
+    blocks = torch.randint(0, 256, (255, 3, 17), dtype=torch.uint8, generator=torch.Generator().manual_seed(0))
     blocks[:, :, 0] = torch.arange(255, dtype=torch.uint8)[:, None]
     want = gguf.quants.dequantize(blocks.reshape(255, -1).numpy(), Q.MXFP4)
     assert torch.equal(ggml_mxfp4(blocks.reshape(255, -1)), torch.from_numpy(want))
