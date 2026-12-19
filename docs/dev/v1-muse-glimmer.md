@@ -159,7 +159,7 @@ as llama.cpp on the same file and card.
    first locks judged in L2's reference form (`--reference`, D14), each approved on a passing verdict; every existing
    lock propagated once (R1), advancing on identical traces with unchanged `[sites]` facts (§3);
    `scripts/ci/check_locks.py --release` passing.
-9. **Core:** +6 lines (D12's hub sources, 5,890 / 6,000); nothing else (§3).
+9. **Core:** +9 lines (D12's hub sources, 5,893 / 6,000); nothing else (§3).
 
 **Non-goals** (§9): the vision tower and video; the DFlash2 drafter in a lock where D12's rule fails; bounded sliding-window KV (D8); request sampling defaults from the file (D15); the HF safetensors
 checkpoints (BF16, ModelOpt NVFP4, Meta's INT4); multi-GPU.
@@ -380,11 +380,13 @@ Escalated when a file appears.
   `tune` records the drafter as a `[sources]` identity; for a hub file that is `<org>/<repo>/<stem>@<hash>`, which
   `holon serve` refused (`source_file` took `[A-Za-z0-9._+-]+@[0-9a-f]{16}` in `CACHE/sources/` only) and then
   turned speculation off: a bare `holon serve <repo>` would have served the locked RTX 4090 / 5090 without the
-  drafter. Built (`602d037c`, its own commit, **+6 core lines: 5,884 → 5,890**): an identity with "/" goes to the
-  weight source claiming its name (`ResolvesRefs`, the hook `holon serve <repo>` already uses), is fetched, and serves
-  only if the fetched file's identity is the lock's; a missing, unfetchable (offline: the source's hint) or
+  drafter. Built (`602d037c`, then `8ce346c2` after reviewer B's code review; **+9 core lines: 5,884 → 5,893**): an
+  identity with "/" goes to the weight source claiming its name (`ResolvesRefs`, the hook `holon serve <repo>` already
+  uses), at the model's pinned revision when in the model's repository, is fetched, and serves only if the fetched
+  file's identity is the lock's; a missing, unfetchable (offline: the source's hint) or
   re-uploaded file keeps the warning and speculation off, never a crash. Core names no model, drafter or hub. Tested
-  by one CPU test (hit, another build, offline). Acceptance: from an empty Holon cache, a bare `holon serve
+  by one CPU test (hit, another build, offline). `tune` opens the drafter from its HF-cache path, so the lock records
+  the "/" identity (a local copy would record `<stem>@<hash>`); step 7 checks each written `[sources]`. Acceptance: from an empty Holon cache, a bare `holon serve
   unsloth/Muse-Glimmer-1.5-30B-GGUF` on the RTX 4090 starts with the drafter on (step 6).
 
 **D13 — The yardstick is llama.cpp master (LM `e922afc6`), not Holon's vendored pin (`cbe28bb3`).** Only LM loads
@@ -429,10 +431,10 @@ name at auto defaults.
 
 ## 3. Core seams
 
-One: D12's hub sources in `source_file` (+6 lines, `602d037c`). Every other piece is std (D2, D3, D4's `Linear.permute_rows` and gqa knob, D5's block, D6's BOS, D9; `_PRE["inkling2"]
+One: D12's hub sources in `source_file` / `fit_lock` (+9 lines, `602d037c`, `8ce346c2`). Every other piece is std (D2, D3, D4's `Linear.permute_rows` and gqa knob, D5's block, D6's BOS, D9; `_PRE["inkling2"]
 = (None, <regex>, True)` in `std/holon_std/weights/gguf/tokenizer.py`, no `llama4` alias), a kernel plugin (the
 windowed prefill, below), the frontend plugin (D6, D7), the drafter plugin (D12), the model package (D1, D5's units)
-and the judge (D14). Core: 5,884 → 5,890 / 6,000 lines.
+and the judge (D14). Core: 5,884 → 5,893 / 6,000 lines.
 
 **Windowed prefill: Triton, every KV layout.** FlashInfer refuses `window` and Triton's prefill has no masking today
 (`kernels/flashinfer/plugin.py:107-112`, `kernels/triton_attn/plugin.py:224-241`). Step 1 adds a `WINDOW` constexpr to
