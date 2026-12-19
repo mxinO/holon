@@ -23,8 +23,8 @@ import statistics
 import time
 
 import torch
+from backends.holon import config
 from holon.api import SamplingParams
-from holon.core.cli import engine_config, engine_flags
 from holon.core.engine import Engine
 
 
@@ -43,9 +43,7 @@ def main() -> None:
     if a.llama_crossover:
         from holon_plugins.kernels.ggml_cuda import plugin as ggml
         ggml.CROSSOVER.clear()
-    flags = argparse.ArgumentParser()
-    engine_flags(flags)
-    cfg = engine_config(a.model, flags.parse_args(shlex.split(a.engine_args)))
+    cfg = config(a.model, shlex.split(a.engine_args))        # (`holon serve`'s host budget unless given)
     engine = Engine(dataclasses.replace(cfg, max_seqs=max(a.batch), max_model_len=max(a.depths) + a.n + 16,
                                         prefix_cache=False))
     gc.collect()

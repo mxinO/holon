@@ -13,7 +13,10 @@ which the verdict says.
 The base checkout needs its own GGUF kernel build if its kernels' sources differ (`holon prebuild`). Both arms find
 their plugins through this environment's entry points (the installed distributions' metadata), importing each
 plugin's module from the arm's own tree: a change that adds, removes or moves a plugin between the trees cannot be
-compared this way (the arm fails to import it), only one that changes plugins' code.
+compared this way (the arm fails to import it), only one that changes plugins' code. Each arm's `holon_tg.py` sizes
+its own host memory: a base tree older than `holon serve`'s budget in the in-process tools (`backends.holon.config`)
+starts with none, so a `--engine-args` host pool (e.g. `rows.place=token_embd:host`) fails there unless
+`--host-memory` is given.
 
 `--candidate-python <venv>/bin/python` makes the candidate an installed Holon instead (a pip install's venv,
 docs/dev/v1-pip.md D12.6): that interpreter, no PYTHONPATH, and every Holon module must come from its venv.
