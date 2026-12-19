@@ -24,7 +24,10 @@ Rules:
   their geomean) wins, the larger set on a tie within `TIE`; a declined candidate is recorded;
 - expert slots: a round whose candidate's slots differ from `base`'s by more than `SLACK` from the arms' own cost
   (their difference's median over the rounds: the subset's rows, k's graphs) is rerun, at most `RERUNS` times, in the
-  round's own arm order (a resident card moves none: no layout, no rule).
+  round's own arm order (a resident card moves none: no layout, no rule);
+- the context guard (`held`; the `t1` class's k, docs/dev/v1-per-temp-k.md): a candidate whose engine, as it
+  started, served a shorter context than `base`'s, or whose state pools held less than the lock's context, is
+  declined with that reason, whatever its speed (its arm may have failed for it: such a failure is the guard's).
 """
 from __future__ import annotations
 
@@ -34,6 +37,7 @@ import importlib.util
 import json
 import os
 import pathlib
+import re
 import shlex
 import statistics
 import subprocess
@@ -54,6 +58,7 @@ TIE = 0.003
 SLACK = 16                       # expert slots
 RERUNS = 2
 GEO_GAIN, GEO_FLOOR = 1.01, 0.97                 # the equal-text arms' rule (`verdict`'s `geo`)
+CONTEXT = re.compile(r"holon: context: the state pools hold (\d+) tokens: .* at max_model_len (\d+) at once")
 
 
 def flags(served: dict, config: EngineConfig, given: Iterable[str] = ()) -> str:
@@ -91,6 +96,36 @@ def _layout(log: pathlib.Path) -> int | None:
     found = [json.loads(x.partition(" ")[2]) for x in log.read_text(errors="replace").splitlines()
              if x.startswith("layout ")] if log.is_file() else []
     return sum(c["cache"] for c in found[0].values()) if found else None
+
+
+def _context(log: pathlib.Path) -> dict | None:
+    """The context a worker's engine served (its `context:` line, `clamp_context`'s, after any clamp): the tokens its
+    state pools hold for one request and its max_model_len; None without one (an engine without paged pools)."""
+    lines = log.read_text(errors="replace").splitlines() if log.is_file() else []
+    found = [m for x in lines if (m := CONTEXT.search(x))]
+    return {"kv_tokens": int(found[-1][1]), "max_model_len": int(found[-1][2])} if found else None
+
+
+def _short(context: dict | None, ctx: int) -> bool:
+    """Whether an engine's served `context` is below `ctx`: its max_model_len, or what its state pools hold."""
+    return context is not None and min(context.values()) < ctx
+
+
+def held(rows: list[dict], arm: str, ctx: int, base: str = "base") -> str | None:
+    """Why the context guard declines `arm`, or None: in some round its engine served a shorter max_model_len than
+    `base`'s, or its state pools held fewer tokens than the lock's context `ctx`, each as its engine started
+    (`_context`; a round whose `base` logged none compares nothing)."""
+    for rnd in sorted({r["round"] for r in rows}):
+        mine, theirs = ({r["arm"]: r.get("context") for r in rows if r["round"] == rnd}.get(n) for n in (arm, base))
+        if theirs is None:
+            continue
+        if mine is None:
+            return f"round {rnd}: its served context was not logged"
+        if mine["max_model_len"] < theirs["max_model_len"]:
+            return f"round {rnd}: it serves max_model_len {mine['max_model_len']}, base {theirs['max_model_len']}"
+        if mine["kv_tokens"] < ctx:
+            return f"round {rnd}: its state pools hold {mine['kv_tokens']} tokens, under the lock's context {ctx}"
+    return None
 
 
 def _medians(rows: list[dict], arm: str, kind: str) -> dict[int, dict[int, float]]:
@@ -230,12 +265,14 @@ def own_context(gpu: int) -> bool:
 
 def session(name: str, arms: list[dict], model: str, gpu: int, corpus: str, ctx: int, out: pathlib.Path,
             rounds: int = ROUNDS, run: Callable[[list[str]], None] = lambda cmd: subprocess.run(cmd, check=True),
-            cls: str | None = None) -> list[dict]:
-    """The arms' rows over `rounds` rounds, each with its expert cache slots (`slots`, also written into the
-    session's record), each skewed round run again (at most RERUNS times) in a session of one, its arms in the
-    round's order (reversed on an odd one); a record of another GPU class than `cls` refused."""
+            cls: str | None = None, guarded: Iterable[str] = ()) -> list[dict]:
+    """The arms' rows over `rounds` rounds, each with its expert cache slots (`slots`) and served context
+    (`context`), both also written into the session's record, each skewed round run again (at most RERUNS times) in a
+    session of one, its arms in the round's order (reversed on an odd one); a record of another GPU class than `cls`
+    refused; a failed arm stops it, unless the arm is `guarded` and served less than `ctx` (`held` declines it)."""
     if own_context(gpu):
         raise SystemExit(f"{name}: this process holds a CUDA context on GPU {gpu}: the arms would not run as served")
+    guarded = set(guarded)
 
     def session_rows(tag: str, order: list[dict], n: int) -> list[dict]:
         arms_file = out / f"{tag}.arms.json"
@@ -249,10 +286,14 @@ def session(name: str, arms: list[dict], model: str, gpu: int, corpus: str, ctx:
             raise SystemExit(f"{tag}: the session ran on a {data.get('gpu')}, not this tune's {cls}")
         rows = data["rows"]
         for r in rows:
-            if (n := _layout(LOGS / tag / f"r{r['round']}_{r['arm']}.log")) is not None:
+            log = LOGS / tag / f"r{r['round']}_{r['arm']}.log"
+            if (n := _layout(log)) is not None:
                 r["slots"] = n
+            if (c := _context(log)) is not None:
+                r["context"] = c
         record.write_text(json.dumps(data | {"rows": rows}, indent=1) + "\n")
-        if errors := [f"round {r['round']} {r['arm']}: {r['error']}" for r in rows if "error" in r]:
+        if errors := [f"round {r['round']} {r['arm']}: {r['error']}" for r in rows if "error" in r
+                      and not (r["arm"] in guarded and _short(r.get("context"), ctx))]:
             raise SystemExit(f"{tag}: arms failed: {errors}")
         return rows
 

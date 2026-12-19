@@ -94,7 +94,8 @@ python -m holon_tools draft-vocab <model> [--prompts …] [--corpus …] [--excl
 python -m holon_tools draft-vocab <sha16>.json --ship
 # a tune first A/Bs, as served (bench/offload_ctx.py sessions, from a process holding no CUDA context), a fixed-k
 # card's k (default 2 and 3), then its k at temperature 1 and above (spec.k's t1 table, default 1, 2 and 3; arms at
-# temperature 1 and an equal-text rule, docs/dev/v1-per-temp-k.md) and the shipped vocabularies counted on this model,
+# temperature 1 and an equal-text rule, docs/dev/v1-per-temp-k.md; a candidate that shortens the context served is
+# declined, its reason recorded) and the shipped vocabularies counted on this model,
 # adopted by docs/dev/v1-draft-start.md D3's rules, on the card tuned (--ab-gpu: another, of its class); then measures
 # spec.cost, the clock, the CPU split and the kernels on the drafting adopted
 ... tune <model> --from <n.lock> [--spec-k none|<k>…] [--spec-k-t1 none|<k>…] [--draft-vocab none|<sha16>]

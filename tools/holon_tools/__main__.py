@@ -448,7 +448,8 @@ def _ref_checkpoint(lock: pathlib.Path, config: EngineConfig, tuned: str) -> tup
 
 def _draft_ab(a: argparse.Namespace, start: Lock, config: EngineConfig) -> tuple[dict, dict] | None:
     """D3's A/B on `config`, the config the tune writes its lock from, as served: k first on a fixed-k card, then its
-    `t1` class's k (arms at temperature T1_T, adopted by the equal-text rule: docs/dev/v1-per-temp-k.md §2), then the
+    `t1` class's k (arms at temperature T1_T, adopted by the equal-text rule: docs/dev/v1-per-temp-k.md §2; a
+    candidate whose engine serves less context than base's is held, its reason recorded: `ab.held`), then the
     draft vocabularies (the shipped files counted on this model with its tokenizer, or `--draft-vocab`'s) at the k
     adopted, each at `mtp.vocab_min` 1 and, on an offload card, at the 99.9% cut. Every arm starts from the lock
     `config` came from (`--from`'s, else the newest of the history tuned), with `config`'s other settings and the
@@ -492,14 +493,18 @@ def _draft_ab(a: argparse.Namespace, start: Lock, config: EngineConfig) -> tuple
         arms = [arm("base", {}), *ref, *(arm(n, o, k) for n, (o, k, _) in candidates.items())]
         if temperature is not None:              # every arm's requests sampled alike (bench/offload_ctx.py)
             arms = [x | {"temperature": temperature} for x in arms]
+        guarded = set(candidates) if temperature is not None else set()     # the `t1` class's: the context guard
         rows = ab.session(f"tune-{stage}-{tag}", arms, config.model, gpu, a.ab_corpus, config.max_model_len, out,
-                          a.ab_rounds, cls=cls)
+                          a.ab_rounds, cls=cls, guarded=guarded)
+        held = {n: why for n in guarded if (why := ab.held(rows, n, config.max_model_len))}
         verdicts = {n: ab.verdict(rows, n, ref="ref" if ref else "base", geo=temperature is not None)
-                    for n in candidates}
+                    for n in candidates if n not in held}
         won = ab.choose(verdicts, lambda n: candidates[n][2])
-        record[stage] = {"verdicts": verdicts, "adopted": won, "declined": sorted(set(candidates) - {won})}
-        print(f"{stage}: " + ", ".join(f"{n} gain {v['gain']:.4f} prefill {v['prefill']} "
-                                       f"{'adopted' if n == won else 'declined'}" for n, v in verdicts.items()))
+        record[stage] = {"verdicts": verdicts, "adopted": won, "declined": sorted(set(candidates) - {won})} | (
+            {"held": held} if held else {})
+        print(f"{stage}: " + ", ".join([*(f"{n} gain {v['gain']:.4f} prefill {v['prefill']} "
+                                          f"{'adopted' if n == won else 'declined'}" for n, v in verdicts.items()),
+                                        *(f"{n} declined (context: {why})" for n, why in held.items())]))
         if won is not None:
             adopted["options"] |= candidates[won][0]
             if candidates[won][1]:
