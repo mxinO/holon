@@ -26,6 +26,8 @@ import numpy as np
 import torch
 from holon.api import SampleOut, SamplingParams
 
+from .reference import GREEDY_BELOW, HOTTEST
+
 _M32 = 0xFFFFFFFF
 ELEMENTS = 1_000_000            # logits per chunk of sampled rows (each vocabulary-wide temporary ≈ 4 MB)
 DECODE = 16                     # rows per chunk at most in a decode-only step (of 4 × `ELEMENTS` logits)
@@ -121,10 +123,11 @@ class Sampler:
     def admit(self, slot: int, params: SamplingParams) -> None:
         if params.seed is None:
             raise ValueError("the engine gives every request a concrete seed")
-        self.temperature[slot], self.top_k[slot] = params.temperature, params.top_k
+        t = min(params.temperature, HOTTEST) if params.temperature >= GREEDY_BELOW else 0.0    # (too cold: greedy)
+        self.temperature[slot], self.top_k[slot] = t, params.top_k
         self.top_p[slot], self.min_p[slot] = params.top_p, params.min_p
         self.seed[slot] = params.seed
-        self._greedy[slot] = params.temperature == 0
+        self._greedy[slot] = t == 0
         self._filtered[slot] = self.filtered[slot] = params.top_k > 0 or params.top_p < 1 or params.min_p > 0
         self._logprobs[slot] = -1 if params.logprobs is None else params.logprobs
 

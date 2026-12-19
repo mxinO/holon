@@ -259,7 +259,18 @@ weights and its own KV; this was the largest part.
   plain token from p would bring the pool back near 112 MiB, but it needs a Sampler protocol method (the core API: e.g.
   the law and the step's draws from one call), as a std-only draw from p in vocabulary order would leave the
   sorted-order draw a filtered row takes without a drafter (an unfiltered row already draws p's vocabulary order, bit
-  for bit).
+  for bit);
+- a temperature below `GREEDY_BELOW` (1e-5, in `reference.py`; the oracle agrees) is greedy, as 0 is. `admit` stores the
+  row's temperature as 0, so its token, law and graph variant are a T 0 row's, bit for bit, beside sampled rows too, and
+  no step decides it. Before, a temperature of 1e-38 (the HTTP schemas accept it) overflowed the scaled logits to
+  infinities: the row's softmax was NaN and its token garbage. The floor: below it `logits / T` could overflow (|logit|
+  above 3e38 · T); at it any logit below 3e33 scales finite, and a token 17 · T (1.7e-4) under the top logit holds under
+  2^-24 of the top's mass, the draw's resolution, so only logits that near (or tied: greedy takes the first) could tell
+  sampling from the argmax. A temperature above `HOTTEST` (the largest finite fp32) is taken as it: an infinite one (the
+  schemas took `Infinity` and 1e400) made a masked logit's −inf / T NaN, so a constrained row's law was NaN and its draw
+  could land on a masked token, and 1e300 did not fit the fp32 parameter row (`admit` raised inside the step, which
+  stopped the engine). A NaN temperature is not at or above the floor, so it is greedy too. `test_greedy_and_logprobs`
+  (fails before: T 1e-38 beside a sampled row; T inf and 1e300 on a masked row).
 
 So greedy, plain and filtered rows are each the same bits (token and law) alone, in any chunk, beside rows of any
 other kind and run to run.

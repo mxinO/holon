@@ -107,6 +107,18 @@ def test_greedy_and_logprobs(std):
     lp = logits.log_softmax(-1)
     torch.testing.assert_close(out.logprobs, lp.gather(-1, out.tokens[:, None])[:, 0])
     assert out.top_ids[0].tolist() == lp[0].topk(3).indices.tolist()
+    # A temperature too small to scale by is greedy, beside sampled rows too (1e-38: logits / T overflowed to NaN rows).
+    s.admit(2, SamplingParams(temperature=1e-38, top_k=5, seed=3))
+    x, ctx = logits * 4, _ctx([0, 1, 2], [1, 1, 1])
+    law, greedy = s.distribution(x, ctx), x.argmax(-1)
+    assert s.sample(x, ctx).tokens[[0, 2]].tolist() == greedy[[0, 2]].tolist() and not law.isnan().any()
+    assert torch.equal(law[[0, 2]], torch.nn.functional.one_hot(greedy[[0, 2]], V).float())
+    # One too hot for fp32 is the hottest that fits, a masked (constrained) row too: -inf / inf was NaN, 1e300 an error.
+    x[2, ::2] = float("-inf")
+    for t in (float("inf"), 1e300):
+        s.admit(2, SamplingParams(temperature=t, top_k=5, seed=3))
+        law = s.distribution(x, ctx)
+        assert not law.isnan().any() and (law[2, ::2] == 0).all() and s.sample(x, ctx).tokens[2] % 2 == 1
 
 
 @pytest.mark.parametrize("device", ["cpu", pytest.param("cuda", marks=[pytest.mark.l0, GPU])])
