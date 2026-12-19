@@ -40,10 +40,12 @@ checkpoint, runs L2 in its reference form and saves the candidate recordings to 
 writing no lock; `same-recordings` compares two such directories' tensors. `--supersedes <old model id>` marks the old
 build superseded by the new one once its first lock is written (`superseded_by` in its `source.toml`).
 
-The host memory of `propagate`, `tune`, `profile` and `draft-vocab` is `holon serve`'s budget (`cli.host_budget`:
-the RAM available less the headroom, docs/dev/v1-auto-config.md D1) unless `--host-memory` overrides it; a plan
-records no host memory (`plans.NOT_PLANNED`), so a lock never holds this machine's figure; the draft A/B's arms take
-the same `--host-memory`, which their records write as "auto" where it was derived.
+The host memory of `propagate`, `tune`, `profile` and `draft-vocab` is, on a GPU, `holon serve`'s budget
+(`cli.host_budget`: the RAM available less the headroom, docs/dev/v1-auto-config.md D1, P2's amendment) unless
+`--host-memory` overrides it; a plan records no host memory (`plans.NOT_PLANNED`), so a lock never holds this machine's
+figure; the draft A/B's arms take the same `--host-memory`, which their records write as "auto" where it was derived.
+Unlike `holon serve`, they take no pin lock: give concurrent runs their own `--host-memory`, or run one at a time on a
+host. A CPU run keeps 0.
 
 `tune` runs D3's draft A/B first, while its process holds no CUDA context (each arm is a fresh process on the card):
 on a fixed-k card the k (`--spec-k`, default 2 and 3), then the draft vocabularies, each arm the config the lock is
@@ -696,8 +698,9 @@ def main(argv: list[str] | None = None) -> int:
         a.given = engine_settings(given.parse_known_args(sys.argv[1:] if argv is None else argv)[0])
     if a.run in (_propagate, _tune, _profile, _draft_vocab) and not getattr(a, "ship", False):
         given = a.given.get("host_memory") if hasattr(a, "given") else getattr(a, "host_memory", None)
-        budget = host_budget({} if given is None else {"host_memory": given})     # (kept out of `a.given`)
-        a.host_memory = given if budget is None else budget
+        cuda = getattr(a, "device", "cuda") != "cpu"         # (pinned host memory is a GPU's; a CPU run keeps 0)
+        budget = host_budget({} if given is None else {"host_memory": given}) if cuda else None   # (not in `a.given`)
+        a.host_memory = budget if budget is not None else given or 0
     return a.run(a)
 
 

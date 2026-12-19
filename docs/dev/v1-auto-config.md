@@ -57,9 +57,38 @@ else cites `file:line` at `de1f0d28`.
   It now also lets the state tier take less than its option asks. `memory_fraction=0` gates itself: only `holon
   serve` passes 0 (a `float | None` field would change a listed ABI type, a major bump). The host budget is taken in
   the CLI and reaches the engine as a plain `host_memory` int. In-process engines (propagate, tune, the judge, pytest)
-  keep 0 and 0.9 and never read the live RAM.
+  keep 0 and 0.9 and never read the live RAM (superseded for the lock tools' host budget: the amendment below).
   - The bench's automatic arms opt in with `--auto` (A-R2-M2, C-N2). It sets `clamp_context` and `memory_fraction`
     0, and takes the host budget the way `holon serve` does.
+  - **Amended (2026-12-19, `v1-muse-glimmer.md`): the lock tools derive the host budget.**
+    - **Who derives:** on a CUDA device, `holon_tools` `tune`, `propagate`, `profile` and `draft-vocab` take `holon
+      serve`'s host budget (`cli.host_budget`) unless `--host-memory` is given. They read it once per run, and every
+      draft A/B arm gets that same value. Before, a lock tool on a lock with a host pool (`rows.place=…:host`, an
+      offload store, a state tier) failed at a budget of 0 unless given a deployment's `--host-memory` by hand
+      (`v1-qwen4-35b.md`, step 2's follow-up).
+    - `holon_judge kv-length` has derived on a GPU since `29e1b3ca`, because it judges a lock as served. The judge's
+      accuracy runs (L0–L2, snapshots, consistency) and pytest on CPU stay explicit or 0.
+    - **Only `host_memory`:** the lock tools keep `clamp_context` off and `memory_fraction` 0.9. The clamp gate above
+      is unchanged.
+    - **Records:** no lock records the budget (`plans.NOT_PLANNED`, P1), so a lock's bytes are the same on every
+      machine. The tools' records write a derived budget as "auto".
+    - **Pinning:** the lock tools take no pin lock (below). Holding it from the reading until an engine has pinned
+      would need a hook at every engine they build (the tools', tune's, propagate's checks, the judge's snapshot).
+      tune's draft A/B arms are `holon serve` starts that take the lock themselves, so holding it for the whole run
+      would stall each of them, and every other start on the host, for its 900 s.
+    - So two derived lock-tool runs, or one beside a `holon serve` start, can each read the same free RAM. Give each
+      run its own `--host-memory` to split the RAM between them. Otherwise run one propagation or tune at a time on a
+      host, with no server starting beside it: the desktops' one heavy job at a time (`v1-flash-next.md` §8,
+      `v1-glm.md` §8).
+    - **Residual:** a tune decision taken under a derived budget belongs to the tuning host. That is no worse than
+      the hand-set `--host-memory` it replaces, and P4 guards the locks: a choice that moves the plan shows as
+      `differs from the lock` when served, and propagate's plan and trace diff catches it. An adaptive choice that
+      changes the plan belongs in the plan as an option, not left to `host_left()`.
+    - On the committed host-pool locks (Flash-Next's RTX 5080 histories among them), every host pool asks for a
+      fixed size (`min_units == pref_units`). No lock sets `moe.ram=fit`, the state tier fits only under
+      `clamp_context`, and qsa's `auto` checks only that `host_left()` is not None. So their plan, sites and trace
+      are the same under any derived budget that covers the pinned pools, as at k6's hand-set 20 GiB. Below that,
+      the start is refused with the shortfall.
 - **P3. Host values once per session.** The host budget, the spill and the tier's size are computed once, when the
   server first starts, and kept across crash restarts (B-R7). VRAM is re-measured at every start, because it must fit
   the card as it is then. The `(name, value, why)` start line is a log format, nothing more.
@@ -107,7 +136,9 @@ headroom  = max(6 GiB, 5% of min(MemTotal, the lowest limit))
 `flock` on the per-user `~/.cache/holon/pin.lock`.
 - **Who takes it:** every `holon serve` start, explicit `--host-memory` ones too, from its reading until the first
   engine reports ready; and every restart, for its admission and start. In-process engines take none: their caps are
-  the caller's (P2), and a host-wide lock would serialize test shards, propagations and the bench.
+  the caller's (P2), and a host-wide lock would serialize test shards, propagations and the bench. The lock tools'
+  derived budget takes none either: its derived starts can race one another on one host, so pass `--host-memory` to
+  split them, or run one propagation or tune at a time (P2's amendment).
 - **Opening it:** `O_RDWR | O_CREAT` without `O_EXCL`, so two first starts that create it at once open the same file
   (A C-M1). A cache that cannot be written, or a lock held past 900 s, is a warning, never a failed start.
 - **Not serialized:** two users' starts at the same moment, and two containers without memory limits. The README

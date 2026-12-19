@@ -289,8 +289,8 @@ def test_from_refuses_a_planned_setting_and_supersedes_needs_a_new_model(tiny_ch
 
 @pytest.mark.parametrize("command", ["propagate", "propagate --from", "tune", "profile", "draft-vocab"])
 def test_lock_tools_take_serves_host_budget_unless_given(command, tiny_checkpoint, tmp_path, monkeypatch):
-    """`holon serve`'s host budget (`cli.host_budget`) unless --host-memory overrides it; never in `a.given`, whose
-    not-planned settings reach the draft A/B's arms and records."""
+    """`holon serve`'s host budget (`cli.host_budget`) unless --host-memory overrides it, on a GPU (a CPU run keeps 0);
+    never in `a.given`, whose not-planned settings reach the draft A/B's arms and records."""
     import holon_tools.__main__ as cli
     from holon.core import platform
 
@@ -310,13 +310,14 @@ def test_lock_tools_take_serves_host_budget_unless_given(command, tiny_checkpoin
     name, _, extra = command.partition(" ")
     argv = [name, str(tiny_checkpoint), *{"--from": ["--from", str(lock)], "": []}[extra],
             *(["--no-lock"] if name in ("profile", "draft-vocab") else [])]
-    for given, want in (([], (40 << 30) - platform.host_headroom(64 << 30)), (["--host-memory", "123"], 123)):
+    for given, want in (([], (40 << 30) - platform.host_headroom(64 << 30)), (["--host-memory", "123"], 123),
+                        (["--device", "cpu"], 0)):
         with pytest.raises(Built) as built:
             main([*argv, *given])
         config, a = built.value.args
         assert (config[0] if isinstance(config, tuple) else config).host_memory == want
         if hasattr(a, "given"):                     # (propagate's and tune's: the flags given)
-            assert a.given.get("host_memory") == (123 if given else None)
+            assert a.given.get("host_memory") == (123 if want == 123 else None)
 
 
 def test_a_superseded_build_is_read_back_and_its_successor_checked_at_release(tmp_path, monkeypatch):

@@ -94,7 +94,7 @@ def main() -> None:
 
     def host_budget(flags):                  # the budget read `holon serve` logs; a derived one is recorded "auto"
         budget = budget_(flags)
-        a.budget = flags.get("host_memory") or budget
+        a.budget = budget if budget is not None else flags.get("host_memory", 0)       # (a given 0 is 0)
         rec["host"] = {"budget": "auto" if budget is not None else a.budget, "derived": budget is not None,
                        "cgroup_at_budget": _cgroup()}
         return budget

@@ -237,17 +237,25 @@ def test_the_draft_ab_candidates_and_rerun(qwen4, tmp_path, monkeypatch, capsys)
     assert cli._spec_ks(argparse.Namespace(spec_k=[]), table) == [] and "per-rows table" in capsys.readouterr().out
     with pytest.raises(SystemExit, match="per-rows table"):
         cli._spec_ks(argparse.Namespace(spec_k=["3"]), table)
-    # A failed arm, in a rerun too, is named; a process holding a context on the card runs none.
-    def failing(cmd):
+    # A failed arm, in a rerun too, is named (a host-memory refusal under a derived budget by its kind: its figures
+    # show the RAM); a process holding a context on the card runs none.
+    def failing(cmd, error="out of memory"):
         run(cmd)
         out = cmd[cmd.index("--out") + 1]
         rows = json.loads(open(out).read())["rows"]
         if "-r1-" in cmd[cmd.index("--name") + 1]:
-            rows[0] = {"round": 0, "arm": rows[0]["arm"], "error": "out of memory"}
+            rows[0] = {"round": 0, "arm": rows[0]["arm"], "error": error}
         open(out, "w").write(json.dumps({"rows": rows}))
-    runs.clear()
-    with pytest.raises(SystemExit, match=r"tune-k-r1-0: arms failed: \[.round 0 k3: out of memory"):
-        ab.session("tune-k", k, str(path), 0, "qwen4", 4096, tmp_path / "ab", run=failing)
+    for error, auto_host, said in (("out of memory", None, "out of memory"),
+                                   (f"host memory 1.000 GiB too small: --host-memory {(1 << 30) + 7} or more", 1 << 30,
+                                    "host memory: refused under the derived budget")):
+        runs.clear()
+        with pytest.raises(SystemExit, match=rf"tune-k-r1-0: arms failed: \[.round 0 k3: {said}"):
+            ab.session("tune-k", k, str(path), 0, "qwen4", 4096, tmp_path / "failed", run=lambda cmd, e=error: failing(
+                cmd, e), auto_host=auto_host)
+    assert str((1 << 30) + 7) not in "".join(f.read_text() for f in (tmp_path / "failed").glob("*.json"))
+    assert ab.flags(plans.lock_overrides(lock), dataclasses.replace(config, host_memory=0),
+                    {"host_memory"}) == "--auto --host-memory 0"     # (a given 0 too: no arm derives beside it)
     with pytest.raises(SystemExit, match="tune-k: the session ran on a rtx-a5000, not this tune's rtx-5090"):
         ab.session("tune-k", k, str(path), 0, "qwen4", 4096, tmp_path / "ab", run=run, cls="rtx-5090")
     monkeypatch.setattr(ab, "own_context", lambda gpu: True)

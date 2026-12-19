@@ -91,9 +91,11 @@ def test_perf_smoke_gives_both_arms_one_host_memory(monkeypatch):
     assert smoke.engine_args("--host-memory=123 --max-seqs 2") == "--host-memory=123 --max-seqs 2"
 
 
-@pytest.mark.parametrize("given, want", [({}, "auto"), ({"host_memory": 123}, 123)])
+@pytest.mark.parametrize("given, want", [({}, "auto"), ({"host_memory": 123}, 123), ({"host_memory": 0}, 0)])
 def test_serve_memory_records_a_derived_host_budget_as_auto(given, want, tmp_path, monkeypatch):
     from holon.core import cli
+    from holon.core.executor import Executor
+    from holon.core.memory import Ledger
 
     class Engine:
         def __init__(self, cfg):
@@ -112,8 +114,10 @@ def test_serve_memory_records_a_derived_host_budget_as_auto(given, want, tmp_pat
     monkeypatch.setattr(holon.core.engine, "Engine", Engine)
     monkeypatch.setattr(module, "run", lambda engine, a, rec: True)
     monkeypatch.setattr(module.gc, "freeze", lambda: None)
-    for name in ("_main", "host_budget", "engine_process"):
-        monkeypatch.setattr(cli, name, getattr(cli, name))       # (serve_memory replaces them: restored after)
+    for owner, names in ((cli, ("_main", "host_budget", "engine_process")), (Executor, ("slack", "capture_graphs")),
+                         (Ledger, ("_pin_paged",)), (platform, ("held_memory",))):
+        for name in names:                   # (serve_memory replaces them: restored after)
+            monkeypatch.setattr(owner, name, getattr(owner, name))
     monkeypatch.setattr(cli, "_main", lambda argv: asyncio.run(serve(argv)))
     monkeypatch.setattr(sys, "argv", ["serve_memory", "m", str(tmp_path / "r.json")])
     with pytest.raises(SystemExit):

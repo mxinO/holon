@@ -62,7 +62,7 @@ def flags(served: dict, config: EngineConfig, given: Iterable[str] = ()) -> str:
         if name in ("model", "kernels", "kernel_preferences", "clamp_context") or (name == "source" and value is None):
             continue                                       # (pins: the lock's preferences; the source: detected)
         was = served.get(name, f.default_factory() if f.default is dataclasses.MISSING else f.default)
-        if value == was or name in plans.NOT_PLANNED and name not in given:
+        if name not in given if name in plans.NOT_PLANNED else value == was:     # (a given one even at its default)
             continue
         flag = "--" + name.replace("_", "-")
         if isinstance(value, bool):
@@ -204,11 +204,17 @@ def session(name: str, arms: list[dict], model: str, gpu: int, corpus: str, ctx:
     """The arms' rows over `rounds` rounds, each with its expert cache slots (`slots`, also written into the
     session's record), each skewed round run again (at most RERUNS times) in a session of one, its arms in the
     round's order (reversed on an odd one); a record of another GPU class than `cls` refused. `auto_host`: the host
-    budget the arms' `--host-memory` gives, derived from this host's RAM, which the session's files write as
-    "auto"."""
-    def public(arms: list[dict]) -> list[dict]:
-        hidden = re.compile(rf"--host-memory {auto_host}\b")
-        return [arm | {"flags": hidden.sub("--host-memory auto", arm["flags"])} if auto_host else arm for arm in arms]
+    budget the arms' `--host-memory` gives, derived from this host's RAM, which the session's files write as "auto"
+    (an arm's host-memory error, whose figures show that RAM, by its kind: its log keeps them)."""
+    hidden = re.compile(rf"--host-memory {auto_host}\b")
+
+    def public(x: dict) -> dict:                     # an arm or a row as the session's files write it
+        if not auto_host:
+            return x
+        out = x | ({"flags": hidden.sub("--host-memory auto", x["flags"])} if "flags" in x else {})
+        if "host memory" in x.get("error", "") or "--host-memory" in x.get("error", ""):
+            out["error"] = "host memory: refused under the derived budget (its figures: the arm's log)"
+        return out
 
     if own_context(gpu):
         raise SystemExit(f"{name}: this process holds a CUDA context on GPU {gpu}: the arms would not run as served")
@@ -221,11 +227,13 @@ def session(name: str, arms: list[dict], model: str, gpu: int, corpus: str, ctx:
             run([sys.executable, str(BENCH), "run", "--name", tag, "--gpu", str(gpu), "--model", model, "--arms",
                  str(arms_file), "--rounds", str(n), "--contexts", *map(str, CONTEXTS), "--spans", *map(str, SPANS),
                  "--ctx", str(ctx), "--corpus", corpus, "--holon-python", sys.executable, "--out", str(record)])
-        finally:
-            arms_file.write_text(json.dumps(public(order)))      # (read by now)
+        finally:                                        # (read by now; offload_ctx's own rows too)
+            arms_file.write_text(json.dumps([public(x) for x in order]))
+            if auto_host and (raw := LOGS / tag / "raw.jsonl").exists():
+                raw.write_text("".join(json.dumps(public(json.loads(r))) + "\n" for r in raw.read_text().splitlines()))
         data = json.loads(record.read_text())
-        data["arms"] = public(data.get("arms", []))
-        rows = data["rows"]
+        data["arms"] = [public(x) for x in data.get("arms", [])]
+        rows = data["rows"] = [public(r) for r in data["rows"]]
         for r in rows:
             if (n := _layout(LOGS / tag / f"r{r['round']}_{r['arm']}.log")) is not None:
                 r["slots"] = n
