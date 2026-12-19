@@ -9,12 +9,12 @@ filtered row too; filtered rows the sorted distribution.
 Resolution: the uniform has 24 bits and the CDF is an fp32 cumulative sum, so tokens are drawn with their oracle
 probability up to about 1e-7 absolute (one fp32 step of the running sum); rarer tokens may be over- or under-drawn.
 
-Sampled rows are drawn a chunk at a time, about `ELEMENTS` logits a chunk (4 rows of a 152K–248K vocabulary; a
-drafter's narrow rows all at once). A filtered row's sort, its softmax, its cumulative sum and the total that
-renormalizes it are per row (the total is the row scan's last sum: torch's `sum` rounds by the call's row count), so
-the draws and the laws are the whole batch's, bit for bit, and the step's peak holds a chunk's vocabulary-wide
-temporaries, not every row's (a 4-row verify of 64 sequences over a 248K vocabulary sorts 256 rows: ≈ 0.75 GB of keys
-and indices; 16 rows a chunk held ≈ 0.2 GB of a verify tail's graph pool on a 24 GB card).
+Sampled rows are drawn a chunk at a time, about `ELEMENTS` logits a chunk (4 rows of a 152K–248K vocabulary; 16 in a
+decode-only step; a drafter's narrow rows all at once). A filtered row's sort, its softmax, its cumulative sum and the
+total that renormalizes it are per row (the total is the row scan's last sum: torch's `sum` rounds by the call's row
+count), so the draws and the laws are the whole batch's, bit for bit, and the step's peak holds a chunk's
+vocabulary-wide temporaries, not every row's (a 4-row verify of 64 sequences over a 248K vocabulary sorts 256 rows: ≈
+0.75 GB of keys and indices; 16 rows a chunk held ≈ 0.2 GB of a verify tail's graph pool on a 24 GB card).
 """
 from __future__ import annotations
 
@@ -26,12 +26,17 @@ from holon.api import SampleOut, SamplingParams
 
 _M32 = 0xFFFFFFFF
 ELEMENTS = 1_000_000            # logits per chunk of sampled rows (each vocabulary-wide temporary ≈ 4 MB)
+DECODE = 16                     # rows per chunk at most in a decode-only step (of 4 × `ELEMENTS` logits)
 ALIGN = 4                       # rows: a chunk's slice of a per-row fp32 vector starts 16-byte aligned (`kernel.draw`)
 
 
-def _chunk(width: int) -> int:
-    """Sampled rows per chunk at a row width: `ELEMENTS` logits, in whole multiples of `ALIGN` rows."""
-    return max(ALIGN, ELEMENTS // width // ALIGN * ALIGN)
+def _chunk(width: int, decode: bool = False) -> int:
+    """Sampled rows per chunk at a row width: `ELEMENTS` logits, in whole multiples of `ALIGN` rows. A decode-only
+    step (one logits row per sequence) takes up to 4 × `ELEMENTS`, at most `DECODE` rows: torch's softmax runs one
+    CTA per row, and 4-row chunks cost a 64-row decode step ≈ 3%; a verify tail's graph keeps the small chunk."""
+    # (graphs share one pool: an engine that drafts at max_seqs > 4 makes its decode chunk the pool's peak)
+    rows = max(ALIGN, ELEMENTS // width // ALIGN * ALIGN)
+    return max(rows, min(DECODE, 4 * ELEMENTS // width // ALIGN * ALIGN)) if decode else rows
 
 
 def _mix32(x: torch.Tensor) -> torch.Tensor:
@@ -135,7 +140,7 @@ class Sampler:
         if self._greedy[slots].all():
             return out.scatter_(-1, logits.argmax(-1, keepdim=True), 1.0)
         filtered = self._filtered[slots].any()
-        n = _chunk(logits.shape[-1])
+        n = _chunk(logits.shape[-1], bool((plan.n_logits <= 1).all()))
         for a in range(0, len(logits), n):              # (a chunk of rows at a time: the same rows, bit for bit)
             r = rows[a:a + n]
             t = self.temperature[r]
@@ -172,7 +177,7 @@ class Sampler:
             filtered = self._filtered[slots].any()
             u = uniform(self.seed[rows], dev.positions[dev.logits_index].long() + 1)   # at the token being drawn
             drawn = torch.empty_like(tokens)
-            n = _chunk(logits.shape[-1])
+            n = _chunk(logits.shape[-1], bool((plan.n_logits <= 1).all()))
             for a in range(0, len(logits), n):          # (a chunk of rows at a time: the same draws, bit for bit)
                 r = rows[a:a + n]
                 t = self.temperature[r]

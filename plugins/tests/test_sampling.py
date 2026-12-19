@@ -32,10 +32,11 @@ class _Dev:
     logits_rows: torch.Tensor
 
 
-def _ctx(slots, positions):
-    """One sampled decode row per entry: the token drawn at `positions[i]` for slot `slots[i]`."""
+def _ctx(slots, positions, logits=1):
+    """One sampled row per entry: the token drawn at `positions[i]` for slot `slots[i]`; the plan's logits rows per
+    entry `logits` (1: a decode step's chunks; more: a verify step's, of `ELEMENTS`)."""
     n = len(slots)
-    plan = _Plan(np.asarray(slots, np.int32), np.ones(n, np.int32), np.asarray(positions, np.int64) - 1,
+    plan = _Plan(np.asarray(slots, np.int32), np.full(n, logits, np.int32), np.asarray(positions, np.int64) - 1,
                  np.ones(n, np.int32))
     dev = _Dev(torch.as_tensor(plan.slots), torch.as_tensor(plan.start_upper), torch.arange(n), torch.arange(n))
     return _Ctx(dataclasses.make_dataclass("B", ["plan", "dev"])(plan, dev))
@@ -143,7 +144,7 @@ def test_a_wide_filtered_step_peaks_at_a_chunk(std):
     s = plugin.sampler(64, torch.device("cuda"))
     for slot in range(64):
         s.admit(slot, SamplingParams(temperature=1.0, top_p=0.9, seed=slot, logprobs=20))
-    ctx = _ctx([i // 4 for i in range(n)], np.arange(n) + 1)
+    ctx = _ctx([i // 4 for i in range(n)], np.arange(n) + 1, logits=4)
     ctx.batch.dev = _Dev(*(t.cuda() for t in dataclasses.astuple(ctx.batch.dev)))
     logits = torch.randn(n, vocab, device="cuda")
     s.sample(logits, ctx)                            # (warm: the allocator's blocks)
@@ -168,7 +169,7 @@ def test_a_row_scans_and_draws_alone_as_in_a_chunk(std, vocab):
     from holon_std.sampling import kernel
     from holon_std.sampling import sampler as module
     plugin, _ = std
-    n = module._chunk(vocab)
+    n = module._chunk(vocab, decode=True)
     logits = torch.randn(n + 1, vocab, device="cuda", generator=torch.Generator("cuda").manual_seed(5)) * 3
     q = logits.softmax(-1)
     for rows in (2, 4, n):
@@ -221,7 +222,7 @@ def test_a_sampled_row_is_the_same_alone_and_in_a_chunk(std, device, vocab):
         s.admit(slot, dataclasses.replace(p, seed=slot))
 
     def step(rows: list[int]) -> tuple[torch.Tensor, torch.Tensor]:
-        ctx = _ctx([r % len(params) for r in rows], [9] * len(rows))
+        ctx = _ctx([r % len(params) for r in rows], [9] * len(rows), logits=2)       # (a verify's chunks)
         ctx.batch.dev = _Dev(*(t.to(device) for t in dataclasses.astuple(ctx.batch.dev)))
         return s.distribution(logits[rows], ctx), s.sample(logits[rows], ctx).tokens
     law, tokens = step(list(range(n)))
@@ -241,7 +242,7 @@ def test_a_verify_tails_sampler_peaks_at_a_few_rows(std):
     s = plugin.sampler(4, torch.device("cuda"))
     for slot in range(4):
         s.admit(slot, SamplingParams(temperature=1.0, top_p=0.95, top_k=64, seed=slot))
-    ctx = _ctx([i // 8 for i in range(n)], np.arange(n) + 1)
+    ctx = _ctx([i // 8 for i in range(n)], np.arange(n) + 1, logits=8)
     ctx.batch.dev = _Dev(*(t.cuda() for t in dataclasses.astuple(ctx.batch.dev)))
     logits = torch.randn(n, vocab, device="cuda")
 

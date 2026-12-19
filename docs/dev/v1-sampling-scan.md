@@ -217,7 +217,18 @@ weights and its own KV; this was the largest part.
   plain rows' logits back in place of the sorted ones). Graph-replayed `sample` of 64 filtered rows of 151,936 on
   the A5000: 4.79 ms with 16-row chunks (bb22638d), 5.57 ms with 4-row chunks, 6.64 ms with a second softmax and
   draw for the plain rows (622ab3ba; +2.7% TPOT on Qwen3-8B decode at batch 64, +2.0% at 32, +0.2% at 8), 6.02 ms
-  with the index sort.
+  with the index sort;
+- a decode-only step (every sequence one logits row) chunks up to 4 × `ELEMENTS` logits, at most `DECODE` (16) rows:
+  16 rows at 152K–248K columns, the previous decode chunking. Torch's softmax runs one CTA per row, so a 4-row chunk
+  costs nearly what a 16-row one does: at 64 decode rows the 4-row chunks cost ≈ 3% TPOT on Qwen3-8B (filtered
+  `sample` 6.02 → 5.11 ms against 4.79 ms with 16-row chunks; plain 1.19 → 0.85 ms against 0.83 ms). Verify steps
+  keep the 4-row chunk, so the verify tails' pool does not move (Muse Glimmer + DFlash2 at `max_seqs` 4: the same
+  start peak and graph pool with and without the decode chunk); nor do decode tails of at most 4 rows (one chunk
+  either way). The start's memory profile samples a filtered decode step of every slot, so the bigger chunk is in
+  the KV budget (Qwen3-8B at `max_seqs` 64: the profile's decode step and its serving both took 16-row chunks, and
+  64 filtered sequences decoded together within it, graphed and eager). The row's bits do not depend on its chunk.
+  The condition: graphs share one pool, so an engine that drafts at `max_seqs` above 4 and captures decode graphs
+  makes its decode chunk (8–16 rows) the pool's peak, not its verify tail; every drafter lock runs at 4 today.
 
 So greedy, plain and filtered rows are each the same bits (token and law) alone, in any chunk, beside rows of any
 other kind and run to run.
