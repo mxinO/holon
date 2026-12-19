@@ -443,6 +443,8 @@ class Engine:
                              f"{self.cfg.max_model_len}")
         if p.n < 1:
             raise ValueError(f"n must be >= 1, got {p.n}")
+        if not (p.temperature >= 0 and 0 < p.top_p <= 1 and 0 <= p.min_p <= 1):     # (NaN fails each)
+            raise ValueError(f"temperature {p.temperature} (>= 0), top_p {p.top_p} (0, 1], min_p {p.min_p} [0, 1]")
         if p.presence_penalty or p.frequency_penalty or p.repetition_penalty != 1:
             raise NotImplementedError("sampling penalties are not supported yet")
         if not 0 <= resume_output < len(token_ids) or (p.max_tokens is not None and resume_output >= p.max_tokens):
