@@ -6,6 +6,8 @@ import importlib.util
 import pathlib
 import sys
 
+import pytest
+
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "bench"))          # (it imports bench/run.py's record helpers as `run`)
 spec = importlib.util.spec_from_file_location("offload_ctx", ROOT / "bench/offload_ctx.py")
@@ -43,7 +45,8 @@ def test_compare_ends_windows_at_steps_and_pools_kinds():
 
 
 def test_an_arm_loads_its_own_model_and_records_its_tree(tmp_path, monkeypatch):
-    """An arm's `model` replaces `--model` for its worker (one session, two builds), and the worker's row names the
+    """An arm's `model` replaces `--model` for its worker (one session, two builds), its `temperature` (Holon's only)
+    reaches the worker's flags, and the worker's row names the
     checkout its `holon` came from: its commit, marked dirty when edited; a tree that is not its own checkout (copied
     without `.git`, here inside the test's temp dir) is not given an enclosing checkout's commit."""
     import argparse
@@ -77,3 +80,8 @@ def test_an_arm_loads_its_own_model_and_records_its_tree(tmp_path, monkeypatch):
                 {"name": "old", "engine": "holon", "flags": "--auto", "model": "old.gguf"}):
         offload_ctx.run_arm(arm, a, tmp_path / f"{arm['name']}.log")
     assert [c[c.index("--model") + 1] for c in cmds] == ["new.gguf", "old.gguf"]
+    assert "--temperature" not in cmds[0]
+    offload_ctx.run_arm({"name": "t1", "engine": "holon", "flags": "--auto", "temperature": 1.0}, a, tmp_path / "t.log")
+    assert cmds[-1][cmds[-1].index("--temperature") + 1] == "1.0"
+    with pytest.raises(SystemExit, match="a temperature is a Holon arm's"):
+        offload_ctx.run_arm({"name": "l", "engine": "llama", "flags": "", "temperature": 1.0}, a, tmp_path / "l.log")
