@@ -18,8 +18,8 @@ def _ple_rows(ids_ptr, hist_ptr, slots_ptr, qs_ptr, init_ptr, mult_ptr, size_ptr
     ok = i < e
     slot = tl.load(slots_ptr + r).to(tl.int64)
     init = tl.load(init_ptr + r) != 0
-    h0 = tl.where(init, tl.load(hist_ptr + slot * 2), EOS)          # the id two before the row
-    h1 = tl.where(init, tl.load(hist_ptr + slot * 2 + 1), EOS)      # the id just before it
+    h0 = tl.load(hist_ptr + slot * 2, mask=init, other=EOS)          # the id two before the row (a fresh slot's
+    h1 = tl.load(hist_ptr + slot * 2 + 1, mask=init, other=EOS)      # never read); the id just before it
     x = tl.load(ids_ptr + i, mask=ok, other=EOS)
     p1 = tl.where(i - 1 >= s, tl.load(ids_ptr + i - 1, mask=ok & (i - 1 >= s), other=EOS), h1)
     p2 = tl.where(i - 2 >= s, tl.load(ids_ptr + i - 2, mask=ok & (i - 2 >= s), other=EOS), tl.where(i - 1 >= s, h1, h0))
@@ -43,7 +43,7 @@ def _ple_history(ids_ptr, hist_ptr, slots_ptr, qs_ptr, init_ptr, EOS: tl.constex
     s, e = tl.load(qs_ptr + r), tl.load(qs_ptr + r + 1)
     if e > s:
         slot = tl.load(slots_ptr + r).to(tl.int64)
-        before = tl.where(tl.load(init_ptr + r) != 0, tl.load(hist_ptr + slot * 2 + 1), EOS)
+        before = tl.load(hist_ptr + slot * 2 + 1, mask=tl.load(init_ptr + r) != 0, other=EOS)
         older = tl.where(e - s >= 2, tl.load(ids_ptr + tl.maximum(e - 2, s)), before)
         tl.store(hist_ptr + slot * 2, older)
         tl.store(hist_ptr + slot * 2 + 1, tl.load(ids_ptr + e - 1))
