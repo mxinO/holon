@@ -499,7 +499,8 @@ def _kv_length(a: argparse.Namespace) -> int:
                              f"{engine.cfg.max_model_len} (< {need}): give the pools more memory")
         recs[arm], meta = kv_length.record(engine, prompts, a.positions, a.k)
         arms[arm] = meta | {"max_model_len": engine.cfg.max_model_len, "plugin_options": engine.cfg.plugin_options,
-                            "host_memory": engine.cfg.host_memory, "plan_id": plans.plan_of(engine).plan_id}
+                            "host_memory": "auto" if budget is not None else engine.cfg.host_memory,   # (no RAM)
+                            "plan_id": plans.plan_of(engine).plan_id}
         engine.close()
         del engine
         gc.collect()

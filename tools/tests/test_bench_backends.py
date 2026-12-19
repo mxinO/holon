@@ -5,6 +5,7 @@ import argparse
 import asyncio
 import contextlib
 import importlib
+import json
 import pathlib
 import runpy
 import sys
@@ -24,7 +25,7 @@ MAINS = {"llama_bench", "clock_check", "holon_tg", "fusion_ab", "step_profile", 
 CALLS = {"backends.holon", "gate_cost", "fp8_kernels", "ledger", "timeline", "processor_overhead", "restart"}
 SCRIPTS = {"loan_need", "decode_kernels", "decode_overlap"}       # (they run on import: run here, not imported)
 FLAGLESS = {"fp8_kernels", "processor_overhead", "restart", "decode_kernels", "decode_overlap"}   # (their own config)
-MODULES = {name: importlib.import_module(name) for name in sorted(MAINS | CALLS | {"perf_smoke"})}
+MODULES = {name: importlib.import_module(name) for name in sorted(MAINS | CALLS | {"perf_smoke", "serve_memory"})}
 sys.path.remove(str(ROOT / "bench"))
 
 
@@ -88,6 +89,37 @@ def test_perf_smoke_gives_both_arms_one_host_memory(monkeypatch):
     smoke = MODULES["perf_smoke"]
     assert smoke.engine_args("--max-seqs 2") == f"--max-seqs 2 --host-memory {budget}"
     assert smoke.engine_args("--host-memory=123 --max-seqs 2") == "--host-memory=123 --max-seqs 2"
+
+
+@pytest.mark.parametrize("given, want", [({}, "auto"), ({"host_memory": 123}, 123)])
+def test_serve_memory_records_a_derived_host_budget_as_auto(given, want, tmp_path, monkeypatch):
+    from holon.core import cli
+
+    class Engine:
+        def __init__(self, cfg):
+            self.cfg = cfg
+
+        def close(self):
+            pass
+
+    async def serve(argv):                   # `holon serve` as far as the engine: its budget read, then the start
+        cli.host_budget(given)
+        async with cli.engine_process(holon.core.engine.EngineConfig(model="m")):
+            pass
+
+    module = MODULES["serve_memory"]
+    monkeypatch.setattr(platform, "host_ram", lambda: (40 << 30, 64 << 30, "test"))
+    monkeypatch.setattr(holon.core.engine, "Engine", Engine)
+    monkeypatch.setattr(module, "run", lambda engine, a, rec: True)
+    monkeypatch.setattr(module.gc, "freeze", lambda: None)
+    for name in ("_main", "host_budget", "engine_process"):
+        monkeypatch.setattr(cli, name, getattr(cli, name))       # (serve_memory replaces them: restored after)
+    monkeypatch.setattr(cli, "_main", lambda argv: asyncio.run(serve(argv)))
+    monkeypatch.setattr(sys, "argv", ["serve_memory", "m", str(tmp_path / "r.json")])
+    with pytest.raises(SystemExit):
+        module.main()
+    host = json.loads((tmp_path / "r.json").read_text())["host"]
+    assert host["budget"] == want and host["derived"] == (not given) and not {"available", "total"} & set(host)
 
 
 def test_text_prompts_read_a_ggufs_own_tokenizer(tmp_path):

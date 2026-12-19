@@ -14,14 +14,15 @@ per-process sums, and the device's use: what they miss, a display a user cannot 
 difference), what the pools left of the profile's free read (`leftover`), a digest of its output tokens, and the replays
 of each graph key (a tree with `Graphs.replay`), with the expert cache's size where there is one.
 
-Host memory (docs/dev/v1-long-context.md acceptance 6): the budget read `holon serve` logs (available, total, headroom),
-each ledger pool, the host bytes pinned before host-placed paged state (`host_pins`; the tier's after it), H (their
-tokens), and what (budget − pins − what the RAM free above the headroom lacks of it then − the tier's reserve − their
-null units) holds at their bytes a token, rounded down to the prefix block (`h_fit`, from the terms the engine logs:
-`host_fit`; `h_cap` the device's paged tokens or max_seqs × max_model_len, rounded up to the block; `h_ok`: H is the
-lesser, 6(b)'s check where `h_fit` is); the context served and whether it was clamped; this cgroup's
-(v2) memory.current less its file pages (`platform.host_ram`'s formula), swap and memory.max at the budget read, before
-the build and after the start; peak VRAM (torch's reserved; NVML's per-process `own`).
+Host memory (docs/dev/v1-long-context.md acceptance 6): the budget read `holon serve` logs ("auto" where derived: the
+RAM it read, available, total and headroom, stays in that log line and out of the record), each ledger pool, the host
+bytes pinned before host-placed paged state (`host_pins`; the tier's after it), H (their tokens), and what (budget −
+pins − what the RAM free above the headroom lacks of it then − the tier's reserve − their null units) holds at their
+bytes a token, rounded down to the prefix block (`h_fit`, from the terms the engine logs: `host_fit`; `h_cap` the
+device's paged tokens or max_seqs × max_model_len, rounded up to the block; `h_ok`: H is the lesser, 6(b)'s check where
+`h_fit` is); the context served and whether it was clamped; this cgroup's (v2) memory.current less its file pages
+(`platform.host_ram`'s formula), swap and memory.max at the budget read, before the build and after the start; peak VRAM
+(torch's reserved; NVML's per-process `own`).
 
     python bench/serve_memory.py <model> <out.json> [--prompt 1024 0] [--requests R] [--decode 32] [--sampled] \\
         [--repeat B] [--edge] [--plant NAME] [--keep-width1] [--lock-as-written] [-- <holon serve flags>]
@@ -91,17 +92,11 @@ def main() -> None:
     Executor.capture_graphs = capture_
     budget_, pin_paged = cli.host_budget, Ledger._pin_paged
 
-    def host_budget(flags):                  # the budget read `holon serve` logs, and the RAM it read
-        ram, read = platform.host_ram, []
-        platform.host_ram = lambda *x: read.append(ram(*x)) or read[-1]
-        try:
-            budget = budget_(flags)
-        finally:
-            platform.host_ram = ram
-        (available, total, limit), = read
-        rec["host"] = {"available": available, "total": total, "limit": limit,
-                       "headroom": platform.host_headroom(total), "budget": flags.get("host_memory") or budget,
-                       "derived": budget is not None, "cgroup_at_budget": _cgroup()}
+    def host_budget(flags):                  # the budget read `holon serve` logs; a derived one is recorded "auto"
+        budget = budget_(flags)
+        a.budget = flags.get("host_memory") or budget
+        rec["host"] = {"budget": "auto" if budget is not None else a.budget, "derived": budget is not None,
+                       "cgroup_at_budget": _cgroup()}
         return budget
     cli.host_budget = host_budget
 
@@ -166,7 +161,7 @@ def _cgroup() -> dict:
     return out
 
 
-def _host(engine, rec: dict) -> None:
+def _host(engine, rec: dict, budget: int | None) -> None:
     """The ledger's pools; H and what the host budget holds of host-placed paged state (acceptance 6(b))."""
     ledger = engine.ledger
     rec["ledger"] = [{"name": p.name, "host": p.host, "unit_bytes": p.unit_bytes, "units": p.capacity,
@@ -179,7 +174,7 @@ def _host(engine, rec: dict) -> None:
         return
     per_token = sum(fractions.Fraction(p.unit_bytes, p.tokens_per_unit) for p in paged)     # their bytes a token
     fit = rec["host_fit"] = dict(ledger.host_fit)        # what this start took since the budget read; the reserve
-    held = rec["host"]["budget"] - rec["host_pins"] - fit["ram_short"] - fit["reserve"] - sum(
+    held = budget - rec["host_pins"] - fit["ram_short"] - fit["reserve"] - sum(
         p.unit_bytes for p in paged if p.has_null)
     cap = min([(p.capacity - p.has_null) * p.tokens_per_unit for p in ledger.pools.values()
                if p.tokens_per_unit and not p.host] + [ledger.max_tokens])       # the bounds besides the host's
@@ -200,7 +195,7 @@ def run(engine, a: argparse.Namespace, rec: dict) -> bool:
     rec |= {"max_model_len": cfg.max_model_len, "max_seqs": cfg.max_seqs, "pools": engine.ledger.device_bytes(),
             "graphs_at_start": start, "free_at_start": _free(),
             "memory_note": getattr(exe, "memory_note", "")}
-    _host(engine, rec)
+    _host(engine, rec, getattr(a, "budget", None))
     if "profile_free" in rec:                # what the pools left of the profile's free read beyond its peak and slack
         rec["leftover"] = rec["profile_free"] - rec["profile_peak"] - rec["slack"] - rec["pools"]
     store = engine.ctx.shared_objects.get("std.moe.offload")

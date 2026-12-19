@@ -30,6 +30,7 @@ import importlib.util
 import json
 import os
 import pathlib
+import re
 import shlex
 import statistics
 import subprocess
@@ -199,10 +200,16 @@ def own_context(gpu: int) -> bool:
 
 def session(name: str, arms: list[dict], model: str, gpu: int, corpus: str, ctx: int, out: pathlib.Path,
             rounds: int = ROUNDS, run: Callable[[list[str]], None] = lambda cmd: subprocess.run(cmd, check=True),
-            cls: str | None = None) -> list[dict]:
+            cls: str | None = None, auto_host: int | None = None) -> list[dict]:
     """The arms' rows over `rounds` rounds, each with its expert cache slots (`slots`, also written into the
     session's record), each skewed round run again (at most RERUNS times) in a session of one, its arms in the
-    round's order (reversed on an odd one); a record of another GPU class than `cls` refused."""
+    round's order (reversed on an odd one); a record of another GPU class than `cls` refused. `auto_host`: the host
+    budget the arms' `--host-memory` gives, derived from this host's RAM, which the session's files write as
+    "auto"."""
+    def public(arms: list[dict]) -> list[dict]:
+        hidden = re.compile(rf"--host-memory {auto_host}\b")
+        return [arm | {"flags": hidden.sub("--host-memory auto", arm["flags"])} if auto_host else arm for arm in arms]
+
     if own_context(gpu):
         raise SystemExit(f"{name}: this process holds a CUDA context on GPU {gpu}: the arms would not run as served")
 
@@ -210,17 +217,21 @@ def session(name: str, arms: list[dict], model: str, gpu: int, corpus: str, ctx:
         arms_file = out / f"{tag}.arms.json"
         arms_file.write_text(json.dumps(order))
         record = out / f"{tag}.record.json"
-        run([sys.executable, str(BENCH), "run", "--name", tag, "--gpu", str(gpu), "--model", model, "--arms",
-             str(arms_file), "--rounds", str(n), "--contexts", *map(str, CONTEXTS), "--spans", *map(str, SPANS),
-             "--ctx", str(ctx), "--corpus", corpus, "--holon-python", sys.executable, "--out", str(record)])
+        try:
+            run([sys.executable, str(BENCH), "run", "--name", tag, "--gpu", str(gpu), "--model", model, "--arms",
+                 str(arms_file), "--rounds", str(n), "--contexts", *map(str, CONTEXTS), "--spans", *map(str, SPANS),
+                 "--ctx", str(ctx), "--corpus", corpus, "--holon-python", sys.executable, "--out", str(record)])
+        finally:
+            arms_file.write_text(json.dumps(public(order)))      # (read by now)
         data = json.loads(record.read_text())
-        if cls is not None and data.get("gpu") != cls:
-            raise SystemExit(f"{tag}: the session ran on a {data.get('gpu')}, not this tune's {cls}")
+        data["arms"] = public(data.get("arms", []))
         rows = data["rows"]
         for r in rows:
             if (n := _layout(LOGS / tag / f"r{r['round']}_{r['arm']}.log")) is not None:
                 r["slots"] = n
         record.write_text(json.dumps(data | {"rows": rows}, indent=1) + "\n")
+        if cls is not None and data.get("gpu") != cls:
+            raise SystemExit(f"{tag}: the session ran on a {data.get('gpu')}, not this tune's {cls}")
         if errors := [f"round {r['round']} {r['arm']}: {r['error']}" for r in rows if "error" in r]:
             raise SystemExit(f"{tag}: arms failed: {errors}")
         return rows

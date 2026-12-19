@@ -193,8 +193,8 @@ def test_the_draft_ab_candidates_and_rerun(qwen4, tmp_path, monkeypatch, capsys)
     k, v = sessions
     assert k[0] == {"name": "base", "engine": "holon", "lock": str(written), "ctx": 4096,
                     "flags": f"--auto --host-memory {1 << 30}"}
-    assert k[1] == {"name": "ref", "engine": "holon", "lock": str(ref), "flags": "--auto", "ctx": 33792,
-                    "python": "frozen/python"}
+    assert k[1] == {"name": "ref", "engine": "holon", "lock": str(ref), "flags": f"--auto --host-memory {1 << 30}",
+                    "ctx": 33792, "python": "frozen/python"}
     assert k[2]["flags"] == f"--auto --max-draft-tokens 3 --plugin-options spec.k=3 --host-memory {1 << 30}"
     assert v[0]["flags"] == k[2]["flags"]
     assert v[3]["flags"] == (f"--auto --max-draft-tokens 3 --plugin-options spec.k=3 mtp.vocab={sha} "
@@ -204,6 +204,12 @@ def test_the_draft_ab_candidates_and_rerun(qwen4, tmp_path, monkeypatch, capsys)
     record, _ = _draft_ab(argparse.Namespace(**vars(a) | {"prefill_ref": None, "spec_k": ["none"]}), lock, config)
     assert [r[2] for r in runs] == [["base", f"vocab-{sha}-1", f"vocab-{sha}-1000"]]
     assert record["prefill_ref"] == {"lock": "base", "tree": "tree of None"} and "k" not in record
+    # A derived host budget (no --host-memory): every arm gets the same one; the session's files write it as "auto".
+    _draft_ab(argparse.Namespace(**vars(a) | {"given": {}, "spec_k": ["none"], "ab_out": tmp_path / "auto"}), lock,
+              config)
+    assert {x["flags"].split("--host-memory ")[1] for x in sessions[-1]} == {str(1 << 30)}
+    files = "".join(f.read_text() for f in (tmp_path / "auto").glob("*.json"))
+    assert str(1 << 30) not in files and "--host-memory auto" in files
     # A reference lock of another build: its arm loads that build, from the hub cache at its history's revision.
     hub = tmp_path / "hub" / "models--org--tiny"
     (hub / "blobs").mkdir(parents=True)
