@@ -52,17 +52,23 @@ def std():
 
 PARAMS = [SamplingParams(temperature=0.7), SamplingParams(top_k=5), SamplingParams(top_p=0.8),
           SamplingParams(temperature=1.3, min_p=0.1), SamplingParams(temperature=0.9, top_k=12, top_p=0.9, min_p=0.02)]
+# Distinct fp32 logits (the next float up) whose probabilities round equal: top-k keeps the larger, as the oracle does.
+EDGES = [(SamplingParams(top_k=1), [-1.0] * 3 + [0.25] + [-1.0] * 3 + [float(np.nextafter(np.float32(0.25), 1))]),
+         (SamplingParams(top_k=3), [2.0, 1.5, 0.1, float(np.nextafter(np.float32(0.1), 1)), -3.0, -3.0])]
 
 
-@pytest.mark.parametrize("params", PARAMS, ids=lambda p: f"T{p.temperature}k{p.top_k}p{p.top_p}m{p.min_p}")
-def test_draws_follow_the_oracle(std, params):
+@pytest.mark.parametrize("params, logits", [(p, None) for p in PARAMS] + EDGES,
+                         ids=[f"T{p.temperature}k{p.top_k}p{p.top_p}m{p.min_p}" + ("-tie" if x else "")
+                              for p, x in [(p, None) for p in PARAMS] + EDGES])
+def test_draws_follow_the_oracle(std, params, logits):
     plugin, ref = std
-    logits = torch.randn(V, generator=torch.Generator().manual_seed(0)) * 2
+    logits = torch.randn(V, generator=torch.Generator().manual_seed(0)) * 2 if logits is None else torch.tensor(logits)
+    v = len(logits)
     sampler = plugin.sampler(1, torch.device("cpu"))
     sampler.admit(0, dataclasses.replace(params, seed=1234))
     n = 100_000
-    tokens = sampler.sample(logits.expand(n, V).contiguous(), _ctx([0] * n, np.arange(n))).tokens
-    freq = torch.bincount(tokens, minlength=V).double() / n
+    tokens = sampler.sample(logits.expand(n, v).contiguous(), _ctx([0] * n, np.arange(n))).tokens
+    freq = torch.bincount(tokens, minlength=v).double() / n
     p = ref.probs(logits, params)
     assert (freq[p == 0] == 0).all()                       # filtered tokens are never drawn
     assert 0.5 * (freq - p).abs().sum() < 0.02             # total variation (expected ≈ 0.01 at this n)
@@ -237,8 +243,8 @@ def test_a_sampled_row_is_the_same_alone_and_in_a_chunk(std, device, vocab):
 def test_a_verify_tails_sampler_peaks_at_a_few_rows(std):
     """A verify of 4 sequences at width 8 over a 202K vocabulary, every row filtered: the law (the verifier's p) and,
     beside it, the plain draw's own softmax take two logits-sized buffers, plus a 4-row chunk's sort and its
-    temporaries. Chunks of 16 rows, and a vocabulary-wide one-hot kept for the greedy rows, held ≈ 0.2 GB in each graphed verify
-    tail's pool: 0.2 GiB of a 24 GB card's KV with a drafter (docs/dev/v1-muse-glimmer.md)."""
+    temporaries. Chunks of 16 rows, and a vocabulary-wide one-hot kept for the greedy rows, held ≈ 0.2 GB in each
+    graphed verify tail's pool: 0.2 GiB of a 24 GB card's KV with a drafter (docs/dev/v1-muse-glimmer.md)."""
     plugin, _ = std
     n, vocab = 32, 202_048
     s = plugin.sampler(4, torch.device("cuda"))

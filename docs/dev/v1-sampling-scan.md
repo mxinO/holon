@@ -99,7 +99,8 @@ top-p's remaining cost. The candidates are:
   It would be ≈ 150 lines of Triton in std, which reopens §3's placement question (a sampler build context, an ABI
   minor).
 - D2 is also where a verify tail's sort temporaries go (§6: they set the tail's graph pool), and where two §6
-  follow-ups fold in: a row-parallel softmax of our own, and the verifier drawing from the p it already holds.
+  follow-ups fold in: a row-parallel softmax of our own, and the verifier drawing from the p it already holds
+  (keeping a filtered row's sorted-order draw).
 - Considered and rejected: Gumbel-max (an exponential race, `argmax(log q − log E)`). It needs no scan and no sort,
   but it draws V uniforms a row where design §7 draws one counter-based uniform a row, a change of the sampling
   contract for little gain once the scan is ≈ 10 µs. The RTX 4090's breakdown at k 3, 4 rows, puts top-p's radix sort
@@ -216,7 +217,7 @@ weights and its own KV; this was the largest part.
   shared its steps (both draws exact, so losslessness held). In a filtered step a plain row now sorts by its index
   instead of its logits: its order is the identity, its softmax and draw are a plain step's, bit for bit, and no other
   pass runs; no new graph variant. The cost is two passes over each chunk (the sort's keys, and the plain rows' logits
-  back in place of the sorted ones). (The next item sorts probabilities instead of logits.) Graph-replayed `sample` of
+  back in place of the sorted ones). (The next item gathers the probabilities in that order.) Graph-replayed `sample` of
   64 filtered rows of 151,936 on the A5000: 4.79 ms with 16-row chunks (bb22638d), 5.57 ms with 4-row chunks, 6.64 ms
   with a second softmax and draw for the plain rows (622ab3ba; +2.7% TPOT on Qwen3-8B decode at batch 64, +2.0% at 32,
   +0.2% at 8), 6.02 ms with the index sort, 5.24 ms with it in place and the decode chunk below;
@@ -234,20 +235,31 @@ weights and its own KV; this was the largest part.
   makes its decode chunk (8–16 rows) the pool's peak, not its verify tail; every drafter lock runs at 4 today;
 - one softmax a step: `distribution` and `sample` take the step's softmax in vocabulary order in one call (torch's
   softmax runs one CTA per row, so the 4-row chunks' softmax was most of their cost), and chunk only the filter: the
-  sort, now of the probabilities (`_filter`: a filtered row's top-k, then top-p as `c − q > top_p · c[−1]` over the
-  top-k mass not yet renormalized, then min-p; any other row sorts by its index and keeps its softmax), the scans and
-  the draw. Graph-replayed on the A5000, bb22638d / the previous commit / this one: a verify tail of 4 × 8 rows of
-  202,048 (`distribution` kept, then `sample`) filtered 6.69 / 8.60 / 7.12 ms, plain 1.12 / 1.75 / 1.10 ms; decode
-  `sample` of 64 rows of 151,936 filtered 4.78 / 5.24 / 4.73 ms, plain 0.83 / 0.85 / 0.76 ms. Bits against the previous
-  commit (the 192 cases): greedy and plain rows the same tokens and laws, beside filtered rows too; filtered rows the
-  same tokens (1,200 of 1,200), their laws within 5 ulps, no token gaining or losing mass. The trade: `sample` holds its
-  own [R, V] softmax beside the verifier's p, so a verify tail's pool grows by about a logits buffer: Muse Glimmer +
-  DFlash2 112 → 152 MiB (budget 5.314 → 5.280 GiB, about 1K tokens), Qwen3.8-27B + DFlash2 128 → 168 MiB (2.756 → 2.723
-  GiB), the RTX 4090's projected margin +0.19 → ≈ +0.155 GiB; chosen for the default path's speed (T 1 verify, filtered
-  decode at bb22638d's speed). Follow-up (D2): the verifier calls `distribution` and `sample` apart, so `sample` cannot
-  reuse p; drawing the plain token from p would bring the pool back near 112 MiB, but it needs a Sampler protocol method
-  (the core API: e.g. the law and the step's draws from one call), as a std-only draw from p in vocabulary order would
-  leave the sorted-order draw that plain decoding takes.
+  sort (`_filter`: a filtered row sorted by its raw logits, its probabilities gathered in that order; top-k, then top-p
+  as `c − q > top_p · c[−1]` over the top-k mass not yet renormalized, then min-p; any other row sorts by its index and
+  keeps its softmax), the scans and the draw. The sort is of the logits, not the probabilities: distinct logits whose
+  probabilities round equal would tie, and the tie broke by token id, so top-k kept the lower id where the reference
+  keeps the larger logit (bf16 logits over 152K at T ≳ 1e5, or fp32 logits a probability ulp apart; both cases are in
+  `test_draws_follow_the_oracle`). For T > 0 the raw order is the scaled one's, and where the division merges two values
+  it is the reference's. Against sorting the probabilities (the 192 cases below): every token and law the same bits;
+  graph-replayed filtered `sample` of 64 × 151,936 4.73 → 4.84 ms and the filtered verify tail 7.12 → 7.35 ms (the
+  gather of q in logit order); the same graph pool (Muse Glimmer + DFlash2: 152 MiB). Graph-replayed on the A5000,
+  bb22638d / d8188600 / 647dd4dc (the probabilities sorted): a verify tail of 4 × 8 rows of 202,048 (`distribution`
+  kept, then `sample`) filtered 6.69 / 8.60 / 7.12 ms, plain 1.12 / 1.75 / 1.10 ms; decode `sample` of 64 rows of
+  151,936 filtered 4.78 / 5.24 / 4.73 ms, plain 0.83 / 0.85 / 0.76 ms. Bits of 647dd4dc against d8188600 (the 192
+  cases): greedy and plain rows the same tokens and laws, beside filtered rows too; filtered rows the same tokens (1,200
+  of 1,200), their laws within 5 ulps, no token gaining or losing mass. Outside those cases, thresholds set at an fp32
+  knife-edge (top-p at a cumulative sum, min-p at a ratio, ±1 ulp) can flip one token's membership: 446 of 2,000 such
+  constructed rows, none in random ones; neither matches the double reference there, and 647dd4dc is closer (top-p 216
+  of 1,200 rows off it, against 316; min-p 195 of 400, against 214). The trade: `sample` holds its own [R, V] softmax
+  beside the verifier's p, so a verify tail's pool grows by about a logits buffer: Muse Glimmer + DFlash2 112 → 152 MiB
+  (budget 5.314 → 5.280 GiB, about 1K tokens), Qwen3.8-27B + DFlash2 128 → 168 MiB (2.756 → 2.723 GiB), the RTX 4090's
+  projected margin +0.19 → ≈ +0.155 GiB; chosen for the default path's speed (T 1 verify, filtered decode at bb22638d's
+  speed). Follow-up (D2): the verifier calls `distribution` and `sample` apart, so `sample` cannot reuse p; drawing the
+  plain token from p would bring the pool back near 112 MiB, but it needs a Sampler protocol method (the core API: e.g.
+  the law and the step's draws from one call), as a std-only draw from p in vocabulary order would leave the
+  sorted-order draw a filtered row takes without a drafter (an unfiltered row already draws p's vocabulary order, bit
+  for bit).
 
 So greedy, plain and filtered rows are each the same bits (token and law) alone, in any chunk, beside rows of any
 other kind and run to run.
