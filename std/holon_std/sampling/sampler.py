@@ -7,9 +7,12 @@ there is no generator state, and the step is capturable in a graph. Semantics: `
 Resolution: the uniform has 24 bits and the CDF is an fp32 cumulative sum, so tokens are drawn with their oracle
 probability up to about 1e-7 absolute (one fp32 step of the running sum); rarer tokens may be over- or under-drawn.
 
-Sampled rows are drawn `ROWS` rows at a time: a filtered row's sort, its softmax and its cumulative sum are per row,
-so the draws are the whole batch's, bit for bit, and the step's peak holds a chunk's vocabulary-wide temporaries, not
-every row's (a 4-row verify of 64 sequences over a 248K vocabulary sorts 256 rows: ≈ 0.75 GB of keys and indices).
+Sampled rows are drawn a chunk at a time, about `ELEMENTS` logits a chunk (4 rows of a 152K–248K vocabulary; a
+drafter's narrow rows all at once). A filtered row's sort, its softmax, its cumulative sum and the total that
+renormalizes it are per row (the total is the row scan's last sum: torch's `sum` rounds by the call's row count), so
+the draws and the laws are the whole batch's, bit for bit, and the step's peak holds a chunk's vocabulary-wide
+temporaries, not every row's (a 4-row verify of 64 sequences over a 248K vocabulary sorts 256 rows: ≈ 0.75 GB of keys
+and indices; 16 rows a chunk held ≈ 0.2 GB of a verify tail's graph pool on a 24 GB card).
 """
 from __future__ import annotations
 
@@ -20,7 +23,13 @@ import torch
 from holon.api import SampleOut, SamplingParams
 
 _M32 = 0xFFFFFFFF
-ROWS = 16                      # sampled rows per chunk (vocabulary-wide temporaries)
+ELEMENTS = 1_000_000            # logits per chunk of sampled rows (each vocabulary-wide temporary ≈ 4 MB)
+ALIGN = 4                       # rows: a chunk's slice of a per-row fp32 vector starts 16-byte aligned (`kernel.draw`)
+
+
+def _chunk(width: int) -> int:
+    """Sampled rows per chunk at a row width: `ELEMENTS` logits, in whole multiples of `ALIGN` rows."""
+    return max(ALIGN, ELEMENTS // width // ALIGN * ALIGN)
 
 
 def _mix32(x: torch.Tensor) -> torch.Tensor:
@@ -112,20 +121,21 @@ class Sampler:
         plan, dev = ctx.batch.plan, ctx.batch.dev
         slots = plan.slots[plan.n_logits > 0]
         rows = dev.slots[dev.logits_rows if rows is None else dev.logits_rows[rows]]
-        greedy = torch.zeros_like(logits).scatter_(-1, logits.argmax(-1, keepdim=True), 1.0)
+        out = torch.zeros_like(logits)
         if self._greedy[slots].all():
-            return greedy
+            return out.scatter_(-1, logits.argmax(-1, keepdim=True), 1.0)
         filtered = self._filtered[slots].any()
-        out = torch.empty_like(logits)
-        for a in range(0, len(logits), ROWS):           # (a chunk of rows at a time: the same rows, bit for bit)
-            r = rows[a:a + ROWS]
+        n = _chunk(logits.shape[-1])
+        for a in range(0, len(logits), n):              # (a chunk of rows at a time: the same rows, bit for bit)
+            r = rows[a:a + n]
             t = self.temperature[r]
-            x = logits[a:a + ROWS] / torch.where(t == 0, 1.0, t)[:, None]
+            x = logits[a:a + n] / torch.where(t == 0, 1.0, t)[:, None]
             q, order = _distribution(x, *((self.top_k[r], self.top_p[r], self.min_p[r]) if filtered else
                                           (None, None, None)), self._cumsum)
             if order is not None:                       # filters drop mass: renormalize what is left
-                q = torch.zeros_like(q).scatter_(-1, order, q / q.sum(-1, keepdim=True))
-            out[a:a + ROWS] = torch.where((t == 0)[:, None], greedy[a:a + ROWS], q)
+                q = out[a:a + n].scatter_(-1, order, q / self._cumsum(q)[:, -1:])
+            greedy = torch.zeros_like(q).scatter_(-1, logits[a:a + n].argmax(-1, keepdim=True), 1.0)
+            out[a:a + n] = torch.where((t == 0)[:, None], greedy, q)
         return out
 
     def uniform(self, ctx, stream: int = 0) -> torch.Tensor:
@@ -152,14 +162,15 @@ class Sampler:
             filtered = self._filtered[slots].any()
             u = uniform(self.seed[rows], dev.positions[dev.logits_index].long() + 1)   # at the token being drawn
             drawn = torch.empty_like(tokens)
-            for a in range(0, len(logits), ROWS):       # (a chunk of rows at a time: the same draws, bit for bit)
-                r = rows[a:a + ROWS]
+            n = _chunk(logits.shape[-1])
+            for a in range(0, len(logits), n):          # (a chunk of rows at a time: the same draws, bit for bit)
+                r = rows[a:a + n]
                 t = self.temperature[r]
-                x = logits[a:a + ROWS] / torch.where(t == 0, 1.0, t)[:, None]
+                x = logits[a:a + n] / torch.where(t == 0, 1.0, t)[:, None]
                 q, order = _distribution(x, *((self.top_k[r], self.top_p[r], self.min_p[r]) if filtered else
                                               (None, None, None)), self._cumsum)
-                d = self._draw(q, u[a:a + ROWS])
-                drawn[a:a + ROWS] = d if order is None else order.gather(-1, d[:, None])[:, 0]
+                d = self._draw(q, u[a:a + n])
+                drawn[a:a + n] = d if order is None else order.gather(-1, d[:, None])[:, 0]
             t = self.temperature[rows]
             tokens = torch.where(t == 0, tokens, drawn)
         k = int(self._logprobs[slots].max())

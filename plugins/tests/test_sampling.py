@@ -116,18 +116,19 @@ def test_inverse_cdf_matches_the_oracle_cdf_at_full_vocabulary(device):
 
 
 def test_rows_are_drawn_a_chunk_at_a_time_bitwise(std, monkeypatch):
-    """Sampled rows go `ROWS` at a time (a vocabulary-wide sort per chunk, not per step): the draws and the laws are
+    """Sampled rows go a chunk at a time (a vocabulary-wide sort per chunk, not per step): the draws and the laws are
     the whole batch's, bit for bit, for every mix of greedy, plain and filtered rows."""
     from holon_std.sampling import sampler as module
     plugin, _ = std
-    n = 3 * module.ROWS + 5
+    monkeypatch.setattr(module, "ELEMENTS", module.ALIGN * V)                   # chunks of 4 rows
+    n = 3 * module._chunk(V) + 5
     logits = torch.randn(n, V, generator=torch.Generator().manual_seed(4)) * 2
     s = plugin.sampler(len(PARAMS) + 1, torch.device("cpu"))
     for slot, params in enumerate(PARAMS + [SamplingParams(temperature=0.0)]):
         s.admit(slot, dataclasses.replace(params, seed=slot))
     ctx = _ctx([i % (len(PARAMS) + 1) for i in range(n)], np.arange(n) + 3)
     chunked = s.sample(logits, ctx).tokens, s.distribution(logits, ctx)
-    monkeypatch.setattr(module, "ROWS", n)
+    monkeypatch.setattr(module, "ELEMENTS", 2 * n * V)
     whole = s.sample(logits, ctx).tokens, s.distribution(logits, ctx)
     assert torch.equal(chunked[0], whole[0]) and torch.equal(chunked[1], whole[1])
 
@@ -159,15 +160,15 @@ def test_a_wide_filtered_step_peaks_at_a_chunk(std):
 @GPU
 @pytest.mark.parametrize("vocab", [248_320, 202_048, 1_000])
 def test_a_row_scans_and_draws_alone_as_in_a_chunk(std, vocab):
-    """A row's CDF on CUDA is the same bits alone (twice), in chunks of 2, 4 and `ROWS`, and within 1e-6 of float64
-    everywhere; the fused draw picks what `draw` picks on it; its draws alone are its draws as a step's last,
-    one-row chunk (`ROWS` + 1 rows). Torch scanned a lone row with CUB's look-back, whose fp32 order follows the
+    """A row's CDF on CUDA is the same bits alone (twice), in chunks of 2, 4 and a chunk's rows, and within 1e-6 of
+    float64 everywhere; the fused draw picks what `draw` picks on it; its draws alone are its draws as a step's last,
+    one-row chunk (a chunk's rows + 1). Torch scanned a lone row with CUB's look-back, whose fp32 order follows the
     CTAs' timing: a one-row step's draws were not reproducible (docs/dev/v1-sampling-scan.md §1). Also the guard
     of the scan's tiling across Triton versions."""
     from holon_std.sampling import kernel
     from holon_std.sampling import sampler as module
     plugin, _ = std
-    n = module.ROWS
+    n = module._chunk(vocab)
     logits = torch.randn(n + 1, vocab, device="cuda", generator=torch.Generator("cuda").manual_seed(5)) * 3
     q = logits.softmax(-1)
     for rows in (2, 4, n):
@@ -197,6 +198,61 @@ def test_a_row_scans_and_draws_alone_as_in_a_chunk(std, vocab):
     for p in range(1, 301):
         step = sample(list(range(n + 1)), p)
         assert sample([0], p) == step[:1] and sample([n], p) == step[n:], p
+
+
+@pytest.mark.l0
+@GPU
+@pytest.mark.parametrize("vocab", [248_320, 202_048])
+def test_a_filtered_law_is_the_same_alone_and_in_a_chunk(std, vocab):
+    """A filtered row's law (top-k, top-p, min-p: renormalized after the drop) is the same bits alone and in any step
+    around it: the total that renormalizes it is the row scan's, where torch's `sum` rounded by the call's row count
+    (an ulp apart between a 4-, 8- and 16-row call at 202,048 columns)."""
+    from holon_std.sampling import sampler as module
+    plugin, _ = std
+    n = 2 * module._chunk(vocab) + 3
+    logits = torch.randn(n, vocab, device="cuda", generator=torch.Generator("cuda").manual_seed(8)) * 3
+    filters = [SamplingParams(temperature=1.0, top_p=0.95, top_k=64), SamplingParams(temperature=0.7, top_p=0.9),
+               SamplingParams(temperature=1.3, min_p=0.05), SamplingParams(temperature=1.0, top_k=1_000)]
+    s = plugin.sampler(len(filters), torch.device("cuda"))
+    for slot, params in enumerate(filters):
+        s.admit(slot, dataclasses.replace(params, seed=slot))
+
+    def law(rows: list[int]) -> torch.Tensor:
+        ctx = _ctx([r % len(filters) for r in rows], [9] * len(rows))
+        ctx.batch.dev = _Dev(*(t.cuda() for t in dataclasses.astuple(ctx.batch.dev)))
+        return s.distribution(logits[rows], ctx)
+    step = law(list(range(n)))
+    for rows in ([0], [n - 1], list(range(5)), list(range(n - 8, n))):
+        assert torch.equal(law(rows), step[rows]), rows
+
+
+@GPU
+def test_a_verify_tails_sampler_peaks_at_a_few_rows(std):
+    """A verify of 4 sequences at width 8 over a 202K vocabulary, every row filtered: the law (the verifier's p) and,
+    beside it, the plain draw take about one more logits-sized buffer, a 4-row chunk's sort and its temporaries.
+    Chunks of 16 rows, and a vocabulary-wide one-hot kept for the greedy rows, held ≈ 0.2 GB in each graphed verify
+    tail's pool: 0.2 GiB of a 24 GB card's KV with a drafter (docs/dev/v1-muse-glimmer.md)."""
+    plugin, _ = std
+    n, vocab = 32, 202_048
+    s = plugin.sampler(4, torch.device("cuda"))
+    for slot in range(4):
+        s.admit(slot, SamplingParams(temperature=1.0, top_p=0.95, top_k=64, seed=slot))
+    ctx = _ctx([i // 8 for i in range(n)], np.arange(n) + 1)
+    ctx.batch.dev = _Dev(*(t.cuda() for t in dataclasses.astuple(ctx.batch.dev)))
+    logits = torch.randn(n, vocab, device="cuda")
+
+    def verify_like() -> None:
+        p = s.distribution(logits, ctx)
+        s.sample(logits, ctx)
+        del p
+    verify_like()                                    # (warm: the allocator's blocks, the kernels)
+    torch.cuda.synchronize()
+    torch.cuda.reset_peak_memory_stats()
+    base = torch.cuda.memory_allocated()
+    verify_like()
+    torch.cuda.synchronize()
+    past = torch.cuda.max_memory_allocated() - base
+    assert past < 4 * n * vocab * 4, past           # p and a chunk's sort: < 104 MB (16-row chunks: ≈ 0.25 GB)
 
 
 @pytest.mark.l0

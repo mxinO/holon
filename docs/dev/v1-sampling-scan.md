@@ -24,7 +24,8 @@ inclusive prefix or the aggregates of several predecessors, whichever is publish
 association follows the CTAs' timing. Of 400 one-row cumsums of a 248,320-wide softmax, 400 were bitwise distinct
 (up to 2.4e-7). One-row draws and the same row drawn beside another differed at 32 of 1,000 positions. Two or more rows
 take torch's per-row kernel, which is deterministic. Any one-row chunk took CUB, including the last chunk of a step
-whose sampled rows are 1 modulo `ROWS` (17 decode rows; a verify of 11 sequences at width 3). Greedy never scans.
+whose sampled rows were 1 modulo the then 16-row chunk (17 decode rows; a verify of 11 sequences at width 3). Greedy
+never scans.
 Top-p 0.9 draws among a few large probabilities, where an ulp rarely crosses a boundary. Overlap changes only the
 GPU's timing. In the repro (one sequence, verify widths of 2 to 5 rows) only a k 0 pass sampled a lone row, so every
 divergence followed one.
@@ -110,9 +111,9 @@ first Triton in std; design §7's sampler bullet records why. This follows `draf
 glue kernels (`plugins/holon_plugins/drafters/mtp/kernel.py`). A kernel-slot binding would need the sampler slot to
 take a build context (`Plugin.sampler(max_seqs, device)` takes none): a core and ABI change for one kernel. Core
 stays untouched. Its compile keys are V, a model constant, and dflash's candidate width K (dflash's
-`distribution` over [R, K] rows). Its q and u are always fresh tensors or `ROWS`-row slices of them, so they are
-16-byte aligned (an error otherwise: alignment is a Triton specialization key), and the row count sets only the
-grid. The start's warm steps and graph tails run the sampled and filtered
+`distribution` over [R, K] rows). Its q and u are always fresh tensors or chunk slices of them (whole multiples of
+`ALIGN`, 4 rows: §6), so they are 16-byte aligned (an error otherwise: alignment is a Triton specialization key), and
+the row count sets only the grid. The start's warm steps and graph tails run the sampled and filtered
 variants, so it compiles there, dflash's filtered tail too (`docs/dev/v1-first-use-jit.md`). The rejection
 verifier's residual cumsum (over [R·w, V], unchunked, ≈ 0.4 ms) and dflash's own are out of scope, because units do
 not import each other. They could draw through the sampler later: that is the remaining sampled-verify gap under
@@ -122,12 +123,12 @@ but its bits would again depend on which kernel torch picks for a row count, the
 ## 4. Tests (lean)
 
 - **Alone equals in a chunk (GPU).** At 248,320 (a partial last tile), 202,048 and 1,000 (one tile) columns:
-  - a row's CDF bits alone, called twice, equal the same row's in chunks of 2, 4 and `ROWS`;
+  - a row's CDF bits alone, called twice, equal the same row's in chunks of 2, 4 and a chunk's rows;
   - every position is within 1e-6 of `q.double().cumsum` (the prototype's worst: 1.4e-7);
   - the fused draw equals the torch rule on the same scan, for 20 uniform vectors and for an all-zero row, a NaN
     row and a one-token row drawn at u = 1 (every fallback);
   - at 300 positions, row 0's draws alone equal its draws in a full chunk, and the last row's draws equal its
-    draws as a `ROWS + 1`-row step's one-row last chunk.
+    draws as a step's one-row last chunk (a chunk's rows + 1).
 
   This fails before the fix and guards the tiling across Triton upgrades. Graph capture adds nothing that test can
   catch (no atomics, no timing), so there is no graph test.
@@ -190,3 +191,32 @@ Qwen3-8B traces are bitwise equal, and the replay finds no flip in any of its sa
 build there from flags alone (`propagate` takes engine settings from flags, so their q8_0 KV and table do not
 apply). The `std.sampling` pin outdates all 35 newest locks; the coordinator's shared round relocks them on their
 classes, with L2 verdicts where a trace moves.
+
+## 6. Chunks by element budget (follow-up, mxinO/sampler-chunks)
+
+**Why.** A drafter's graphed verify tail keeps its peak in the graph pool for good. Muse Glimmer UD-Q4_K_XL + DFlash2
+on the RTX A5000 (4 sequences at width 8, 32 rows of 202,048): the filtered tail's pool peaked at 268 MiB, of which
+the 16-row chunk's sort (keys, int64 indices, CUB's temporaries) was ≈ 200 MiB and `distribution`'s vocabulary-wide
+one-hot for greedy rows another 25 MiB beside its output. The drafter cost the target's KV 0.37 GiB more than its
+weights and its own KV; this was the largest part.
+
+**What.** `sampler.py`:
+- a chunk is `ELEMENTS` (1,000,000) logits in whole multiples of `ALIGN` (4) rows: 4 rows at 152K–248K columns,
+  every row at once for a drafter's narrow [R·E·K, K] laws; 4-row multiples keep `kernel.draw`'s u slices aligned;
+- `distribution` builds the greedy one-hot per chunk, into its output;
+- a filtered row is renormalized by its row scan's last sum (`kernel.cumsum` on CUDA), not torch's `sum`, whose
+  association depends on the call's row count: at 202,048 columns a 4-, 8- and 16-row call give the same row sums
+  1.2e-7 apart. The law of a filtered row is now the same bits alone and in any chunk, as its draw already was.
+
+**Bits.** Against the previous commit (A5000, 128 cases: 1–40 rows, 16 to 248,320 columns, mixes of greedy, plain
+and filtered rows, bf16-rounded logits): every `sample` token is the same (draws do not renormalize; the sort, the
+softmax and the scan are row-count invariant), and so are the laws of greedy rows and of steps with no filtered row.
+In a step with a filtered row every sampled row takes the filtered path, and its law's total moves from torch's `sum`
+to the scan's: 1,224 of 1,664 such rows bitwise, the rest within 3.8e-7 relative (an ulp or two), as the old code
+already varied between an 8-row and a 16-row chunk. Filtered laws are now bitwise alone, in any chunk and run to run.
+Engines (Muse Glimmer and Qwen3.8-27B with DFlash2, 4 prompts at once at greedy, T 1, T 1 top-p 0.95 top-k 64 and
+T 0.7 min-p 0.05): the same tokens, spec counters and drafts; the drafter's published laws move by those ulps.
+
+**Tests.** `test_a_filtered_law_is_the_same_alone_and_in_a_chunk` (fails before: the 16-row `sum`) and
+`test_a_verify_tails_sampler_peaks_at_a_few_rows` (32 × 202,048 filtered, law and draw: 247 MB before, 75 MB after; the bound 104 MB).
+
