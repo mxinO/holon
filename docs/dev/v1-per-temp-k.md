@@ -1,7 +1,8 @@
 # v1 — Per-temperature fixed k: the draft count of requests at temperature 1
 
-Status: **design rev 2** (2026-12-19), after the reviewer's rounds 1–2 and the coordinator's rulings (§7). §4's bars,
-method and validity rules are fixed here, before any measurement; §5's predictions likewise.
+Status: **measured; does not ship from this round** (2026-12-19). B1 and B3 pass; B2 fails as pre-registered on its
+layout half (§8). The design (rev 2) is unchanged below: §4's bars, method and validity rules and §5's predictions were
+fixed before any measurement, and every tap ran from this note's commit.
 
 **Why.** Bundle D measured Qwen4-35B-A3B (UD-Q4_K_XL, MTP drafter) on the RTX 4090's lock with direct taps over full
 spans, priced with that card's c(w) and sampler cost:
@@ -259,3 +260,42 @@ top-p), then a class for them only where the data clears a bar of its own.
   geomean; m3 the bootstrap is span-clustered, B3's false-fail odds re-derived (§4); m4 the c₀ rescale trigger is
   fixed before k* is chosen, for k = 1 and 2; n1 G2 asserts both requests run on every hot step; n2 d_k's noise is
   reported beside the 0.5% trigger.
+
+## 8. Results and verdict
+
+Measured from this note's commit on the A5000 (taps, text-only checks) and the RTX 4090 (its c(w) and sampler cost
+δ, its layouts; clocks steady before, between and after). Every validity check passed: V1 text identical across k in
+every set (T1-A 36/36, T1-B, T1-C and P1 72/72 each), V2 no draft-less step, V3 and V4.
+- **c₀ check, before k\*.** d₁ = +0.0015, d₂ = −0.0055 [−0.022, 0.005]: |d₂| > 0.005, so the read is rescaled
+  as pre-registered (the trigger sits inside its own noise). The unscaled read picks the same k.
+- **k\* = 2** on T1-A: k = 1 ×1.037 [0.993, 1.075], k = 2 ×1.056 [1.040, 1.070].
+- **B1: pass.** T1-B (two held-out seeds, 72 paths), k = 2 over 3: ×1.054 [1.038, 1.067] ≥ 1.030; 1K ×1.071, 4K
+  ×1.040, 32K ×1.052; each seed alone ×1.054 and ×1.055.
+- **B3: pass.** P1 (top-p 0.9, 2 seeds, 72 paths): ×1.032 [1.016, 1.046] against a floor of 0.99; every context
+  ≥ 0.970 (1K ×1.055, 4K ×1.008, 32K ×1.035).
+- **B2: fails as pre-registered.**
+  - The text half passes: G2's mixed taps are identical on 12 of 12 spans.
+  - The layout half fails. `spec.k=3` captures width 4 and serves 17,268 expert-cache slots; `spec.k=3;t1=2`
+    captures widths 3 and 4 and serves 17,156. The 112-slot gap (0.65% of the cache, about 110 MiB) is paid by
+    every request, those below T = 1 included. The bar was ≤ 16.
+- **Verdict:** B2 fails, so the item does not ship from this round (coordinator); this commit is its record.
+
+**What the 112 slots are.** Between the two starts only the free read moves (18.75 → 18.64 GiB); the priced peak is
+0.64 GiB in both. That is the width-3 graphs' exec memory, which the driver keeps from the profile's captures and
+reuses for the start's (docs/dev/v1-graph-mem.md D1, S3: about 12 KiB a node). The graph pool is shared (its cost is
+a max, inside the peak), step buffers live in the executor or the pool, and the activation peak is the widest row's
+in both starts. An extra width therefore costs one exec per graph it adds. Where it lands: the start prices its
+graphs into the peak and the ledger sizes pools from what is left. Fill pools (the expert cache) grow only past
+paged state's floor, and paged state takes the rest. So an offload card loses expert slots, as here; on a dense
+model, or a MoE whose experts all fit, the same memory comes out of paged KV, and under `clamp_context` out of the
+context served where KV binds.
+
+**Where the T = 1 gain comes from** (a diagnostic: an nsys phase split on the A5000, T = 1, 1K, two spans; tracing
+inflates absolute times). Of the pass-time gap between k = 3 and k = 2, the narrower verify (width 3 against 4) is
+57%, the drafter step 40%, the rest 3%. Running k = 2's drafts in the width-4 graph keeps the drafter step's saving
+only, and predicts ×0.98–0.99 against k = 3 on the T1-A and T1-B taps: below k = 3, since k = 2 accepts fewer
+tokens a pass. So the gain needs its own width.
+
+**Lesson.** §4's layout bar borrowed D3's slot slack (16), and §5 predicted "one more width's pool, within 16 slots",
+without sizing a width's graphs. A pre-registered layout bar must be sized from a measured cost (one capture's held
+and exec memory on the card), not borrowed from a slack constant.
