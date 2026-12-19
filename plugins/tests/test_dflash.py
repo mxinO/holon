@@ -162,11 +162,12 @@ def test_the_startup_profile_runs_the_draft_block(quantized_draft, monkeypatch, 
     note, drafter = engine.ctx.shared_objects["drafters.dflash.memory"], engine.executor.drafter
     paged = [p for p in engine.ledger.pools.values() if p.tokens_per_unit and not p.host]
     own = [p for p in paged if p.name.startswith("state.dflash.")]
-    assert own and note.pools == own and note.target_per_token == sum(
-        p.unit_bytes / p.tokens_per_unit for p in paged if p not in own)
+    kv = sum(p.capacity * p.unit_bytes for p in own)
+    assert own and note.target_per_token == sum(p.unit_bytes / p.tokens_per_unit for p in paged if p not in own)
+    assert f"its KV {kv / 2**30:.2f} GiB" in note.line and "--max-draft-tokens 0" in note.line
     weights = sum(t.nbytes for t in drafter.model.state_dict().values())
     assert weights + drafter.features.nbytes <= note.held <= 1.1 * weights + drafter.features.nbytes + (64 << 20)
-    assert capfd.readouterr().err.count("holon: drafters.dflash:") == 1 and "--max-draft-tokens 0" in note.line
+    assert capfd.readouterr().err.count("holon: drafters.dflash:") == 1
     engine.close()
 
 
