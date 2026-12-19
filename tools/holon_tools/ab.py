@@ -50,11 +50,10 @@ FLOOR = 0.97                     # a candidate's MTP prefill, at least this shar
 TIE = 0.003
 SLACK = 16                       # expert slots
 RERUNS = 2
-# The figures `session` writes as `<n>` under a derived budget: sizes, `--host-memory`'s bytes, any byte count, any
-# decimal (GiB without a unit, e.g. the budget's own log line: "6.0 kept free (max 6 GiB, 5% of 62.7)"), and a number
-# that ends the text (`run.reason` cuts a reason at 300 characters, maybe inside a figure: "Short by 1").
-FIGURES = re.compile(r"(?i)(?<![\w.])\d[\d,]*(?:\.\d+)?(?=\s*(?:[KMGT]i?B|bytes?)\b)"
-                     r"|(?<=--host-memory[ =])\d+|\b\d{7,}\b|(?<![\w.])\d+\.\d+|(?<![\w.])\d[\d,.]*$")
+# The figures `session` writes as `<n>` under a derived budget: every number, so no log line, today's or a future one's,
+# keeps one the budget could be rebuilt from (e.g. the host fit's "H = 281168 tokens", or a figure `run.reason`'s cut at
+# 300 characters ends in); versions, exit codes and counts go too, which the arm's log keeps.
+FIGURES = re.compile(r"\d+(?:[.,]\d+)*")
 
 
 def flags(served: dict, config: EngineConfig, given: Iterable[str] = ()) -> str:

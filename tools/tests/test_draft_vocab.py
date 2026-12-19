@@ -238,8 +238,8 @@ def test_the_draft_ab_candidates_and_rerun(qwen4, tmp_path, monkeypatch, capsys)
     assert cli._spec_ks(argparse.Namespace(spec_k=[]), table) == [] and "per-rows table" in capsys.readouterr().out
     with pytest.raises(SystemExit, match="per-rows table"):
         cli._spec_ks(argparse.Namespace(spec_k=["3"]), table)
-    # A failed arm, in a rerun too, is named; under a derived budget its error's memory figures, which could rebuild
-    # it, are `<n>`; a process holding a context on the card runs none.
+    # A failed arm, in a rerun too, is named; under a derived budget every number in its error, any of which could
+    # rebuild the budget, is `<n>`; a process holding a context on the card runs none.
     def failing(cmd, error="out of memory"):
         run(cmd)
         out = cmd[cmd.index("--out") + 1]
@@ -247,20 +247,15 @@ def test_the_draft_ab_candidates_and_rerun(qwen4, tmp_path, monkeypatch, capsys)
         if "-r1-" in cmd[cmd.index("--name") + 1]:
             rows[0] = {"round": 0, "arm": rows[0]["arm"], "error": error}
         open(out, "w").write(json.dumps({"rows": rows}))
-    short = (f"OutOfUnits: host memory 1.000 GiB too small: x (0.500 GiB), 0.250 GiB left. Short by 0.3 GiB at least: "
-             f"free that much RAM, or --host-memory {(1 << 30) + 7} or more")
-    fit = "moe.ram_min: this host's RAM, 31.2 GiB, is below the model's minimum, 48 GiB (moe.ram_min)"
     for error, auto_host, said in (
-            ("out of memory", None, "out of memory"),
-            (short, 1 << 30, "OutOfUnits: host memory <n> GiB too small: x (<n> GiB), <n> GiB left. Short by <n> GiB "
-                             "at least: free that much RAM, or --host-memory <n> or more"),
-            (fit, 1 << 30, "moe.ram_min: this host's RAM, <n> GiB, is below the model's minimum, <n> GiB "
-                           "(moe.ram_min)"),
-            ("host memory: budget 17.7 GiB; 23.7 GiB available (meminfo), 6.0 kept free (max 6 GiB, 5% of 62.7)",
-             1 << 30, "host memory: budget <n> GiB; <n> GiB available (meminfo), <n> kept free (max <n> GiB, 5% of "
-                      "<n>)"),                                  # (a worker killed while pinning: its last line)
-            (short[:short.index("Short by") + 10], 1 << 30, "OutOfUnits: host memory <n> GiB too small: x (<n> GiB), "
-                                                             "<n> GiB left. Short by <n>")):   # (cut in a figure)
+            ("CUDA out of memory: 2.00 GiB", None, "CUDA out of memory: 2.00 GiB"),     # (a budget given: as it is)
+            (f"OutOfUnits: host memory 1.000 GiB too small: x (0.500 GiB), 0.250 GiB left. Short by 0.3 GiB at least: "
+             f"free that much RAM, or --host-memory {(1 << 30) + 7} or more", 1 << 30,
+             "OutOfUnits: host memory <n> GiB too small: x (<n> GiB), <n> GiB left. Short by <n> GiB at least: free "
+             "that much RAM, or --host-memory <n> or more"),
+            ("holon: host memory: H = 281168 tokens: budget left 3.21 GiB, used since the budget read 0.00 GiB, tier "
+             "reserve 1.00 GiB", 1 << 30, "holon: host memory: H = <n> tokens: budget left <n> GiB, used since the "
+                                          "budget read <n> GiB, tier reserve <n> GiB")):   # (unitless: H)
         runs.clear()
         with pytest.raises(SystemExit, match=r"tune-k-r1-0: arms failed: \[.round 0 k3: " + re.escape(said)):
             ab.session("tune-k", k, str(path), 0, "qwen4", 4096, tmp_path / "failed", run=lambda cmd, e=error: failing(
