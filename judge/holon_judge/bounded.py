@@ -20,6 +20,13 @@ the noise is that of two runs without the change. Planted bugs in prefix adoptio
 depth-1 token feed fail it (`planted`; tested in judge/tests/test_bounded.py and calibrated on Qwen3-8B in the
 evidence).
 
+Speculation vs plain decoding (`spec_vs_plain`) is judged twice, every run re-scored by the same reference. Which rows
+share a step changes the kernels' rounding class (rows per call), and speculation changes that mix as its requests
+advance unevenly; a model sensitive to rounding moves with the class alone. So: (1) the sensitive judgement, one
+sequence at a time, the speculating arms against plain decoding at one sequence (no batch mix on either side); (2)
+cross-slot coverage, the batched speculating arms against the worst plain batch class — one sequence, the engine's
+`max_seqs` (the baseline) and every session at once — per metric the loosest of their limits.
+
 The trace: sessions share a system prompt and every turn resends the whole history, generated tokens included, plus
 a new user chunk, so later turns hit the prefix cache (`tokens_saved`). Each turn is one wave of requests. For the
 checkpoint policies (`--policies`, docs/dev/v1-kv-tiers.md §6), late sessions start one or two waves after the first:
@@ -217,13 +224,28 @@ def divergence(reference, turns: list[Turn], sessions: int, k: int, starts: tupl
     return Divergence(Mean.of(kl, session), p50, p99, p50_se, p99_se, by_wave)
 
 
+def spec_vs_plain(max_seqs: int, sessions: int) -> tuple[dict, dict[str, dict], dict[str, tuple[str, ...]], dict]:
+    """The speculation judgements (module docstring) for an engine that speculates with `max_seqs`: the baseline,
+    the configurations, what each is judged against (`compare_configs`) and the reference's overrides (no drafts)."""
+    reference = {"max_draft_tokens": 0}
+    baseline = BASELINE | reference
+    spec = {"spec, prefix on, depth 1": {"prefix_cache": True, "overlap": True}, "spec, depth 0": dict(BASELINE)}
+    classes = {f"plain, {n} seq{'s' * (n > 1)}": baseline | {"max_seqs": n} for n in dict.fromkeys((1, sessions))
+               if n != max_seqs}
+    one = {f"{name}, 1 seq": c | {"max_seqs": 1} for name, c in spec.items()} if max_seqs > 1 else {}
+    against = ({name: () for name in classes} | {name: ("baseline", *classes) for name in spec}
+               | {name: ("plain, 1 seq",) for name in one})
+    return baseline, classes | spec | one, against, reference
+
+
 def compare_configs(build, configs: dict[str, dict], trace: Trace, k: int = 20, baseline: dict = BASELINE,
-                    reference: dict | None = None) -> dict:
+                    reference: dict | None = None, against: dict[str, tuple[str, ...]] | None = None) -> dict:
     """Run `trace` under the baseline and every configuration (EngineConfig overrides by name), without and with
     logprobs, re-score each run with the reference engine and judge it against the baseline. `build(**overrides)`
     returns an engine. Graphs vs eager: `baseline` with `cuda_graphs=False`, the configuration with it on.
     Speculation vs plain decoding: `baseline` and `reference` (more overrides of the reference engine) without
-    drafts."""
+    drafts. `against`: per configuration, the runs it is judged against instead (per metric the loosest of their
+    limits: the worst floor); none: a floor only, reported and not judged."""
     runs: dict[str, tuple[list[Turn], list[Turn], dict]] = {}
     for name, overrides in {"baseline": baseline, **configs}.items():
         engine = build(**overrides)
@@ -238,19 +260,26 @@ def compare_configs(build, configs: dict[str, dict], trace: Trace, k: int = 20, 
                      stats)
               for name, (plain, lp, stats) in runs.items()}
     _free(reference)
-    floor_a, floor_d, _ = scored["baseline"]
+    values = {name: {"top1": a.top1.value, "confident": a.confident.value, "kl_p50": d.p50, "kl_p99": d.p99}
+              for name, (a, d, _) in scored.items()}
     results = {}
     for name, (agree, div, stats) in scored.items():
-        checks = agree.checks(floor_a) | div.checks(floor_d)
-        values = {"top1": agree.top1.value, "confident": agree.confident.value, "kl_p50": div.p50, "kl_p99": div.p99}
-        failures = [f"{what} {values[what]:.4g} beyond {margin:.3g} of the baseline"
-                    for what, (ok, margin) in checks.items() if not ok]
+        floors = ("baseline",) if name == "baseline" else (against or {}).get(name, ("baseline",))
+        checks = {}                              # what -> (ok, margin, floor): the floor whose limit is loosest
+        for floor in floors:
+            for what, (ok, margin) in (agree.checks(scored[floor][0]) | div.checks(scored[floor][1])).items():
+                loose = margin - values[floor][what] if what in ("top1", "confident") else values[floor][what] + margin
+                if what not in checks or loose > checks[what][3]:
+                    checks[what] = (ok, margin, floor, loose)
+        failures = [f"{what} {values[name][what]:.4g} beyond {margin:.3g} of the {floor}"
+                    for what, (ok, margin, floor, _) in checks.items() if not ok]
         if name != "baseline" and configs[name].get("chunk_with_decode") and not stats["mixed_steps"]:
             failures.append("no step mixed decode rows with prefill chunks")
         results[name] = {"config": {"cuda_graphs": True} | (baseline if name == "baseline" else configs[name]),
                          **dataclasses.asdict(agree), "kl": dataclasses.asdict(div),
                          "tokens_saved": stats["prefix_tokens_saved"], "mixed_steps": stats["mixed_steps"],
-                         "margins": {what: margin for what, (_, margin) in checks.items()},
+                         "against": list(floors), "floors": {what: c[2] for what, c in checks.items()},
+                         "margins": {what: c[1] for what, c in checks.items()},
                          "failures": failures, "passed": not failures}
     return {"sessions": sessions, "turns": len(trace.chunks[0]), "system_len": len(trace.system),
             "max_tokens": trace.max_tokens, "results": results,
@@ -263,12 +292,12 @@ def _free(engine) -> None:
 
 
 def table(report: dict) -> str:
-    rows = [f"{'config':22s} {'n':>6s} {'top-1 ± SE':>17s} {'confident ± SE':>17s} {'regret':>8s} {'KL p50':>9s} "
+    rows = [f"{'config':32s} {'n':>6s} {'top-1 ± SE':>17s} {'confident ± SE':>17s} {'regret':>8s} {'KL p50':>9s} "
             f"{'KL p99':>9s} {'saved':>7s}  verdict"]
     for name, r in report["results"].items():
-        verdict = "PASS" if r["passed"] else "FAIL: " + "; ".join(r["failures"])
+        verdict = "floor" if not r["against"] else "PASS" if r["passed"] else "FAIL: " + "; ".join(r["failures"])
         t, c = r["top1"], r["confident"]
-        rows.append(f"{name:22s} {t['n']:6d} {t['value']:9.3%} ± {t['se']:.3%} {c['value']:9.3%} ± {c['se']:.3%} "
+        rows.append(f"{name:32s} {t['n']:6d} {t['value']:9.3%} ± {t['se']:.3%} {c['value']:9.3%} ± {c['se']:.3%} "
                     f"{r['regret']['value']:8.4f} {r['kl']['p50']:9.2e} {r['kl']['p99']:9.2e} {r['tokens_saved']:7d}  "
                     f"{verdict}")
     return "\n".join(rows)
