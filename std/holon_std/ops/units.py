@@ -122,12 +122,13 @@ def _tensor(x) -> torch.Tensor:
     return x if isinstance(x, torch.Tensor) else x.x
 
 
-def _hold(param: nn.Parameter, parts: dict[str, torch.Tensor], device: torch.device) -> dict[str, torch.Tensor]:
-    """`parts` on the device by role, the first (the primary part) held by `param`: what the parameter held (meta,
-    or a part `prepare` replaced) is swapped out, the Parameter object kept."""
+def _hold(param: nn.Parameter, parts: dict[str, torch.Tensor], device: torch.device | None) -> dict[str, torch.Tensor]:
+    """`parts` by role on `device` (None: where they are), the first (the primary part) held by `param`: what the
+    parameter held (meta, or a part `prepare` replaced) is swapped out, the Parameter object kept."""
+    place = (lambda t: t) if device is None else (lambda t: t.to(device))
     (role, primary), *rest = parts.items()
-    torch.utils.swap_tensors(param, nn.Parameter(primary.to(device), requires_grad=False))
-    return {role: param} | {r: t.to(device) for r, t in rest}
+    torch.utils.swap_tensors(param, nn.Parameter(place(primary), requires_grad=False))
+    return {role: param} | {r: place(t) for r, t in rest}
 
 
 def _act_quant(ctx) -> str:
@@ -169,26 +170,49 @@ def _same_bits(a: torch.Tensor, b: torch.Tensor) -> bool:
                                                                      b.reshape(-1).view(torch.uint8))
 
 
+def _rows_on(parts: list[torch.Tensor], device: torch.device) -> torch.Tensor:
+    """`torch.cat(parts)`, written into one new tensor on `device`."""
+    out, at = torch.empty((sum(len(p) for p in parts), *parts[0].shape[1:]), dtype=parts[0].dtype, device=device), 0
+    for p in parts:
+        out[at:at + len(p)].copy_(p)
+        at += len(p)
+    return out
+
+
+def _gathered(p: torch.Tensor, index: torch.Tensor, pin: bool) -> torch.Tensor:
+    """`p[index]`; a host part's in pinned memory with `pin` (a CUDA device): torch's host cache hands a gather's
+    buffer, once placed and let go, to the next one of its size, where a freed plain host tensor this large stays in
+    the C heap (15 MB a layer: a 30B's q gathers grew the process's anonymous memory by 0.8 GB)."""
+    out = torch.empty((len(index), *p.shape[1:]), dtype=p.dtype, device=p.device,
+                      pin_memory=pin and p.device.type == "cpu")
+    return torch.index_select(p, 0, index, out=out)
+
+
 def _merged_parts(units: tuple[Linear, ...]) -> dict[str, torch.Tensor] | None:
     """The units' quantized parts as one weight's (docs/dev/m06-lowp.md D5): a part with `out / g` rows in every unit is
-    concatenated by rows; any other (a per-tensor scale, [] or [1]) must be bit-equal in every unit, else None."""
+    concatenated by rows into a new tensor on the device; any other (a per-tensor scale, [] or [1]) must be bit-equal
+    in every unit, else None (decided before anything is placed)."""
     if len({tuple(u.parts) for u in units}) > 1:
         return None
     merged = {}
     for role, first in units[0].parts.items():
         parts = [u.parts[role] for u in units]
         if _by_rows(parts, [u.out_features for u in units]):
-            merged[role] = torch.cat(parts)
+            merged[role] = parts
         elif all(_same_bits(p, first) for p in parts):
             merged[role] = first
         else:
             return None
-    return merged
+    device = units[0]._ctx.device
+    return {r: _rows_on(p, device) if isinstance(p, list) else p for r, p in merged.items()}
 
 
 class Linear(nn.Module):
     """`x @ weight.T (+ bias)`. Dense, or a quantized weight adopted at load: its parts by role, the first (the primary
-    part) held by `weight`, read by the `qlinear@2` kernel bound after merges."""
+    part) held by `weight`, read by the `qlinear@2` kernel bound after merges. Adopted parts stay where the source
+    gave them (a file's mapped bytes) until a merge writes them into its own device tensor or the kernel is bound:
+    each reaches the device once, so row gathers and merges free nothing placed — a freed part is a hole the
+    allocator keeps reserved past `empty_cache`, memory the state pools never see."""
 
     def __init__(self, ctx, *, in_features: int, out_features: int, bias: bool = False) -> None:
         super().__init__()
@@ -208,12 +232,13 @@ class Linear(nn.Module):
     def adopt_weights(self, ctx, name: str, q, index: int | None = None) -> bool:
         if name != "weight" or index is not None or tuple(q.logical_shape) != (self.out_features, self.in_features):
             return False
-        self._q, self.parts = self._quantized(q.layout), _hold(self.weight, q.parts, ctx.device)
+        self._q, self.parts = self._quantized(q.layout), _hold(self.weight, q.parts, None)    # placed at bind
         return True
 
     def bind_kernels(self, ctx) -> None:
-        if self._q is not None and self.weight is not None:          # not merged away
-            self.parts = self._q.bind(self.parts, (self.out_features, self.in_features), self.weight, self._glu)
+        if self._q is not None and self.weight is not None:          # not merged away: placed now, if not yet
+            self.parts = self._q.bind(_hold(self.weight, self.parts, ctx.device), (self.out_features,
+                                      self.in_features), self.weight, self._glu)
         elif self._q is None and self.weight is not None and self.bias is None:     # a few rows' kernel, if any
             facts = {"in": self.in_features, "out": self.out_features, "dtype": _dtype(self.weight.dtype)}
             if ctx.candidates(kernels.LINEAR_ROWS, facts):
@@ -290,8 +315,9 @@ class Linear(nn.Module):
         if self._q is None:
             self.weight.copy_(self.weight[index])
         else:              # new tensors: an adopted part may be the file's read-only bytes
-            self.parts = _hold(self.weight, {r: p[index] if per_row[r] else p for r, p in parts.items()},
-                               self._ctx.device)
+            pin = self._ctx.device.type == "cuda"
+            self.parts = _hold(self.weight, {r: _gathered(p, index, pin) if per_row[r] else p
+                                             for r, p in parts.items()}, None)
         if self.bias is not None:
             self.bias.copy_(self.bias[index])
         return True

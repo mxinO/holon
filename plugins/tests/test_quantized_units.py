@@ -3,7 +3,8 @@ unit hands its kernel every part by role (`qlinear@2`, `linear_experts@2`), bind
 fact, keeps only what the kernel's `prepare` returns, merges parts by shape, and stacks experts slice by slice; a
 merged gate/up binds the fused activation, and one input prepares once for several linears (docs/dev/m07-perf.md D6).
 A linear gathers its rows where each part is per row (ggml blocks too), and gqa uses it to restore llama.cpp's
-interleaved q/k rows, beside its separate gate projection (docs/dev/v1-muse-glimmer.md D3, D4)."""
+interleaved q/k rows, beside its separate gate projection (docs/dev/v1-muse-glimmer.md D3, D4); on CUDA, gathered and
+merged parts reach the device once (nothing placed is freed)."""
 import dataclasses
 import pathlib
 import types
@@ -297,6 +298,31 @@ def test_a_linear_permutes_its_rows(weight):
             assert unit.permute_rows(index) and torch.equal(unit.weight, source["q"][index])
             assert torch.equal(unit.parts["scale"], source["scale"].repeat_interleave(G)[index])
             assert torch.equal(unit.parts["scale2"], source["scale2"])
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="needs CUDA")
+def test_gathered_and_merged_parts_reach_the_device_once():
+    """A load's q/k row gathers and q/k/v merge (D4, m06-lowp D5) run before the parts reach the device: adopted
+    parts stay where the source gave them, a merge writes them into its own device tensor, and nothing placed is
+    freed — a freed part is a hole the allocator keeps reserved past `empty_cache` (1.4 GiB of a 30B's q/k/v/gate)."""
+    from .test_hyper_units import _blocks
+
+    ctx = BuildContext(PluginSet(discover()), torch.device("cuda"), torch.bfloat16)
+    rows, cols, layout = {"q": 1024, "k": 256, "v": 256}, 2048, Layout(Scheme("ggml.q4_k"), "gguf.native")
+    blocks = {n: torch.from_numpy(_blocks("Q4_K", r, cols, seed=i)) for i, (n, r) in enumerate(rows.items())}
+    torch.cuda.synchronize()
+    before = torch.cuda.memory_stats()
+    units = [_linear(ctx, QTensor(layout, (r, cols), {"blocks": blocks[n]})) for n, r in rows.items()]
+    flip = {n: torch.arange(rows[n]).flip(0) for n in "qk"}
+    assert all(u.permute_rows(flip[n]) for u, n in zip(units[:2], "qk", strict=True))
+    merged = type(units[0]).merge(*units)
+    torch.cuda.synchronize()
+    after = torch.cuda.memory_stats()
+    assert after["allocated_bytes.all.freed"] == before["allocated_bytes.all.freed"]
+    assert after["allocated_bytes.all.current"] - before["allocated_bytes.all.current"] == \
+        sum(b.nbytes for b in blocks.values())
+    assert merged.weight.is_cuda and torch.equal(merged.weight.cpu(), torch.cat(
+        [blocks["q"][flip["q"]], blocks["k"][flip["k"]], blocks["v"]]))
 
 
 HEADS, KV_HEADS, D, HIDDEN = 4, 2, 16, 64
