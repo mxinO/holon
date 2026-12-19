@@ -8,7 +8,8 @@ over the full vocabulary. Each prompt (BOS and 39 ids) runs as its 65 fixture id
 its 40-token prompt then 24 one-token greedy decode steps: every logit within 1e-4 of HF's, the top-1 identical, the
 greedy tokens HF's. Holon's logits are the engine's head
 over each step's trunk output (the rows in position order). A prefix hit gives bitwise the recompute's tokens and
-logprobs. §4's plants (`holon_judge.planted.MUSE_PLANTS`) each fail 2(a), one-shot.
+logprobs. §4's plants (`holon_judge.planted.MUSE_PLANTS`) each fail 2(a), one-shot. D12: DFlash2 drafts on this model
+with its raw table and head (the published forward's blocks); the plant `dflash_wrapped_head` changes them.
 
 2(b): the tiny GGUF's tokenizer (`inkling2`) encodes every judge prompt's text and an edge corpus to the model's
 tokenizer.json ids; the bundle's raw-completion ids are HF's `tokenizer(text)` (BOS prepended, D6); its chat renders
@@ -21,6 +22,7 @@ holon_testing.museglimmer_files --out <dir> --llama <llama.cpp 27c7a76>` in the 
 else skipped with a warning; 2(b) also the model's tokenizer files in the HF cache (`meta-models/Muse-Glimmer-1.5-30B`
 at the fixtures' revision), else skipped.
 """
+import contextlib
 import hashlib
 import json
 import os
@@ -32,7 +34,7 @@ import pytest
 import torch
 from holon.api import SamplingParams
 from holon.core.engine import Engine, EngineConfig
-from holon_judge.planted import MUSE_BUILD_PLANTS, MUSE_PLANTS
+from holon_judge.planted import MUSE_BUILD_PLANTS, MUSE_PLANTS, PLANTS
 from holon_testing import museglimmer_files as m
 
 GGUF = os.environ.get("MUSE_TINY_GGUF")
@@ -156,6 +158,45 @@ def _decode(engine: Engine, ids: list[int], params: SamplingParams) -> list:
     while engine.has_work():
         out += [(d.token_ids, d.logprobs.token if d.logprobs else None) for d in engine.step() if d.rid == rid]
     return out
+
+
+@pytest.mark.parametrize("plant", [None, "dflash_wrapped_head"])
+def test_dflash_drafts_with_the_raw_table_and_head(tiny, tmp_path, plant):
+    """D12: DFlash2 (a tiny random draft of the model's width, masked by the released draft's id) embeds its block
+    with the raw table and scores its candidates with the raw head: each greedy block, drafted after a prefill of a
+    prompt cut, is the published forward's (`reference.py`) on the GGUF's `token_embd` and `output` rows over the
+    streams the target's taps saw. The plant (the soft-capped head) changes the drafts."""
+    from holon_plugins.drafters.dflash.reference import Reference
+    from holon_std.weights.gguf.source import GGUFSource
+    from holon_testing import dflash_files
+    from safetensors.torch import load_file
+
+    draft = dflash_files.save(tmp_path, 64, m.VOCAB, (0, 2), mask=201818)
+    with PLANTS[plant]() if plant else contextlib.nullcontext():
+        engine = Engine(EngineConfig(str(tiny.path), device="cpu", dtype=torch.float32, page_size=16, max_seqs=1,
+                                     max_step_tokens=128, max_model_len=256, state_memory=64 << 20,
+                                     prefix_cache=False, max_draft_tokens=7,
+                                     plugin_options={"spec.k": "7", "dflash.path": str(draft)},
+                                     slots={"drafter": "drafters.dflash", "draft_policy": "std.spec.fixed_k",
+                                            "verifier": "std.spec.rejection"}))
+    drafter, model = engine.executor.drafter, engine.executor.model
+    taps, blocks, walk = {}, [], drafter.walk
+    for n, layer in enumerate(drafter.cfg["taps"]):
+        model.taps.setdefault(layer, []).append(lambda h, ctx, n=n: taps.__setitem__(n, h.clone()))
+    drafter.walk = lambda *a: blocks.append(out := walk(*a)) or out
+    t = dict(GGUFSource(tiny.path).tensors())
+    ref = Reference(load_file(draft / "model.safetensors"), drafter.cfg, t["token_embd.weight"].float(),
+                    t["output.weight"].float())
+    same = []
+    for p in range(m.PROMPTS):
+        for cut in range(12, m.PROMPT + 1, 4):
+            ids = tiny.fixtures[f"p{p}.ids"].tolist()[:cut]
+            anchor = engine.generate([ids], SamplingParams(temperature=0.0, max_tokens=1, ignore_eos=True))[0][0]
+            hidden = ref.block(torch.cat([taps[n] for n in range(len(taps))], -1), anchor)
+            same.append(torch.equal(blocks[-1][0][0], ref.greedy(hidden, anchor, drafter.top_k)))
+    engine.close()
+    print(f"D12 {plant}: {sum(same)} of {len(same)} blocks the reference's")
+    assert all(same) if plant is None else not all(same), same
 
 
 # -- 2(b): the tokenizer, BOS and the chat render ----------------------------------------------------------------------

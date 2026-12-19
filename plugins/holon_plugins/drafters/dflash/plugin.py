@@ -9,7 +9,9 @@ Every step (`run`), after the target's forward:
 2. for the rows that sampled: one sub-step of B rows at positions num_computed + j, the anchor (the token just
    emitted) then the mask token (the target's embedding row: this checkpoint ships no mask embedding). Its attention
    sees the context before it and the whole block (not causal, a sliding window); rows 1 … B − 1 predict the tokens
-   at their own positions;
+   at their own positions. The target's shared `embed` and `lm_head` are read raw (their `raw`, where a model wraps
+   them in a transform of its own — an embedding norm, a logit scale or softcap — as the published drafters read
+   them: docs/dev/v1-muse-glimmer.md D12);
 3. DFlash2: each row's top-k candidates under the target's `lm_head` are scored pairwise by the selector and walked
    from the anchor, ancestrally through the sampler at each request's own parameters on a uniform stream of the
    drafter's (greedy rows: the argmax, a one-hot law). The laws walked are published with the drafts (`q_support`),
@@ -129,7 +131,8 @@ class DFlashDrafter:
         weights = GGUF_WEIGHTS if source.kind == "gguf" else HF_WEIGHTS
         self.model = ctx.aux_model(NAMESPACE, AuxSpec(unit, layers, weights), source.tensors(),
                                    {"planner.device_lens": True})
-        self.embed, self.lm_head = target.shared("embed"), target.shared("lm_head")
+        embed, head = target.shared("embed"), target.shared("lm_head")
+        self.embed, self.lm_head = getattr(embed, "raw", embed), getattr(head, "raw", head)
         self.block_size, self.top_k, self.q_support = cfg["block"], cfg["top_k"], cfg["top_k"]
         o = ctx.options
         tokens = max(o["max_step_tokens"], o.get("max_verify_tokens", o["max_seqs"] * (1 + o["max_draft_tokens"])))

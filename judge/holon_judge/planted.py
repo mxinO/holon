@@ -33,7 +33,8 @@
   unmasked (`prefill_window_off`), the decode kernels' window right: 2(c)'s decode pair fails (judge/consistency.py).
 - Muse Glimmer's math (docs/dev/v1-muse-glimmer.md §4, `MUSE_PLANTS`): its q / k rows, NoPE, window, output gate,
   sandwich norms, normed embedding and soft-capped head each misread; the tiny model's 2(a) fails
-  (plugins/tests/test_muse_glimmer_cpu.py).
+  (plugins/tests/test_muse_glimmer_cpu.py). DFlash2 on it scoring with the soft-capped head, not the raw one
+  (`dflash_wrapped_head`, D12): its drafts change (the same test; `drafter --head dflash --plant`).
 - Expert offload (docs/dev/v1-offload.md §6, the snapshots with adaptive placement on): a staged
   miss read from the neighbouring slot; a two-phase swap's copy unordered and unwaited (with an unseeded delay on
   the copy stream), or its map to another swap's slot; a host edit in F11's device-owned cache (with the
@@ -1221,6 +1222,22 @@ def dflash_tap_offset() -> Iterator[None]:
 
     taps = plugin.tap_layers
     with mock.patch.object(plugin, "tap_layers", lambda cfg: tuple(i + 1 for i in taps(cfg))):
+        yield
+
+
+@contextlib.contextmanager
+def dflash_wrapped_head() -> Iterator[None]:
+    """DFlash scores its candidates with the target's head as the model applies it (Muse Glimmer: scaled and
+    soft-capped, M9), not raw (docs/dev/v1-muse-glimmer.md D12): the top-k is the same (a monotone map), the
+    selector's walk over it is not. Acts on drafters built inside the context."""
+    from holon_plugins.drafters.dflash import plugin
+
+    init = plugin.DFlashDrafter.__init__
+
+    def planted(self, ctx, target, source):
+        init(self, ctx, target, source)
+        self.lm_head = target.shared("lm_head")
+    with mock.patch.object(plugin.DFlashDrafter, "__init__", planted):
         yield
 
 
@@ -4253,7 +4270,7 @@ PLANTS: dict[str, Callable[[], contextlib.AbstractContextManager[None]]] = {
     # Speculative verification (L0-dist, plugins/tests/test_rejection.py; the n_draft cap, test_spec.py)
     "unmasked-padding": unmasked_padding,
     # Draft heads (L0-drafter, `holon_judge drafter`)
-    "dflash-tap-offset": dflash_tap_offset,
+    "dflash-tap-offset": dflash_tap_offset, "dflash_wrapped_head": dflash_wrapped_head,
     # Logits processors (docs/dev/m05-grammar.md §5): the graphs-vs-eager toy proof (plugins/tests/test_ngram.py), and
     # grammar.xgrammar's (plugins/tests/test_grammar.py)
     "mask-rows-not-reset": mask_rows_not_reset, "mask-column-shift": mask_column_shift,
