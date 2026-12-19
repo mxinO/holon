@@ -111,6 +111,26 @@ def test_the_draft_ab_rules(tmp_path):
     assert ab.choose(v, {"fast": 100, "close": 200}.get) == "close"         # within 0.003: the larger set
     assert ab.choose(v, {"fast": 200, "close": 100}.get) == "fast"
     assert ab.choose({"thin": v["thin"]}, lambda n: 1) is None
+    # Equal-text arms (the `t1` class's k): a geomean of at least 1.01 in every round, no context below 0.97
+    # (base's span median: 103.5).
+    more = {"sag": lambda r, c: 101.0 if (r, c) == (1, 4096) else 110.0, "low": lambda r, c: 100.0 if (r, c) == (
+        1, 4096) else 110.0, "flat": 100.5}
+    rows = _rows(speed | more, pre | dict.fromkeys(more, 1000.0))
+    assert {n: (ab.verdict(rows, n)["adopted"], ab.verdict(rows, n, geo=True)["adopted"])
+            for n in ("fast", "sag", "low", "flat", "thin")} == {
+        "fast": (True, True), "sag": (False, True), "low": (False, False), "flat": (True, False),
+        "thin": (False, False)}
+    # ... on paired values: each span's ratio to base's, the median over spans (spans whose rates spread widely: a
+    # ratio of the two arms' medians would read 0.95 here), and ranked by their geomean over the contexts.
+    ratios = {"base": lambda c, k: 1.0, "pair": lambda c, k: 0.95 if k in (3, 4) else 1.03,
+              "wide": lambda c, k: 1.10 if c == 32768 else 1.02, "even": lambda c, k: 1.03}
+    paired = [{"round": rnd, "arm": arm, "results": {f"{c}/{k}": {"decode_tps": (100 + 10 * k) * f(c, k),
+                                                                  "prefill_tps": 1000.0}
+                                                     for c in ab.CONTEXTS for k in ab.SPANS}}
+              for rnd in range(3) for arm, f in ratios.items()]
+    v = {n: ab.verdict(paired, n, geo=True) for n in ("pair", "wide", "even")}
+    assert v["pair"]["adopted"] and v["pair"]["gain"] == 1.03 and not ab.verdict(paired, "pair")["adopted"]
+    assert ab.choose({n: v[n] for n in ("wide", "even")}, lambda n: 1) == "wide"      # geomean 1.046 against 1.03
     skew = {(r, "fast"): 900 + (60 if r == 2 else 0) for r in range(3)}        # the cost: 100 slots; round 2 off by 60
     assert ab.skewed(_rows(speed, pre, slot=skew), "fast") == [2] and ab.skewed(rows, "fast") == []
     layout = {f"gate_up.q{i}_k.1024x2048": {"cache": 1000 + i, "ram": 4096} for i in range(6)}     # > 240 characters
@@ -130,7 +150,8 @@ def _lock(config: EngineConfig, model_id: str, cls: str = "rtx-a5000/cu130-torch
 
 def test_the_draft_ab_candidates_and_rerun(qwen4, tmp_path, monkeypatch, capsys):
     """`tune`'s draft A/B on a fixed-k offload lock: k first (the lock's 2 against the default 2 and 3), then the
-    shipped file at vocab_min 1 and at its 99.9% cut over the adopted k; every arm the tune's config over the lock (a
+    `t1` class's k over it (the adopted 3 against the default 1, 2 and 3, every arm at temperature 1), then the shipped
+    file at vocab_min 1 and at its 99.9% cut over the adopted k; every arm the tune's config over the lock (a
     setting given on the command line kept, one not given left to `--auto`), the candidates its options; a slot-skewed
     odd round run again in its own order; the reference lock in its own interpreter and tree and on its own build
     (another build's from the hub cache at its history's revision, identity-checked), else `base`; a table
@@ -159,7 +180,7 @@ def test_the_draft_ab_candidates_and_rerun(qwen4, tmp_path, monkeypatch, capsys)
         n = int(cmd[cmd.index("--rounds") + 1])
         runs.append((cmd[cmd.index("--name") + 1], n, [x["name"] for x in arms]))
         assert cmd[cmd.index("--spans") + 1:cmd.index("--ctx")] == [str(i) for i in range(8)]
-        speed = {x["name"]: 110.0 if x["name"] in ("k3", f"vocab-{sha}-1000") else 100.0 for x in arms}
+        speed = {x["name"]: 110.0 if x["name"] in ("k3", "t1-k2", f"vocab-{sha}-1000") else 100.0 for x in arms}
         skew = {(1, "k3"): 800} if len(runs) == 1 else {}                   # k's first session: round 1 skewed
         sessions.append(arms) if n == ab.ROUNDS else None
         open(cmd[cmd.index("--out") + 1], "w").write(json.dumps(
@@ -175,8 +196,9 @@ def test_the_draft_ab_candidates_and_rerun(qwen4, tmp_path, monkeypatch, capsys)
     monkeypatch.setattr(ab, "own_context", lambda gpu: False)
     monkeypatch.setattr(ab, "LOGS", tmp_path / "logs")                 # no worker logs: the scripted rows' slots
     monkeypatch.setattr(cli, "_tree", lambda python: f"tree of {python}")
-    a = argparse.Namespace(spec_k=[], draft_vocab=None, prefill_ref=ref, prefill_ref_python="frozen/python",
-                           plans=tmp_path / "plans", from_lock=None, given={"host_memory": 1 << 30},
+    a = argparse.Namespace(spec_k=[], spec_k_t1=[], draft_vocab=None, prefill_ref=ref,
+                           prefill_ref_python="frozen/python", plans=tmp_path / "plans", from_lock=None,
+                           given={"host_memory": 1 << 30},
                            ab_out=tmp_path / "ab", ab_gpu=0, ab_corpus="qwen4", ab_rounds=ab.ROUNDS)
     for bad, refused in (({"ab_gpu": 1}, "GPU 1 .physical. is a rtx-5090, not this tune's rtx-a5000: pass --ab-gpu"),
                          ({"ab_corpus": "glm"}, "--ab-corpus glm: .* pass --ab-corpus qwen4 or qwen4-long"),
@@ -184,24 +206,31 @@ def test_the_draft_ab_candidates_and_rerun(qwen4, tmp_path, monkeypatch, capsys)
         with pytest.raises(SystemExit, match=refused):
             _draft_ab(argparse.Namespace(**vars(a) | bad), lock, config)
     record, adopted = _draft_ab(a, lock, config)
-    assert adopted == {"options": {"spec.k": "3", "mtp.vocab": sha, "mtp.vocab_min": "1000"}, "max_draft_tokens": 3}
+    assert adopted == {"options": {"spec.k": "3;t1=2", "mtp.vocab": sha, "mtp.vocab_min": "1000"},
+                       "max_draft_tokens": 3}
     assert record["k"]["adopted"] == "k3" and record["vocab"]["declined"] == [f"vocab-{sha}-1"]
+    assert record["k-t1"]["adopted"] == "t1-k2" and record["k-t1"]["declined"] == ["t1-k1"]
     assert record["prefill_ref"] == {"lock": str(ref), "tree": "tree of frozen/python", "model": source.identity()}
     tag = f"rtx-a5000-{os.getpid()}"
     assert runs == [(f"tune-k-{tag}", 3, ["base", "ref", "k3"]), (f"tune-k-{tag}-r1-0", 1, ["k3", "ref", "base"]),
+                    (f"tune-k-t1-{tag}", 3, ["base", "ref", "t1-k1", "t1-k2"]),
                     (f"tune-vocab-{tag}", 3, ["base", "ref", f"vocab-{sha}-1", f"vocab-{sha}-1000"])]
-    k, v = sessions
+    k, t, v = sessions
+    assert not any("temperature" in x for x in k + v) and {x["temperature"] for x in t} == {1.0}
+    assert t[0]["flags"] == k[2]["flags"]                     # over the k adopted: the k a `t1` table keeps
+    assert t[3]["flags"] == f"--auto --max-draft-tokens 3 --plugin-options 'spec.k=3;t1=2' --host-memory {1 << 30}"
     assert k[0] == {"name": "base", "engine": "holon", "lock": str(written), "ctx": 4096,
                     "flags": f"--auto --host-memory {1 << 30}"}
     assert k[1] == {"name": "ref", "engine": "holon", "lock": str(ref), "flags": "--auto", "ctx": 33792,
                     "python": "frozen/python"}
     assert k[2]["flags"] == f"--auto --max-draft-tokens 3 --plugin-options spec.k=3 --host-memory {1 << 30}"
-    assert v[0]["flags"] == k[2]["flags"]
-    assert v[3]["flags"] == (f"--auto --max-draft-tokens 3 --plugin-options spec.k=3 mtp.vocab={sha} "
+    assert v[0]["flags"] == t[3]["flags"]
+    assert v[3]["flags"] == (f"--auto --max-draft-tokens 3 --plugin-options 'spec.k=3;t1=2' mtp.vocab={sha} "
                              f"mtp.vocab_min=1000 --host-memory {1 << 30}")
     # No reference lock: `base` is the floor's; `--spec-k none`: the vocabulary stage alone.
     runs.clear()
-    record, _ = _draft_ab(argparse.Namespace(**vars(a) | {"prefill_ref": None, "spec_k": ["none"]}), lock, config)
+    none = {"spec_k": ["none"], "spec_k_t1": ["none"]}
+    record, _ = _draft_ab(argparse.Namespace(**vars(a) | none | {"prefill_ref": None}), lock, config)
     assert [r[2] for r in runs] == [["base", f"vocab-{sha}-1", f"vocab-{sha}-1000"]]
     assert record["prefill_ref"] == {"lock": "base", "tree": "tree of None"} and "k" not in record
     # A reference lock of another build: its arm loads that build, from the hub cache at its history's revision.
@@ -213,7 +242,7 @@ def test_the_draft_ab_candidates_and_rerun(qwen4, tmp_path, monkeypatch, capsys)
         (hub / "snapshots" / rev / path.name).symlink_to(hub / "blobs" / blob)
     old = locks.append(tmp_path / "old", Lock(dataclasses.replace(lock.plan, model_id=f"{name}@{'b' * 16}")))
     tuned = dataclasses.replace(config, model=str(hub / "snapshots" / "new" / path.name))
-    other = argparse.Namespace(**vars(a) | {"prefill_ref": old, "spec_k": ["none"]})
+    other = argparse.Namespace(**vars(a) | none | {"prefill_ref": old})
     for revision, refused in ((None, "records no hub revision .*: give a reference lock of the tuned build"),
                               ("gone", f"`hf download org/tiny {path.name} --revision gone` fetches it"),
                               ("new", f"at revision new .* is org/tiny/{path.stem}@{'a' * 16}")):
@@ -226,11 +255,17 @@ def test_the_draft_ab_candidates_and_rerun(qwen4, tmp_path, monkeypatch, capsys)
     record, _ = _draft_ab(argparse.Namespace(**vars(other) | {"prefill_ref": pathlib.Path(old.name)}), lock, tuned)
     assert sessions[-1][1]["model"] == str(hub / "snapshots" / "old" / path.name)
     assert record["prefill_ref"]["model"] == f"org/tiny/{path.stem}@{'b' * 16}"
-    # A per-rows spec.k: no k stage by default, refused when asked for.
-    table = dataclasses.replace(config, plugin_options=config.plugin_options | {"spec.k": "8:3,64:2"})
-    assert cli._spec_ks(argparse.Namespace(spec_k=[]), table) == [] and "per-rows table" in capsys.readouterr().out
-    with pytest.raises(SystemExit, match="per-rows table"):
-        cli._spec_ks(argparse.Namespace(spec_k=["3"]), table)
+    # A per-rows spec.k, in either class: no k stage by default, refused when asked for.
+    for spec in ("1:3,64:2", "3;t1=1:2,3:1"):
+        table = dataclasses.replace(config, plugin_options=config.plugin_options | {"spec.k": spec})
+        for flag, t1 in (("spec_k", False), ("spec_k_t1", True)):
+            assert cli._spec_ks(argparse.Namespace(**{flag: []}), table, t1) == []
+            assert "per-rows table" in capsys.readouterr().out
+            with pytest.raises(SystemExit, match="per-rows table"):
+                cli._spec_ks(argparse.Namespace(**{flag: ["3"]}), table, t1)
+    # A lock's `t1` table: the k stage keeps it, the k-t1 stage replaces it (its k as the lock's k: none).
+    assert [cli._own_ks(x) for x in ("2", "2;t1=1")] == [(2, None), (2, 1)]
+    assert [cli._k_option(3, x) for x in (None, 3, 1)] == ["3", "3", "3;t1=1"]
     # A failed arm, in a rerun too, is named; a process holding a context on the card runs none.
     def failing(cmd):
         run(cmd)
@@ -280,6 +315,10 @@ def test_tune_runs_the_draft_ab_before_any_engine(qwen4, tmp_path, monkeypatch, 
     assert calls == [("engine", {"spec.k": "4"}, 4)]
     calls.clear()
     with pytest.raises(Built):
+        main([*tune, "--draft-options", "spec.k=2;t1=4"])              # the most either class drafts
+    assert calls == [("engine", {"spec.k": "2;t1=4"}, 4)]
+    calls.clear()
+    with pytest.raises(Built):
         main([*tune, "--draft-options", "spec.k="])                          # KEY= deletes the lock's
     assert calls == [("engine", {}, 2)]
     with pytest.raises(SystemExit, match="only the draft A/B's options"):
@@ -317,7 +356,8 @@ def test_the_draft_ab_runs_as_served_on_a_card(tmp_path):
     k = 3 if start.plan.engine["plugin_options"].get("spec.k") != "3" else 2
     out = tmp_path / "ab"
     done = subprocess.run([sys.executable, "-m", "holon_tools", "tune", str(model), "--plans", str(root / "plans"),
-                           "--from", str(lock), "--spec-k", str(k), "--draft-vocab", "none", "--draft-ab-only",
+                           "--from", str(lock), "--spec-k", str(k), "--spec-k-t1", "none", "--draft-vocab",
+                           "none", "--draft-ab-only",
                            "--ab-rounds", "1", "--ab-out", str(out), "--json",
                            str(tmp_path / "record.json")], cwd=root, env=os.environ | {"HF_HUB_OFFLINE": "1"})
     assert done.returncode == 0

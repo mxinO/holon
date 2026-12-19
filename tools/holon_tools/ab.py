@@ -15,9 +15,13 @@ UUID), on a corpus of the target's tokenizer (`check_corpus`), in sessions named
 Rules:
 - a round's value is the median over its spans of each context; a candidate is adopted only if its MTP decode gains
   over `base` in every round at every context and its MTP prefill is at least `FLOOR` of the reference's at every
-  context (the median of the rounds' ratios): a no-regression floor;
-- of several adopted, the larger decode gain (the median over contexts of each context's median over rounds) wins,
-  the larger set on a tie within `TIE`; a declined candidate is recorded;
+  context (the median of the rounds' ratios): a no-regression floor. Equal-text arms (`geo`: the `t1` class's k,
+  whose arms draw the same text, so a round only re-times the same spans) are adopted instead on paired values, a
+  round's context the median over its spans of each span's ratio to `base`'s: a geomean over the contexts of at least
+  `GEO_GAIN` in every round, no context below `GEO_FLOOR` in any (docs/dev/v1-per-temp-k.md §2), the prefill floor
+  as before;
+- of several adopted, the larger decode gain (the median over contexts of each context's median over rounds; `geo`:
+  their geomean) wins, the larger set on a tie within `TIE`; a declined candidate is recorded;
 - expert slots: a round whose candidate's slots differ from `base`'s by more than `SLACK` from the arms' own cost
   (their difference's median over the rounds: the subset's rows, k's graphs) is rerun, at most `RERUNS` times, in the
   round's own arm order (a resident card moves none: no layout, no rule).
@@ -49,6 +53,7 @@ FLOOR = 0.97                     # a candidate's MTP prefill, at least this shar
 TIE = 0.003
 SLACK = 16                       # expert slots
 RERUNS = 2
+GEO_GAIN, GEO_FLOOR = 1.01, 0.97                 # the equal-text arms' rule (`verdict`'s `geo`)
 
 
 def flags(served: dict, config: EngineConfig, given: Iterable[str] = ()) -> str:
@@ -102,6 +107,23 @@ def _medians(rows: list[dict], arm: str, kind: str) -> dict[int, dict[int, float
     return {rnd: {c: statistics.median(v) for c, v in by.items()} for rnd, by in out.items()}
 
 
+def _paired(rows: list[dict], arm: str, base: str) -> dict[int, dict[int, float]]:
+    """Round -> context -> the median over the context's spans of `arm`'s decode rate over `base`'s on the same span
+    and round (equal-text arms: the pairing is exact); a context of fewer than SPANS' spans refused."""
+    by = {(r["round"], r["arm"]): r["results"] for r in rows if "error" not in r}
+    out: dict[int, dict[int, list[float]]] = {}
+    for (rnd, name), results in by.items():
+        if name == arm and (rnd, base) in by:
+            for key, m in results.items():
+                if key in by[rnd, base]:
+                    out.setdefault(rnd, {}).setdefault(int(key.split("/")[0]), []).append(
+                        m["decode_tps"] / by[rnd, base][key]["decode_tps"])
+    if short := [(rnd, c, len(v)) for rnd, x in out.items() for c, v in x.items() if len(v) < len(SPANS)]:
+        raise SystemExit(f"the draft A/B: {arm}'s paired (round, context, spans) {short}: fewer than {len(SPANS)} "
+                         "spans decide nothing")
+    return {rnd: {c: statistics.median(v) for c, v in x.items()} for rnd, x in out.items()}
+
+
 def skewed(rows: list[dict], arm: str, base: str = "base") -> list[int]:
     """The rounds whose `arm` got slots off `base`'s by more than SLACK from their difference's median."""
     diff = {r: slots(x) - slots(y) for r in {x["round"] for x in rows}
@@ -114,16 +136,25 @@ def skewed(rows: list[dict], arm: str, base: str = "base") -> list[int]:
     return sorted(r for r, d in diff.items() if abs(d - cost) > SLACK)
 
 
-def verdict(rows: list[dict], arm: str, base: str = "base", ref: str = "base") -> dict:
-    """D3's rule for candidate `arm`: its decode gains per round and context, its prefill against `ref`'s, adopted or
-    not."""
-    d, b = _medians(rows, arm, "decode_tps"), _medians(rows, base, "decode_tps")
+def verdict(rows: list[dict], arm: str, base: str = "base", ref: str = "base", geo: bool = False) -> dict:
+    """D3's rule for candidate `arm` (`geo`: the equal-text arms' rule): its decode gains per round and context, its
+    prefill against `ref`'s, adopted or not."""
     p, q = _medians(rows, arm, "prefill_tps"), _medians(rows, ref, "prefill_tps")
-    gains = {r: {c: d[r][c] / b[r][c] for c in b[r]} for r in b}
+    if geo:
+        gains = _paired(rows, arm, base)
+    else:
+        d, b = _medians(rows, arm, "decode_tps"), _medians(rows, base, "decode_tps")
+        gains = {r: {c: d[r][c] / b[r][c] for c in b[r]} for r in b}
     contexts = sorted({c for g in gains.values() for c in g})
     prefill = {c: statistics.median(p[r][c] / q[r][c] for r in q) for c in contexts}
-    gain = statistics.median(statistics.median(g[c] for g in gains.values()) for c in contexts)
-    decode_ok = all(x > 1 for g in gains.values() for x in g.values())
+    per = [statistics.median(g[c] for g in gains.values()) for c in contexts]
+    if geo:
+        gain = statistics.geometric_mean(per)
+        decode_ok = all(statistics.geometric_mean(g.values()) >= GEO_GAIN and min(g.values()) >= GEO_FLOOR
+                        for g in gains.values())
+    else:
+        gain = statistics.median(per)
+        decode_ok = all(x > 1 for g in gains.values() for x in g.values())
     prefill_ok = all(x >= FLOOR for x in prefill.values())
     return {"adopted": decode_ok and prefill_ok, "gain": round(gain, 4), "decode_gains_all": decode_ok,
             "prefill_floor": prefill_ok, "prefill": {c: round(x, 4) for c, x in prefill.items()},
