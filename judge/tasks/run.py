@@ -18,6 +18,8 @@ end-of-turn ids, at most `--max-tokens` new tokens; then scored.
   at a time; the ids are decoded with the bundle like every engine's (its `content` drops CONTROL tokens such as
   `</think>`). `/completion` takes no stop ids (it stops at the vocabulary's end-of-generation tokens), so the answer is
   cut here at the bundle's.
+- `generate` writes each item's `prompt_sha256` (of its rendered ids) and the template kwargs; `score` refuses runs
+  whose digests differ for an item (Muse Glimmer's template renders the day's date: pin `current_date`).
 - `score`: each answer's text after the reasoning (`</think>`), its last `Final answer:` line checked against the item:
   `number` (exact, commas ignored), `text` (exact, case-insensitive), `letter` (A–E), `code` (the last ```python
   block and the item's asserts run in a fresh interpreter, 20 s). An answer is flagged degenerate if it hits the
@@ -44,6 +46,7 @@ reference `--engine maya`. Long recall (docs/dev/v1-long-context.md 2(c)): a set
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import pathlib
@@ -181,12 +184,20 @@ def template_kwargs(text: str) -> dict:
     if text.lstrip().startswith("{"):
         return json.loads(text)
     out = {}
-    for k, v in (kv.split("=", 1) for kv in shlex.split(text)):
+    for kv in shlex.split(text):
+        if "=" not in kv:
+            raise ValueError(f"--template-kwargs: {kv!r} is not key=value")
+        k, v = kv.split("=", 1)
         try:
             out[k] = json.loads(v)
         except json.JSONDecodeError:
             out[k] = v
     return out
+
+
+def prompt_sha256(ids: list[int]) -> str:
+    """The rendered prompt's digest (`score` checks every run's are the same: a template may render the date)."""
+    return hashlib.sha256(json.dumps(ids).encode()).hexdigest()
 
 
 def generate(a) -> None:
@@ -204,7 +215,8 @@ def generate(a) -> None:
             text = b.tokenizer.decode([t for t in o["tokens"] if t not in eos])
             finish = "length" if o["finish"] == "length" or len(o["tokens"]) >= a.max_tokens else o["finish"]
             f.write(json.dumps({"id": r["id"], "engine": a.engine, "model": pathlib.Path(a.model).name,
-                                "prompt_tokens": len(p), "tokens": len(o["tokens"]), "finish": finish,
+                                "prompt_tokens": len(p), "prompt_sha256": prompt_sha256(p), "template_kwargs": kwargs,
+                                "tokens": len(o["tokens"]), "finish": finish,
                                 "wall_s": o["wall_s"], "run_wall_s": total, "text": text}) + "\n")
 
 
@@ -255,6 +267,11 @@ def score(a) -> None:
     for spec in a.answers:
         name, path = spec.split("=", 1)
         runs[name] = {x["id"]: x for x in map(json.loads, pathlib.Path(path).read_text().splitlines())}
+    for i in rows:                             # (answers written before the digest carry none)
+        if len({d for run in runs.values() if (d := run[i].get("prompt_sha256"))}) > 1:
+            raise SystemExit(f"{i}: the runs rendered different prompts (" + ", ".join(
+                f"{n} {run[i].get('prompt_sha256', '-')[:12]} {run[i].get('template_kwargs')}"
+                for n, run in runs.items()) + "): render them alike (e.g. pin the template's date)")
     table, totals = {}, {}
     cats = sorted({r["category"] for r in rows.values()})
     for name, answers in runs.items():

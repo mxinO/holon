@@ -77,7 +77,7 @@ def test_a_planted_tier_a_bug_moves_the_scores(files, tiny_prompts, gold, clean,
 
 @pytest.mark.parametrize("kernel_path", ["mmq", "mmvq"])
 def test_tier_b_floor_rounds_every_quantized_linear_input_to_q8_1(files, tiny_checkpoint, tiny_prompts, gold,
-                                                                  kernel_path):
+                                                                  kernel_path, monkeypatch):
     from holon_judge import q8_1
 
     model = AutoModelForCausalLM.from_pretrained(files[1], dtype=torch.float32)        # the file's weights
@@ -90,6 +90,10 @@ def test_tier_b_floor_rounds_every_quantized_linear_input_to_q8_1(files, tiny_ch
     layer = model.model.layers[1]                       # one streamed layer's part; a quantized tensor it lacks raises
     assert set(judge_gguf.emulate_q8_1(layer, files[0], kernel_path, "model.layers.1.")) == {
         f"model.layers.1.{n}" for n, m in layer.named_modules() if isinstance(m, torch.nn.Linear)}
+    with monkeypatch.context() as m:                    # a model-level linear (no layer, not the head): never prepared
+        m.setitem(judge_gguf._GLOBAL, "output.weight", "model.mixer.weight")
+        with pytest.raises(ValueError, match="output.weight"):
+            judge_gguf.emulate_q8_1(layer, files[0], kernel_path, "model.layers.1.")
     layer.mlp.down_proj = torch.nn.Identity()
     with pytest.raises(ValueError, match="blk.1.ffn_down.weight"):
         judge_gguf.emulate_q8_1(layer, files[0], kernel_path, "model.layers.1.")

@@ -286,8 +286,9 @@ def emulate_q8_1(model: torch.nn.Module, path: str | pathlib.Path, kernel_path: 
     part of it named `prefix`, e.g. one streamed layer) computes as llama.cpp's int8 dots do on `kernel_path`
     (`q8_1.MMQ` or `q8_1.MMVQ`; or each linear's, by HF module name: `row_paths`) — its input rounded to q8_1, the
     stored-sum offsets of its type — in float32 over its weights, writing its own dtype (the head: float32). Returns
-    the ggml type of each linear it changed; a quantized tensor of the part that is no linear of it, other than the
-    embedding, raises (it would stay unemulated inside the floor)."""
+    the ggml type of each linear it changed. A quantized tensor other than the embedding raises unless it is a linear
+    of the part or of another part `golden._streamed` prepares (the head, a layer): it would stay unemulated inside
+    the floor (e.g. a model-level linear outside the layers, which the streamed driver never prepares)."""
     from . import q8_1
 
     linears = {prefix + name: m for name, m in model.named_modules() if isinstance(m, torch.nn.Linear)}
@@ -302,11 +303,12 @@ def emulate_q8_1(model: torch.nn.Module, path: str | pathlib.Path, kernel_path: 
             continue                                   # expert stacks: the floors' D3 block (`q8_1_experts`);
             # unquantized tensors (norms, BF16 projections); PLE's table, whose rows are gathered exactly (get_rows)
         owner = _linear(t.name, arch).removesuffix(".weight")
-        if not owner.startswith(prefix) or t.name == "token_embd.weight":
-            continue                                   # another part's; the embedding (get_rows reads it exactly)
+        if t.name == "token_embd.weight" or not owner.startswith(prefix) and (
+                owner == "lm_head" or owner.startswith("model.layers.")):
+            continue          # the embedding (get_rows reads it exactly); another part the streamed driver prepares
         if owner not in linears:
-            raise ValueError(f"{t.name}: quantized, but {owner} is no linear of the model: a floor would leave it "
-                             "unemulated")
+            raise ValueError(f"{t.name}: quantized, but {owner} is no linear of {prefix or 'the model'} nor of a part "
+                             "the streamed driver prepares (the head, a layer): a floor would leave it unemulated")
         kind, blocks = t.tensor_type.name.lower(), np.asarray(t.data)
         route = kernel_path[owner] if isinstance(kernel_path, dict) else kernel_path
         g = q8_1.blocking(kind, route).sum_group
