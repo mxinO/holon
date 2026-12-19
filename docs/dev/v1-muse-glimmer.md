@@ -531,7 +531,7 @@ unchanged `[sites]` on every existing lock.
 | 3 snapshot × 3 per lock | identical | pass |
 | 4 L0, 3 SMs, memcheck; plant `window_left_off_by_one` at W 16 | the oracles' budgets; the plant fails | pass; fail; **measured** (sm_86, sm_89, sm_120): L0 and memcheck clean, the plant fails; 1 pre-existing failure, also on main 94dea6cd: a data-dependent rounding-boundary case (one q8_0 code off by one) in `plugins/tests/test_attention_kv_quant.py::test_qk_rope_kv_is_the_composition` (fp16, (32, 2, 128, 128, gated False)); Muse's serving shape (bf16, 32/2/128) passes on every SM; tracked as a separate follow-up |
 | D9 NVFP4: 2(c), 2(d) on the RTX 5090 | 2(c)'s and 2(d)'s bars | pass, 2(d) KL 0.01–0.05 (LM runs the FFN W4A4 on sm_120, Holon W4A8) |
-| D12 drafter: L0-drafter, bounded spec vs plain; plant `dflash_wrapped_head` | the judge's existing bars; the plant changes drafts | pass; changes |
+| D12 drafter: L0-drafter, bounded spec vs plain; plant `dflash_wrapped_head` | the judge's existing bars; the plant changes drafts | pass; changes; **measured** (RTX A5000): L0-drafter pass (KL mean 0.0081 against 0.0174), the plant fails (KL 6.33); bounded spec vs plain **fails** its 2× bound, with DFlash2 and with n-gram drafts alike (KL p50 6.6e-4 against the baseline's 3.1e-4; top-1 98.52% against 98.85 − 0.33), beyond plain's own batch-class spread (× 1.47): under diagnosis (R9); escalated, the bound unchanged |
 | bf16(3.87) = 3.875 for the q-norm weight in the model dtype | recorded, not gated | +0.13% on every attention logit; KL ≈ 3e-7 a head (reviewer A) |
 
 A failure is escalated with its numbers; a bar is never moved after a measurement.
@@ -761,6 +761,15 @@ which the smoke now uses.
   card. The bar is 131,072; 262,144 only on the measured pool (the start log). **Measured** (step 5, acceptance 6):
   the RTX 3090 holds 281,168 tokens at 262,144, +14,928 (≈ 0.39 GiB) over the 266,240 bar, as projected; the ECC-on
   RTX 4090 holds 223,712 (clamped); the ECC-off RTX 4090 stays projected.
+- **R9 — Muse's numerics depend on the batch class** (known behaviour, step 6's diagnosis): batched prefill is not
+  batch-invariant (first difference at layer 0's fused q/k/v projection, relative 2.5e-5; near-tie greedy flips), and a
+  verify row differs from a decode row by rounding in the kernels' width class (first at layer 0's FFN or attention
+  output, relative 1e-4 to 3e-3), growing smoothly with depth; the sliding layers add nothing over the full ones, and
+  with plain run in the verify's class, row 0 is bitwise equal at widths 2, 4 and 8 on the short set. Muse's
+  small baseline (KL p50 3.1e-4) amplifies it: plain at 48 sequences against plain at 8 moves KL p50 × 1.47 (Qwen3.8:
+  × 0.72). The bounded spec arms sit beyond that (× 1.8–2.1, top-1 − 0.26 to − 0.34 points against plain's − 0.02),
+  with DFlash2 and n-gram drafts alike; every mechanism isolated so far is rounding (rejected drafts' KV writes are
+  bitwise clean), and the rest is under diagnosis. Batch invariance is on the owner's follow-up list.
 
 ## 11. Review log
 
