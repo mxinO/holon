@@ -265,6 +265,8 @@ def _streamed(model: torch.nn.Module, state, layers: str, prompts: PromptSet, k:
     for p in prompts.prompts:
         model.model(torch.tensor([p.ids], device=device), use_cache=False)
     model.model.layers = blocks
+    for m in (model.get_input_embeddings(), model.lm_head):    # on the host while the layers run: a 31K-token layer's
+        m.to("cpu")                                            # activations beside a large head on a 24 GB card
     hidden = [h for h, _ in kept[0]]
     for i, block in enumerate(blocks):
         prefix = f"model.layers.{i}."
@@ -272,8 +274,8 @@ def _streamed(model: torch.nn.Module, state, layers: str, prompts: PromptSet, k:
         prepare(block, prefix)
         hidden = [archs.layer_out(model, block(h, **kwargs)) for h, (_, kwargs) in zip(hidden, kept[i], strict=True)]
         block.to("meta")
-    final = archs.final_norm(model)
-    rows = [_head(model.lm_head, final(h)[0, :-1], torch.tensor(p.ids[1:], device=device), k)
+    final, head = archs.final_norm(model), model.lm_head.to(device)
+    rows = [_head(head, final(h)[0, :-1], torch.tensor(p.ids[1:], device=device), k)
             for h, p in zip(hidden, prompts.prompts, strict=True)]
     return rows, time.perf_counter() - t0
 

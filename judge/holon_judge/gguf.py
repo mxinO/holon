@@ -464,12 +464,15 @@ def _in_out(get, names: set[str], module: str) -> tuple[int, int]:
 
 
 def _emulated(linear: torch.nn.Linear, kind: str, kernel_path: str, offs: torch.Tensor | None,
-              out_dtype: torch.dtype | None, x: torch.Tensor) -> torch.Tensor:
+              out_dtype: torch.dtype | None, x: torch.Tensor, block: int = 8192) -> torch.Tensor:
+    """`block` rows at a time (each row's q8_1 is its own; the quantizer's float64 copy of a 31K-token prompt's
+    19,968-wide activations alone would be 5 GB)."""
     from . import q8_1
 
     rows = x.reshape(-1, x.shape[-1])
-    y = q8_1.matmul(rows, linear.weight, None, kind, kernel_path, offs, torch.float32)
-    return y.to(out_dtype or x.dtype).reshape(*x.shape[:-1], -1)
+    y = torch.cat([q8_1.matmul(rows[a:a + block], linear.weight, None, kind, kernel_path, offs, torch.float32
+                               ).to(out_dtype or x.dtype) for a in range(0, len(rows) or 1, block)])
+    return y.reshape(*x.shape[:-1], -1)
 
 
 def gate(path: str | pathlib.Path, hf_dir: str | pathlib.Path) -> dict[str, float]:
