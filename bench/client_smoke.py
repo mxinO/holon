@@ -40,6 +40,7 @@ import openai
 
 OUT = pathlib.Path(__file__).resolve().parent / ".out" / "client_smoke"
 NO_THINKING = {"chat_template_kwargs": {"enable_thinking": False}}
+ANSWER = 1024  # a NO_THINKING answer's max_tokens: a model that cannot stop reasoning reasons at its lowest first
 WEATHER = {"type": "function", "function": {
     "name": "get_weather", "description": "Current weather in a city",
     "parameters": {"type": "object", "properties": {"city": {"type": "string"}}, "required": ["city"]}}}
@@ -64,12 +65,13 @@ def need(cond: object, what: str) -> None:
 
 def openai_checks(oa: openai.OpenAI, model: str) -> None:
     r = oa.chat.completions.create(model=model, messages=[{"role": "user", "content": "What is 17 + 25? Reply with "
-                                   "the number only."}], max_tokens=32, temperature=0, extra_body=NO_THINKING)
+                                   "the number only."}], max_tokens=ANSWER, temperature=0, extra_body=NO_THINKING)
     need("42" in r.choices[0].message.content and r.usage.completion_tokens > 0, f"chat: {r.choices[0].message}")
     text, usage = "", None
     for chunk in oa.chat.completions.create(
             model=model, messages=[{"role": "user", "content": "Count from 1 to 5, separated by spaces."}],
-            max_tokens=32, temperature=0, stream=True, stream_options={"include_usage": True}, extra_body=NO_THINKING):
+            max_tokens=ANSWER, temperature=0, stream=True, stream_options={"include_usage": True},
+            extra_body=NO_THINKING):
         text += "".join(c.delta.content or "" for c in chunk.choices)
         usage = chunk.usage or usage
     need("1 2 3 4 5" in text and usage and usage.completion_tokens > 0, f"streamed chat: {text!r}, {usage}")
@@ -102,7 +104,7 @@ def openai_checks(oa: openai.OpenAI, model: str) -> None:
               "required": ["name", "age"], "additionalProperties": False}
     r = oa.chat.completions.create(
         model=model, messages=[{"role": "user", "content": "Invent a person: give a name and an age."}],
-        max_tokens=256, temperature=0, extra_body=NO_THINKING,
+        max_tokens=ANSWER, temperature=0, extra_body=NO_THINKING,
         response_format={"type": "json_schema", "json_schema": {"name": "person", "schema": schema, "strict": True}})
     jsonschema.validate(json.loads(r.choices[0].message.content), schema)
 

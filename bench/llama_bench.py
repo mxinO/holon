@@ -70,16 +70,14 @@ def main() -> None:
         blocking_sync()
 
     import torch
+    from backends.holon import config
     from holon.core import platform
-    from holon.core.cli import engine_config, engine_flags
     from holon.core.engine import Engine
 
-    flags = argparse.ArgumentParser()
-    engine_flags(flags)
     cache = [] if a.pp_depths else ["--no-prefix-cache"]          # pp at depth resumes a cached context
-    cfg = engine_config(a.model, flags.parse_args([
+    cfg = config(a.model, [                                        # (`holon serve`'s host budget unless given)
         "--max-seqs", "1", "--max-model-len", str(max(max(a.p) + max(a.pp_depths, default=0), max(a.d) + a.n) + 8),
-        "--max-step-tokens", str(max(*a.p, *a.d, 1)), *cache, *shlex.split(a.engine_args)]))
+        "--max-step-tokens", str(max(*a.p, *a.d, 1)), *cache, *shlex.split(a.engine_args)])
     engine = Engine(cfg)
     rng = random.Random(0)
     vocab = engine.spec.vocab
