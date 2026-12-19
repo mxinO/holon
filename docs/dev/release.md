@@ -3605,6 +3605,9 @@ process, which replaces §6's per-change propagation and the release's re-checks
   prefix-hit request (two tokens, top-5 logprobs: its prefill and one decode step at ≈ 2,065 tokens of context), so
   long-context and chunked-prefill numerics reach the trace bits; every snapshot re-records once, in the round that
   re-pins scheme 2.
+- **One lock tool per host.** The lock tools (`tune`, `propagate`, `profile`, `draft-vocab`) derive the host budget
+  per process and take no pin lock (`docs/dev/v1-auto-config.md` P2): run them one at a time per host, or give each an
+  explicit `--host-memory` that sums within the host.
 
 **Checks.**
 
