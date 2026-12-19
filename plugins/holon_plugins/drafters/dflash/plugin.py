@@ -19,10 +19,11 @@ Every step (`run`), after the target's forward:
 """
 from __future__ import annotations
 
+import sys
 from typing import Any
 
 import torch
-from holon.api import AuxSpec, LayerDecl, Ref, WeightMap, WeightRule
+from holon.api import AuxSpec, LayerDecl, Paged, Ref, WeightMap, WeightRule
 
 NAMESPACE = "dflash"
 STREAM = 8                                    # the drafter's uniforms (api.decoding.Sampler)
@@ -117,6 +118,7 @@ class DFlashDrafter:
                              f"are not the target's {target.spec.hidden, target.spec.vocab}")
         if not cfg["rank"]:
             raise ValueError("drafters.dflash: plain DFlash checkpoints (no candidate selector) are not supported")
+        held = torch.cuda.memory_allocated(ctx.device) if ctx.device.type == "cuda" else None
         norm = Ref("std.ops.rmsnorm@1", eps=cfg["eps"])
         attn = Ref("std.mixers.gqa@1", heads=cfg["heads"], kv_heads=cfg["kv_heads"], head_dim=cfg["head_dim"],
                    qk_norm=norm, rope=Ref("std.ops.rope@1", theta=cfg["theta"]), causal=cfg["causal"],
@@ -141,6 +143,13 @@ class DFlashDrafter:
         for n, layer in enumerate(taps):
             ctx.tap(layer, lambda h, step, at=slice(n * hidden, (n + 1) * hidden): self.features[: len(h), at].copy_(h))
         self.mask = cfg["mask"]
+        if held is not None:                           # its weights and buffers: what the build allocated
+            held = torch.cuda.memory_allocated(ctx.device) - held
+            own = (ctx.state(f"{NAMESPACE}.{s.name}", s.layers[0]) for s in _paged(ctx, layers))
+            pools = {id(p): p for _, p in own}
+            per_token = sum(s.shape.unit_bytes / s.shape.tokens_per_unit
+                            for s in _paged(ctx, target.spec.layers, target.spec.block))
+            ctx.shared(f"drafters.{NAMESPACE}.memory", lambda _: StartNote(held, list(pools.values()), per_token))
 
     def substeps(self, k: int) -> list[int]:
         return [self.block_size] if k else []
@@ -191,3 +200,38 @@ class DFlashDrafter:
             drafts.append(cand[:, e].gather(1, prev[:, None])[:, 0])
             laws.append(law)
         return torch.stack(drafts, 1), torch.stack(laws, 1)
+
+
+def _paged(ctx, layers: tuple[LayerDecl, ...], block: Ref | None = None) -> list:
+    """The paged device state that `layers`' mixers declare (and `block`'s, over all of them): StateSpecs."""
+    owners = [(d.mixer, (i,)) for i, d in enumerate(layers)] + [(block, tuple(range(len(layers))))] * bool(block)
+    return [s for ref, at in owners if hasattr(cls := ctx.unit_class(ref), "state_specs")
+            for s in cls.state_specs(dict(ref.params), at, ctx) if isinstance(s.shape, Paged) and not s.host]
+
+
+class StartNote:
+    """The drafter's GPU memory in the start log, once the pools are sized (docs/dev/v1-muse-glimmer.md D12): what
+    serving without it (`--max-draft-tokens 0`) gives the target's KV, which a lock's context, sized with the drafter
+    on, leaves out. A shared object for its `after_materialize` (a GPU's first is the startup profile's, on minimum
+    pools: not said). The tokens are an estimate: the freed bytes at the target's KV bytes a token, before the slack
+    and the activation peak, which change a little without the drafter."""
+
+    def __init__(self, held: int, pools: list, target_per_token: float) -> None:
+        self.held, self.pools, self.target_per_token, self.seen = held, pools, target_per_token, 0
+        self.line = ""
+
+    def after_materialize(self, ctx) -> None:
+        self.seen += 1
+        if self.seen < 2:
+            return
+        kv = sum(p.capacity * p.unit_bytes for p in self.pools)
+        per_token = sum(p.unit_bytes / p.tokens_per_unit for p in self.pools)
+        tokens = min(p.capacity * p.tokens_per_unit for p in self.pools)
+        more = (self.held + kv) / self.target_per_token
+        self.line = (f"holon: drafters.dflash: the drafter holds {(self.held + kv) / 2**30:.2f} GiB of GPU memory "
+                     f"(weights and buffers {self.held / 2**30:.2f}, its KV {kv / 2**30:.2f} GiB at {per_token:,.0f} B "
+                     f"a token); --max-draft-tokens 0 serves without it and gives that to the target's KV "
+                     f"({self.target_per_token:,.0f} B a token): ≈ {more / 1e3:.0f}K tokens more, ≈ "
+                     f"{(tokens + more) / 1e3:.0f}K in all (pass --max-model-len up to that; the start clamps it to "
+                     f"what fits)")
+        print(self.line, file=sys.stderr, flush=True)

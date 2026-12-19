@@ -149,14 +149,25 @@ def _gpu_config(draft, **kw) -> EngineConfig:
 @pytest.mark.slow
 @pytest.mark.model
 @needs_gpu
-def test_the_startup_profile_runs_the_draft_block(quantized_draft, monkeypatch):
+def test_the_startup_profile_runs_the_draft_block(quantized_draft, monkeypatch, capfd):
     # The pools are sized after the worst step's peak: eager verify steps (logprobs) run the drafter's block over every
     # slot, so the profile does too — without graphs, which would hide it in their capture.
     blocks = []
     walk = dflash.DFlashDrafter.walk
     monkeypatch.setattr(dflash.DFlashDrafter, "walk", lambda self, *a: blocks.append(a[1].shape) or walk(self, *a))
-    Engine(_gpu_config(quantized_draft, cuda_graphs=False)).close()
+    engine = Engine(_gpu_config(quantized_draft, cuda_graphs=False))
     assert blocks and blocks[0][0] == 8                       # every slot's block
+    # The start log says once, on the sized pools, what --max-draft-tokens 0 frees (D12): its own pools' KV, the
+    # target's bytes a token over the rest of the paged pools, its weights and buffers as built.
+    note, drafter = engine.ctx.shared_objects["drafters.dflash.memory"], engine.executor.drafter
+    paged = [p for p in engine.ledger.pools.values() if p.tokens_per_unit and not p.host]
+    own = [p for p in paged if p.name.startswith("state.dflash.")]
+    assert own and note.pools == own and note.target_per_token == sum(
+        p.unit_bytes / p.tokens_per_unit for p in paged if p not in own)
+    weights = sum(t.nbytes for t in drafter.model.state_dict().values())
+    assert weights + drafter.features.nbytes <= note.held <= 1.1 * weights + drafter.features.nbytes + (64 << 20)
+    assert capfd.readouterr().err.count("holon: drafters.dflash:") == 1 and "--max-draft-tokens 0" in note.line
+    engine.close()
 
 
 @pytest.mark.slow
