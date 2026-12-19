@@ -849,6 +849,14 @@ DIALECTS = {   # route, body -> the request's
 }
 
 
+@pytest.mark.parametrize("dialect", DIALECTS)
+def test_temperature_past_fp32_is_400(http, engine, dialect):
+    """A temperature fp32 cannot hold overflowed when admitted and failed the step for every request: refused here."""
+    route, body = DIALECTS[dialect]
+    assert http.post(route, json=body | {"temperature": 1e300}).status_code == 400
+    assert engine.requests == []
+
+
 @pytest.mark.parametrize("stream", [False, True])
 @pytest.mark.parametrize("dialect", DIALECTS)
 def test_failure_after_the_first_token_is_no_client_error(dialect, stream):
