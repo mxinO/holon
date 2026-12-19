@@ -70,7 +70,7 @@ def main() -> None:
         blocking_sync()
 
     import torch
-    from backends.holon import config
+    from backends.holon import config, recorded
     from holon.core import platform
     from holon.core.engine import Engine
 
@@ -129,7 +129,7 @@ def main() -> None:
               "gpu": torch.cuda.get_device_name(engine.device), "commit": commit,
               "command": "python bench/llama_bench.py " + shlex.join(
                   pathlib.Path(x).name if x.startswith("/") else x for x in sys.argv[1:]),
-              "engine": {k: str(v) for k, v in vars(cfg).items() if k != "model"}, "results": results}
+              "engine": {k: str(v) for k, v in recorded(cfg).items()}, "results": results}
     print(json.dumps(record["results"], indent=1))
     if a.json:
         pathlib.Path(a.json).write_text(json.dumps(record, indent=1) + "\n")

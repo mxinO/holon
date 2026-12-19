@@ -29,6 +29,7 @@ SPEC = {"max_draft_tokens": 3, "plugin_options": {"spec.k": "3", "spec.fallback"
 
 def measure(model: str, spec: bool, processor: str | None) -> dict:
     import torch
+    from backends.holon import budgeted
     from holon.core.engine import Engine, EngineConfig
     from holon.core.executor import Executor
     from holon_testing.toy_mask.plugin import ToyMask
@@ -49,7 +50,7 @@ def measure(model: str, spec: bool, processor: str | None) -> dict:
     with mock.patch.object(Executor, "capture_graphs", capture_graphs), \
             null if processor == "null" else contextlib.nullcontext():
         start = time.perf_counter()
-        engine = Engine(EngineConfig(model=model, **kw))
+        engine = Engine(EngineConfig(model=model, **budgeted(kw)))
         init_s = time.perf_counter() - start
     kv = engine.ledger.pool("state.kv")
     out = {"graphs": len(engine.executor.graphs), "capture_s": round(capture["s"], 2),

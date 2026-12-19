@@ -13,10 +13,8 @@ which the verdict says.
 The base checkout needs its own GGUF kernel build if its kernels' sources differ (`holon prebuild`). Both arms find
 their plugins through this environment's entry points (the installed distributions' metadata), importing each
 plugin's module from the arm's own tree: a change that adds, removes or moves a plugin between the trees cannot be
-compared this way (the arm fails to import it), only one that changes plugins' code. Each arm's `holon_tg.py` sizes
-its own host memory: a base tree older than `holon serve`'s budget in the in-process tools (`backends.holon.config`)
-starts with none, so a `--engine-args` host pool (e.g. `rows.place=token_embd:host`) fails there unless
-`--host-memory` is given.
+compared this way (the arm fails to import it), only one that changes plugins' code. The host memory is read once,
+`holon serve`'s budget unless `--engine-args` gives `--host-memory`, and both arms get the same `--host-memory`.
 
 `--candidate-python <venv>/bin/python` makes the candidate an installed Holon instead (a pip install's venv,
 docs/dev/v1-pip.md D12.6): that interpreter, no PYTHONPATH, and every Holon module must come from its venv.
@@ -30,6 +28,7 @@ import argparse
 import json
 import os
 import pathlib
+import shlex
 import statistics
 import subprocess
 import sys
@@ -39,9 +38,21 @@ from clock_check import SLOWDOWN, STEADY
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 BUSY = 50                                       # GPU utilization (%) of a sample counted in the clock screen
-PROBE = ("import runpy, sys, holon, holon_std, holon_plugins as p; print('imported', *(m.__file__ for m in "
+PROBE = ("import os, runpy, sys, holon, holon_std, holon_plugins as p; print('imported', *(m.__file__ for m in "
          "(holon, holon_std, p)), flush=True); sys.argv = sys.argv[1:]; "
+         "sys.path.insert(0, os.path.dirname(sys.argv[0])); "        # (as `python <script>`: it imports bench/)
          "runpy.run_path(sys.argv[0], run_name='__main__')")
+
+
+def engine_args(given: str) -> str:
+    """`given` engine flags with one host memory for both arms: `holon serve`'s budget, read once, unless given."""
+    from holon.core.cli import host_budget
+
+    flags = argparse.ArgumentParser(allow_abbrev=False)
+    flags.add_argument("--host-memory", type=int)
+    host_memory = flags.parse_known_args(shlex.split(given))[0].host_memory
+    budget = host_budget({} if host_memory is None else {"host_memory": host_memory})
+    return given if budget is None else shlex.join([*shlex.split(given), "--host-memory", str(budget)])
 
 
 def arm(tree: pathlib.Path, a: argparse.Namespace, out: pathlib.Path, python: str | None = None) -> dict:
@@ -105,6 +116,7 @@ def main() -> int:
     ap.add_argument("--candidate-python", help="the candidate is this interpreter's installed Holon, not this tree")
     ap.add_argument("--json")
     a = ap.parse_args()
+    given, a.engine_args = a.engine_args, engine_args(a.engine_args)
     trees = {"candidate": ROOT, "base": a.base.resolve()}
     rounds = []
     with tempfile.TemporaryDirectory() as tmp:
@@ -122,7 +134,8 @@ def main() -> int:
     if None in screens:
         verdict += " (no clock screen: the GPU reports no SM clock)"
     record = {"model": a.model.rstrip("/").rsplit("/", 1)[-1], "batch": 1, "depth": a.depth, "n": a.n, "r": a.r,
-              "engine_args": a.engine_args, "candidate_installed": bool(a.candidate_python), "tol": a.tol,
+              "engine_args": given, "host_memory": "auto" if given != a.engine_args else "given",
+              "candidate_installed": bool(a.candidate_python), "tol": a.tol,
               "rounds": rounds, "ratios": [round(x, 4) for x in ratios],
               "median_ratio": round(statistics.median(ratios), 4), "verdict": verdict}
     print(f"candidate / base: median {record['median_ratio']}, rounds {record['ratios']}; {verdict}")
