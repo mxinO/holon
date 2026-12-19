@@ -8,6 +8,7 @@ import hashlib
 import json
 import os
 import pathlib
+import re
 import subprocess
 import sys
 
@@ -237,8 +238,8 @@ def test_the_draft_ab_candidates_and_rerun(qwen4, tmp_path, monkeypatch, capsys)
     assert cli._spec_ks(argparse.Namespace(spec_k=[]), table) == [] and "per-rows table" in capsys.readouterr().out
     with pytest.raises(SystemExit, match="per-rows table"):
         cli._spec_ks(argparse.Namespace(spec_k=["3"]), table)
-    # A failed arm, in a rerun too, is named (a host-memory refusal under a derived budget by its kind: its figures
-    # show the RAM); a process holding a context on the card runs none.
+    # A failed arm, in a rerun too, is named; under a derived budget its error's memory figures, which could rebuild
+    # it, are `<n>`; a process holding a context on the card runs none.
     def failing(cmd, error="out of memory"):
         run(cmd)
         out = cmd[cmd.index("--out") + 1]
@@ -246,14 +247,20 @@ def test_the_draft_ab_candidates_and_rerun(qwen4, tmp_path, monkeypatch, capsys)
         if "-r1-" in cmd[cmd.index("--name") + 1]:
             rows[0] = {"round": 0, "arm": rows[0]["arm"], "error": error}
         open(out, "w").write(json.dumps({"rows": rows}))
-    for error, auto_host, said in (("out of memory", None, "out of memory"),
-                                   (f"host memory 1.000 GiB too small: --host-memory {(1 << 30) + 7} or more", 1 << 30,
-                                    "host memory: refused under the derived budget")):
+    short = (f"OutOfUnits: host memory 1.000 GiB too small: x (0.500 GiB), 0.250 GiB left. Short by 0.3 GiB at least: "
+             f"free that much RAM, or --host-memory {(1 << 30) + 7} or more")
+    fit = "moe.ram_min: this host's RAM, 31.2 GiB, is below the model's minimum, 48 GiB (moe.ram_min)"
+    for error, auto_host, said in (
+            ("out of memory", None, "out of memory"),
+            (short, 1 << 30, "OutOfUnits: host memory <n> GiB too small: x (<n> GiB), <n> GiB left. Short by <n> GiB "
+                             "at least: free that much RAM, or --host-memory <n> or more"),
+            (fit, 1 << 30, "moe.ram_min: this host's RAM, <n> GiB, is below the model's minimum, <n> GiB "
+                           "(moe.ram_min)")):
         runs.clear()
-        with pytest.raises(SystemExit, match=rf"tune-k-r1-0: arms failed: \[.round 0 k3: {said}"):
+        with pytest.raises(SystemExit, match=r"tune-k-r1-0: arms failed: \[.round 0 k3: " + re.escape(said)):
             ab.session("tune-k", k, str(path), 0, "qwen4", 4096, tmp_path / "failed", run=lambda cmd, e=error: failing(
                 cmd, e), auto_host=auto_host)
-    assert str((1 << 30) + 7) not in "".join(f.read_text() for f in (tmp_path / "failed").glob("*.json"))
+        assert said in (tmp_path / "failed" / "tune-k-r1-0.record.json").read_text()
     assert ab.flags(plans.lock_overrides(lock), dataclasses.replace(config, host_memory=0),
                     {"host_memory"}) == "--auto --host-memory 0"     # (a given 0 too: no arm derives beside it)
     with pytest.raises(SystemExit, match="tune-k: the session ran on a rtx-a5000, not this tune's rtx-5090"):

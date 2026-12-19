@@ -50,6 +50,8 @@ FLOOR = 0.97                     # a candidate's MTP prefill, at least this shar
 TIE = 0.003
 SLACK = 16                       # expert slots
 RERUNS = 2
+FIGURES = re.compile(r"(?i)(?<![\w.])\d[\d,]*(?:\.\d+)?(?=\s*(?:[KMGT]i?B|bytes?)\b)"    # sizes, a flag's bytes, any
+                     r"|(?<=--host-memory[ =])\d+|\b\d{7,}\b")                         # byte count: `<n>` (`session`)
 
 
 def flags(served: dict, config: EngineConfig, given: Iterable[str] = ()) -> str:
@@ -205,16 +207,14 @@ def session(name: str, arms: list[dict], model: str, gpu: int, corpus: str, ctx:
     session's record), each skewed round run again (at most RERUNS times) in a session of one, its arms in the
     round's order (reversed on an odd one); a record of another GPU class than `cls` refused. `auto_host`: the host
     budget the arms' `--host-memory` gives, derived from this host's RAM, which the session's files write as "auto"
-    (an arm's host-memory error, whose figures show that RAM, by its kind: its log keeps them)."""
+    (an arm's error with its memory figures, which could rebuild it, written `<n>`: its log keeps them)."""
     hidden = re.compile(rf"--host-memory {auto_host}\b")
 
     def public(x: dict) -> dict:                     # an arm or a row as the session's files write it
         if not auto_host:
             return x
         out = x | ({"flags": hidden.sub("--host-memory auto", x["flags"])} if "flags" in x else {})
-        if "host memory" in x.get("error", "") or "--host-memory" in x.get("error", ""):
-            out["error"] = "host memory: refused under the derived budget (its figures: the arm's log)"
-        return out
+        return out | ({"error": FIGURES.sub("<n>", x["error"])} if "error" in x else {})
 
     if own_context(gpu):
         raise SystemExit(f"{name}: this process holds a CUDA context on GPU {gpu}: the arms would not run as served")

@@ -72,10 +72,12 @@ else cites `file:line` at `de1f0d28`.
       is unchanged.
     - **Records:** no lock records the budget (`plans.NOT_PLANNED`, P1), so a lock's bytes are the same on every
       machine. The tools' records write a derived budget as "auto".
-    - **Pinning:** the lock tools take no pin lock (below). Holding it from the reading until an engine has pinned
-      would need a hook at every engine they build (the tools', tune's, propagate's checks, the judge's snapshot).
-      tune's draft A/B arms are `holon serve` starts that take the lock themselves, so holding it for the whole run
-      would stall each of them, and every other start on the host, for its 900 s.
+    - **Pinning:** the lock tools take no pin lock (below), for three reasons:
+      - the budget is a cap over host pools of fixed size (the committed locks'), so a race matters only where two
+        runs together pin past the free RAM, the same exposure as the hand-set `--host-memory` this replaces;
+      - the tools have no single start point: each builds several engines (the tools', tune's, propagate's checks,
+        the judge's snapshot), so holding the lock until an engine has pinned would need a hook at each build;
+      - a hold for a whole run would stall every `holon serve` start on the host for its 900 s.
     - So two derived lock-tool runs, or one beside a `holon serve` start, can each read the same free RAM. Give each
       run its own `--host-memory` to split the RAM between them. Otherwise run one propagation or tune at a time on a
       host, with no server starting beside it: the desktops' one heavy job at a time (`v1-flash-next.md` §8,

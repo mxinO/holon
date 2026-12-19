@@ -3606,8 +3606,9 @@ process, which replaces §6's per-change propagation and the release's re-checks
   long-context and chunked-prefill numerics reach the trace bits; every snapshot re-records once, in the round that
   re-pins scheme 2.
 - **One lock tool per host.** The lock tools (`tune`, `propagate`, `profile`, `draft-vocab`) derive the host budget
-  per process and take no pin lock (`docs/dev/v1-auto-config.md` P2): run them one at a time per host, or give each an
-  explicit `--host-memory` that sums within the host.
+  per process and take no pin lock (`docs/dev/v1-auto-config.md` P2): run them one at a time per host, with no `holon
+  serve` starting beside them (its pin lock does not see them), or give each an explicit `--host-memory`, together
+  within the host's budget (the RAM available less the headroom).
 
 **Checks.**
 
