@@ -132,7 +132,8 @@ class Sampler(Protocol):
     def distribution(self, logits: torch.Tensor, ctx: StepCtx, rows: torch.Tensor | None = None) -> torch.Tensor:
         """The probabilities `sample` draws each row of `logits` from, in vocabulary order [R, V] (greedy rows:
         one-hot at the argmax) — what a verifier accepts drafts against. `rows`: which of ctx's logits rows `logits`
-        holds (default: all, in order)."""
+        holds (default: all, in order). Returns a new tensor the caller owns and may write over (a verifier writes
+        its residual there), never one the sampler keeps."""
 
     def uniform(self, ctx: StepCtx, stream: int = 0) -> torch.Tensor:
         """Per logits row, a counter-based uniform at the position of the token the row draws; stream 0 is the one

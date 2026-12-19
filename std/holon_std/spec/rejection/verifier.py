@@ -27,7 +27,7 @@ def draw(q: torch.Tensor, u: torch.Tensor) -> torch.Tensor:
 def _sampled(p: torch.Tensor, table, slots: torch.Tensor, drafts: torch.Tensor, real: torch.Tensor):
     """p_j(d_j), q_j(d_j) and the residual of every column with the drafter's laws [R, k, Kq] (rows past n_draft read
     as an empty law at token 0); ids repeated within a law add up (a drafter may pad its support with zero mass). The
-    residual is written over `p`."""
+    residual is written over `p`, which the caller owns (`Sampler.distribution` returns a new tensor)."""
     width = drafts.shape[1] + 1
     ids = table.draft_q_ids[slots, : width - 1].where(real[..., None], 0)
     q = table.draft_q[slots, : width - 1].where(real[..., None], 0.0)
