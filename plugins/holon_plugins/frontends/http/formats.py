@@ -34,6 +34,12 @@ def _tag(begin: str, content: dict[str, Any], end: str) -> dict[str, Any]:
     return {"type": "tag", "begin": begin, "content": content, "end": end}
 
 
+class Said(Text):
+    """Text a reasoning format knows is no call (muse@1's messages to the user): `Parse` does not hand it to the tool
+    format, and returns it as `Text`."""
+    __slots__ = ()
+
+
 # -- reasoning ---------------------------------------------------------------------------------------------------------
 
 class Think:
@@ -41,6 +47,8 @@ class Think:
     thinking on), closed it (thinking off), or leaves it to the model, which may open it first (Qwen3). `ends` (the
     tool format's call marker) also end it and stay in the text: Qwen3.5+ starts a call without closing its
     reasoning (R §4.2)."""
+
+    joiner = ""                     # chat completions join a kind's separate runs as they came
 
     def __init__(self, prompt_tail: str, ends: tuple[str, ...] = ()) -> None:
         tail = prompt_tail.rstrip()
@@ -103,12 +111,16 @@ HEADS = ("assistant to=", " to=")                        # a header after <|star
 class Muse:
     """muse@1 (Muse Glimmer 1.5, docs/dev/v1-muse-glimmer.md D6): a turn of messages, each `[<|start|>assistant]
     to=RECIPIENT<|message|>BODY` ended by <|eom|> (the last by <|eot|>, the stop token, cut before decode). `self` is
-    reasoning; `user` (the answer) and `commentary` (a message to the user before or between calls) are text; any
-    other recipient is a tool: its body is text for the tool format (atem@1). Consecutive messages of one channel are
-    joined by a blank line; headers and <|eom|> are dropped. The bundle keeps these specials in the decoded text, and
-    only their exact spelling is structure: the template writes `<|` as `< |` in every client string. The prompt
-    ends in a header (`<|start|>assistant`). A header holds no newline: text with one before <|message|> is no
-    header but the answer's text, as is text the end cuts that cannot begin one; a header the end cuts is dropped."""
+    reasoning; `user` (the answer) and `commentary` (a message to the user before or between calls) are text (`Said`:
+    never a call, whatever it quotes); any other recipient is a tool: its body is text for the tool format (atem@1).
+    Consecutive messages of one channel are joined by a blank line, as are (`joiner`, in chat completions, which have
+    one field per channel) its messages that another channel's separate; headers and <|eom|> are dropped. The bundle
+    keeps these specials in the decoded text, and only their exact spelling is structure: the template writes `<|` as
+    `< |` in every client string. The prompt ends in a header (`<|start|>assistant`). A header holds no newline: text
+    with one before <|message|> is no header but the answer's text, as is text the end cuts that cannot begin one; a
+    header the end cuts is dropped."""
+
+    joiner = "\n\n"
 
     def __init__(self, prompt_tail: str, ends: tuple[str, ...] = ()) -> None:     # calls are messages: no `ends`
         self.state = "header" if prompt_tail.endswith(f"{START}assistant") else "body"
@@ -146,7 +158,7 @@ class Muse:
             self.state = "header"                            # after <|eom|>, the header starts with <|start|>
 
     def _event(self, text: str) -> ParseEvent:
-        return Reasoning(text) if self.recipient == "self" else Text(text)
+        return {"self": Reasoning, "user": Said, "commentary": Said}.get(self.recipient, Text)(text)    # a tool's: Text
 
     @staticmethod
     def constraint(prompt_tail: str, body: dict[str, Any], ends: tuple[str, ...], calls: bool) -> dict[str, Any]:

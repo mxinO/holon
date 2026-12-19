@@ -711,6 +711,10 @@ PARSES = {   # format, prompt tail, tools, output -> the answer: (kind, text) an
                                           '<atem:parameter name="city">Par')), [("call", "get_weather", {"days": 2})]),
     "muse, a header cut by the end is dropped": (
         "atem@1", MUSE, [WEATHER], _turn(("self", "Hm.")) + "<|eom|><|start|>assistant to=us", [("reasoning", "Hm.")]),
+    "muse, text to the user is never a call, whatever it quotes": (
+        "atem@1", MUSE, [WEATHER], _turn(("commentary", "Write <atem:function_calls> now."), TO_PARIS,
+                                         ("user", f"Use {_atem('x', k=1)} to call.")),
+        [("text", "Write <atem:function_calls> now."), MUSE_CALLED[2], ("text", f"Use {_atem('x', k=1)} to call.")]),
     "muse, text with no header is the answer": (
         "atem@1", MUSE, [WEATHER], "Hello: no header here.", [("text", "Hello: no header here.")]),
 }
@@ -928,6 +932,39 @@ def test_chat_tool_calls_streamed_as_whole():
     assert chunks[-1]["finish_reason"] == "tool_calls"
 
 
+CHAT_RUNS = {  # reasoning and tool format, prompt tail, output -> chat's (reasoning_content, content), its calls
+    "think, reasoning then text": ("think@1", "qwen_xml@2", OPEN, "Hm.\n</think>\n\nSunny.", ("Hm.", "Sunny."), 0),
+    "think, reasoning then text and a call": (
+        "think@1", "qwen_xml@2", OPEN, f"Hm.\n</think>\n\nCalling.\n\n{XML_CALL}\n", ("Hm.", "Calling."), 1),
+    "hermes, text, a call, text: glued as ever": (
+        "think@1", "hermes@1", CLOSED, f"Let me check.\n{HERMES_CALL}\nDone.", (None, "Let me check.Done."), 1),
+    "xml, text, a call, text: glued as ever": (
+        "think@1", "qwen_xml@2", CLOSED, f"Let me check.\n{XML_CALL}\nDone.", (None, "Let me check.Done."), 1),
+    "glm, reasoning, text, a call, text: glued as ever": (
+        "think@1", "glm_xml@1", GLM_OPEN, f"Hm.</think>Let me check.{GLM_CALL}Done.", ("Hm.", "Let me check.Done."), 1),
+    "muse, a channel's messages another's separate: a blank line (joiner)": (
+        "muse@1", "atem@1", MUSE, _turn(("self", "Plan A."), ("commentary", "Checking."), ("self", "Plan B."),
+                                        TO_PARIS, ("commentary", "Sent."), TO_ROME),
+        ("Plan A.\n\nPlan B.", "Checking.\n\nSent."), 2),
+}
+
+
+@pytest.mark.parametrize("case", CHAT_RUNS)
+def test_chat_joins_a_kinds_runs_by_the_formats_joiner(case):
+    """Chat completions have one field per kind: a kind's runs that another kind's separate are joined by the
+    reasoning format's `joiner` (muse@1's blank line; nothing for think@1, so the shipped formats' answers stay as
+    they were), streamed or not."""
+    reasoning, tool_format, tail, output, fields, calls = CHAT_RUNS[case]
+    http, _, _ = _app([output], tool_format=tool_format, tail=tail, reasoning=reasoning)
+    body = {"messages": [{"role": "user", "content": "Weather?"}], "tools": [WEATHER]}
+    message = http.post("/v1/chat/completions", json=body).json()["choices"][0]["message"]
+    assert (message.get("reasoning_content"), message["content"]) == fields
+    assert len(message.get("tool_calls", [])) == calls
+    streamed = _chat_message([e["choices"][0] for e in _events(http.post("/v1/chat/completions", json=body | {
+        "stream": True})) if e["choices"]])
+    assert _without_ids(streamed) == _without_ids(message)
+
+
 @pytest.mark.parametrize("fields, constraint", [
     ({"tool_choice": "required"}, {"type": "triggered_tags", "at_least_one": True, "stop_after_first": False}),
     ({"tool_choice": {"type": "function", "function": {"name": "get_weather"}}}, {"type": "tag"}),
@@ -1142,6 +1179,17 @@ def muse():
         pytest.skip(f"needs {TOKENIZER[0]}'s tokenizer files at revision {TOKENIZER[1]} in the HF cache")
     tok = AutoTokenizer.from_pretrained(tokenizer_dir())
     return MuseBundle(types.SimpleNamespace(name="muse", tokenizer=lambda: tok, config=lambda: {"add_bos_token": True}))
+
+
+def test_a_muse_bundle_without_a_structure_token_fails_to_load():
+    """A tokenizer lacking a special muse@1 reads turns by (HF's lookup gives the unknown token) is refused at load:
+    decode would drop it and every turn would read as headerless answer text."""
+    from holon_plugins.models.muse_glimmer.bundle import Bundle as MuseBundle
+
+    tok = types.SimpleNamespace(unk_token_id=0, added_tokens_decoder={},
+                                convert_tokens_to_ids=lambda ts: [0 if t == "<|eom|>" else 1 for t in ts])
+    with pytest.raises(ValueError, match=r"has no <\|eom\|>"):
+        MuseBundle(types.SimpleNamespace(name="muse", tokenizer=lambda: tok, config=dict))
 
 
 def _next_request(dialect, body, answer, results):
