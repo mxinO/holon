@@ -400,11 +400,13 @@ Escalated when a file appears.
   pool drops 2.30 GiB, not 2.0 (reviewer C). That is 0.9 × the drafter's 2.15 GiB held (the slack is 10% of the
   smaller free memory) plus ≈ 0.37 GiB more activation peak, mostly in the graph pool: the verify tail sampler's
   16-row vocabulary-wide chunks (≈ 160 MiB of sort), its logits, `p` and residual copies, and the drafter's tail
-  graphs (≈ 1,100 kernels each). Three fixes recover 0.185 GiB of it (coordinator 2026-12-19; tokens unchanged, the
-  sampler's filtered rows within the ≈ 1e-7 its row buckets already vary by): the verifier's
-  residual in place, the sampler chunked by an element budget (the bulk; on `mxinO/sampler-chunks`, with the
-  sampling-determinism work), and the walk's laws batched over slots. The drafter then costs **2.12 GiB**, the
-  figure §5 uses. The same fixes take Qwen3.8-27B with DFlash2 from 29,664 tokens to its 32,768 cap.
+  graphs (≈ 1,100 kernels each). Three fixes recover 0.185 GiB of it (coordinator 2026-12-19; measured on the
+  RTX A5000): the verifier's residual written over `p` (`a970f1c3`; nothing alone on Muse), the sampler chunked by
+  an element budget (+ 0.167; on `mxinO/sampler-chunks`, with the sampling-determinism work), and the walk's laws
+  batched over slots (+ 0.016 only on the chunked sampler, so it lands after it). Tokens, drafts and acceptance are unchanged; the
+  top-p/top-k laws move by ≤ 3.8e-7 relative (the spread the old sampler had between its row buckets) and are now
+  the same bits alone or in any chunk. The drafter then costs **2.12 GiB**, the figure §5 uses. The same fixes take
+  Qwen3.8-27B with DFlash2 from 29,664 tokens to its 32,768 cap (+ 0.213 GiB).
   **Measured pools** (§5, on the load-hole fix, at 2.12 GiB): with the host table ≈ 141K tokens left on an RTX 4090
   (ECC off, projected; + 0.19 GiB over 131,072 and its step at `max_seqs` 4) and ≈ 146K on the RTX 3090 (+ 0.35);
   with the device table below 131,072 on both. **The RTX 4090 takes (a) if the rule below passes** (coordinator
