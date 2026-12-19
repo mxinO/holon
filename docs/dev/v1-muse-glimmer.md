@@ -147,8 +147,8 @@ as llama.cpp on the same file and card.
    RTX 3090 and RTX 5090. Below 0.8× is plan §9's kill line. NVFP4 and Q8_0 on the RTX 5090, and serving (`holon
    serve` vs `llama-server`, TPOT p50 batch 1 and 8, the agent trace): reported, not gated. **Measured** (step 5,
    §8): all 12 cells pass; decode 1.031–1.111×, prefill 1.008–1.058× except the RTX 5090's pp512 @ d8192, 0.934
-   (0.966 over 6 rounds; power-cap clock drift, §8). Serving (RTX 4090): Holon's TPOT p50 is lower at batch 1 and 8;
-   its batch-8 max gap p99 trails (§8).
+   (0.966 over 6 rounds; power-cap clock drift, §8). Serving (RTX 4090): Holon's TPOT p50 is lower at batch 1 and 8
+   and on the agent trace; its batch-8 max gap p99 trails, the price of staggered admission (§8).
 6. **Memory and context** (auto defaults, no hand-set memory flag; D8, D10): each UD-Q4_K_XL lock serves ≥ 131,072
    tokens on the 24 GB cards and ≥ 262,144 on the RTX 5090, `max_seqs` 4. A 24 GB lock takes 262,144 where its
    measured pool (the start log) holds 262,144 plus one step's tokens with the token table on the host (§5;
@@ -646,8 +646,7 @@ passed `--host-memory` 2 GiB by hand (the bench did not then derive `holon serve
 **Serving** (RTX 4090, ECC on; reported, not gated; `local/evidence/muse_serving_rtx-4090_20261219.json`): `holon
 serve` vs `llama-server` with its KV matched to Holon's pool at 262,144 (223,712 tokens), `decode_b1` / `decode_b8`
 over the Muse corpus, 2 rounds, through `holon_http` (token ids, as `llamaserver` sends; `holon_http_text` needed a
-tokenizer.json beside the GGUF then, and reads the GGUF's own now). The agent trace was not run against
-`llama-server`.
+tokenizer.json beside the GGUF then, and reads the GGUF's own now).
 
 | Batch, T | TPOT p50 ms, Holon / LM | Output tokens a second, Holon / LM | Paired TTFT, LM / Holon (> 1: Holon faster) | Max gap p99 ms, Holon / LM |
 |---|---|---|---|---|
@@ -657,7 +656,30 @@ tokenizer.json beside the GGUF then, and reads the GGUF's own now). The agent tr
 | 8, 1 | 24.0 / 36.5 | 310 / 206 | 1.45 | 148 / 103 |
 
 Holon trails on one serving number: batch 8's max gap p99, 148 ms against `llama-server`'s 55 (T 0) and 103 (T 1).
-Not gated; recorded as an observation.
+Not gated; recorded as an observation. Its cause (`local/evidence/muse_maxgap-diagnosis_rtx-4090_20261219.json`) is
+`chunk_with_decode`'s staggered admission, by design: Holon starts the first requests at once and admits the rest one
+512-token prefill chunk a step beside the running decodes, and each such mixed step is one ≈ 146 ms gap on Muse
+(≈ 128 ms of prefill plus a decode step). `llama-server` prefills the whole burst first (every first token at
+≈ 640 ms), then decodes with 30–37 ms gaps. Not the sampler (Holon's gap is 148 ms at T 0 and T 1) and not graphs:
+once all eight requests decode, Holon's worst gap is 22.6–23.3 ms against `llama-server`'s 30.5–34.5. On Muse the gap
+halves with the chunk and becomes one long stall without chunking; Holon trails `llama-server` the same way on
+Qwen3.8-27B and Qwen3-8B, so it is Holon-wide, not Muse's (`decode_b8` max gap p99 ms, 2 rounds):
+
+| Model | `chunk_with_decode` 512 | 256 | 0 | `llama-server` |
+|---|---|---|---|---|
+| Muse Glimmer 1.5, UD-Q4_K_XL | 147 | 80 | 353 | 55 |
+| Qwen3.8-27B, UD-Q4_K_M | 156 | — | 131 | 95 |
+| Qwen3-8B, Q4_K_M | 43 | — | 113 | 14 |
+
+In return Holon's TTFT p50 is 433 against 627 ms (Muse), 510 against 1,840 (27B) and 131 against 330 (8B); it ends
+the Muse burst at 6.25 s against 7.69 and serves 327 against 268 tokens a second. The lever, if one is ever wanted, is
+admitting a whole burst in one step (§9).
+
+**The agent trace** (acceptance 5's serving item; reported, not gated;
+`local/evidence/muse_serving-agent_rtx-4090_20261219.json`): RTX 4090 (ECC on), matched as above (KV 223,712 tokens at
+q8_0, `max_seqs` 4, `chunk_with_decode` 512, the table on the host), greedy, 4 ABBA rounds. Holon / `llama-server`:
+TPOT p50 21.3 / 28.9 ms, TTFT p50 151 / 309 ms (paired, LM / Holon: 1.97), max gap p99 157 / 887 ms, throughput
+72.6 / 70.5 tokens a second.
 
 The real-client smoke (`bench/client_smoke.py`, the lock's settings): pi and
 Claude Code pass; the OpenAI chat check failed on its 32-token cap (Muse has no reasoning-off, so D7 maps
@@ -684,6 +706,11 @@ which the smoke now uses.
   repetition at that depth take it from the prefix cache (the tool already checks the reuse), then re-run the RTX
   5090's pp512 @ d8192: back to ≈ 1.0 proves the clock attribution; ≈ 0.96 is Holon's prefill at the power cap, a
   real result. Matched clocks or cool-downs would hide that second effect. The cell passes the bar either way.
+- **Admitting a whole burst in one step — Holon-wide** (§8's serving note): `chunk_with_decode` admits a burst one
+  chunk a step beside the running decodes, so each admission is one long gap for the requests already decoding (batch
+  8's max gap p99 147 ms on Muse, 156 on Qwen3.8-27B, 43 on Qwen3-8B, against `llama-server`'s 55, 95 and 14). When
+  the burst fits the step budget and few rows are decoding, prefilling it whole in one step would trade those gaps for
+  one, at some cost to the first requests' TTFT. Not needed for any bar.
 
 ## 10. Risks
 
