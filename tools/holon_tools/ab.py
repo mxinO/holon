@@ -209,14 +209,16 @@ def session(name: str, arms: list[dict], model: str, gpu: int, corpus: str, ctx:
     session's record), each skewed round run again (at most RERUNS times) in a session of one, its arms in the
     round's order (reversed on an odd one); a record of another GPU class than `cls` refused. `auto_host`: the host
     budget the arms' `--host-memory` gives, derived from this host's RAM, which the session's files write as "auto"
-    (an arm's error with its memory figures, which could rebuild it, written `<n>`: its log keeps them)."""
+    (every number in an arm's error and kept log lines, any of which could rebuild it, written `<n>`: its log keeps
+    them)."""
     hidden = re.compile(rf"--host-memory {auto_host}\b")
 
     def public(x: dict) -> dict:                     # an arm or a row as the session's files write it
         if not auto_host:
             return x
         out = x | ({"flags": hidden.sub("--host-memory auto", x["flags"])} if "flags" in x else {})
-        return out | ({"error": FIGURES.sub("<n>", x["error"])} if "error" in x else {})
+        return out | ({"error": FIGURES.sub("<n>", x["error"])} if "error" in x else {}) | (
+            {"log": [FIGURES.sub("<n>", line) for line in x["log"]]} if "log" in x else {})    # (its kept log lines)
 
     if own_context(gpu):
         raise SystemExit(f"{name}: this process holds a CUDA context on GPU {gpu}: the arms would not run as served")

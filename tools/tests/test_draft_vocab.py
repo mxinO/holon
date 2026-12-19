@@ -205,12 +205,23 @@ def test_the_draft_ab_candidates_and_rerun(qwen4, tmp_path, monkeypatch, capsys)
     record, _ = _draft_ab(argparse.Namespace(**vars(a) | {"prefill_ref": None, "spec_k": ["none"]}), lock, config)
     assert [r[2] for r in runs] == [["base", f"vocab-{sha}-1", f"vocab-{sha}-1000"]]
     assert record["prefill_ref"] == {"lock": "base", "tree": "tree of None"} and "k" not in record
-    # A derived host budget (no --host-memory): every arm gets the same one; the session's files write it as "auto".
+    # A derived host budget (no --host-memory): every arm gets the same one; the session's files write it as "auto",
+    # and every number in a row's kept log lines `<n>` (the RAM tier's fit line names the budget left).
+    def logged(cmd):
+        run(cmd)
+        out = cmd[cmd.index("--out") + 1]
+        data = json.loads(open(out).read())
+        open(out, "w").write(json.dumps(data | {"rows": [r | {"log": [
+            "holon: std.moe.offload: moe.ram=fit: 0.6523 of the experts in RAM (23.40 GiB of 25.10 GiB left)"]}
+            for r in data["rows"]]}))
+    monkeypatch.setattr(ab.subprocess, "run", lambda cmd, check: logged(cmd))
     _draft_ab(argparse.Namespace(**vars(a) | {"given": {}, "spec_k": ["none"], "ab_out": tmp_path / "auto"}), lock,
               config)
+    monkeypatch.setattr(ab.subprocess, "run", lambda cmd, check: run(cmd))
     assert {x["flags"].split("--host-memory ")[1] for x in sessions[-1]} == {str(1 << 30)}
     files = "".join(f.read_text() for f in (tmp_path / "auto").glob("*.json"))
-    assert str(1 << 30) not in files and "--host-memory auto" in files
+    assert str(1 << 30) not in files and "--host-memory auto" in files and "25.10" not in files
+    assert "moe.ram=fit: <n> of the experts in RAM (<n> GiB of <n> GiB left)" in files
     # A reference lock of another build: its arm loads that build, from the hub cache at its history's revision.
     hub = tmp_path / "hub" / "models--org--tiny"
     (hub / "blobs").mkdir(parents=True)
