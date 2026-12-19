@@ -449,7 +449,8 @@ def _ref_checkpoint(lock: pathlib.Path, config: EngineConfig, tuned: str) -> tup
 def _draft_ab(a: argparse.Namespace, start: Lock, config: EngineConfig) -> tuple[dict, dict] | None:
     """D3's A/B on `config`, the config the tune writes its lock from, as served: k first on a fixed-k card, then its
     `t1` class's k (arms at temperature T1_T, adopted by the equal-text rule: docs/dev/v1-per-temp-k.md §2; a
-    candidate whose engine serves less context than base's is held, its reason recorded: `ab.held`), then the
+    candidate whose engine serves less context than base's is held, its reason recorded: `ab.held`; the winner's
+    greedy decode within `ab.GREEDY_FLOOR` of base's, `ab.greedy_held`; every arm at the lock's max_seqs), then the
     draft vocabularies (the shipped files counted on this model with its tokenizer, or `--draft-vocab`'s) at the k
     adopted, each at `mtp.vocab_min` 1 and, on an offload card, at the 99.9% cut. Every arm starts from the lock
     `config` came from (`--from`'s, else the newest of the history tuned), with `config`'s other settings and the
@@ -491,20 +492,31 @@ def _draft_ab(a: argparse.Namespace, start: Lock, config: EngineConfig) -> tuple
     def decide(stage: str, candidates: dict[str, tuple[dict, int | None, int]], temperature: float | None = None
                ) -> str | None:
         arms = [arm("base", {}), *ref, *(arm(n, o, k) for n, (o, k, _) in candidates.items())]
-        if temperature is not None:              # every arm's requests sampled alike (bench/offload_ctx.py)
-            arms = [x | {"temperature": temperature} for x in arms]
-        guarded = set(candidates) if temperature is not None else set()     # the `t1` class's: the context guard
+        hot = temperature is not None           # the `t1` class's stage: its arms as many requests as the lock serves
+        if hot:                                  # every arm's requests sampled alike (bench/offload_ctx.py)
+            arms = [x | {"temperature": temperature, "seqs": config.max_seqs} for x in arms]
+        guarded = set(candidates) if hot else set()                     # the context guard
         rows = ab.session(f"tune-{stage}-{tag}", arms, config.model, gpu, a.ab_corpus, config.max_model_len, out,
                           a.ab_rounds, cls=cls, guarded=guarded)
         held = {n: why for n in guarded if (why := ab.held(rows, n, config.max_model_len))}
-        verdicts = {n: ab.verdict(rows, n, ref="ref" if ref else "base", geo=temperature is not None)
-                    for n in candidates if n not in held}
+        verdicts = {n: ab.verdict(rows, n, ref="ref" if ref else "base", geo=hot) for n in candidates if n not in held}
         won = ab.choose(verdicts, lambda n: candidates[n][2])
         record[stage] = {"verdicts": verdicts, "adopted": won, "declined": sorted(set(candidates) - {won})} | (
             {"held": held} if held else {})
         print(f"{stage}: " + ", ".join([*(f"{n} gain {v['gain']:.4f} prefill {v['prefill']} "
                                           f"{'adopted' if n == won else 'declined'}" for n, v in verdicts.items()),
                                         *(f"{n} declined (context: {why})" for n, why in held.items())]))
+        if hot and won is not None:              # the winner's greedy decode (base's text): within the greedy floors
+            two = [x | {"seqs": config.max_seqs} for x in (arm("base", {}), arm(won, *candidates[won][:2]))]
+            greedy = ab.session(f"tune-{stage}-greedy-{tag}", two, config.model, gpu, a.ab_corpus,
+                                config.max_model_len, out, a.ab_rounds, cls=cls)
+            ab.same_text(greedy, won)
+            why = ab.greedy_held(greedy, won)
+            record[stage]["greedy"] = {"verdict": ab.verdict(greedy, won, geo=True)} | ({"held": why} if why else {})
+            print(f"{stage}: {won} greedy " + (f"declined ({why})" if why else "within the floor"))
+            if why:
+                record[stage]["adopted"], won = None, None
+                record[stage]["declined"] = sorted(candidates)
         if won is not None:
             adopted["options"] |= candidates[won][0]
             if candidates[won][1]:

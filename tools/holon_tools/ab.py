@@ -26,8 +26,11 @@ Rules:
   (their difference's median over the rounds: the subset's rows, k's graphs) is rerun, at most `RERUNS` times, in the
   round's own arm order (a resident card moves none: no layout, no rule);
 - the context guard (`held`; the `t1` class's k, docs/dev/v1-per-temp-k.md): a candidate whose engine, as it
-  started, served a shorter context than `base`'s, or whose state pools held less than the lock's context, is
-  declined with that reason, whatever its speed (its arm may have failed for it: such a failure is the guard's).
+  started, served a shorter context than `base`'s, held fewer full-length requests at once, or whose state pools held
+  less than the lock's context, is declined with that reason, whatever its speed (its arm may have failed for it:
+  such a failure is the guard's); the `t1` class's winner then decodes base's greedy text no slower than the greedy
+  floors (`greedy_held`: the paired rule, every round; a no-regression floor sized for this session's spans on the
+  RTX 4090, docs/dev/v1-per-temp-k.md §9), else it is declined too.
 """
 from __future__ import annotations
 
@@ -58,7 +61,9 @@ TIE = 0.003
 SLACK = 16                       # expert slots
 RERUNS = 2
 GEO_GAIN, GEO_FLOOR = 1.01, 0.97                 # the equal-text arms' rule (`verdict`'s `geo`)
-CONTEXT = re.compile(r"holon: context: the state pools hold (\d+) tokens: .* at max_model_len (\d+) at once")
+GREEDY_FLOOR, GREEDY_CTX_FLOOR = 0.9932, 0.980   # the `t1` winner, greedy, every round: its geomean, each context
+CONTEXT = re.compile(r"holon: context: the state pools hold (\d+) tokens: (\d+) of max_seqs \d+ sequences at "
+                     r"max_model_len (\d+) at once")
 
 
 def flags(served: dict, config: EngineConfig, given: Iterable[str] = ()) -> str:
@@ -100,21 +105,23 @@ def _layout(log: pathlib.Path) -> int | None:
 
 def _context(log: pathlib.Path) -> dict | None:
     """The context a worker's engine served (its `context:` line, `clamp_context`'s, after any clamp): the tokens its
-    state pools hold for one request and its max_model_len; None without one (an engine without paged pools)."""
+    state pools hold for one request, the requests they hold at full length at once and its max_model_len; None
+    without one (an engine without paged pools)."""
     lines = log.read_text(errors="replace").splitlines() if log.is_file() else []
     found = [m for x in lines if (m := CONTEXT.search(x))]
-    return {"kv_tokens": int(found[-1][1]), "max_model_len": int(found[-1][2])} if found else None
+    return {"kv_tokens": int(found[-1][1]), "full": int(found[-1][2]), "max_model_len": int(found[-1][3])} \
+        if found else None
 
 
 def _short(context: dict | None, ctx: int) -> bool:
     """Whether an engine's served `context` is below `ctx`: its max_model_len, or what its state pools hold."""
-    return context is not None and min(context.values()) < ctx
+    return context is not None and min(context["kv_tokens"], context["max_model_len"]) < ctx
 
 
 def held(rows: list[dict], arm: str, ctx: int, base: str = "base") -> str | None:
     """Why the context guard declines `arm`, or None: in some round its engine served a shorter max_model_len than
-    `base`'s, or its state pools held fewer tokens than the lock's context `ctx`, each as its engine started
-    (`_context`; a round whose `base` logged none compares nothing)."""
+    `base`'s or fewer full-length requests at once, or its state pools held fewer tokens than the lock's context
+    `ctx`, each as its engine started (`_context`; a round whose `base` logged none compares nothing)."""
     for rnd in sorted({r["round"] for r in rows}):
         mine, theirs = ({r["arm"]: r.get("context") for r in rows if r["round"] == rnd}.get(n) for n in (arm, base))
         if theirs is None:
@@ -125,6 +132,31 @@ def held(rows: list[dict], arm: str, ctx: int, base: str = "base") -> str | None
             return f"round {rnd}: it serves max_model_len {mine['max_model_len']}, base {theirs['max_model_len']}"
         if mine["kv_tokens"] < ctx:
             return f"round {rnd}: its state pools hold {mine['kv_tokens']} tokens, under the lock's context {ctx}"
+        if mine["full"] < theirs["full"]:
+            return f"round {rnd}: it holds {mine['full']} full-length requests at once, base {theirs['full']}"
+    return None
+
+
+def same_text(rows: list[dict], arm: str, base: str = "base") -> None:
+    """Refuse equal-text arms whose texts differ (each request's ids, round by round; none recorded is no text): a
+    defect, not a decline."""
+    by = {(r["round"], r["arm"]): r["results"] for r in rows if "error" not in r}
+    if bad := [(rnd, key) for (rnd, name), res in sorted(by.items()) if name == arm for key, m in res.items()
+               if m.get("ids") is None or m["ids"] != by[rnd, base][key].get("ids")]:
+        raise SystemExit(f"the draft A/B: {arm}'s greedy text is not {base}'s at (round, request) {bad[:6]}: "
+                         "equal-text arms whose texts differ are a defect")
+
+
+def greedy_held(rows: list[dict], arm: str, base: str = "base") -> str | None:
+    """Why `arm`'s greedy decode is declined, or None: in some round its paired read (`_paired`) has a geomean over the
+    contexts under GREEDY_FLOOR or a context under GREEDY_CTX_FLOOR; the floor missed and by how much."""
+    for rnd, g in sorted(_paired(rows, arm, base).items()):
+        geo, (ctx, low) = statistics.geometric_mean(g.values()), min(g.items(), key=lambda x: x[1])
+        if geo < GREEDY_FLOOR:
+            return f"round {rnd}: greedy geomean {geo:.4f}, under the floor {GREEDY_FLOOR} by {GREEDY_FLOOR - geo:.4f}"
+        if low < GREEDY_CTX_FLOOR:
+            return (f"round {rnd}: greedy at {ctx} {low:.4f}, under the floor {GREEDY_CTX_FLOOR} by "
+                    f"{GREEDY_CTX_FLOOR - low:.4f}")
     return None
 
 
@@ -265,21 +297,22 @@ def own_context(gpu: int) -> bool:
 
 def session(name: str, arms: list[dict], model: str, gpu: int, corpus: str, ctx: int, out: pathlib.Path,
             rounds: int = ROUNDS, run: Callable[[list[str]], None] = lambda cmd: subprocess.run(cmd, check=True),
-            cls: str | None = None, guarded: Iterable[str] = ()) -> list[dict]:
-    """The arms' rows over `rounds` rounds, each with its expert cache slots (`slots`) and served context
-    (`context`), both also written into the session's record, each skewed round run again (at most RERUNS times) in a
-    session of one, its arms in the round's order (reversed on an odd one); a record of another GPU class than `cls`
-    refused; a failed arm stops it, unless the arm is `guarded` and served less than `ctx` (`held` declines it)."""
+            cls: str | None = None, guarded: Iterable[str] = (), spans: Iterable[int] = SPANS) -> list[dict]:
+    """The arms' rows over `rounds` rounds (`spans` of each context), each with its expert cache slots (`slots`) and
+    served context (`context`), both also written into the session's record, each skewed round run again (at most
+    RERUNS times) in a session of one, its arms in the round's order (reversed on an odd one); a record of another GPU
+    class than `cls` refused; a failed arm stops it, unless the arm is `guarded` and served less than `ctx` (`held`
+    declines it)."""
     if own_context(gpu):
         raise SystemExit(f"{name}: this process holds a CUDA context on GPU {gpu}: the arms would not run as served")
-    guarded = set(guarded)
+    guarded, spans = set(guarded), tuple(spans)
 
     def session_rows(tag: str, order: list[dict], n: int) -> list[dict]:
         arms_file = out / f"{tag}.arms.json"
         arms_file.write_text(json.dumps(order))
         record = out / f"{tag}.record.json"
         run([sys.executable, str(BENCH), "run", "--name", tag, "--gpu", str(gpu), "--model", model, "--arms",
-             str(arms_file), "--rounds", str(n), "--contexts", *map(str, CONTEXTS), "--spans", *map(str, SPANS),
+             str(arms_file), "--rounds", str(n), "--contexts", *map(str, CONTEXTS), "--spans", *map(str, spans),
              "--ctx", str(ctx), "--corpus", corpus, "--holon-python", sys.executable, "--out", str(record)])
         data = json.loads(record.read_text())
         if cls is not None and data.get("gpu") != cls:

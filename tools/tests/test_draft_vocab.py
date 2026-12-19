@@ -90,7 +90,7 @@ def _rows(speed: dict[str, float], prefill: dict[str, float], rounds: int = 3, s
         for arm, s in speed.items():
             out.append({"round": rnd, "arm": arm, "slots": (slot or {}).get((rnd, arm), 1000),
                         "results": {f"{c}/{k}": {"decode_tps": s(rnd, c) if callable(s) else s * (1 + k / 100),
-                                                 "prefill_tps": prefill[arm] * (1 + k / 100)}
+                                                 "prefill_tps": prefill[arm] * (1 + k / 100), "ids": [c, k]}
                                     for c in ab.CONTEXTS for k in ab.SPANS}})
     return out
 
@@ -141,10 +141,10 @@ def test_the_draft_ab_rules(tmp_path):
         ab.verdict([short, *rows[1:]], "fast")                              # round 0's base: 6 spans at 1K
 
 
-def _context_line(served: int, ctx: int) -> str:
+def _context_line(served: int, ctx: int, full: int = 2) -> str:
     """A worker log's `context:` line (and its clamp line below `ctx`), as the engine prints them."""
     clamp = f"holon: max_model_len {ctx} clamped to {served}, what the state pools hold\n" if served < ctx else ""
-    return clamp + (f"holon: context: the state pools hold {served} tokens: 1 of max_seqs 2 sequences at "
+    return clamp + (f"holon: context: the state pools hold {served} tokens: {full} of max_seqs 2 sequences at "
                     f"max_model_len {served} at once\n")
 
 
@@ -153,17 +153,20 @@ def _context_line(served: int, ctx: int) -> str:
     (_context_line(3000, 4096), "round 0: it serves max_model_len 3000, base 4096"),     # clamped: its arm failed
     (_context_line(4096, 4096).replace("hold 4096", "hold 4000"),                        # pools short, no clamp
      "round 0: its state pools hold 4000 tokens, under the lock's context 4096"),
+    (_context_line(4096, 4096, full=1), "round 0: it holds 1 full-length requests at once, base 2"),   # concurrency
     ("holon: …\n", "round 0: its served context was not logged")])
 def test_the_context_guard(tmp_path, monkeypatch, log, why):
-    """The `t1` class's context guard: a candidate whose engine served a shorter context than base's, or whose pools
-    hold less than the lock's context, read from each worker's log, is held whatever its speed; its arm's failure for
-    that is the guard's, any other failure (or the same one unguarded) stops the session."""
+    """The `t1` class's context guard: a candidate whose engine served a shorter context than base's or fewer
+    full-length requests at once, or whose pools hold less than the lock's context, read from each worker's log, is
+    held whatever its speed; its arm's failure for that is the guard's, any other failure (or the same one unguarded)
+    stops the session."""
     monkeypatch.setattr(ab, "LOGS", tmp_path / "logs")
     monkeypatch.setattr(ab, "own_context", lambda gpu: False)
     (tmp_path / "x.log").write_text(log)
     short = ab._short(ab._context(tmp_path / "x.log"), 4096)                   # its arm failed for the context
 
     def run(cmd):
+        assert cmd[cmd.index("--spans") + 1:cmd.index("--ctx")] == ["0", "54"]           # check 1's spans
         (logs := ab.LOGS / cmd[cmd.index("--name") + 1]).mkdir(parents=True, exist_ok=True)
         rows = _rows({"base": 100.0, "t1-k2": 110.0}, {"base": 1000.0, "t1-k2": 1000.0}, 1)
         (logs / "r0_base.log").write_text(_context_line(4096, 4096))
@@ -171,11 +174,13 @@ def test_the_context_guard(tmp_path, monkeypatch, log, why):
         rows[1].update({"error": "clamped"} if short else {})
         open(cmd[cmd.index("--out") + 1], "w").write(json.dumps({"rows": rows}))
     arms = [{"name": "base"}, {"name": "t1-k2"}]
-    rows = ab.session("tune-k-t1", arms, "m", 0, "qwen4", 4096, tmp_path / "ab", 1, run, guarded=["t1-k2"])
-    assert ab.held(rows, "t1-k2", 4096) == why and rows[0]["context"] == {"kv_tokens": 4096, "max_model_len": 4096}
+    rows = ab.session("tune-k-t1", arms, "m", 0, "qwen4", 4096, tmp_path / "ab", 1, run, guarded=["t1-k2"],
+                      spans=(0, 54))
+    assert ab.held(rows, "t1-k2", 4096) == why
+    assert rows[0]["context"] == {"kv_tokens": 4096, "full": 2, "max_model_len": 4096}
     if short:
         with pytest.raises(SystemExit, match=r"arms failed: \['round 0 t1-k2: clamped'\]"):
-            ab.session("tune-k-t1", arms, "m", 0, "qwen4", 4096, tmp_path / "ab", 1, run)
+            ab.session("tune-k-t1", arms, "m", 0, "qwen4", 4096, tmp_path / "ab", 1, run, spans=(0, 54))
 
 
 def _lock(config: EngineConfig, model_id: str, cls: str = "rtx-a5000/cu130-torch2.11") -> Lock:
@@ -210,7 +215,7 @@ def test_the_draft_ab_candidates_and_rerun(qwen4, tmp_path, monkeypatch, capsys)
     written = locks.append(tmp_path / "plans", lock)
     ref = locks.append(tmp_path / "ref", Lock(dataclasses.replace(lock.plan, engine={"max_model_len": 33792})))
     config = dataclasses.replace(config, host_memory=1 << 30, memory_fraction=0.5)    # given; not given
-    sessions, runs = [], []
+    sessions, runs, greedy = [], [], {"ratio": 1.0, "ids": False}
 
     def run(cmd):                                     # a session: its arms' rows as offload_ctx would record them
         arms = json.loads(open(cmd[cmd.index("--arms") + 1]).read())
@@ -218,11 +223,15 @@ def test_the_draft_ab_candidates_and_rerun(qwen4, tmp_path, monkeypatch, capsys)
         runs.append((cmd[cmd.index("--name") + 1], n, [x["name"] for x in arms]))
         assert cmd[cmd.index("--spans") + 1:cmd.index("--ctx")] == [str(i) for i in range(8)]
         speed = {x["name"]: 110.0 if x["name"] in ("k3", "t1-k2", f"vocab-{sha}-1000") else 100.0 for x in arms}
+        if "greedy" in cmd[cmd.index("--name") + 1]:                 # k-t1's winner at T = 0: base's text, its speed
+            speed = {"base": 100.0, "t1-k2": 100.0 * greedy["ratio"]}
         skew = {(1, "k3"): 800} if len(runs) == 1 else {}                   # k's first session: round 1 skewed
         sessions.append(arms) if n == ab.ROUNDS else None
         rows = _rows(speed, dict.fromkeys(speed, 1000.0), n, skew)
+        if greedy["ids"] and "greedy" in cmd[cmd.index("--name") + 1]:
+            rows[1]["results"]["4096/3"]["ids"] = [0]                  # round 0's winner parts from base's text
         if "k-t1" in (tag := cmd[cmd.index("--name") + 1]):         # t1-k1's engine clamps its context: it fails
-            (logs := ab.LOGS / tag).mkdir(parents=True)
+            (logs := ab.LOGS / tag).mkdir(parents=True, exist_ok=True)
             for r in rows:
                 held = r["arm"] == "t1-k1"
                 (logs / f"r{r['round']}_{r['arm']}.log").write_text(_context_line(3000 if held else 4096, 4096))
@@ -259,9 +268,23 @@ def test_the_draft_ab_candidates_and_rerun(qwen4, tmp_path, monkeypatch, capsys)
     tag = f"rtx-a5000-{os.getpid()}"
     assert runs == [(f"tune-k-{tag}", 3, ["base", "ref", "k3"]), (f"tune-k-{tag}-r1-0", 1, ["k3", "ref", "base"]),
                     (f"tune-k-t1-{tag}", 3, ["base", "ref", "t1-k1", "t1-k2"]),
+                    (f"tune-k-t1-greedy-{tag}", 3, ["base", "t1-k2"]),
                     (f"tune-vocab-{tag}", 3, ["base", "ref", f"vocab-{sha}-1", f"vocab-{sha}-1000"])]
-    k, t, v = sessions
-    assert not any("temperature" in x for x in k + v) and {x["temperature"] for x in t} == {1.0}
+    k, t, g, v = sessions
+    assert not any("temperature" in x for x in k + g + v) and {x["temperature"] for x in t} == {1.0}
+    assert {x.get("seqs") for x in t + g} == {config.max_seqs} and not any("seqs" in x for x in k + v)
+    assert g[1]["flags"] == t[3]["flags"] and record["k-t1"]["greedy"]["verdict"]["gain"] == 1.0
+    # The winner's greedy decode under the floor: the lock keeps its spec.k, the record says why; its greedy text
+    # parting from base's stops the tune.
+    greedy["ratio"] = 0.99
+    record, adopted = _draft_ab(a, lock, config)
+    assert adopted["options"]["spec.k"] == "3" and record["k-t1"]["adopted"] is None
+    assert record["k-t1"]["greedy"]["held"] == "round 0: greedy geomean 0.9900, under the floor 0.9932 by 0.0032"
+    assert record["k-t1"]["declined"] == ["t1-k1", "t1-k2"]
+    greedy["ids"] = True
+    with pytest.raises(SystemExit, match=r"t1-k2's greedy text is not base's at \(round, request\) \[\(0, '4096/3"):
+        _draft_ab(a, lock, config)
+    greedy.update(ratio=1.0, ids=False)
     assert t[0]["flags"] == k[2]["flags"]                     # over the k adopted: the k a `t1` table keeps
     assert t[3]["flags"] == f"--auto --max-draft-tokens 3 --plugin-options 'spec.k=3;t1=2' --host-memory {1 << 30}"
     assert k[0] == {"name": "base", "engine": "holon", "lock": str(written), "ctx": 4096,

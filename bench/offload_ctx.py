@@ -641,8 +641,9 @@ def holon_worker(a: argparse.Namespace, corpus: list[int] | None) -> dict:
             t0 = time.perf_counter()
             engine.generate([r["ids"]], SamplingParams(temperature=0.0, max_tokens=1, ignore_eos=True))
             results[r["key"]].setdefault("prompt_ms", []).append(round(1e3 * (time.perf_counter() - t0), 2))
+    widths = list(engine.executor.widths)                 # the verify row widths its graphs were captured at
     engine.close()
-    return {"results": results, "max_model_len": ctx, "holon": imported_tree()}
+    return {"results": results, "max_model_len": ctx, "holon": imported_tree(), "widths": widths}
 
 
 def imported_tree() -> str:
