@@ -246,7 +246,16 @@ reason, "std.ops' src would move", was false: `std.ops` moves for `Linear.permut
   token (reviewer A on 0.2.3; step 3 re-checks the pinned 0.2.8), so named and required tool choice are enforced. If
   0.2.8 cannot, the fallback (constraining after `<|message|>`) cannot enforce them: a recorded limitation, escalated.
 - The bundle decodes with the structural specials kept (`<|start|>`, `<|message|>`, `<|eom|>`); today's bundles skip
-  every special (`qwen3_5/bundle.py:18-19`); the stop token is cut before decode (`stream.py:45`).
+  every special (`qwen3_5/bundle.py:18-19`); the stop token is cut before decode (`stream.py:45`). A raw completion
+  (`/v1/completions`) therefore returns the structural specials in its text: intended, it is the protocol a raw
+  client parses.
+- **Recorded limits** (the panel's step-3 review): (i) some turns cannot round-trip through OpenAI's message shape,
+  so the next prompt differs from the model's own tokens from there on: commentary followed by an answer with no
+  call, two separate `to=self` messages, text with no header (inherent to the shape; Anthropic's blocks keep them);
+  (ii) a value the model writes escaped (`< |`) reaches the client as written, as the model card's own parser does;
+  (iii) only the model, never a client, could spell a plain-text `<|start|>` that decodes as the special token's
+  text. Chat completions join same-kind blocks that another kind separates with a blank line (reviewer A); text for
+  a non-tool recipient is never tool-parsed (reviewer B).
 - **BOS** (reviewers A, B): `std.weights.gguf` builds the tokenizer with `bos_token` from `tokenizer.ggml.bos_token_id`
   (today it sets only `eos_token`, `std/holon_std/weights/gguf/tokenizer.py:53`; setting `bos_token` alone does not
   change `encode`) and passes `add_bos_token` through the declared `config()` (`cfg["add_bos_token"]` when the key is
