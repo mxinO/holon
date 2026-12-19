@@ -539,8 +539,9 @@ graphs, today's slack rule, 262,144 requested and clamped). The estimate's "rest
 **1.50 GiB of load holes**, q/k/v/gate parts freed on the device by D4's row gather and the q/k/v/gate merge inside
 the live weights segment, where `empty_cache` cannot return them (main has them too: Qwen3-8B 0.34 GiB, Qwen3-30B-A3B
 0.29). Fixed in std.ops (`bb339074`: parts reach the device once, gathered on the host, merged into one device
-tensor): 0.02 GiB of them left on the RTX A5000; the 24 GB records still show one 120–126 MiB free block at sizing
-(0.12 GiB, being attributed). On the fix, the rest is CUDA context 0.31–0.46 GiB, activation peak 0.67, graphs 0.05 (`max_seqs`
+tensor): ≈ 0.01 GiB of them left at the sizing read. (The 24 GB records' 0.12 GiB "at sizing" is the minimum pools'
+and the warm-up's freed block, snapshotted before the sizing read empties the cache; the engine's read, and so the
+pools below, already count it.) On the fix, the rest is CUDA context 0.31–0.46 GiB, activation peak 0.67, graphs 0.05 (`max_seqs`
 2) / 0.07 (4), and the slack, 10% of the free memory (0.67–0.90; D2's reserve rule applies to fill pools only); the
 weights take 0.29 GiB more than above. The drafter columns take D12's ≈ 2.0 GiB estimate and 39,168 B a token (target
 and drafter KV at q8_0); both rules include one 4,096-token step: 262,144 needs 7.01 GiB, 131,072 with the drafter
