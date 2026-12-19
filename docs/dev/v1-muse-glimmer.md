@@ -405,7 +405,10 @@ Escalated when a file appears.
   chunked by an element budget (on `mxinO/sampler-chunks`, with the sampling-determinism work), and the walk's laws
   batched over slots (+ 0.016, only on the chunked sampler, so it lands after it). The sampler's chunks alone gave
   + 0.167; the final sampler gives 0.034 of that back for speed (coordinator: one full-width softmax a step, so the
-  default plain verify is no slower than before and filtered verify within ≈ 1%; graph pool 112 → 152 MiB).
+  default plain verify is no slower than before; graph pool 112 → 152 MiB). Filtered verify is the trade taken: + 1.5%
+  TPOT at 4 × 8 (RTX A5000, ABBA, 6-round median 1.0149; coordinator: accepted at ≤ 1.02). Two follow-ups remove it
+  (docs/dev/v1-sampling-scan.md §6, D2): a fused Triton filter over the sort's own values in place of the gather, and
+  the plain draw reusing the verifier's `p` (a Sampler protocol method).
   Tokens, drafts and acceptance are unchanged; top-p/top-k laws move by a few ulps and are the same bits alone or in
   any chunk. The drafter then costs **2.16 GiB**, the figure §5 uses. The same fixes give Qwen3.8-27B with DFlash2
   + 0.174 GiB (29,664 tokens before).
