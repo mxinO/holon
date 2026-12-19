@@ -33,6 +33,7 @@ name experiments not kept in the repository. New experiments live in the untrack
 | [v1-pip.md](v1-pip.md) | v1: `pip install holonlm`, wheels with prebuilt CUDA extensions |
 | [v1-serve-fixes.md](v1-serve-fixes.md) | v1: four `holon serve` fixes from the Qwen4-35B-A3B evals |
 | [v1-first-use-jit.md](v1-first-use-jit.md) | v1: nothing compiles while serving (the start's warm-up) |
+| [v1-sampling-scan.md](v1-sampling-scan.md) | v1: sampled draws bitwise reproducible (a row scan of our own) and cheaper |
 
 Paths under `local/` (e.g. `local/fn/`, `local/models/`, `local/tmp/`) name the authors' untracked working files:
 downloads of public models, clones of the reference engines at their public commits, files built from those with the

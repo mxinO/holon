@@ -13,6 +13,8 @@ every row's (a 4-row verify of 64 sequences over a 248K vocabulary sorts 256 row
 """
 from __future__ import annotations
 
+from collections.abc import Callable
+
 import numpy as np
 import torch
 from holon.api import SampleOut, SamplingParams
@@ -40,8 +42,15 @@ def uniform(seeds: torch.Tensor, positions: torch.Tensor, stream: int = 0) -> to
     return (((h >> 8).float() + 0.5) * 2.0**-24).clamp_(max=1 - 2.0**-24)    # the top value rounds to 1.0 in fp32
 
 
+Scan = Callable[[torch.Tensor], torch.Tensor]       # a row scan: q [R, V] -> its cumulative sums
+
+
+def _cumsum(q: torch.Tensor) -> torch.Tensor:
+    return q.cumsum(-1)
+
+
 def _distribution(x: torch.Tensor, top_k: torch.Tensor | None, top_p: torch.Tensor | None,
-                  min_p: torch.Tensor | None) -> tuple[torch.Tensor, torch.Tensor | None]:
+                  min_p: torch.Tensor | None, cumsum: Scan = _cumsum) -> tuple[torch.Tensor, torch.Tensor | None]:
     """(probabilities, token order): unfiltered rows keep vocabulary order (order None); filtered rows are sorted
     by logit, with dropped tokens at probability 0 (rows of temperature-scaled logits [R, V])."""
     if top_k is None:
@@ -50,15 +59,18 @@ def _distribution(x: torch.Tensor, top_k: torch.Tensor | None, top_p: torch.Tens
     rank = torch.arange(x.shape[-1], device=x.device)[None, :]
     sorted_x = sorted_x.masked_fill((top_k[:, None] > 0) & (rank >= top_k[:, None]), float("-inf"))
     q = sorted_x.softmax(-1)
-    drop = ((top_p[:, None] < 1) & (q.cumsum(-1) - q > top_p[:, None])) | (q < min_p[:, None] * q[:, :1])
+    drop = ((top_p[:, None] < 1) & (cumsum(q) - q > top_p[:, None])) | (q < min_p[:, None] * q[:, :1])
     return q.masked_fill(drop, 0.0), order
 
 
-def draw(q: torch.Tensor, u: torch.Tensor) -> torch.Tensor:
-    """Inverse CDF: the first index whose cumulative mass exceeds u × total (zero-mass entries are never chosen)."""
-    c = q.cumsum(-1)
-    idx = torch.searchsorted(c, (u * c[:, -1])[:, None], right=True)[:, 0]
-    return idx.clamp_(max=q.shape[-1] - 1)
+def draw(q: torch.Tensor, u: torch.Tensor, cumsum: Scan = _cumsum) -> torch.Tensor:
+    """Inverse CDF: the first index with mass whose cumulative mass exceeds u × total, else (the target an ulp above
+    every one) the last index with mass. Defined on any fp32 sums: a tree scan's are not monotone where q is zero, and
+    a token without mass is never drawn (docs/dev/v1-sampling-scan.md D1)."""
+    c, mass = cumsum(q), q > 0
+    hit = (c > (u * c[:, -1])[:, None]) & mass
+    last = q.shape[-1] - 1 - mass.flip(-1).byte().argmax(-1)
+    return torch.where(hit.any(-1), hit.byte().argmax(-1), last)                 # (argmax: the first maximum)
 
 
 class Sampler:
@@ -72,6 +84,12 @@ class Sampler:
         self._greedy = np.ones(max_seqs, dtype=bool)
         self._filtered = np.zeros(max_seqs, dtype=bool)
         self._logprobs = np.full(max_seqs, -1, dtype=np.int64)     # -1: no logprobs
+        # a row's CDF and draw: torch's sequential scan on the CPU, ours on CUDA (each row's bits independent of the
+        # rows beside it; the same draw rule)
+        self._cumsum, self._draw = _cumsum, draw
+        if torch.device(device).type == "cuda":
+            from . import kernel
+            self._cumsum, self._draw = kernel.cumsum, kernel.draw
 
     def admit(self, slot: int, params: SamplingParams) -> None:
         if params.seed is None:
@@ -104,7 +122,7 @@ class Sampler:
             t = self.temperature[r]
             x = logits[a:a + ROWS] / torch.where(t == 0, 1.0, t)[:, None]
             q, order = _distribution(x, *((self.top_k[r], self.top_p[r], self.min_p[r]) if filtered else
-                                          (None, None, None)))
+                                          (None, None, None)), self._cumsum)
             if order is not None:                       # filters drop mass: renormalize what is left
                 q = torch.zeros_like(q).scatter_(-1, order, q / q.sum(-1, keepdim=True))
             out[a:a + ROWS] = torch.where((t == 0)[:, None], greedy[a:a + ROWS], q)
@@ -139,8 +157,8 @@ class Sampler:
                 t = self.temperature[r]
                 x = logits[a:a + ROWS] / torch.where(t == 0, 1.0, t)[:, None]
                 q, order = _distribution(x, *((self.top_k[r], self.top_p[r], self.min_p[r]) if filtered else
-                                              (None, None, None)))
-                d = draw(q, u[a:a + ROWS])
+                                              (None, None, None)), self._cumsum)
+                d = self._draw(q, u[a:a + ROWS])
                 drawn[a:a + ROWS] = d if order is None else order.gather(-1, d[:, None])[:, 0]
             t = self.temperature[rows]
             tokens = torch.where(t == 0, tokens, drawn)
