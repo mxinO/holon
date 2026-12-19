@@ -63,12 +63,13 @@ NAME_MAP_HASH = hashlib.sha256(json.dumps(_MAPS, sort_keys=True).encode()).hexdi
 
 def _reader(path: str | pathlib.Path) -> gguf.GGUFReader:
     """A file's reader, kept while the file is unchanged: parsing a 200K-token vocabulary's keys takes ≈ 20 s, and a
-    streamed golden reads the file once per layer."""
+    streamed golden reads the file once per layer. A kept reader of a 200K vocabulary holds ≈ 1 GiB of host memory,
+    so two are kept (a recording reads one model; a split file's later shards carry no vocabulary)."""
     st = pathlib.Path(path).stat()
     return _kept_reader(pathlib.Path(path).resolve(), st.st_mtime_ns, st.st_size)
 
 
-@functools.lru_cache(maxsize=8)
+@functools.lru_cache(maxsize=2)
 def _kept_reader(path: pathlib.Path, mtime_ns: int, size: int) -> gguf.GGUFReader:
     return gguf.GGUFReader(path)
 
@@ -159,6 +160,9 @@ def _qwen35_value(name: str, x: torch.Tensor, f: dict) -> torch.Tensor:
     return x[:, None, :] if part in ("ssm_conv1d.weight", "ple_conv1d.weight") else x
 
 
+# A floor's emulated linear takes this many rows a call (`_emulated`; a floor's meta records it): a call of more rows
+# depends on it at the bf16 noise floor (the GPU matmul's kernel may change with the rows; judge/README.md)
+ROW_BLOCK = 8192
 _DENSE = {gguf.GGMLQuantizationType.F32, gguf.GGMLQuantizationType.F16, gguf.GGMLQuantizationType.BF16}
 
 
@@ -282,7 +286,8 @@ def emulate_q8_1(model: torch.nn.Module, path: str | pathlib.Path, kernel_path: 
     part of it named `prefix`, e.g. one streamed layer) computes as llama.cpp's int8 dots do on `kernel_path`
     (`q8_1.MMQ` or `q8_1.MMVQ`; or each linear's, by HF module name: `row_paths`) — its input rounded to q8_1, the
     stored-sum offsets of its type — in float32 over its weights, writing its own dtype (the head: float32). Returns
-    the ggml type of each linear it changed."""
+    the ggml type of each linear it changed; a quantized tensor of the part that is no linear of it, other than the
+    embedding, raises (it would stay unemulated inside the floor)."""
     from . import q8_1
 
     linears = {prefix + name: m for name, m in model.named_modules() if isinstance(m, torch.nn.Linear)}
@@ -297,8 +302,11 @@ def emulate_q8_1(model: torch.nn.Module, path: str | pathlib.Path, kernel_path: 
             continue                                   # expert stacks: the floors' D3 block (`q8_1_experts`);
             # unquantized tensors (norms, BF16 projections); PLE's table, whose rows are gathered exactly (get_rows)
         owner = _linear(t.name, arch).removesuffix(".weight")
+        if not owner.startswith(prefix) or t.name == "token_embd.weight":
+            continue                                   # another part's; the embedding (get_rows reads it exactly)
         if owner not in linears:
-            continue                                   # the embedding (get_rows reads it exactly)
+            raise ValueError(f"{t.name}: quantized, but {owner} is no linear of the model: a floor would leave it "
+                             "unemulated")
         kind, blocks = t.tensor_type.name.lower(), np.asarray(t.data)
         route = kernel_path[owner] if isinstance(kernel_path, dict) else kernel_path
         g = q8_1.blocking(kind, route).sum_group
@@ -464,14 +472,14 @@ def _in_out(get, names: set[str], module: str) -> tuple[int, int]:
 
 
 def _emulated(linear: torch.nn.Linear, kind: str, kernel_path: str, offs: torch.Tensor | None,
-              out_dtype: torch.dtype | None, x: torch.Tensor, block: int = 8192) -> torch.Tensor:
-    """`block` rows at a time (each row's q8_1 is its own; the quantizer's float64 copy of a 31K-token prompt's
+              out_dtype: torch.dtype | None, x: torch.Tensor) -> torch.Tensor:
+    """`ROW_BLOCK` rows at a time (each row's q8_1 is its own; the quantizer's float64 copy of a 31K-token prompt's
     19,968-wide activations alone would be 5 GB)."""
     from . import q8_1
 
     rows = x.reshape(-1, x.shape[-1])
-    y = torch.cat([q8_1.matmul(rows[a:a + block], linear.weight, None, kind, kernel_path, offs, torch.float32
-                               ).to(out_dtype or x.dtype) for a in range(0, len(rows) or 1, block)])
+    y = torch.cat([q8_1.matmul(rows[a:a + ROW_BLOCK], linear.weight, None, kind, kernel_path, offs, torch.float32
+                               ).to(out_dtype or x.dtype) for a in range(0, len(rows) or 1, ROW_BLOCK)])
     return y.reshape(*x.shape[:-1], -1)
 
 

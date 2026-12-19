@@ -87,9 +87,15 @@ def test_tier_b_floor_rounds_every_quantized_linear_input_to_q8_1(files, tiny_ch
     x = torch.randn(3, proj.in_features)
     want = q8_1.quantize(x, q8_1.blocking("q8_0", kernel_path)).float() @ proj.weight.T
     torch.testing.assert_close(proj(x), want, rtol=0, atol=1e-6)
+    layer = model.model.layers[1]                       # one streamed layer's part; a quantized tensor it lacks raises
+    assert set(judge_gguf.emulate_q8_1(layer, files[0], kernel_path, "model.layers.1.")) == {
+        f"model.layers.1.{n}" for n, m in layer.named_modules() if isinstance(m, torch.nn.Linear)}
+    layer.mlp.down_proj = torch.nn.Identity()
+    with pytest.raises(ValueError, match="blk.1.ffn_down.weight"):
+        judge_gguf.emulate_q8_1(layer, files[0], kernel_path, "model.layers.1.")
     floor = golden.record(str(files[0]), tiny_prompts, config=str(tiny_checkpoint), q8_1=kernel_path)
     r = compare(gold, floor).overall
-    assert floor.meta["q8_1"] == kernel_path and 0 < r.kl_p99 < 1e-3
+    assert floor.meta["q8_1"] == kernel_path and floor.meta["q8_1_row_block"] == 8192 and 0 < r.kl_p99 < 1e-3
     if torch.cuda.is_available():               # D2's per-shape floor (asks the ggml plugin's mmvq_rows): Q8_0 takes
         rows = 8 if kernel_path == "mmvq" else 9    # mmvq up to 8 rows on Blackwell, so it is this path's floor
         per_shape = golden.record(str(files[0]), tiny_prompts, config=str(tiny_checkpoint), q8_1="rows", rows=rows,

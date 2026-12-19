@@ -1,7 +1,8 @@
 """The task-accuracy gate (FN: docs/dev/v1-flash-next.md §18 (d), (e); GLM: docs/dev/v1-glm.md acceptance 1(d), (e),
 §6.2): a task set (`build.py`'s: `fn_tasks.jsonl`, `glm_tasks.jsonl`) through Holon and through a reference engine,
 greedy, on the same GGUF and the same prompt ids (the model's chat template through its bundle, thinking on: the
-template's default), stopping at the model's end-of-turn ids, at most `--max-tokens` new tokens; then scored.
+template's default; `--template-kwargs` its variables, e.g. Muse Glimmer's `reasoning_effort`), stopping at the model's
+end-of-turn ids, at most `--max-tokens` new tokens; then scored.
 
 - `generate --engine holon`: Holon's `Engine` in process, `--holon-flags` the deployment's, several sequences at once
   (8 unless the flags say otherwise); with `--lock`, the lock's engine table under them, started as `holon serve`
@@ -175,10 +176,24 @@ def llama(a, prompts: list[list[int]], eos: tuple[int, ...]) -> list[dict]:
     return out
 
 
+def template_kwargs(text: str) -> dict:
+    """`--template-kwargs`: a JSON object, or `key=value ...` (a value JSON if it parses, e.g. `false`, else text)."""
+    if text.lstrip().startswith("{"):
+        return json.loads(text)
+    out = {}
+    for k, v in (kv.split("=", 1) for kv in shlex.split(text)):
+        try:
+            out[k] = json.loads(v)
+        except json.JSONDecodeError:
+            out[k] = v
+    return out
+
+
 def generate(a) -> None:
     b, eos = bundle_and_eos(a.model)
     rows = items(a.tasks, a.only)
-    prompts = [b.render_chat(r["messages"]) for r in rows]
+    kwargs = template_kwargs(a.template_kwargs)
+    prompts = [b.render_chat(r["messages"], **kwargs) for r in rows]
     if a.prompts_out:
         pathlib.Path(a.prompts_out).write_text(json.dumps({r["id"]: p for r, p in zip(rows, prompts, strict=True)}))
     t0 = time.perf_counter()
@@ -306,6 +321,8 @@ def main() -> None:
     g.add_argument("--ref-cwd", "--maya-cwd", dest="ref_cwd", default="", help="its working directory (data files)")
     g.add_argument("--strata-native", help="Strata: a trunk view read in place of the model (Qwen4's)")
     g.add_argument("--strata-ple", help="Strata: the PLE table's file (default: the model's second shard)")
+    g.add_argument("--template-kwargs", default="", help="the chat template's variables, the same for every engine: "
+                   "a JSON object or key=value ... (e.g. reasoning_effort=high)")
     g.add_argument("--prompts-out", help="write the rendered prompt ids, by item")
     g.add_argument("--out", required=True)
     s = sub.add_parser("score")

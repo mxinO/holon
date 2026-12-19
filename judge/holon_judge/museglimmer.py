@@ -11,9 +11,9 @@ transformers' own model needs beyond its forward, through `archs`' hooks, and it
   logits of |z| ≈ 100 would round by ≈ 0.1 nats.
 - **The GGUF** (`muse-glimmer`, llama.cpp 27c7a76 conversion/muse_glimmer.py): `ffn_norm` is the *pre*-FFN norm and
   `attn_gate` the output gate (`GGUF_NAMES`); `gguf_tensor` undoes `w + 1` on the four centred norms and drops the
-  synthesized q / k norms (q's scale is the config's `qk_scale_factor`, k's 1); `gguf_rows` restores HF's rotate-half
-  rows of `attn_q` / `attn_k` from the converter's interleaved order, per head (the weights and a floor's offsets
-  alike)."""
+  synthesized q / k norms (q's scale is the config's `qk_scale_factor`, which `prepare` checks, k's 1); `gguf_rows`
+  restores HF's rotate-half rows of `attn_q` / `attn_k` from the converter's interleaved order, per head (the weights
+  and a floor's offsets alike)."""
 from __future__ import annotations
 
 import functools
@@ -30,6 +30,7 @@ _CENTRED = {"attn_norm": "input_layernorm", "post_attention_norm": "post_attenti
 GGUF_NAMES = {f"{g}.weight": f"{h}.weight" for g, h in _CENTRED.items()} | {
     "attn_gate.weight": "self_attn.gate_proj.weight"}
 GGUF_FUSED: dict = {}
+_FLOATS = {"F32": torch.float32, "F16": torch.float16, "BF16": torch.bfloat16}     # a norm's stored precision
 
 
 @functools.cache
@@ -69,7 +70,23 @@ def _m9(scale: float, cap: float, module: torch.nn.Module, args: tuple, z: torch
 
 
 def prepare(model: torch.nn.Module, path: pathlib.Path | None, device: str, dtype: torch.dtype) -> dict:
-    """Nothing to change (the head is the causal LM's own); returns the golden metadata: the head's deviation."""
+    """Nothing to change (the head is the causal LM's own); returns the golden metadata: the head's deviation. With
+    the GGUF `path`: its synthesized q norms (which `gguf_tensor` drops) checked to be the config's `qk_scale_factor`,
+    which TF applies, at the precision the file stores them in (else the engine runs another model than the one
+    judged)."""
+    if path is not None:
+        import gguf
+        import numpy as np
+
+        from . import gguf as judge_gguf
+
+        scale = model.config.qk_scale_factor
+        for t in judge_gguf._tensors(path):
+            if re.fullmatch(r"blk\.\d+\.attn_q_norm\.weight", t.name):
+                want = float(torch.tensor(scale, dtype=_FLOATS[t.tensor_type.name]))
+                if (gguf.quants.dequantize(np.asarray(t.data), t.tensor_type) != want).any():
+                    raise ValueError(f"{t.name}: not the config's qk_scale_factor {scale} ({want} in "
+                                     f"{t.tensor_type.name})")
     return {"deviations": [HEAD]}
 
 

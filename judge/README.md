@@ -110,6 +110,11 @@ CUDA_VISIBLE_DEVICES=<gpu> python -m holon_judge l2 --model <file>.gguf --source
     --prompts judge/prompts/v1.jsonl --golden <golden> --floor <floor> [--plant gguf-qk-permuted]
 ```
 
+A GGUF q8_1 floor's emulated linears take `gguf.ROW_BLOCK` (8,192) rows a call, recorded as its meta's
+`q8_1_row_block`. A floor over longer prompts depends on it at the bf16 noise floor (the GPU matmul's kernel may change
+with the rows): recordings of another block, or unblocked ones from before it, are not bitwise comparable. Every
+committed floor's prompts are shorter (≤ 2,145 tokens).
+
 ## Engine contract (L2 candidate)
 
 `SamplingParams(max_tokens=1, temperature=0.0, prompt_logprobs=20)` per sequence; the `TokenDelta.prompt_logprobs`

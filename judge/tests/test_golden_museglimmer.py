@@ -2,9 +2,10 @@
 (`holon_testing.museglimmer_files`, llama.cpp's converter, its sha256 pinned) reads back as the checkpoint
 (`gguf.hf_state`: q / k rows back to rotate-half, `w + 1` undone, the synthesized q / k norms dropped), and the
 streamed golden of it is transformers' own logits — the committed fixtures' head input through the file's head and M9
-— within 2(a)'s 1e-4, top-1 identical, with the float32 head recorded as its deviation. On the real UD-Q4_K_XL file
-(skipped without it): a floor's q8_1 offsets follow the weights' rows back to HF's order, and the output gate is
-the linear `self_attn.gate_proj` a floor emulates.
+— within 2(a)'s 1e-4, top-1 identical, with the float32 head recorded as its deviation; a file whose synthesized q
+norm is not the config's `qk_scale_factor` is refused. On the real UD-Q4_K_XL file (skipped without it): a floor's
+q8_1 offsets follow the weights' rows back to HF's order, and the output gate is the linear `self_attn.gate_proj` a
+floor emulates.
 
 The tiny-model tests need transformers with `muse_glimmer` (5.19.0) and `MUSE_TINY_GGUF` (as
 plugins/tests/test_muse_glimmer_cpu.py: docs/dev/release.md §22)."""
@@ -12,6 +13,7 @@ import glob
 import hashlib
 import os
 import pathlib
+import types
 import warnings
 
 import pytest
@@ -70,6 +72,9 @@ def test_the_streamed_golden_is_hfs_logits(tiny):
     assert torch.equal(rec.topk_ids[:, 0], ref[0][:, 0])
     assert (rec.topk_lp - ref[1]).abs().max() <= 1e-4 and (rec.target_lp - ref[2]).abs().max() <= 1e-4
     assert rec.meta["deviations"] == [museglimmer.HEAD]
+    other = types.SimpleNamespace(config=types.SimpleNamespace(qk_scale_factor=3.875))      # bf16(3.87): another model
+    with pytest.raises(ValueError, match="qk_scale_factor"):
+        museglimmer.prepare(other, tiny, "cpu", torch.bfloat16)
 
 
 @pytest.mark.model

@@ -141,6 +141,7 @@ def record(model: str, prompts: PromptSet, dtype: torch.dtype = torch.float32, d
         config_sha256 = hashlib.sha256((hf_config / "config.json").read_bytes()).hexdigest()
         source = gguf.file_meta(path) | {"q8_1": q8_1, "config": model_meta(hf_config)["model"],
                                          "config_sha256": config_sha256} | _moe_meta(mirrored) | _emulation_meta(q8_1) \
+            | ({"q8_1_row_block": gguf.ROW_BLOCK} if q8_1 else {}) \
             | per_shape | ({"cpu_split": split_digest(cpu_split)} if cpu_split else {})
         skeleton = _skeleton(hf_config)
         source |= archs.prepare(skeleton, path, device, dtype)
@@ -240,10 +241,10 @@ def _streamed(model: torch.nn.Module, state, layers: str, prompts: PromptSet, k:
     `prepare`d) closes. The same operations as the whole model's forward, so the same bits (judge/tests). Weights are
     cast to `dtype` on `device`, MoE routers kept F32 if `router_f32`, the architecture's own F32 ones too
     (`archs.kept_f32`)."""
-    kept = archs.kept_f32(model)
+    f32 = archs.kept_f32(model)
 
     def load(module: torch.nn.Module, tensors: dict[str, torch.Tensor], strip: str = "") -> None:
-        keep = lambda name: router_f32 and name.endswith(".mlp.gate.weight") or name in kept    # noqa: E731
+        keep = lambda name: router_f32 and name.endswith(".mlp.gate.weight") or name in f32     # noqa: E731
         module.load_state_dict({n.removeprefix(strip): (t if keep(n) or not t.is_floating_point() else t.to(dtype)
                                                         ).to(device) for n, t in tensors.items()},
                                strict=bool(strip), assign=True)
