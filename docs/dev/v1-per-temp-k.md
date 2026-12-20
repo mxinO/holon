@@ -3,7 +3,7 @@
 Status: **measured; round 2 passes (check 1 run 2); joins the propagation round** (2026-12-20). Round 1: B1 and B3
 pass; B2 fails as pre-registered on its layout half (§8), which round 2 replaces with check 1 and the tune's guards
 (§9). The design (rev 2) is unchanged below: §4's bars, method and validity rules and §5's predictions were
-fixed before any measurement, and every tap ran from this note's commit.
+fixed before any measurement; every round-1 tap ran from the design's commit (b6121f49), check 1 from 670a835c.
 
 **Why.** Bundle D measured Qwen4-35B-A3B (UD-Q4_K_XL, MTP drafter) on the RTX 4090's lock with direct taps over full
 spans, priced with that card's c(w) and sampler cost:
@@ -264,7 +264,7 @@ top-p), then a class for them only where the data clears a bar of its own.
 
 ## 8. Results and verdict
 
-Measured from this note's commit on the A5000 (taps, text-only checks) and the RTX 4090 (its c(w) and sampler cost
+Measured from b6121f49 on the A5000 (taps, text-only checks) and the RTX 4090 (its c(w) and sampler cost
 δ, its layouts; clocks steady before, between and after). Every validity check passed: V1 text identical across k in
 every set (T1-A 36/36, T1-B, T1-C and P1 72/72 each), V2 no draft-less step, V3 and V4.
 - **c₀ check, before k\*.** d₁ = +0.0015, d₂ = −0.0055 [−0.022, 0.005]: |d₂| > 0.005, so the read is rescaled
@@ -304,13 +304,16 @@ and exec memory on the card), not borrowed from a slack constant.
 ## 9. Round 2: the memory-for-speed trade (coordinator's choice (b))
 
 **The trade, at a glance.**
-- **Cost:** adopting `spec.k=3;t1=2` takes about 110 MiB of device memory per lock. On the RTX 4090's offload lock
-  that is 112 expert-cache slots (0.65% of the cache: 17,268 against 17,156, B2); on a dense lock it is paged KV.
+- **Cost:** adopting `spec.k=3;t1=2` takes about 110 MiB of device memory on the RTX 4090's Qwen4 lock (the width-3
+  graphs' exec memory; each other lock pays its own, which tune's guards check). On the RTX 4090's offload lock that
+  is 112 expert-cache slots (0.65% of the cache: 17,268 against 17,156, B2); on a dense lock it is paged KV.
 - **Gain:** +5.4% decode at T = 1 (B1, ×1.054) and +3.2% at T = 1 with top-p 0.9 (B3, ×1.032).
-- **Greedy decode:** the cost has a 0.5% ceiling (check 1's τ), and was measured at about 0 on the RTX 4090: a geomean
-  of 1.00053 (check 1 run 2).
-- **Enforced per lock by tune's guards:** no drop in the served context or in the requests held at full length, and
-  the in-tune greedy floor of 0.9932 (geomean) / 0.980 (each context).
+- **Greedy decode:** check 1 held the cost to a 0.5% tolerance (τ) on the RTX 4090 and measured about 0 there: a
+  geomean of 1.00053 (check 1 run 2).
+- **Enforced per lock by tune's guards:** no drop in the served context or in the requests held at full length, and a
+  greedy floor of 0.9932 (geomean) / 0.980 (each context) in every round. Per lock this catches a greedy cost of 1% or
+  more (power 1.000) but not one near 0.5% (it passes a true 0.5% about 95% of the time); the 0.5% is checked on the
+  RTX 4090 only.
 
 **What stands.** B1 and B3 stand as measured (§8); nothing is re-read. B2's text half passed. **B2's layout half is
 replaced** by check 1 (a greedy cost tolerance, τ) and the tune's guards.
@@ -360,8 +363,10 @@ replaced** by check 1 (a greedy cost tolerance, τ) and the tune's guards.
     misses a pass, and so 0.39-0.62 more.
   - Run 2 measured base at 1.33 / 1.42 / 1.79 misses a pass (1K / 4K / 32K) and t1 at 0.08 / 0.10 / 0.12 more. The
     relative change, +6.1 / +7.1 / +6.5%, matched the routing profile's +6.5%. The cost was **about −0.05%** (geomean
-    1.00053). At 0.1 extra misses × 47 us, the expected cost is about 0.05%, inside the per-process scatter. The
-    in-run slope (34 us a miss, r 0.57) is poorly fixed on so small a change.
+    1.00053). At 0.08–0.12 extra misses × 47 us, the expected cost is about 0.04% (0.035–0.049% by context). Instead
+    t1 measured about 0.05% faster, in every round of both runs (16 of 18 round-context cells): a reproducible offset
+    of about 0.09% that neither the miss count nor the per-process scatter (≈0.03%) explains. It is unexplained, and
+    far inside τ. The in-run slope (34 us a miss, r 0.57) is poorly fixed on so small a change.
   - **Why both missed:** each carried a miss level across corpus and context, taking 6-9.5 from the ladder's `qwen4`
     corpus at a 33K context and 16,646 slots, where `qwen4-long` at the lock's 262K misses 1.3-1.8. That overstated the
     added misses, and the cost, about 5×. A cost predicted from a miss count should take the level from the workload
