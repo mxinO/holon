@@ -1,7 +1,8 @@
 # v1 — Per-temperature fixed k: the draft count of requests at temperature 1
 
-Status: **measured; does not ship from this round** (2026-12-19). B1 and B3 pass; B2 fails as pre-registered on its
-layout half (§8). The design (rev 2) is unchanged below: §4's bars, method and validity rules and §5's predictions were
+Status: **measured; round 2 passes (check 1 run 2); joins the propagation round** (2026-12-20). Round 1: B1 and B3
+pass; B2 fails as pre-registered on its layout half (§8), which round 2 replaces with check 1 and the tune's guards
+(§9). The design (rev 2) is unchanged below: §4's bars, method and validity rules and §5's predictions were
 fixed before any measurement, and every tap ran from this note's commit.
 
 **Why.** Bundle D measured Qwen4-35B-A3B (UD-Q4_K_XL, MTP drafter) on the RTX 4090's lock with direct taps over full
@@ -302,10 +303,17 @@ and exec memory on the card), not borrowed from a slack constant.
 
 ## 9. Round 2: the memory-for-speed trade (coordinator's choice (b))
 
+**The trade, at a glance.**
+- **Cost:** adopting `spec.k=3;t1=2` takes about 110 MiB of device memory per lock. On the RTX 4090's offload lock
+  that is 112 expert-cache slots (0.65% of the cache: 17,268 against 17,156, B2); on a dense lock it is paged KV.
+- **Gain:** +5.4% decode at T = 1 (B1, ×1.054) and +3.2% at T = 1 with top-p 0.9 (B3, ×1.032).
+- **Greedy decode:** the cost has a 0.5% ceiling (check 1's τ), and was measured at about 0 on the RTX 4090: a geomean
+  of 1.00053 (check 1 run 2).
+- **Enforced per lock by tune's guards:** no drop in the served context or in the requests held at full length, and
+  the in-tune greedy floor of 0.9932 (geomean) / 0.980 (each context).
+
 **What stands.** B1 and B3 stand as measured (§8); nothing is re-read. B2's text half passed. **B2's layout half is
-replaced** by check 1 (a greedy cost tolerance, τ) and the tune's guards. **The price, as stated to the owner:** on an
-offload card about 110 MiB of expert cache (B2: 112 slots of 17,268) and about 0.2% greedy decode, with 0.5% the
-ceiling check 1 enforces; that buys the T = 1 gain of §8 (B1 ×1.054, B3 ×1.032).
+replaced** by check 1 (a greedy cost tolerance, τ) and the tune's guards.
 
 **Check 1: the greedy cost on the RTX 4090** (pre-registered, frozen before it runs; reviewer C's design B and floors:
 `local/tmp/bundle-d/panel/C/ptk_r2_round2.md`, `c_r2_design3.py`).
@@ -326,10 +334,38 @@ ceiling check 1 enforces; that buys the T = 1 gain of §8 (B1 ×1.054, B3 ×1.03
   I/O wait over the misses), which counts the fetches that overlap compute; an added miss is mostly exposed. The
   profile's absolute change (1.14 misses a pass) at 47 us is about 0.5%: the ceiling τ sits there.
 - Reported beside the verdict: the in-run misses a pass added per context and the in-run cost of a miss, against
-  0.39-0.62 and 47 us. Void: text not identical, slots not constant across rounds, a gap outside 112 ± 16, captured
-  widths other than base's plus 3, or the context guard failing.
+  0.39-0.62 and 47 us. Void: text not identical, a gap outside 112 ± 16 in some round or an arm's slots drifting by
+  more than 16 across rounds (amendment 1, below), captured widths other than base's plus 3, or the context guard
+  failing.
 - Pass: the layout half is replaced and the branch joins the shared propagation round. Fail: the item stops before
   merge and returns to the coordinator.
+
+**Check 1's runs.** Both measured from 670a835c (95d1bad8's code) on one RTX 4090, the clock screened before and after.
+- **Run 1: void, excluded from the verdict.** V3 then required each arm's slots to be identical across rounds. base
+  gave 17,268 slots on the session's cold first process and 17,272 on rounds 1 and 2; t1 gave 17,160 in all three.
+  The gaps (108 / 112 / 112) stayed inside the band, so D3's skew rerun did not fire. Reviewer C had anticipated the
+  case. Every other validity condition held. Its statistic is not read as a verdict.
+- **Amendment 1** (validity only, pre-registered before run 2): V3 reads "the gap stays within 112 ± 16 in every
+  round, and each arm's slots drift by at most 16 across rounds". The statistic, the floors and the rest are
+  unchanged.
+- **Run 2: pass.** Pooled geomean 1.00053 (floor 0.995); per context, the 10% trimmed means 1K 1.00045, 4K 1.00053,
+  32K 1.00060 (floor 0.990): t1 is about 0.05% faster, not slower. Valid throughout: text identical in all 165 spans
+  every round; slots base 17,272 and t1 17,160 in every round (gap 112); widths base 4, t1 3 and 4; both arms served
+  262,144 with one request at full length; all six processes from 670a835c, clean; the clock steady before and
+  after. Session 46 min. **B2's layout half is replaced by check 1 and the tune's guards.**
+- **What the predictions got wrong.** Both missed, the same way.
+  - The first, **0.13% [0.09-0.18%]**, priced a miss at the average exposure, 26-30 us (the expert-I/O wait over all
+    misses).
+  - C's revision, **0.16-0.27% (central 0.21%)**, priced it at the marginal 47 us, but still on the ladder's 6-9.5
+    misses a pass, and so 0.39-0.62 more.
+  - Run 2 measured base at 1.33 / 1.42 / 1.79 misses a pass (1K / 4K / 32K) and t1 at 0.08 / 0.10 / 0.12 more. The
+    relative change, +6.1 / +7.1 / +6.5%, matched the routing profile's +6.5%. The cost was **about −0.05%** (geomean
+    1.00053). At 0.1 extra misses × 47 us, the expected cost is about 0.05%, inside the per-process scatter. The
+    in-run slope (34 us a miss, r 0.57) is poorly fixed on so small a change.
+  - **Why both missed:** each carried a miss level across corpus and context, taking 6-9.5 from the ladder's `qwen4`
+    corpus at a 33K context and 16,646 slots, where `qwen4-long` at the lock's 262K misses 1.3-1.8. That overstated the
+    added misses, and the cost, about 5×. A cost predicted from a miss count should take the level from the workload
+    measured. (Void run 1 read the same: 0.08 / 0.09 / 0.11 more, geomean 1.0006.)
 
 **The tune's guards** (`ab.held`, `ab.greedy_held`; stage `k-t1`). An extra width's exec memory comes out of the
 expert cache on an offload card and out of paged KV elsewhere, where under `clamp_context` it can shorten the context
