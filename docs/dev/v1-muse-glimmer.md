@@ -147,7 +147,7 @@ as llama.cpp on the same file and card.
      71/72 on the RTX 5090 (at `9aa8e28e`, `local/evidence/muse_2f-tasks_rtx-5090_20261219.json`). Three changes
      since, each verified: the load-hole fix (`bb339074`, §5; Muse's logits bitwise before and after), the sampler's
      chunks (D12; greedy tokens identical), and D12's raw head (the drafter only; no lock drafts).
-3. **Exact.** Every lock run-identical × 3 (snapshot). **Delivered:** TBD(locks).
+3. **Exact.** Every lock run-identical × 3 (snapshot). **Delivered:** all three (§8, the locks).
 4. **Kernels.** L0 of every kernel at the new shapes and modes (windowed prefill at W 16 and 2048 across page bounds
    and from a prefix, every layout the windowed prefill serves; the gate's merged GEMM; Q4_K / Q8_0 / NVFP4 at 6656 /
    4096 / 256 / 19,968 / 202,048) on sm_86, sm_89 and sm_120; the plant `window_left_off_by_one` fails the W 16
@@ -159,7 +159,7 @@ as llama.cpp on the same file and card.
    §8): all 12 cells pass; decode 1.031–1.111×, prefill 1.008–1.058× except the RTX 5090's pp512 @ d8192, 0.934
    (0.966 over 6 rounds; power-cap clock drift, §8). Serving (RTX 4090): Holon's TPOT p50 is lower at batch 1 and 8
    and on the agent trace; its batch-8 max gap p99 trails, the price of staggered admission (§8). **Delivered:** step
-   5's table stands; at the locks, TBD(locks: the speed rows per card). NVFP4 and Q8_0 not measured (§9).
+   5's table stands, and every cell passes again at the locks (§8, the locks). NVFP4 and Q8_0 not measured (§9).
 6. **Memory and context** (auto defaults, no hand-set memory flag; D8, D10): each UD-Q4_K_XL lock serves ≥ 131,072
    tokens on the 24 GB cards and ≥ 262,144 on the RTX 5090, `max_seqs` 4. A 24 GB lock takes 262,144 where its
    measured pool (the start log) holds 262,144 plus one step's tokens with the token table on the host (§5;
@@ -168,12 +168,12 @@ as llama.cpp on the same file and card.
    `local/evidence/muse_fit-262144_rtx-3090_20261219.json`; a bare `holon serve` at 262,144, `max_seqs` 4, q8_0, the
    table on the host): the RTX 3090's pool is 7.41 GiB, **281,168 tokens against the 266,240 bar** (262,144 + one
    4,096-token step; +14,928, ≈ 0.39 GiB): 262,144 holds. The RTX 4090s available were ECC-on (23,028 MiB): 5.89 GiB,
-   223,712 tokens, clamped at start as §5 says; the ECC-off 4090 stays projected (R8). The GeForce reserve outside the
-   allocator: RTX 3090 CUDA context 0.30 GiB at start, 0.35 at sizing; RTX 4090 (ECC on) 0.46 / 0.51.
-   **Delivered:** step 5's reads stand; the locks' pools, TBD(locks: pool per card). Contexts: RTX 5090 262,144;
-   RTX 3090 262,144 (the token table on the host); RTX 4090: 131,072 (tuned on an ECC-on card; 262,144 on an ECC-off
-   card is a follow-up), the rule's "else 131,072" on the measured (ECC-on) card, whose startup profile does not fit
-   262,144 in `tune` (coordinator).
+   223,712 tokens, clamped at start (a bare serve); the ECC-off 4090 stays projected (R8). The GeForce reserve
+   outside the allocator: RTX 3090 CUDA context 0.30 GiB at start, 0.35 at sizing; RTX 4090 (ECC on) 0.46 / 0.51.
+   **Delivered** (pools in §8, the locks): RTX 5090 262,144 (table on the device); RTX 3090 262,144 (the token
+   table on the host); RTX 4090: 131,072 (tuned on an ECC-on card; 262,144 on an ECC-off card is a follow-up), the
+   rule's "else 131,072" on the measured (ECC-on) card, whose startup profile does not fit 262,144 in `tune`
+   (coordinator).
 7. **Chat protocol and tools** (D6, D7): reasoning to OpenAI's `reasoning_content` (chat), the Responses API's
    reasoning items and Anthropic's `thinking` blocks; the answer and commentary to `content` / text blocks; tool
    calls to `tool_calls` / `tool_use`, streaming and not; a conversation round-trips (parse, then re-render from the
@@ -191,8 +191,9 @@ as llama.cpp on the same file and card.
    lock propagated once (R1), advancing on identical traces with unchanged `[sites]` facts (§3);
    `scripts/ci/check_locks.py --release` passing. **Delivered:** `rtx-5090`, `rtx-3090` and `rtx-4090`, without the
    drafter (D12, §9), at 262,144 on the RTX 5090 and RTX 3090 and, RTX 4090: 131,072 (tuned on an ECC-on card;
-   262,144 on an ECC-off card is a follow-up): TBD(locks: each lock's file, commit and L2 reference verdict; the
-   propagation round; `check_locks.py --release`).
+   262,144 on an ECC-off card is a follow-up): `da5c7e54`, `ff71ab82`, `e9d570ee`, each approved in L2's reference
+   form on both sets (§8, the locks). The other locks advance in the shared propagation round (coordinator); on this
+   branch `check_locks.py --release` flags no Muse lock.
 9. **Core:** +9 lines (D12's hub sources, 5,893 / 6,000); nothing else (§3). **Delivered:** 5,884 → 5,901 / 6,000:
    D12's hub sources (+9, tested on the CPU), `BuildCtx.allocated()` (+6, ABI 1.15, coordinator 2026-12-20, D12) and
    the shared round's `Engine.add` checks (+2, `096bef09`).
@@ -565,7 +566,7 @@ unchanged `[sites]` on every existing lock.
 | 2(f) 72 items vs LM | within 5; degenerate rate ≤ LM's | pass; **measured** (RTX 5090): pass, Holon 71/72, LM 71/72, degenerate 1 each (math-04 on both) |
 | 2(g) AIME 2026 × 16, paired bootstrap | 95% CI of Holon − LM inside ± 5 points; truncation and degenerate gates | `equivalent`; **deferred** (§9) |
 | 2(g) RULER 32K / 128K, pilot length-finish < 2% | pooled paired CI inside ± 3 points per length | pass; **deferred** (§9) |
-| 3 snapshot × 3 per lock | identical | pass; **measured**: TBD(locks) |
+| 3 snapshot × 3 per lock | identical | pass; **measured**: identical on all three (§8) |
 | 4 L0, 3 SMs, memcheck; plant `window_left_off_by_one` at W 16 | the oracles' budgets; the plant fails | pass; fail; **measured** (sm_86, sm_89, sm_120): L0 and memcheck clean, the plant fails; 1 pre-existing failure, also on main 94dea6cd: a data-dependent rounding-boundary case (one q8_0 code off by one) in `plugins/tests/test_attention_kv_quant.py::test_qk_rope_kv_is_the_composition` (fp16, (32, 2, 128, 128, gated False)); Muse's serving shape (bf16, 32/2/128) passes on every SM; tracked as a separate follow-up |
 | D9 NVFP4: 2(c), 2(d) on the RTX 5090 | 2(c)'s and 2(d)'s bars | pass, 2(d) KL 0.01–0.05 (LM runs the FFN W4A4 on sm_120, Holon W4A8); **deferred** (§9) |
 | D12 drafter: L0-drafter, bounded spec vs plain; plant `dflash_wrapped_head` | the judge's existing bars; the plant changes drafts | pass; changes; **measured** (RTX A5000): L0-drafter pass (KL mean 0.0081 against 0.0174), the plant fails (KL 6.33); bounded spec vs plain **fails** its 2× bound, with DFlash2 and with n-gram drafts alike (KL p50 6.6e-4 against the baseline's 3.1e-4; top-1 98.52% against 98.85 − 0.33), beyond plain's own batch-class spread (× 1.47): rounding under a time-varying batch mix (R9), judged by bounded's two speculation judgements (coordinator, owner informed); no fixed-class bound changed |
@@ -619,8 +620,8 @@ and drafter KV at q8_0); both rules include one 4,096-token step: 262,144 needs 
 
 `max_seqs` 4, the locks', takes 0.03 GiB more (graphs): every margin 0.03 GiB less. The 24 GB posture: the token table on the host (D10); 262,144 without
 the drafter, measured-only (R8); with it 131,072 (D12; + 0.15 GiB at `max_seqs` 4 on the RTX 4090, projected, + 0.31
-on the RTX 3090). An ECC-on card (≈ 1.5 GiB less) is served by the context
-clamp at start, the lock unchanged; acceptance 6 reads the ECC-off cards (step 5: an RTX 3090 or an ECC-off 4090).
+on the RTX 3090). An ECC-on card has ≈ 1.5 GiB less: the RTX 4090 lock, tuned on one, takes 131,072
+(acceptance 6); acceptance 6 reads the ECC-off cards (step 5: an RTX 3090 or an ECC-off 4090).
 
 ## 6. Step 0 — measure before freezing
 
@@ -696,6 +697,29 @@ passed `--host-memory` 2 GiB by hand (the bench did not then derive `holon serve
   both traces. 512: agent max gap p99 365 → 158 ms (2.32×), paired TTFT 1.010, TTFT p99 +11.5%, throughput +0.1%;
   long_prompt gap 8,365 → 180 ms (46×), paired TTFT 0.996, TTFT p99 +17.1%, throughput −0.8%. 256 fails long_prompt's
   TTFT p99 (+32.5% > +25%); 1024 fails the agent's gap bar (1.55× < 2×). The same pick as M0.7's on every class.
+
+**The locks** (close; `local/evidence/muse_locks_rtx-{5090,3090,4090}_20261220.json`; tuned at `e28a3c29`, d09b879c
+plus the references, runtime identical to this branch). Every lock approves in L2's reference form (D14; the RTX PRO
+6000's bf16 references; budgets v1 top-1 ≥ 96.22%, ΔPPL ≤ +1.30%; long ≥ 93.88%, ≤ +0.54%), its snapshot
+run-identical × 3:
+
+| Card, lock | Context, table | v1 top-1 / ΔPPL | long top-1 / ΔPPL | KV pool | Peak VRAM, MiB |
+|---|---|---|---|---|---|
+| RTX 5090, `da5c7e54` | 262,144, device | 97.524% / +0.104% | 96.967% / −0.023% | 13.47 GiB | ≈ 30,679 of 32,607 (total less the snapshot's 1.883 GiB headroom; not sampled) |
+| RTX 3090, `ff71ab82` | 262,144, host | 97.312% / +0.934% | 95.843% / −0.281% | 7.41 GiB (step 5's fit) | 23,234 of 24,576 |
+| RTX 4090 (ECC on), `e9d570ee` | 131,072, host | 97.309% / +0.938% | 95.846% / −0.279% | 5.95 GiB | 21,836 of 23,028 |
+
+Speed at the locks (`bench/llama_bench.py` at each lock's settings, 3 rounds; Holon tokens a second, then × step 5's
+Holon (`681e181b`) and × LM `e922afc6`, the bar's ratio):
+
+| Card | pp512 | pp512 @ d8192 | tg128 | tg128 @ d8192 |
+|---|---|---|---|---|
+| RTX 5090 | 4,994 / 1.010 / 1.068 | 4,170 / 1.069 / 0.998 | 94.81 / 1.004 / 1.085 | 94.13 / 1.003 / 1.100 |
+| RTX 3090 | 1,592 / 0.930 / 0.968 | 1,582 / 1.034 / 1.043 | 50.53 / 1.006 / 1.053 | 50.25 / 1.006 / 1.118 |
+| RTX 4090 (ECC on) | 4,139 / 1.033 / 1.064 | 3,731 / 1.042 / 1.058 | 50.81 / 1.000 / 1.032 | 50.53 / 1.000 / 1.058 |
+
+Every cell passes its bar. The RTX 3090's pp512 at 0.930 of step 5 is noise: its rounds ran 1,528–1,637, with
+thermal slowdown in the after-screen.
 
 **Serving** (RTX 4090, ECC on; reported, not gated; `local/evidence/muse_serving_rtx-4090_20261219.json`): `holon
 serve` vs `llama-server` with its KV matched to Holon's pool at 262,144 (223,712 tokens), `decode_b1` / `decode_b8`

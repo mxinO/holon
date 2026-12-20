@@ -804,7 +804,7 @@ with an HTTP error while four desktops listed it within minutes. Next: step 11 o
   | 1 | Muse Glimmer 1.5 30B (`models.muse_glimmer`, derived from `models.qwen3_5`, GGUF only, text only): unsloth's UD-Q4_K_XL as published; sliding and full attention layers, the sandwich block (`std.blocks.sandwich@1`), the `muse@1` / `atem@1` chat protocol for OpenAI and Anthropic clients |
   | 2 | Accuracy by the owner's method: the tiny model against HF on the CPU, GPU self-consistency, Holon against llama.cpp's logits and against transformers bf16 on the same weights, the 72 hard items; all pass (§4). The benchmarks (2(g)) deferred |
   | 3 | Speed against llama.cpp on the same file: every decode and prefill cell passes on the RTX 4090, 3090 and 5090 (§1.5, §8) |
-  | 4 | Locks: `rtx-5090`, `rtx-4090`, `rtx-3090` (UD-Q4_K_XL, L2 in its reference form, no drafter); TBD(locks: the propagation round) |
+  | 4 | Locks: `rtx-5090`, `rtx-4090`, `rtx-3090` (UD-Q4_K_XL, L2 in its reference form, no drafter); the other locks advance in the coordinator's shared propagation round |
   | 5 | Core 5,884 → 5,901 / 6,000: D12's hub sources (+9), `BuildCtx.allocated()` (+6, ABI 1.15) and the shared round's `Engine.add` checks (+2) |
   | 6 | Open: the DFlash2 drafter in the locks (D12's rule) and 262,144 on an ECC-off RTX 4090 (a lock-only follow-up), D9's NVFP4 GGUF (refused at load) and Q8_0, 2(g) (§9) |
 - **Required staging units and a short card** (panel, K's close): when the staging units are in a pool's minimum
