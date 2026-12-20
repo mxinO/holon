@@ -791,7 +791,12 @@ which the smoke now uses.
   positions in about 26K verify rows (`neighbour-token`, one token id in 127), and there at threshold (KL p99 1.06×
   its limit, confident 0.001 pp short; two bit-identical runs), while at one in 509 (18 positions; an ad-hoc
   `neighbour_verify("token", 509)`, not a registered plant) it passes on every metric
-  (local/evidence/muse_d12-bounded-power_rtx-a5000_20261220.json). No limit was changed after these measurements
+  (local/evidence/muse_d12-bounded-power_rtx-a5000_20261220.json). On Qwen3.8 (DFlash2 drafts, same settings), (1)
+  misses `adoption-off-by-one`: a hybrid's prefix hit is cut back to the last block with a recurrent snapshot, so at
+  one sequence the plant gets only 8 opportunities in the whole run, and (1) passes; (2) catches it, KL p99 × 1.66
+  its limit; `verify-writes-state` and `replay-off-by-one` fail both on every metric
+  (local/evidence/muse_d12-bounded-classes_rtx-a5000_20261220.json). The merge condition is that every plant
+  fails at least one judgement (owner). No limit was changed after these measurements
   (coordinator); a tighter one would be set before the data, on a new corpus or model. Batch invariance is on the owner's follow-up list.
 
 ## 11. Review log
