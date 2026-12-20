@@ -184,7 +184,8 @@ def test_the_context_guard(tmp_path, monkeypatch, log, why):
     auto = ab.session("tune-k-t1", arms, "m", 0, "qwen4", 4096, tmp_path / "auto", 1, run, guarded=["t1-k2"],
                       spans=(0, 54), auto_host=1 << 30)
     assert ab.held(auto, "t1-k2", 4096) == why
-    assert '"kv_tokens": "<n>"' in (tmp_path / "auto" / "tune-k-t1.record.json").read_text()
+    written = (tmp_path / "auto" / "tune-k-t1.record.json").read_text()
+    assert '"kv_tokens": "<n>"' in written and "3000" not in written and "4000" not in written
     if short:
         with pytest.raises(SystemExit, match=r"arms failed: \['round 0 t1-k2: clamped'\]"):
             ab.session("tune-k-t1", arms, "m", 0, "qwen4", 4096, tmp_path / "ab", 1, run, spans=(0, 54))
@@ -318,12 +319,14 @@ def test_the_draft_ab_candidates_and_rerun(qwen4, tmp_path, monkeypatch, capsys)
             "holon: std.moe.offload: moe.ram=fit: 0.6523 of the experts in RAM (23.40 GiB of 25.10 GiB left)"]}
             for r in data["rows"]]}))
     monkeypatch.setattr(ab.subprocess, "run", lambda cmd, check: logged(cmd))
-    _draft_ab(argparse.Namespace(**vars(a) | {"given": {}, "spec_k": ["none"], "ab_out": tmp_path / "auto"}), lock,
-              config)
+    auto = argparse.Namespace(**vars(a) | {"given": {}, "spec_k": ["none"], "ab_out": tmp_path / "auto"})
+    record, _ = _draft_ab(auto, lock, config)
+    assert record["k-t1"]["held"] == {"t1-k1": "round <n>: it serves max_model_len <n>, base <n>"}  # (a clamp: RAM's)
     monkeypatch.setattr(ab.subprocess, "run", lambda cmd, check: run(cmd))
     assert {x["flags"].split("--host-memory ")[1] for x in sessions[-1]} == {str(1 << 30)}
     files = "".join(f.read_text() for f in (tmp_path / "auto").glob("*.json"))
     assert str(1 << 30) not in files and "--host-memory auto" in files and "25.10" not in files
+    assert "3000" not in files                                           # (t1-k1's clamped context)
     assert "moe.ram=fit: <n> of the experts in RAM (<n> GiB of <n> GiB left)" in files
     # A reference lock of another build: its arm loads that build, from the hub cache at its history's revision.
     hub = tmp_path / "hub" / "models--org--tiny"
