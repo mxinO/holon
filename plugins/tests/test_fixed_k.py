@@ -21,9 +21,37 @@ def test_k_by_running_requests():
         _policy(**{"spec.k": "2:3"})
 
 
+def _seq(temperature):
+    return types.SimpleNamespace(params=types.SimpleNamespace(temperature=temperature))
+
+
+@pytest.mark.parametrize("spec, temperatures, k", [
+    ("3;t1=2", [1.0], 2), ("3;t1=2", [1.0, 1.5], 2), ("3;t1=2", [0.99], 3), ("3;t1=2", [0.7], 3),
+    ("3;t1=2", [0.0], 3), ("3;t1=2", [0.0, 1.0], 3),     # another request: the first table, as without the class
+    ("1:3,3:2;t1=1:2,3:1", [1.0] * 2, 2), ("1:3,3:2;t1=1:2,3:1", [1.0] * 3, 1),
+    ("1:3,3:2;t1=1:2,3:1", [1.0, 1.0, 0.7], 2), ("3", [1.0], 3)])
+def test_k_by_temperature_class(spec, temperatures, k):
+    assert _policy(**{"spec.k": spec}).k([_seq(t) for t in temperatures]) == k
+    filtered = [_seq(t) for t in temperatures]
+    for s in filtered:
+        s.params.top_p = 0.9                               # a filtered request: the same class (by temperature)
+    assert _policy(**{"spec.k": spec}).k(filtered) == k
+
+
+@pytest.mark.parametrize("spec", ["3;t1", "3;sampled=2", "3;t1=2;t1=1", "3;t1=", "3;t1=2:2"])
+def test_a_bad_class_is_refused(spec):
+    with pytest.raises(ValueError):
+        _policy(**{"spec.k": spec})
+
+
 def test_fallback_switches_off_and_back_on():
     policy, seqs = _policy(**{"spec.k": "4", "spec.fallback": 2}), [object(), object()]
     assert policy.ks() == {0, 4} and _policy(**{"spec.k": "1:3,3:2"}).ks() == {2, 3}     # (graphs of width 1: k 0)
+    assert _policy(**{"spec.k": "1:3,3:2;t1=1", "spec.fallback": 1}).ks() == {0, 1, 2, 3}
+    hot, rows = _policy(**{"spec.k": "3;t1=2", "spec.fallback": 1}), [_seq(1.0)]
+    assert hot.k(rows) == 2
+    hot.observe(rows[0], 2, 0, 0)
+    assert hot.k(rows) == 0                                # the fallback after the class's k
     for _ in range(2):
         assert policy.k(seqs) == 4
         for s in seqs:

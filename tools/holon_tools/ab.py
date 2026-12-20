@@ -15,12 +15,22 @@ UUID), on a corpus of the target's tokenizer (`check_corpus`), in sessions named
 Rules:
 - a round's value is the median over its spans of each context; a candidate is adopted only if its MTP decode gains
   over `base` in every round at every context and its MTP prefill is at least `FLOOR` of the reference's at every
-  context (the median of the rounds' ratios): a no-regression floor;
-- of several adopted, the larger decode gain (the median over contexts of each context's median over rounds) wins,
-  the larger set on a tie within `TIE`; a declined candidate is recorded;
+  context (the median of the rounds' ratios): a no-regression floor. Equal-text arms (`geo`: the `t1` class's k,
+  whose arms draw the same text, so a round only re-times the same spans) are adopted instead on paired values, a
+  round's context the median over its spans of each span's ratio to `base`'s: a geomean over the contexts of at least
+  `GEO_GAIN` in every round, no context below `GEO_FLOOR` in any (docs/dev/v1-per-temp-k.md §2), the prefill floor
+  as before;
+- of several adopted, the larger decode gain (the median over contexts of each context's median over rounds; `geo`:
+  their geomean) wins, the larger set on a tie within `TIE`; a declined candidate is recorded;
 - expert slots: a round whose candidate's slots differ from `base`'s by more than `SLACK` from the arms' own cost
   (their difference's median over the rounds: the subset's rows, k's graphs) is rerun, at most `RERUNS` times, in the
-  round's own arm order (a resident card moves none: no layout, no rule).
+  round's own arm order (a resident card moves none: no layout, no rule);
+- the context guard (`held`; the `t1` class's k, docs/dev/v1-per-temp-k.md): a candidate whose engine, as it
+  started, served a shorter context than `base`'s, held fewer full-length requests at once, or whose state pools held
+  less than the lock's context, is declined with that reason, whatever its speed (its arm may have failed for it:
+  such a failure is the guard's); the `t1` class's winner then decodes base's greedy text no slower than the greedy
+  floors (`greedy_held`: the paired rule, every round; a no-regression floor sized for this session's spans on the
+  RTX 4090, docs/dev/v1-per-temp-k.md §9), else it is declined too.
 """
 from __future__ import annotations
 
@@ -50,6 +60,10 @@ FLOOR = 0.97                     # a candidate's MTP prefill, at least this shar
 TIE = 0.003
 SLACK = 16                       # expert slots
 RERUNS = 2
+GEO_GAIN, GEO_FLOOR = 1.01, 0.97                 # the equal-text arms' rule (`verdict`'s `geo`)
+GREEDY_FLOOR, GREEDY_CTX_FLOOR = 0.9932, 0.980   # the `t1` winner, greedy, every round: its geomean, each context
+CONTEXT = re.compile(r"holon: context: the state pools hold (\d+) tokens: (\d+) of max_seqs \d+ sequences at "
+                     r"max_model_len (\d+) at once")
 # The figures `session` writes as `<n>` under a derived budget: every number, so no log line, today's or a future one's,
 # keeps one the budget could be rebuilt from (e.g. the host fit's "H = 281168 tokens", or a figure `run.reason`'s cut at
 # 300 characters ends in); versions, exit codes and counts go too, which the arm's log keeps.
@@ -93,6 +107,63 @@ def _layout(log: pathlib.Path) -> int | None:
     return sum(c["cache"] for c in found[0].values()) if found else None
 
 
+def _context(log: pathlib.Path) -> dict | None:
+    """The context a worker's engine served (its `context:` line, `clamp_context`'s, after any clamp): the tokens its
+    state pools hold for one request, the requests they hold at full length at once and its max_model_len; None
+    without one (an engine without paged pools)."""
+    lines = log.read_text(errors="replace").splitlines() if log.is_file() else []
+    found = [m for x in lines if (m := CONTEXT.search(x))]
+    return {"kv_tokens": int(found[-1][1]), "full": int(found[-1][2]), "max_model_len": int(found[-1][3])} \
+        if found else None
+
+
+def _short(context: dict | None, ctx: int) -> bool:
+    """Whether an engine's served `context` is below `ctx`: its max_model_len, or what its state pools hold."""
+    return context is not None and min(context["kv_tokens"], context["max_model_len"]) < ctx
+
+
+def held(rows: list[dict], arm: str, ctx: int, base: str = "base") -> str | None:
+    """Why the context guard declines `arm`, or None: in some round its engine served a shorter max_model_len than
+    `base`'s or fewer full-length requests at once, or its state pools held fewer tokens than the lock's context
+    `ctx`, each as its engine started (`_context`; a round whose `base` logged none compares nothing)."""
+    for rnd in sorted({r["round"] for r in rows}):
+        mine, theirs = ({r["arm"]: r.get("context") for r in rows if r["round"] == rnd}.get(n) for n in (arm, base))
+        if theirs is None:
+            continue
+        if mine is None:
+            return f"round {rnd}: its served context was not logged"
+        if mine["max_model_len"] < theirs["max_model_len"]:
+            return f"round {rnd}: it serves max_model_len {mine['max_model_len']}, base {theirs['max_model_len']}"
+        if mine["kv_tokens"] < ctx:
+            return f"round {rnd}: its state pools hold {mine['kv_tokens']} tokens, under the lock's context {ctx}"
+        if mine["full"] < theirs["full"]:
+            return f"round {rnd}: it holds {mine['full']} full-length requests at once, base {theirs['full']}"
+    return None
+
+
+def same_text(rows: list[dict], arm: str, base: str = "base") -> None:
+    """Refuse equal-text arms whose texts differ (each request's ids, round by round; none recorded is no text): a
+    defect, not a decline."""
+    by = {(r["round"], r["arm"]): r["results"] for r in rows if "error" not in r}
+    if bad := [(rnd, key) for (rnd, name), res in sorted(by.items()) if name == arm for key, m in res.items()
+               if m.get("ids") is None or m["ids"] != by[rnd, base][key].get("ids")]:
+        raise SystemExit(f"the draft A/B: {arm}'s greedy text is not {base}'s at (round, request) {bad[:6]}: "
+                         "equal-text arms whose texts differ are a defect")
+
+
+def greedy_held(rows: list[dict], arm: str, base: str = "base") -> str | None:
+    """Why `arm`'s greedy decode is declined, or None: in some round its paired read (`_paired`) has a geomean over the
+    contexts under GREEDY_FLOOR or a context under GREEDY_CTX_FLOOR; the floor missed and by how much."""
+    for rnd, g in sorted(_paired(rows, arm, base).items()):
+        geo, (ctx, low) = statistics.geometric_mean(g.values()), min(g.items(), key=lambda x: x[1])
+        if geo < GREEDY_FLOOR:
+            return f"round {rnd}: greedy geomean {geo:.4f}, under the floor {GREEDY_FLOOR} by {GREEDY_FLOOR - geo:.4f}"
+        if low < GREEDY_CTX_FLOOR:
+            return (f"round {rnd}: greedy at {ctx} {low:.4f}, under the floor {GREEDY_CTX_FLOOR} by "
+                    f"{GREEDY_CTX_FLOOR - low:.4f}")
+    return None
+
+
 def _medians(rows: list[dict], arm: str, kind: str) -> dict[int, dict[int, float]]:
     """Round -> context -> the median over the context's spans of `kind` (prefill_tps, decode_tps); a context of fewer
     than SPANS' spans (a hand-made or resumed record) refused."""
@@ -107,6 +178,23 @@ def _medians(rows: list[dict], arm: str, kind: str) -> dict[int, dict[int, float
     return {rnd: {c: statistics.median(v) for c, v in by.items()} for rnd, by in out.items()}
 
 
+def _paired(rows: list[dict], arm: str, base: str) -> dict[int, dict[int, float]]:
+    """Round -> context -> the median over the context's spans of `arm`'s decode rate over `base`'s on the same span
+    and round (equal-text arms: the pairing is exact); a context of fewer than SPANS' spans refused."""
+    by = {(r["round"], r["arm"]): r["results"] for r in rows if "error" not in r}
+    out: dict[int, dict[int, list[float]]] = {}
+    for (rnd, name), results in by.items():
+        if name == arm and (rnd, base) in by:
+            for key, m in results.items():
+                if key in by[rnd, base]:
+                    out.setdefault(rnd, {}).setdefault(int(key.split("/")[0]), []).append(
+                        m["decode_tps"] / by[rnd, base][key]["decode_tps"])
+    if short := [(rnd, c, len(v)) for rnd, x in out.items() for c, v in x.items() if len(v) < len(SPANS)]:
+        raise SystemExit(f"the draft A/B: {arm}'s paired (round, context, spans) {short}: fewer than {len(SPANS)} "
+                         "spans decide nothing")
+    return {rnd: {c: statistics.median(v) for c, v in x.items()} for rnd, x in out.items()}
+
+
 def skewed(rows: list[dict], arm: str, base: str = "base") -> list[int]:
     """The rounds whose `arm` got slots off `base`'s by more than SLACK from their difference's median."""
     diff = {r: slots(x) - slots(y) for r in {x["round"] for x in rows}
@@ -119,16 +207,25 @@ def skewed(rows: list[dict], arm: str, base: str = "base") -> list[int]:
     return sorted(r for r, d in diff.items() if abs(d - cost) > SLACK)
 
 
-def verdict(rows: list[dict], arm: str, base: str = "base", ref: str = "base") -> dict:
-    """D3's rule for candidate `arm`: its decode gains per round and context, its prefill against `ref`'s, adopted or
-    not."""
-    d, b = _medians(rows, arm, "decode_tps"), _medians(rows, base, "decode_tps")
+def verdict(rows: list[dict], arm: str, base: str = "base", ref: str = "base", geo: bool = False) -> dict:
+    """D3's rule for candidate `arm` (`geo`: the equal-text arms' rule): its decode gains per round and context, its
+    prefill against `ref`'s, adopted or not."""
     p, q = _medians(rows, arm, "prefill_tps"), _medians(rows, ref, "prefill_tps")
-    gains = {r: {c: d[r][c] / b[r][c] for c in b[r]} for r in b}
+    if geo:
+        gains = _paired(rows, arm, base)
+    else:
+        d, b = _medians(rows, arm, "decode_tps"), _medians(rows, base, "decode_tps")
+        gains = {r: {c: d[r][c] / b[r][c] for c in b[r]} for r in b}
     contexts = sorted({c for g in gains.values() for c in g})
     prefill = {c: statistics.median(p[r][c] / q[r][c] for r in q) for c in contexts}
-    gain = statistics.median(statistics.median(g[c] for g in gains.values()) for c in contexts)
-    decode_ok = all(x > 1 for g in gains.values() for x in g.values())
+    per = [statistics.median(g[c] for g in gains.values()) for c in contexts]
+    if geo:
+        gain = statistics.geometric_mean(per)
+        decode_ok = all(statistics.geometric_mean(g.values()) >= GEO_GAIN and min(g.values()) >= GEO_FLOOR
+                        for g in gains.values())
+    else:
+        gain = statistics.median(per)
+        decode_ok = all(x > 1 for g in gains.values() for x in g.values())
     prefill_ok = all(x >= FLOOR for x in prefill.values())
     return {"adopted": decode_ok and prefill_ok, "gain": round(gain, 4), "decode_gains_all": decode_ok,
             "prefill_floor": prefill_ok, "prefill": {c: round(x, 4) for c, x in prefill.items()},
@@ -204,24 +301,28 @@ def own_context(gpu: int) -> bool:
 
 def session(name: str, arms: list[dict], model: str, gpu: int, corpus: str, ctx: int, out: pathlib.Path,
             rounds: int = ROUNDS, run: Callable[[list[str]], None] = lambda cmd: subprocess.run(cmd, check=True),
-            cls: str | None = None, auto_host: int | None = None) -> list[dict]:
-    """The arms' rows over `rounds` rounds, each with its expert cache slots (`slots`, also written into the
-    session's record), each skewed round run again (at most RERUNS times) in a session of one, its arms in the
-    round's order (reversed on an odd one); a record of another GPU class than `cls` refused. `auto_host`: the host
-    budget the arms' `--host-memory` gives, derived from this host's RAM, which the session's files write as "auto"
-    (every number in an arm's error and kept log lines, any of which could rebuild it, written `<n>`: its log keeps
-    them)."""
+            cls: str | None = None, guarded: Iterable[str] = (), spans: Iterable[int] = SPANS,
+            auto_host: int | None = None) -> list[dict]:
+    """The arms' rows over `rounds` rounds (`spans` of each context), each with its expert cache slots (`slots`) and
+    served context (`context`), both also written into the session's record, each skewed round run again (at most
+    RERUNS times) in a session of one, its arms in the round's order (reversed on an odd one); a record of another GPU
+    class than `cls` refused; a failed arm stops it, unless the arm is `guarded` and served less than `ctx` (`held`
+    declines it). `auto_host`: the host budget the arms' `--host-memory` gives, derived from this host's RAM, which the
+    session's files write as "auto" (every number in an arm's error and kept log lines, any of which could rebuild it,
+    written `<n>`, and so are the served context's figures: its log keeps them)."""
     hidden = re.compile(rf"--host-memory {auto_host}\b")
 
     def public(x: dict) -> dict:                     # an arm or a row as the session's files write it
         if not auto_host:
             return x
         out = x | ({"flags": hidden.sub("--host-memory auto", x["flags"])} if "flags" in x else {})
+        out |= {"context": dict.fromkeys(x["context"], "<n>")} if "context" in x else {}     # (a clamp is the RAM's)
         return out | ({"error": FIGURES.sub("<n>", x["error"])} if "error" in x else {}) | (
             {"log": [FIGURES.sub("<n>", line) for line in x["log"]]} if "log" in x else {})    # (its kept log lines)
 
     if own_context(gpu):
         raise SystemExit(f"{name}: this process holds a CUDA context on GPU {gpu}: the arms would not run as served")
+    guarded, spans = set(guarded), tuple(spans)
 
     def session_rows(tag: str, order: list[dict], n: int) -> list[dict]:
         arms_file = out / f"{tag}.arms.json"
@@ -229,7 +330,7 @@ def session(name: str, arms: list[dict], model: str, gpu: int, corpus: str, ctx:
         record = out / f"{tag}.record.json"
         try:
             run([sys.executable, str(BENCH), "run", "--name", tag, "--gpu", str(gpu), "--model", model, "--arms",
-                 str(arms_file), "--rounds", str(n), "--contexts", *map(str, CONTEXTS), "--spans", *map(str, SPANS),
+                 str(arms_file), "--rounds", str(n), "--contexts", *map(str, CONTEXTS), "--spans", *map(str, spans),
                  "--ctx", str(ctx), "--corpus", corpus, "--holon-python", sys.executable, "--out", str(record)])
         finally:                                        # (read by now; offload_ctx's own rows too)
             arms_file.write_text(json.dumps([public(x) for x in order]))
@@ -239,12 +340,16 @@ def session(name: str, arms: list[dict], model: str, gpu: int, corpus: str, ctx:
         data["arms"] = [public(x) for x in data.get("arms", [])]
         rows = data["rows"] = [public(r) for r in data["rows"]]
         for r in rows:
-            if (n := _layout(LOGS / tag / f"r{r['round']}_{r['arm']}.log")) is not None:
+            log = LOGS / tag / f"r{r['round']}_{r['arm']}.log"
+            if (n := _layout(log)) is not None:
                 r["slots"] = n
-        record.write_text(json.dumps(data | {"rows": rows}, indent=1) + "\n")
+            if (c := _context(log)) is not None:
+                r["context"] = c
+        record.write_text(json.dumps(data | {"rows": [public(r) for r in rows]}, indent=1) + "\n")
         if cls is not None and data.get("gpu") != cls:
             raise SystemExit(f"{tag}: the session ran on a {data.get('gpu')}, not this tune's {cls}")
-        if errors := [f"round {r['round']} {r['arm']}: {r['error']}" for r in rows if "error" in r]:
+        if errors := [f"round {r['round']} {r['arm']}: {r['error']}" for r in rows if "error" in r
+                      and not (r["arm"] in guarded and _short(r.get("context"), ctx))]:
             raise SystemExit(f"{tag}: arms failed: {errors}")
         return rows
 
