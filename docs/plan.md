@@ -796,8 +796,8 @@ with an HTTP error while four desktops listed it within minutes. Next: step 11 o
   | 6 | Open: the activation profile on the served layout or a measured fragmentation allowance (the RTX 5090); the single-row `cumsum` (sampled requests reproducible up to one id); grammar-constrained requests reproducible up to their admission step (xgrammar's compile timing, unchecked) |
 
   **Muse Glimmer 1.5 status (2026-12-20): closed, text-only v1; the drafter in the RTX 5090's lock (the follow-up);
-  NVFP4 / Q8_0 and the benchmarks deferred.** Design and record: `docs/dev/v1-muse-glimmer.md` (§1 acceptance as delivered, §4 the
-  judge's verdicts, §8 the speed record, §9 the follow-ups).
+  NVFP4 / Q8_0 and the benchmarks deferred.** Design and record: `docs/dev/v1-muse-glimmer.md` (§1 acceptance as
+  delivered, §4 the judge's verdicts, §8 the speed record, §9 the follow-ups).
 
   | # | Result |
   |---|---|

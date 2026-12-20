@@ -5,7 +5,8 @@ Status: **closed (text-only v1), 2026-12-20; the drafter follow-up done the same
 locked on the RTX 5090, RTX 4090 and RTX 3090, every speed bar against llama.cpp met on each card (§1). The DFlash2
 drafter passed D12's rule on the RTX 5090 (2.26× single-stream TPOT) and drafts in its lock (`3e5cc279`); the 24 GB
 cards keep their plain locks, the drafter there costing context (D12). Deferred (§9): 262,144 on an ECC-off RTX 4090
-(none available), D9's NVFP4 GGUF (refused at load) and Q8_0 (not verified), 2(g). Design rev 4, panel clean (§11); the coordinator's rulings recorded in place, marked "coordinator".
+(none available), D9's NVFP4 GGUF (refused at load) and Q8_0 (not verified), 2(g). Design rev 4, panel clean (§11);
+the coordinator's rulings recorded in place, marked "coordinator".
 
 **Scope.** Serve `unsloth/Muse-Glimmer-1.5-30B-GGUF` (revision `29b3d2c34632b7d5f2df1a915c00cba1657d00b2`) text-only
 on single consumer cards: UD-Q4_K_XL locked on the RTX 4090, RTX 3090 and RTX 5090; NVFP4 and Q8_0 load and are
@@ -204,8 +205,8 @@ as llama.cpp on the same file and card.
    the shared round's `Engine.add` checks (+2, `096bef09`).
 
 **Non-goals** (§9): the vision tower and video; the DFlash2 drafter in a lock where D12's rule fails or where it
-would cut the lock's context; bounded sliding-window KV (D8); request sampling defaults from the file (D15); the HF safetensors
-checkpoints (BF16, ModelOpt NVFP4, Meta's INT4); multi-GPU.
+would cut the lock's context; bounded sliding-window KV (D8); request sampling defaults from the file (D15); the HF
+safetensors checkpoints (BF16, ModelOpt NVFP4, Meta's INT4); multi-GPU.
 
 ## 2. Decisions
 
@@ -482,19 +483,20 @@ Escalated when a file appears.
 - **The follow-up, measured** (RTX 5090 only, coordinator 2026-12-20: on the 24 GB cards the drafter cuts the
   context, below; `3b8fe9ba`; `local/evidence/muse_drafter-rule_rtx-5090_20261220.json`): Holon's DFlash2 at k 7
   (`std.spec.fixed_k`, `std.spec.rejection`) against the plain lock, at its settings, a fresh server per arm, 3 ABBA
-  rounds, the 18 prompts at 512 tokens, clock-screened. Chat + code at the server's defaults: mean TPOT ratio
-  **2.26×**, bootstrap 95% CI [1.92, 2.62] (10.65 → 5.09 ms; 3.11 tokens a verify): **pass**, so no second run.
+  rounds, the 18 prompts at `max_tokens` 512 (chat + code ran to 512 in both arms), clock-screened. Chat + code at
+  the server's defaults: the mean of the per-prompt TPOT ratios **2.26×**, bootstrap 95% CI [1.92, 2.62] (mean TPOT
+  10.65 → 5.09 ms; 3.11 tokens a verify): **pass**, so no second run.
   Chat 1.90×, code 2.61×; recall 5.16× (reported apart: copying from the prompt). The file's sampling: 2.35× [1.99,
   2.72].
 - **Adopted on the RTX 5090** (`rtx-5090/cu130-torch2.11/2.lock`, `3e5cc279`, tuned at `3b8fe9ba`;
   `local/evidence/muse_locks-drafter_rtx-5090_20261220.json`): `1.lock`'s settings plus the drafter at k 7 for every
   class (D12's bounded runs' k: tune's k A/B needs a corpus in Muse's tokenizer, §9), its `[sources]` the hub
-  identity. 262,144 and `max_seqs` 4 kept: the state pools 13.49 → 11.38 GiB (312K tokens), the drafter 5.32 GiB
-  (weights and buffers 2.16, its KV 3.16). L2 approves with `1.lock`'s figures (it scores prefill logits, which the
-  drafter does not touch); the snapshot is run-identical × 3. **Empty-cache serve** (the acceptance above, on the
-  RTX 5090): a bare `holon serve unsloth/Muse-Glimmer-1.5-30B-GGUF` at `3e5cc279`, with empty Holon and HF caches,
-  fetched the GGUF and the locked drafter, started from `2.lock` with the drafter on in 147 s (fetch included,
-  kernels already built) and answered a smoke request.
+  identity. 262,144 and `max_seqs` 4 kept: the state pools at start 13.49 → 11.38 GiB (312K tokens), the drafter
+  5.32 GiB (weights and buffers 2.16, its KV 3.16). L2 approves with `1.lock`'s figures (it scores prefill logits,
+  which the drafter does not touch); the snapshot is run-identical × 3. **Empty-cache serve** (the acceptance above,
+  on the RTX 5090): a bare `holon serve unsloth/Muse-Glimmer-1.5-30B-GGUF` at `3e5cc279`, with empty Holon and HF
+  caches, fetched the GGUF and the locked drafter, started from `2.lock` with the drafter on in 147 s (fetch
+  included, kernels already built) and answered a smoke request.
 - **The 24 GB cards keep their plain locks** (not measured; no decision depends on it, coordinator 2026-12-20): the
   drafter would cut the RTX 3090's 262,144 to ≤ 131,072 and the ECC-on RTX 4090's 131,072 to ≈ 103K (§5). There the
   drafter stays available by flag, at the cost of context: `--max-draft-tokens 7 --slots drafter=drafters.dflash
@@ -728,8 +730,8 @@ passed `--host-memory` 2 GiB by hand (the bench did not then derive `holon serve
 **The locks** (close; `local/evidence/muse_locks_rtx-{5090,3090,4090}_20261220.json`; tuned at `e28a3c29`, d09b879c
 plus the references, runtime identical to this branch). Every lock approves in L2's reference form (D14; the RTX PRO
 6000's bf16 references; budgets v1 top-1 ≥ 96.22%, ΔPPL ≤ +1.30%; long ≥ 93.88%, ≤ +0.54%), its snapshot
-run-identical × 3 (the RTX 5090's `2.lock`, D12's follow-up, adds the drafter with the same figures; its pools
-11.38 GiB, peak 30,790 MiB sampled):
+run-identical × 3 (the RTX 5090's `2.lock`, D12's follow-up, adds the drafter with the same figures; its KV pool
+11.35 GiB, peak 30,790 MiB sampled):
 
 | Card, lock | Context, table | v1 top-1 / ΔPPL | long top-1 / ΔPPL | KV pool | Peak VRAM, MiB |
 |---|---|---|---|---|---|
@@ -805,8 +807,8 @@ which the smoke now uses.
 - **262,144 on an ECC-off RTX 4090** (acceptance 6): none was available at the drafter follow-up (2026-12-20); a
   plain lock-only tune at 262,144 when one is (the drafter would cut it to 131,072, D12).
 - **A corpus in Muse's tokenizer, so `tune` can A/B the draft length:** `bench/offload_ctx.py` has none, so the RTX
-  5090's `2.lock` drafts at D12's k 7 for every class, with no temperature-1 table (D12). A bench change, then a
-  lock-only re-tune of that lock.
+  5090's `2.lock` drafts at D12's k 7 for every class, with no temperature-1 table (`docs/dev/v1-per-temp-k.md`'s
+  `;t1=`). A bench change, then a lock-only re-tune of that lock.
 - **D9's NVFP4 GGUF loading, and Q8_0:** 2(c) and 2(d) on the RTX 5090 for each, evidence only (no lock, D16).
 - **2(g):** AIME 2026 × 16 and RULER at 32K and 128K, both engines, as §1 sets them (estimated 18.5–24.6
   GPU-hours).
