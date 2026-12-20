@@ -54,7 +54,7 @@ card and its lock (`holon models` lists them for the card it runs on):
 | Qwen3.8-Flash-Next GSQ-RCO IQ3_S (`ISTA-DASLab/Qwen3.8-Flash-Next-GSQ-RCO-GGUF`) | borrowed, unverified | borrowed, unverified | this card's lock, offload, MTP | borrowed, unverified |
 | GLM-5.3-Flash Maya-S-v2 IQ2_XXS (`peasantsmith/GLM-5.3-Flash-Maya-GGUF`) | this card's lock, offload | borrowed, unverified | this card's lock, offload | borrowed, unverified |
 | Qwen4-35B-A3B UD-Q4_K_XL (`unsloth/Qwen4-35B-A3B-GGUF`) | this card's lock, offload, MTP, KV tier | this card's lock, offload, MTP, KV tier | this card's lock, MTP, KV tier | this card's lock, offload, MTP, KV tier |
-| Muse Glimmer 1.5 30B UD-Q4_K_XL (`unsloth/Muse-Glimmer-1.5-30B-GGUF`) | does not fit (14.6 GiB) | this card's lock | this card's lock | this card's lock |
+| Muse Glimmer 1.5 30B UD-Q4_K_XL (`unsloth/Muse-Glimmer-1.5-30B-GGUF`) | does not fit (14.6 GiB) | this card's lock | this card's lock, DFlash2 | this card's lock |
 
 **This card's lock**: written and verified on this card (L2 against the judge's floor, the snapshot trace identical
 over three runs), in the release environment (`docs/dev/release.md` §16, §19) or at a later milestone's close
@@ -680,7 +680,9 @@ outside the HF cache is hashed once to find its lock; the hash is remembered in 
   context that does not fit the card's memory is clamped to what does (logged). Qwen3.8-Flash-Next's KV stays in VRAM
   at its locks' context; Qwen4-35B-A3B's streams through host RAM on the RTX 5080, RTX 4090 and RTX 3090.
 - **Speculation is off in every lock but Qwen3.8-Flash-Next's and Qwen4-35B-A3B's** (which draft with MTP:
-  Performance); GLM-5.3-Flash's MTP head is not used. On the Qwen3.8-27B, MTP gave 11–45% lower TPOT on a sampled
+  Performance) **and Muse Glimmer 1.5's on the RTX 5090** (DFlash2: 2.26× single-stream TPOT on chat and code,
+  adopted by `docs/dev/v1-muse-glimmer.md` D12's TPOT rule; its longest pauses not measured); GLM-5.3-Flash's MTP head
+  is not used. On the Qwen3.8-27B, MTP gave 11–45% lower TPOT on a sampled
   Claude-Code-shaped trace, but a speculating stream's longest pauses (p95 per-request maximum gap) grew 1.1–3.1×,
   past the ≤ 1.10× rule fixed before measuring (`docs/dev/release.md` §16.6). Turn it on with the flags under Options.
 - **Structured output on Qwen3.8-Flash-Next is unverified:** its locks select no grammar processor (Structured
@@ -714,8 +716,9 @@ outside the HF cache is hashed once to find its lock; the hash is remembered in 
   `max_tokens`.
 - **GLM-5.3-Flash's mode (ii) is not a lock:** its share of RAM is sized at start, measured on one RTX 5090 from 48 to
   88 GiB (`docs/dev/v1-glm-ram.md` §10). At 64 GiB its decode is below Project Maya's at 4K and 32K (Performance).
-- DFlash2 speculation is an opt-in, in no lock ([docs/dev/m04-spec.md](docs/dev/m04-spec.md)); Muse Glimmer 1.5's
-  drafter is not yet measured for its locks (`docs/dev/v1-muse-glimmer.md` §9).
+- DFlash2 speculation is an opt-in ([docs/dev/m04-spec.md](docs/dev/m04-spec.md)), in Muse Glimmer 1.5's RTX 5090
+  lock only: on the 24 GB cards its drafter stays available by flag, at the cost of context (≤ 131,072;
+  `docs/dev/v1-muse-glimmer.md` D12).
 - Stop the server before a `git pull`: the install is editable, so a supervisor restart would import the new code.
 
 ## Performance
