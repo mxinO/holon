@@ -162,6 +162,10 @@ class BuildCtx(Protocol):
         """The host's RAM (ABI 1.8): `MemTotal`, or the lowest cgroup limit above this process where lower — what a
         model's minimum host RAM is compared with."""
 
+    def allocated(self) -> int | None:
+        """Bytes the device allocator has handed out (ABI 1.15); None off a GPU or when the platform can't tell. Two
+        reads bracket what a build between them holds (e.g. a drafter's weights and buffers, for its start log)."""
+
     def shared(self, key: str, factory: Callable[[BuildCtx], Any]) -> Any:
         """One object per engine for `key` (by convention the provider's resource name, e.g. "cpu_task.worker"): the
         first call builds it with `factory(ctx)`, where `ctx` is the engine's own context even when an auxiliary

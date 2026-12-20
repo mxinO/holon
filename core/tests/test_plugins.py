@@ -38,7 +38,7 @@ def test_plugins_cannot_register_undeclared_names(plugins):
         scoped.units.add("std.ffn.not_declared", object)
 
 
-def test_static_buffers_are_stable_and_checked(plugins):
+def test_static_buffers_are_stable_and_checked_and_allocated_reads(plugins):
     ctx = BuildContext(plugins, torch.device("cpu"))
     a = ctx.static("x", (4,), torch.int32)
     assert ctx.static("x", (4,), torch.int32).data_ptr() == a.data_ptr()
@@ -48,6 +48,12 @@ def test_static_buffers_are_stable_and_checked(plugins):
     assert child.static("x", (4,), torch.int32).data_ptr() != a.data_ptr()
     assert child.static("x", (4,), torch.int32, shared=True).data_ptr() == ctx.static("x", (4,), torch.int32,
                                                                                        shared=True).data_ptr()
+    assert ctx.allocated() is None and child.allocated() is None     # off a GPU the platform can't tell
+    if torch.cuda.is_available():                # on one: allocator bytes, so two reads bracket a build
+        gpu = BuildContext(plugins, torch.device("cuda"))
+        before = gpu.allocated()
+        gpu.static("x", (1 << 20,), torch.uint8)
+        assert isinstance(before, int) and before >= 0 and gpu.allocated() - before >= 1 << 20
 
 
 def test_map_name_rules_root_and_skip():

@@ -280,6 +280,11 @@ def synchronize(device: torch.device) -> None:
         torch.cuda.synchronize(device)
 
 
+def allocated_memory(device: torch.device) -> int | None:
+    """Bytes the caching allocator has handed out on `device` (`BuildCtx.allocated`); None off CUDA."""
+    return torch.cuda.memory_allocated(device) if device.type == "cuda" else None
+
+
 def pinned_empty(n: int, dtype: torch.dtype, device: torch.device) -> torch.Tensor:
     """Host staging memory for `device`: page-locked for CUDA (async copies need it), plain memory otherwise."""
     return torch.empty(n, dtype=dtype, pin_memory=device.type == "cuda")

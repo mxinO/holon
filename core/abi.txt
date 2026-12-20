@@ -1,4 +1,4 @@
-abi 1.14
+abi 1.15
 
 ## The version rule (scripts/ci/check_abi.py): a removal or change, a member added to a required Protocol
 ## plugins implement, or a dataclass field without a default is major; any other addition minor — a
@@ -49,6 +49,7 @@ protocol BuildCtx() required, implemented by core
   pool(self, name: 'str', *, unit_bytes: 'int', segments: 'int' = 1, min_units: 'int' = 0, pref_units: 'int' = 0, device: "Literal['device', 'host']" = 'device', mapped: 'bool' = False, fill: 'bool' = False, priority: 'int' = 0, tokens_per_unit: 'int | None' = None) -> 'Pool'
   host_left(self) -> 'int | None'
   host_total(self) -> 'int'
+  allocated(self) -> 'int | None'
   shared(self, key: 'str', factory: 'Callable[[BuildCtx], Any]') -> 'Any'
   aux_model(self, namespace: 'str', spec: 'AuxSpec', tensors: 'Iterable[tuple[str, torch.Tensor | QTensor]]', options: 'Mapping[str, Any] | None' = None) -> 'torch.nn.Module'
   weight_source(self, path: 'str') -> 'WeightSource'
