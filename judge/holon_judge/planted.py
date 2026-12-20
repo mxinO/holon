@@ -5,9 +5,10 @@
   planted in the weights the engine loads; L2 fails.
 - Speculative decoding on a recurrent mixer (`bounded --spec-vs-plain --plant replay-off-by-one`, …): the GDN
   rollback broken; the speculating configurations fail.
-- Speculation across slots (`bounded --spec-vs-plain --plant neighbour-token`, `neighbour-accept`): a verify row's
-  next input token, or the accepted count its length keeps, taken from the step's next row, a no-op at one sequence;
-  judgement (2) fails the batched arms using it. The rare one takes one token id in 127.
+- Speculation across slots (`bounded --spec-vs-plain --plant neighbour-token`, `neighbour-accept`,
+  `neighbour-commit`): a verify row's next input token, or the accepted count its length keeps on the device or the
+  host, taken from the step's next row, a no-op at one sequence; judgement (2) fails the batched arms using it. The
+  rare one takes one token id in 127.
 - Logits processors' masks inside graphs (`mask-rows-not-reset`): the toy processor's graphs-vs-eager proof
   (plugins/tests/test_ngram.py) fails.
 - grammar.xgrammar (docs/dev/m05-grammar.md §5; plugins/tests/test_grammar.py): a verify row's probe shifted by one
@@ -1315,6 +1316,32 @@ def stale_device_token(every: int = 7) -> Iterator[None]:
         return out
     with mock.patch.object(Executor, "_store", planted):
         yield
+
+
+@contextlib.contextmanager
+def neighbour_commit() -> Iterator[None]:
+    """Speculation, across slots, on the host: a verify row's commit keeps the length of the step's next verify row's
+    accepted count ((i + 1) mod the rows; at one sequence, its own: a no-op) where that is fewer (more would claim
+    the uncomputed last token: at depth 0 the host's length is exact); its emitted tokens stay right. Reports the
+    rows whose count differed."""
+    from holon.core.engine import Engine, Status
+
+    commit, fired = Engine._commit, collections.Counter()
+
+    def planted(self, step):
+        step.out.done.synchronize()
+        verify = [seq for seq, _, m in step.rows if m > 1]
+        accepts = step.out.accepts.tolist() if verify else []
+        deltas = commit(self, step)
+        for i, seq in enumerate(verify):
+            own, other = accepts[i], accepts[(i + 1) % len(verify)]
+            fired["rows"] += own != other
+            if other < own and seq.status is Status.RUNNING:
+                seq.num_computed -= own - other
+        return deltas
+    with mock.patch.object(Engine, "_commit", planted):
+        yield
+    print(f"plant neighbour-commit fired: {dict(fired)}", file=sys.stderr)
 
 
 @contextlib.contextmanager
@@ -4310,6 +4337,7 @@ PLANTS: dict[str, Callable[[], contextlib.AbstractContextManager[None]]] = {
     "neighbour-token": lambda: neighbour_verify("token"),
     "rare-neighbour-token": lambda: neighbour_verify("token", 127),
     "neighbour-accept": lambda: neighbour_verify("accept"),
+    "neighbour-commit": neighbour_commit,
     # Speculative verification (L0-dist, plugins/tests/test_rejection.py; the n_draft cap, test_spec.py)
     "unmasked-padding": unmasked_padding,
     # Draft heads (L0-drafter, `holon_judge drafter`)
