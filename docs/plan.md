@@ -794,6 +794,19 @@ with an HTTP error while four desktops listed it within minutes. Next: step 11 o
   | 4 | Serve check on every card: no capture and no eager step while serving, growth = price; the RTX 5090's hybrid serves 11–17 MiB under its slack (an 8K-token two-row eager prompt step: 20 MiB of default-stream fragmentation under the branch's layout, which `main`'s double count covered; accepted, option (a)); the plant `k_zero_undeclared` fires; D1 alone fails |
   | 5 | `bench/holon_tg.py`: both calls of a repetition take the same prompts (its old timer leaked a depth's prefill into the decode figure) |
   | 6 | Open: the activation profile on the served layout or a measured fragmentation allowance (the RTX 5090); the single-row `cumsum` (sampled requests reproducible up to one id); grammar-constrained requests reproducible up to their admission step (xgrammar's compile timing, unchecked) |
+
+  **Muse Glimmer 1.5 status (2026-12-20): closed, text-only v1; the drafter in the locks, NVFP4 / Q8_0 and the
+  benchmarks deferred.** Design and record: `docs/dev/v1-muse-glimmer.md` (§1 acceptance as delivered, §4 the
+  judge's verdicts, §8 the speed record, §9 the follow-ups).
+
+  | # | Result |
+  |---|---|
+  | 1 | Muse Glimmer 1.5 30B (`models.muse_glimmer`, derived from `models.qwen3_5`, GGUF only, text only): unsloth's UD-Q4_K_XL as published; sliding and full attention layers, the sandwich block (`std.blocks.sandwich@1`), the `muse@1` / `atem@1` chat protocol for OpenAI and Anthropic clients |
+  | 2 | Accuracy by the owner's method: the tiny model against HF on the CPU, GPU self-consistency, Holon against llama.cpp's logits and against transformers bf16 on the same weights, the 72 hard items; all pass (§4). The benchmarks (2(g)) deferred |
+  | 3 | Speed against llama.cpp on the same file: every decode and prefill cell passes on the RTX 4090, 3090 and 5090 (§1.5, §8) |
+  | 4 | Locks: `rtx-5090`, `rtx-4090`, `rtx-3090` (UD-Q4_K_XL, L2 in its reference form, no drafter); the other locks advance in the coordinator's shared propagation round |
+  | 5 | Core 5,884 → 5,901 / 6,000: D12's hub sources (+9), `BuildCtx.allocated()` (+6, ABI 1.15) and the shared round's `Engine.add` checks (+2) |
+  | 6 | Open: the DFlash2 drafter in the locks (D12's rule) and 262,144 on an ECC-off RTX 4090 (a lock-only follow-up), D9's NVFP4 GGUF (refused at load) and Q8_0, 2(g) (§9) |
 - **Required staging units and a short card** (panel, K's close): when the staging units are in a pool's minimum
   (a state tier's, `max_seqs` + 1), a shortfall should come out of the context instead of refusing the start. Checked
   at the close review: a served start already does (`clamp_context`: `rtx-5080/12.lock` at a 2.79 GiB state budget
