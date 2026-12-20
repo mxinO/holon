@@ -809,7 +809,8 @@ def main(argv: list[str] | None = None) -> int:
     b.add_argument("--chunked", type=int, help="also judge prefill in chunks of this many tokens")
     b.add_argument("--mixed", type=int, help="judge mixed steps (this chunk_with_decode) against today's schedule")
     b.add_argument("--spec-vs-plain", action="store_true",
-                   help="judge speculative decoding (the engine args' drafter, policy, verifier) against plain")
+                   help="judge speculative decoding (the engine args' drafter, policy, verifier) against plain "
+                   "(at one sequence against plain at one; batched against the worst plain class)")
     b.add_argument("--policies", action="store_true", help="judge the checkpoint policies branch and answer:1 with the "
                    "state tier (prefix on, depth 1) against the baseline, late sessions added")
     b.add_argument("--late", type=int, help="with --policies: sessions starting in the second and third waves "

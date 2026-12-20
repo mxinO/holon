@@ -5,6 +5,9 @@
   planted in the weights the engine loads; L2 fails.
 - Speculative decoding on a recurrent mixer (`bounded --spec-vs-plain --plant replay-off-by-one`, …): the GDN
   rollback broken; the speculating configurations fail.
+- Speculation across slots (`bounded --spec-vs-plain --plant neighbour-token`): a verify row's next input token
+  taken from the step's next row, a no-op at one sequence; the batched depth-1 arm fails judgement (2). The rare one
+  (one token id in 127) fires on the order of adoption-off-by-one's prefix hits on a 48-session trace.
 - Logits processors' masks inside graphs (`mask-rows-not-reset`): the toy processor's graphs-vs-eager proof
   (plugins/tests/test_ngram.py) fails.
 - grammar.xgrammar (docs/dev/m05-grammar.md §5; plugins/tests/test_grammar.py): a verify row's probe shifted by one
@@ -1186,6 +1189,35 @@ def verify_writes_state() -> Iterator[None]:
     with mock.patch.object(GDN, "_rule_call", live):
         yield
     print(f"plant verify-writes-state fired: {dict(fired)}", file=sys.stderr)
+
+
+@contextlib.contextmanager
+def neighbour_token(every: int = 1) -> Iterator[None]:
+    """Speculation, across slots (any mixer): a verify row's next input token is the step's next row's ((i + 1) mod
+    the rows) where that token id is divisible by `every`, so with two or more sequences verifying in one step the
+    device's last token (fed at depth 1) is another sequence's, and the state at that position is computed from it;
+    at one sequence the row is its own neighbour (a no-op). Reports how often it fired: eagerly, rows whose token
+    changed; graph captures (a captured one fires on every replay)."""
+    from holon.core.executor import Executor
+
+    store, fired = Executor._store, collections.Counter()
+
+    def planted(self, ctx, tokens, accepts=None):
+        out = store(self, ctx, tokens, accepts)
+        if accepts is not None:
+            width = int(ctx.batch.plan.n_logits.max())
+            slots = ctx.batch.dev.slots[ctx.batch.dev.logits_rows.view(-1, width)[:, 0]]
+            real = slots != self.state.padding_slot              # graph padding rows come last
+            nxt = (torch.arange(len(slots), device=slots.device) + 1) % real.sum().clamp(min=1)
+            mine = self.last_token[slots]
+            taken = torch.where(real & (mine[nxt] % every == 0), mine[nxt], mine)
+            self.last_token[slots] = taken
+            when = _when()
+            fired[when] += 1 if when == "captured" else int((taken != mine).sum())
+        return out
+    with mock.patch.object(Executor, "_store", planted):
+        yield
+    print(f"plant {'rare-' * (every > 1)}neighbour-token fired: {dict(fired)}", file=sys.stderr)
 
 
 @contextlib.contextmanager
@@ -4267,6 +4299,8 @@ PLANTS: dict[str, Callable[[], contextlib.AbstractContextManager[None]]] = {
     **MUSE_PLANTS,
     # Speculative decoding on a recurrent mixer (bounded --spec-vs-plain; docs/dev/m04-spec.md §5)
     "replay-off-by-one": replay_off_by_one, "verify-writes-state": verify_writes_state,
+    # … and across slots: bounded --spec-vs-plain's judgement (2) (judge/tests/test_bounded.py)
+    "neighbour-token": neighbour_token, "rare-neighbour-token": lambda: neighbour_token(every=127),
     # Speculative verification (L0-dist, plugins/tests/test_rejection.py; the n_draft cap, test_spec.py)
     "unmasked-padding": unmasked_padding,
     # Draft heads (L0-drafter, `holon_judge drafter`)

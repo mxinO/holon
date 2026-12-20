@@ -25,7 +25,8 @@ share a step changes the kernels' rounding class (rows per call), and speculatio
 advance unevenly; a model sensitive to rounding moves with the class alone. So: (1) the sensitive judgement, one
 sequence at a time, the speculating arms against plain decoding at one sequence (no batch mix on either side); (2)
 cross-slot coverage, the batched speculating arms against the worst plain batch class — one sequence, the engine's
-`max_seqs` (the baseline) and every session at once — per metric the loosest of their limits.
+`max_seqs` (the baseline) and every session at once (if more) — per metric the loosest of their limits. An engine
+with `max_seqs` 1 has judgement (1) only.
 
 The trace: sessions share a system prompt and every turn resends the whole history, generated tokens included, plus
 a new user chunk, so later turns hit the prefix cache (`tokens_saved`). Each turn is one wave of requests. For the
@@ -230,9 +231,11 @@ def spec_vs_plain(max_seqs: int, sessions: int) -> tuple[dict, dict[str, dict], 
     reference = {"max_draft_tokens": 0}
     baseline = BASELINE | reference
     spec = {"spec, prefix on, depth 1": {"prefix_cache": True, "overlap": True}, "spec, depth 0": dict(BASELINE)}
-    classes = {f"plain, {n} seq{'s' * (n > 1)}": baseline | {"max_seqs": n} for n in dict.fromkeys((1, sessions))
-               if n != max_seqs}
-    one = {f"{name}, 1 seq": c | {"max_seqs": 1} for name, c in spec.items()} if max_seqs > 1 else {}
+    if max_seqs == 1:                 # the speculating arms are judgement (1) themselves, against the baseline
+        return baseline, spec, None, reference
+    classes = {f"plain, {n} seq{'s' * (n > 1)}": baseline | {"max_seqs": n}
+               for n in ((1, sessions) if sessions > max_seqs else (1,))}
+    one = {f"{name}, 1 seq": c | {"max_seqs": 1} for name, c in spec.items()}
     against = ({name: () for name in classes} | {name: ("baseline", *classes) for name in spec}
                | {name: ("plain, 1 seq",) for name in one})
     return baseline, classes | spec | one, against, reference
@@ -245,7 +248,8 @@ def compare_configs(build, configs: dict[str, dict], trace: Trace, k: int = 20, 
     returns an engine. Graphs vs eager: `baseline` with `cuda_graphs=False`, the configuration with it on.
     Speculation vs plain decoding: `baseline` and `reference` (more overrides of the reference engine) without
     drafts. `against`: per configuration, the runs it is judged against instead (per metric the loosest of their
-    limits: the worst floor); none: a floor only, reported and not judged."""
+    limits: the worst floor; a floor without data for a metric fails it); none: a floor only, reported and not
+    judged."""
     runs: dict[str, tuple[list[Turn], list[Turn], dict]] = {}
     for name, overrides in {"baseline": baseline, **configs}.items():
         engine = build(**overrides)
@@ -265,14 +269,17 @@ def compare_configs(build, configs: dict[str, dict], trace: Trace, k: int = 20, 
     results = {}
     for name, (agree, div, stats) in scored.items():
         floors = ("baseline",) if name == "baseline" else (against or {}).get(name, ("baseline",))
-        checks = {}                              # what -> (ok, margin, floor): the floor whose limit is loosest
+        checks, empty = {}, []                   # what -> (ok, margin, floor): the floor whose limit is loosest
         for floor in floors:
             for what, (ok, margin) in (agree.checks(scored[floor][0]) | div.checks(scored[floor][1])).items():
+                if math.isnan(values[floor][what]):          # no data: fails the configuration, whatever the order
+                    empty.append(f"{what}: the {floor} has no data")
+                    continue
                 loose = margin - values[floor][what] if what in ("top1", "confident") else values[floor][what] + margin
                 if what not in checks or loose > checks[what][3]:
                     checks[what] = (ok, margin, floor, loose)
         failures = [f"{what} {values[name][what]:.4g} beyond {margin:.3g} of the {floor}"
-                    for what, (ok, margin, floor, _) in checks.items() if not ok]
+                    for what, (ok, margin, floor, _) in checks.items() if not ok] + empty
         if name != "baseline" and configs[name].get("chunk_with_decode") and not stats["mixed_steps"]:
             failures.append("no step mixed decode rows with prefill chunks")
         results[name] = {"config": {"cuda_graphs": True} | (baseline if name == "baseline" else configs[name]),

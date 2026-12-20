@@ -1,7 +1,9 @@
 """Bounded comparison of engine configurations: cluster standard errors, the checks, a clean CPU run end to end, and
 planted bugs it must catch."""
 import contextlib
+import dataclasses
 import math
+from types import SimpleNamespace
 
 import pytest
 import torch
@@ -59,9 +61,44 @@ def test_kl_quantile_standard_errors_resample_whole_clusters():
     assert same.item() == 0 and apart.item() > 1
 
 
+def test_each_metric_is_judged_against_the_loosest_floor_and_a_floor_without_data_fails(monkeypatch):
+    # Synthetic scores, no engines. Three floors, each the loosest on a different metric (top-1 at the lowest value,
+    # confident and KL p99 by their standard errors); the arm passes each metric only against its loosest floor,
+    # except confident, which it fails there too.
+    def scores(top1, confident, p50, p99, se=(1e-3, 1e-3, 1e-5, 1e-4)):
+        return (Agreement(Mean(top1, se[0], 100), Mean(confident, se[1], 100), Mean(0.0, 0.0, 100)),
+                Divergence(Mean(0.0, 0.0, 100), p50, p99, se[2], se[3]))
+    runs = {"baseline": scores(0.90, 0.95, 2e-3, 2e-2), "arm": scores(0.888, 0.93, 3.5e-3, 4.5e-2),
+            "c1": scores(0.89, 0.96, 1e-3, 1.5e-2, (1e-3, 1e-3, 1e-5, 1e-2)),
+            "c2": scores(0.905, 0.955, 1.5e-3, 1e-2, (4e-3, 4e-3, 1e-4, 1e-4)),
+            "empty": scores(0.90, math.nan, 2e-3, 2e-2), "ok": scores(0.90, 0.95, 2e-3, 2e-2)}
+    monkeypatch.setattr(bounded, "agreement", lambda ref, plain, sessions, k: runs[plain][0])
+    monkeypatch.setattr(bounded, "divergence", lambda ref, lp, sessions, k, starts: runs[lp][1])
+    monkeypatch.setattr(bounded, "_free", lambda engine: None)
+    trace = SimpleNamespace(chunks=[[0]] * 4, system=[], max_tokens=1, max_len=8, starts=(),
+                            run=lambda engine, logprobs=None: engine.name)
+
+    def build(name="reference", **_):
+        return SimpleNamespace(name=name, stats=lambda: {"prefix_tokens_saved": 0, "mixed_steps": 0})
+    against = {"c1": (), "c2": (), "empty": (), "arm": ("baseline", "c1", "c2"), "ok": ("baseline", "empty"),
+               "ok, empty first": ("empty", "baseline")}
+    configs = {name: {"name": name.split(",")[0]} for name in against}
+    results = bounded.compare_configs(build, configs, trace, 5, {"name": "baseline"}, None, against)["results"]
+    arm = results["arm"]
+    assert arm["floors"] == {"top1": "c1", "confident": "c2", "kl_p50": "baseline", "kl_p99": "c1"}
+    assert math.isclose(arm["margins"]["kl_p99"], 2.5 * math.sqrt(2) * 1e-2)
+    assert arm["failures"] == ["confident 0.93 beyond 0.0141 of the c2"]
+    assert results["ok"]["failures"] == results["ok, empty first"]["failures"] == ["confident: the empty has no data"]
+    # One sequence at a time only, as before, for an engine that never batches; no sessions class unless wider.
+    assert bounded.spec_vs_plain(1, 8)[2] is None
+    assert [name for name in bounded.spec_vs_plain(8, 4)[1] if name.startswith("plain")] == ["plain, 1 seq"]
+
+
 @pytest.fixture(scope="module")
 def run(tiny_checkpoint, tiny_prompts):
     trace = Trace.from_prompts(tiny_prompts, sessions=8, turns=3, system_len=24, chunk_len=5, max_tokens=12)
+    # Three user chunks over three turns give every session the same ones: rotated, sessions differ (cross-slot bugs).
+    trace = dataclasses.replace(trace, chunks=[c[s % 3:] + c[:s % 3] for s, c in enumerate(trace.chunks)])
 
     def compare(plant=None, configs=CONFIGS, spec=False):
         def build(**overrides):
@@ -99,16 +136,18 @@ def test_a_planted_bug_fails_exactly_the_configurations_using_its_path(run, plan
 
 
 @pytest.mark.slow
-@pytest.mark.parametrize("plant", [None, "adoption-off-by-one"])
-def test_speculation_is_judged_one_sequence_at_a_time_and_against_the_worst_batch_class(run, plant):
+@pytest.mark.parametrize("plant, broken", [
+    (None, set()), ("adoption-off-by-one", {"spec, prefix on, depth 1", "spec, prefix on, depth 1, 1 seq"}),
+    ("neighbour-token", {"spec, prefix on, depth 1"})])
+def test_speculation_is_judged_one_sequence_at_a_time_and_against_the_worst_batch_class(run, plant, broken):
     # Plain decoding at one sequence and at every session at once are floors only; the speculating arms at one
     # sequence are judged against plain at one, the batched ones against the loosest of the three plain classes.
-    # A planted prefix-adoption bug fails both judgements of the arm that adopts prefixes.
+    # A planted prefix-adoption bug fails both judgements of the arm that adopts prefixes; a cross-slot one (a
+    # no-op at one sequence, fed back at depth 1) fails the batched depth-1 arm only.
     report = run(plant, spec=True)
     results = report["results"]
     assert results["plain, 1 seq"]["against"] == results["plain, 8 seqs"]["against"] == []
     assert results["spec, depth 0, 1 seq"]["against"] == ["plain, 1 seq"]
     assert results["spec, depth 0"]["against"] == ["baseline", "plain, 1 seq", "plain, 8 seqs"]
     failed = {name for name, r in results.items() if not r["passed"]}
-    assert failed == ({"spec, prefix on, depth 1", "spec, prefix on, depth 1, 1 seq"} if plant else set()), \
-        bounded.table(report)
+    assert failed == broken, bounded.table(report)
