@@ -118,7 +118,7 @@ from holon.core.engine import Engine, EngineConfig
 engine = Engine(EngineConfig(model=sys.argv[1], device="cuda", dtype=torch.bfloat16, page_size=16, max_seqs=4,
                              max_step_tokens=256, max_model_len=512, host_memory=1 << 27, plugin_options={
                                  "moe.store": "std.moe.offload@1", "moe.ring_tokens": 32, "moe.ring_lend": "tail",
-                                 "moe.lend_peak": "on"}))
+                                 "moe.lend_peak": "on", "moe.loan_margin": "1.0"}))
 loan, uses = engine.ctx.shared_objects["std.moe.offload"]._loan, []
 use = loan.use
 loan.use = lambda r: (uses.append(r.numel()), use(r))[1]
@@ -136,7 +136,10 @@ def test_lent_steps_leave_the_host_heap_whole(gpu_moe, tmp_path):
     """A process serving 600 lent steps under glibc's heap checks (every Python object on glibc's heap, freed memory
     poisoned) exits cleanly. The loan's `held` was torch's `MemPool.snapshot()`, which on torch 2.11 corrupts the host
     heap: a glibc abort in a later, unrelated allocation within a few hundred steps (GLM step 7's engine restarts,
-    about one a thousand requests); it is now the native loan's bytes still out after `release`."""
+    about one a thousand requests); it is now the native loan's bytes still out after `release`. Margin 1.0: this
+    tiny engine's profile peak is the pages the allocator maps for it (20 MiB and two of 2 MiB, 2.26x its 11 MB of
+    activations: the load leaves no holes to hold them), so the default margin's loan leaves the tail too few slots to
+    stage a prefill pass."""
     file, _, _ = gpu_moe
     script = tmp_path / "lent.py"
     script.write_text(_LENT_STEPS)
