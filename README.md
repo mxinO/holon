@@ -62,8 +62,8 @@ over three runs), in the release environment (`docs/dev/release.md` §16, §19) 
 `docs/dev/v1-flash-next.md` §22.7, `docs/dev/v1-glm.md` §13). GLM-5.3-Flash's locks are judged by L2 in its
 reference form (bf16 references recorded on an RTX PRO 6000, with budgets fixed before their runs; `docs/dev/v1-glm.md`
 D15a), as are Qwen4-35B-A3B's (`docs/dev/v1-qwen4-35b.md` §12, `docs/dev/v1-qwen4-agents.md` §9) and Muse Glimmer
-1.5's (`docs/dev/v1-muse-glimmer.md` §1). Every lock but Qwen3.8-Flash-Next's selects the grammar processor. The Qwen3.8-27B locks serve a context of 49,152 tokens
-(40,960 on the RTX 5080) without speculation (Known limitations).
+1.5's (`docs/dev/v1-muse-glimmer.md` §1). Every lock but Qwen3.8-Flash-Next's selects the grammar processor. The
+Qwen3.8-27B locks serve a context of 49,152 tokens (40,960 on the RTX 5080) without speculation (Known limitations).
 
 **Host RAM.** Start every lock with `holon serve <model>` alone: what a lock keeps in pinned host RAM is pinned from
 what the host has, never from a number you set ([docs/dev/v1-auto-config.md](docs/dev/v1-auto-config.md)). At its
@@ -673,7 +673,7 @@ outside the HF cache is hashed once to find its lock; the hash is remembered in 
   unconstrained, or at `max_tokens` on a lock with two or more sequences, is not delayed by this path (like any
   token, its last chunk can still wait behind another request's prompt step that starts while it runs).
 - **Context.** The Qwen3.8-27B locks serve 49,152 tokens (40,960 on the RTX 5080); Qwen4-35B-A3B's 262,144 on every
-  card; Muse Glimmer 1.5's 262,144 on the RTX 5090 and RTX 3090, and RTX 4090: 131,072 (tuned on an ECC-on card;
+  card; Muse Glimmer 1.5's 262,144 on the RTX 5090 and RTX 3090 and 131,072 on the RTX 4090 (tuned on an ECC-on card;
   262,144 on an ECC-off card is a follow-up); Qwen3.8-Flash-Next's, the RTX 5080's Qwen3-30B-A3B offload lock and
   GLM-5.3-Flash's 33,792; the other 8B and 30B locks 8,192 or 16,384 (`holon models` and the lock files show each);
   without a lock, min(the model's trained context, 32768). `holon serve <model> --max-model-len N` changes it, and a

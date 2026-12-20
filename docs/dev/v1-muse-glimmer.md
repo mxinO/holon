@@ -12,7 +12,8 @@ measured, not locked (D9, D16); the RTX 5080 once a quant of ≤ ≈ 13 GB is pu
 (recipients, reasoning, `atem` tool calls, reasoning effort) is parsed by the server as Holon parses its other
 models'. Decode and prefill are compared with llama.cpp on the same file and card. The DFlash2 drafter in the
 repository is in scope (coordinator, after step 0's N1): served by `drafters.dflash`, measured, and in the RTX 4090
-and RTX 5090 locks if Holon's own measurement passes D12's rule; the vision tower is not served (§9).
+and RTX 5090 locks if Holon's own measurement passes D12's rule; the vision tower is not served (§9). As delivered
+(the status line): NVFP4 and Q8_0 deferred (§9), and the drafter not in v1's locks (§9's first follow-up).
 
 **Builds on** Qwen3.8-27B's dense GGUF serving (`models.qwen3_5`, paged KV, the KV tier, locks), GLM's GGUF-only
 recipe and its host-capable token table (`models.glm5_next`, `std.tiered.rows@1`), Qwen4's model-owned units
@@ -145,8 +146,9 @@ as llama.cpp on the same file and card.
      **Deferred** (close, coordinator): not run; a follow-up (§9).
    - **At the close:** (a)–(f) stand as measured (§4). 2(f) is not re-run (coordinator): Holon 71/72 and llama.cpp
      71/72 on the RTX 5090 (at `9aa8e28e`, `local/evidence/muse_2f-tasks_rtx-5090_20261219.json`). Three changes
-     since, each verified: the load-hole fix (`bb339074`, §5; Muse's logits bitwise before and after), the sampler's
-     chunks (D12; greedy tokens identical), and D12's raw head (the drafter only; no lock drafts).
+     since (with their follow-ups, none affecting greedy logits), each verified: the load-hole fix (`bb339074`, §5;
+     Muse's logits bitwise before and after), the sampler's chunks (D12; greedy tokens identical), and D12's raw head
+     (the drafter only; no lock drafts).
 3. **Exact.** Every lock run-identical × 3 (snapshot). **Delivered:** all three (§8, the locks).
 4. **Kernels.** L0 of every kernel at the new shapes and modes (windowed prefill at W 16 and 2048 across page bounds
    and from a prefix, every layout the windowed prefill serves; the gate's merged GEMM; Q4_K / Q8_0 / NVFP4 at 6656 /
@@ -190,10 +192,10 @@ as llama.cpp on the same file and card.
    first locks judged in L2's reference form (`--reference`, D14), each approved on a passing verdict; every existing
    lock propagated once (R1), advancing on identical traces with unchanged `[sites]` facts (§3);
    `scripts/ci/check_locks.py --release` passing. **Delivered:** `rtx-5090`, `rtx-3090` and `rtx-4090`, without the
-   drafter (D12, §9), at 262,144 on the RTX 5090 and RTX 3090 and, RTX 4090: 131,072 (tuned on an ECC-on card;
-   262,144 on an ECC-off card is a follow-up): `da5c7e54`, `ff71ab82`, `e9d570ee`, each approved in L2's reference
-   form on both sets (§8, the locks). The other locks advance in the shared propagation round (coordinator); on this
-   branch `check_locks.py --release` flags no Muse lock.
+   drafter (D12, §9), at 262,144 on the RTX 5090 and RTX 3090 and 131,072 on the RTX 4090 (tuned on an ECC-on
+   card; 262,144 on an ECC-off card is a follow-up): `da5c7e54`, `ff71ab82`, `e9d570ee`, each approved in L2's
+   reference form on both sets (§8, the locks). The other locks advance in the shared propagation round
+   (coordinator); on this branch `check_locks.py --release` flags no Muse lock.
 9. **Core:** +9 lines (D12's hub sources, 5,893 / 6,000); nothing else (§3). **Delivered:** 5,884 → 5,901 / 6,000:
    D12's hub sources (+9, tested on the CPU), `BuildCtx.allocated()` (+6, ABI 1.15, coordinator 2026-12-20, D12) and
    the shared round's `Engine.add` checks (+2, `096bef09`).
@@ -718,8 +720,9 @@ Holon (`681e181b`) and × LM `e922afc6`, the bar's ratio):
 | RTX 3090 | 1,592 / 0.930 / 0.968 | 1,582 / 1.034 / 1.043 | 50.53 / 1.006 / 1.053 | 50.25 / 1.006 / 1.118 |
 | RTX 4090 (ECC on) | 4,139 / 1.033 / 1.064 | 3,731 / 1.042 / 1.058 | 50.81 / 1.000 / 1.032 | 50.53 / 1.000 / 1.058 |
 
-Every cell passes its bar. The RTX 3090's pp512 at 0.930 of step 5 is noise: its rounds ran 1,528–1,637, with
-thermal slowdown in the after-screen.
+Every cell passes its bar. The RTX 3090's pp512 at 0.930 of step 5 is a throttled run: all three rounds
+(1,528–1,637) below step 5's slowest (1,709.6), the after-screen's slowdown share 0.39; the cell still passes at
+0.968.
 
 **Serving** (RTX 4090, ECC on; reported, not gated; `local/evidence/muse_serving_rtx-4090_20261219.json`): `holon
 serve` vs `llama-server` with its KV matched to Holon's pool at 262,144 (223,712 tokens), `decode_b1` / `decode_b8`
