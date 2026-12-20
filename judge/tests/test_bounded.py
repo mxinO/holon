@@ -138,12 +138,14 @@ def test_a_planted_bug_fails_exactly_the_configurations_using_its_path(run, plan
 @pytest.mark.slow
 @pytest.mark.parametrize("plant, broken", [
     (None, set()), ("adoption-off-by-one", {"spec, prefix on, depth 1", "spec, prefix on, depth 1, 1 seq"}),
-    ("neighbour-token", {"spec, prefix on, depth 1"}), ("neighbour-accept", {"spec, prefix on, depth 1"})])
+    ("neighbour-token", {"spec, prefix on, depth 1"}), ("neighbour-accept", {"spec, prefix on, depth 1"}),
+    ("neighbour-commit", {"spec, prefix on, depth 1", "spec, depth 0"})])
 def test_speculation_is_judged_one_sequence_at_a_time_and_against_the_worst_batch_class(run, plant, broken):
     # Plain decoding at one sequence and at every session at once are floors only; the speculating arms at one
     # sequence are judged against plain at one, the batched ones against the loosest of the three plain classes.
-    # A planted prefix-adoption bug fails both judgements of the arm that adopts prefixes; a cross-slot one (a
-    # no-op at one sequence, fed back at depth 1) fails the batched depth-1 arm only.
+    # A planted prefix-adoption bug fails both judgements of the arm that adopts prefixes; cross-slot ones (no-ops at
+    # one sequence) fail the batched arms whose path reads what they corrupt: the device's token or length at depth
+    # 1, the host's length (every depth).
     report = run(plant, spec=True)
     results = report["results"]
     assert results["plain, 1 seq"]["against"] == results["plain, 8 seqs"]["against"] == []
