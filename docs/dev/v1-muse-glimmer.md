@@ -783,7 +783,13 @@ which the smoke now uses.
   informed) two speculation judgements in `holon_judge bounded`, both under one reference and with no model constant:
   speculation at `max_seqs` 1 against plain at 1 under the existing 2× rule (the sensitive judge), and the batched arm
   against the worst plain class of 1, 8 and 48 sequences (cross-slot coverage); no bound changes for a fixed-class
-  comparison. Batch invariance is on the owner's follow-up list.
+  comparison. **Their power** on this model (n-gram drafts, k 7, `max_seqs` 8, 48 sessions; RTX A5000): (1), at one
+  sequence, is the strict detector, failing `adoption-off-by-one` on every metric (top-1 and confident 0.65 pp short,
+  KL p50 1.57× and p99 2.25× their limits); (2) detects batch-only corruption only at about 60 corrupted positions in
+  about 26K verify rows (`neighbour-token`, one token id in 127), and there at threshold (KL p99 1.06× its limit,
+  confident 0.001 pp short; two bit-identical runs), while at one in 509 (18 positions) it passes on every metric. No
+  limit was changed after these measurements (coordinator); a tighter one would be set before the data, on a new
+  corpus or model. Batch invariance is on the owner's follow-up list.
 
 ## 11. Review log
 
