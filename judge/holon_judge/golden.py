@@ -141,6 +141,7 @@ def record(model: str, prompts: PromptSet, dtype: torch.dtype = torch.float32, d
         config_sha256 = hashlib.sha256((hf_config / "config.json").read_bytes()).hexdigest()
         source = gguf.file_meta(path) | {"q8_1": q8_1, "config": model_meta(hf_config)["model"],
                                          "config_sha256": config_sha256} | _moe_meta(mirrored) | _emulation_meta(q8_1) \
+            | ({"q8_1_row_block": gguf.ROW_BLOCK} if q8_1 else {}) \
             | per_shape | ({"cpu_split": split_digest(cpu_split)} if cpu_split else {})
         skeleton = _skeleton(hf_config)
         source |= archs.prepare(skeleton, path, device, dtype)
@@ -238,9 +239,12 @@ def _streamed(model: torch.nn.Module, state, layers: str, prompts: PromptSet, k:
     the fp32 state entries of the source names `select` keeps, those starting `layers` + its index), `prepare(module,
     name prefix)`d (a floor's emulation), applied to every prompt's hidden states and freed; the head (also
     `prepare`d) closes. The same operations as the whole model's forward, so the same bits (judge/tests). Weights are
-    cast to `dtype` on `device`, MoE routers kept F32 if `router_f32`."""
+    cast to `dtype` on `device`, MoE routers kept F32 if `router_f32`, the architecture's own F32 ones too
+    (`archs.kept_f32`)."""
+    f32 = archs.kept_f32(model)
+
     def load(module: torch.nn.Module, tensors: dict[str, torch.Tensor], strip: str = "") -> None:
-        keep = lambda name: router_f32 and name.endswith(".mlp.gate.weight")          # noqa: E731
+        keep = lambda name: router_f32 and name.endswith(".mlp.gate.weight") or name in f32     # noqa: E731
         module.load_state_dict({n.removeprefix(strip): (t if keep(n) or not t.is_floating_point() else t.to(dtype)
                                                         ).to(device) for n, t in tensors.items()},
                                strict=bool(strip), assign=True)
@@ -262,6 +266,8 @@ def _streamed(model: torch.nn.Module, state, layers: str, prompts: PromptSet, k:
     for p in prompts.prompts:
         model.model(torch.tensor([p.ids], device=device), use_cache=False)
     model.model.layers = blocks
+    for m in (model.get_input_embeddings(), model.lm_head):    # on the host while the layers run: a 31K-token layer's
+        m.to("cpu")                                            # activations beside a large head on a 24 GB card
     hidden = [h for h, _ in kept[0]]
     for i, block in enumerate(blocks):
         prefix = f"model.layers.{i}."
@@ -269,8 +275,8 @@ def _streamed(model: torch.nn.Module, state, layers: str, prompts: PromptSet, k:
         prepare(block, prefix)
         hidden = [archs.layer_out(model, block(h, **kwargs)) for h, (_, kwargs) in zip(hidden, kept[i], strict=True)]
         block.to("meta")
-    final = archs.final_norm(model)
-    rows = [_head(model.lm_head, final(h)[0, :-1], torch.tensor(p.ids[1:], device=device), k)
+    final, head = archs.final_norm(model), model.lm_head.to(device)
+    rows = [_head(head, final(h)[0, :-1], torch.tensor(p.ids[1:], device=device), k)
             for h, p in zip(hidden, prompts.prompts, strict=True)]
     return rows, time.perf_counter() - t0
 

@@ -8,10 +8,12 @@ from types import ModuleType
 
 import torch
 
-MODULES = {"qwen4_exp_text": ".qwen4exp", "glm5_next_text": ".glm5next"}   # HF text model type -> its module
+MODULES = {"qwen4_exp_text": ".qwen4exp", "glm5_next_text": ".glm5next",    # HF text model type -> its module
+           "muse_glimmer_text": ".museglimmer"}
 # GGUF architecture (`general.architecture`) -> its module: `GGUF_NAMES` (layer part -> HF parameter), `GGUF_FUSED`
-# and `gguf_tensor(name, x, pending)`, for `gguf.hf_state` (a file of another architecture: the shared maps only)
-GGUF_ARCHS = {"glm5-next": ".glm5next"}
+# and `gguf_tensor(name, x, pending)`, for `gguf.hf_state` (a file of another architecture: the shared maps only); and
+# optionally `gguf_rows(name, x, fields)` (a tensor's rows, or its q8_1 offsets, in HF's order)
+GGUF_ARCHS = {"glm5-next": ".glm5next", "muse-glimmer": ".museglimmer"}
 
 
 def _by_type(model_type: str) -> ModuleType | None:
@@ -43,10 +45,16 @@ def prepare(model: torch.nn.Module, path: pathlib.Path | None, device: str, dtyp
     return m.prepare(model, path, device, dtype) if m else {}
 
 
+def kept_f32(model: torch.nn.Module) -> set[str]:
+    """The parameters the architecture holds in float32 whatever the recording's dtype (e.g. a float32 head)."""
+    m = _module(model)
+    return m.kept_f32(model) if m and hasattr(m, "kept_f32") else set()
+
+
 def final_norm(model: torch.nn.Module) -> torch.nn.Module:
     """The module between the last decoder layer and the head."""
     m = _module(model)
-    return m.final_norm(model) if m else model.model.norm
+    return m.final_norm(model) if m and hasattr(m, "final_norm") else model.model.norm
 
 
 def stand_in(model: torch.nn.Module, hidden: torch.Tensor):

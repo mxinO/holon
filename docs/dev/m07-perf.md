@@ -308,7 +308,8 @@ is taken to cost nothing).
 
 New persistent buffers: D6's prepared-input buffer (one per layout, bounded by the step's largest activation), D5's
 layer axis on the replay buffers (bounded by the verify step), and the mixed step's activations (in the worst-step
-profile). Lean tests: bitwise checks live in existing L0 loops; two new plants, verified once.
+profile). Lean tests: bitwise checks live in existing L0 loops; two new plants, verified once. Load holes (weights
+freed inside the live weights segment, which the state pools never see): §13.8, and its later note on std's merges.
 
 ## 9. Risks
 
@@ -1173,6 +1174,16 @@ B4 and prefill), but every verdict rests on rows with sd ≤ 0.35%.
   30B's 96 KiB per token). A real fix needs either the merge and the repack in one allocation (the merge handing
   `prepare` its sources) or free-before-allocate in std's merges as well — std and kernel contract changes beyond
   "memory only" — or an allocator setting (out of M0.7's scope, §4). For the lead (§13.12).
+- **Later: std's linear merges fixed (docs/dev/v1-muse-glimmer.md, 2026-12-19).** A quantized `Linear`'s parts now
+  reach the device once: adopted where the source gave them (the file's mapped bytes), gathered there (D4's q/k rows,
+  into pinned memory), and written by a merge straight into its one device tensor, else placed at the end of the
+  layer's `finalize_weights` (a gather no merge took) or at bind. Holes at the sizing's first free-memory read, RTX
+  A5000: Muse Glimmer UD-Q4_K_XL 1.50 → 0.018 GiB (0.009 by the last read, after the warm-up), Qwen3-8B Q4_K_M 0.34 →
+  0.008, Qwen3-30B-A3B Q4_K_M 0.29 → 0.040.
+  Still open: this section's repacks (`prepare` releasing the part it repacked: 0.18 GiB on Qwen3-8B NVFP4 from HF,
+  scaling with the model, ≈ 0.9 GiB estimated for a 30B-class dense one), the expert stacks' merges (`ExpertLinear`:
+  most of the 30B-A3B's 0.040) and dense merges (dense weights are placed by the core; std.weights.hf's adjacent
+  order keeps those to one run).
 
 ### 13.9 Deviations and decisions
 

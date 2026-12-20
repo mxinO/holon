@@ -9,8 +9,9 @@ from __future__ import annotations
 import torch
 
 # e2m1 code -> value: bit 3 the sign, bits 2..0 index the magnitudes (OCP MX v1.0; ModelOpt and compressed-tensors
-# share the table).
-E2M1 = torch.tensor([0.0, 0.5, 1.0, 1.5, 2.0, 3.0, 4.0, 6.0, -0.0, -0.5, -1.0, -1.5, -2.0, -3.0, -4.0, -6.0])
+# share the table). On the CPU whatever the device context at import: a build imports under a meta one.
+E2M1 = torch.tensor([0.0, 0.5, 1.0, 1.5, 2.0, 3.0, 4.0, 6.0, -0.0, -0.5, -1.0, -1.5, -2.0, -3.0, -4.0, -6.0],
+                    device="cpu")
 
 
 def dequantize(elem: str, parts: dict[str, torch.Tensor]) -> torch.Tensor:

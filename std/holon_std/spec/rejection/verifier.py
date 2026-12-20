@@ -26,18 +26,18 @@ def draw(q: torch.Tensor, u: torch.Tensor) -> torch.Tensor:
 
 def _sampled(p: torch.Tensor, table, slots: torch.Tensor, drafts: torch.Tensor, real: torch.Tensor):
     """p_j(d_j), q_j(d_j) and the residual of every column with the drafter's laws [R, k, Kq] (rows past n_draft read
-    as an empty law at token 0); ids repeated within a law add up (a drafter may pad its support with zero mass)."""
+    as an empty law at token 0); ids repeated within a law add up (a drafter may pad its support with zero mass). The
+    residual is written over `p`, which the caller owns (`Sampler.distribution` returns a new tensor)."""
     width = drafts.shape[1] + 1
     ids = table.draft_q_ids[slots, : width - 1].where(real[..., None], 0)
     q = table.draft_q[slots, : width - 1].where(real[..., None], 0.0)
     q_at = (q[..., None, :] * (ids[..., :, None] == ids[..., None, :])).sum(-1)       # q at each entry's id
     pv = p.view(-1, width, p.shape[-1])
-    residual = pv.clone()
-    on = residual[:, :-1]                                                                # the drafts' columns
-    on.scatter_(-1, ids, (on.gather(-1, ids) - q_at).clamp_(min=0.0))                  # max(p − q, 0) on the support
     pd = pv[:, :-1].gather(-1, drafts[..., None])[..., 0]
+    on = pv[:, :-1]                                                                      # the drafts' columns
+    on.scatter_(-1, ids, (on.gather(-1, ids) - q_at).clamp_(min=0.0))                  # max(p − q, 0) on the support
     qd = (q * (ids == drafts[..., None])).sum(-1)
-    return pd, qd, residual.view_as(p)
+    return pd, qd, p
 
 
 def verify(logits: torch.Tensor, ctx):
@@ -51,7 +51,7 @@ def verify(logits: torch.Tensor, ctx):
     drafts = table.draft_tokens[slots, :k].where(real, 0)             # past n_draft: never read (any id may be there)
     if table.draft_q is None:                                         # deterministic drafts: q one-hot at d
         pd = p.view(-1, width, p.shape[-1])[:, :k].gather(-1, drafts[..., None])[..., 0]          # p_j(d_j)
-        residual = p.clone()
+        residual = p                                                  # (p is not read again: in place)
         padded = torch.cat([drafts, drafts.new_zeros(len(drafts), 1)], 1).reshape(-1)          # column j's draft
         residual.scatter_(-1, padded[:, None], 0.0)
         qd = None

@@ -1,5 +1,6 @@
 """Engine end to end: paged KV, chunked prefill and continuous batching reproduce HF greedy generation."""
 import dataclasses
+import math
 import pathlib
 
 import numpy as np
@@ -88,6 +89,10 @@ def test_engine_rejects_what_it_cannot_serve(tiny_checkpoint):
     assert len(engine.generate([[3, 4]], SamplingParams(temperature=1.0, max_tokens=2))) == 1
     with pytest.raises(NotImplementedError, match="penalties"):
         engine.add([1, 2], SamplingParams(repetition_penalty=1.1))
+    for bad in ({"temperature": -1.0}, {"temperature": math.nan}, {"top_p": 0.0}, {"top_p": math.nan}, {"min_p": 1.5},
+                {"min_p": math.nan}):        # the Python API's own check: NaN never reaches the sampler
+        with pytest.raises(ValueError, match="temperature .* top_p .* min_p"):
+            engine.add([1, 2], SamplingParams(**bad))
     with pytest.raises(OutOfUnits, match="state.kv"):
         _tiny_engine(tiny_checkpoint, state_memory=9 * 2048)  # under one max-length request (10 pages)
 

@@ -339,7 +339,8 @@ def test_sampled_draft_plants_fail(target, monkeypatch):
 
     # The residual keeping q's mass (drawn from p, not max(p − q, 0)): the first token's law moves.
     sampled = rejection._sampled
-    monkeypatch.setattr(rejection, "_sampled", lambda p, *a: (*sampled(p, *a)[:2], p.clone()))
+    # (`_sampled` writes the residual over p: the plant runs it on a copy and keeps p)
+    monkeypatch.setattr(rejection, "_sampled", lambda p, *a: (*sampled(p.clone(), *a)[:2], p))
     first, _, _, p = _stale(target, K, rejection.verify, PLANT_N)
     assert _chi2(np.bincount(first.numpy(), minlength=V), p.numpy()) < 1e-3
 

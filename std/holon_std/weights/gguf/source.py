@@ -82,6 +82,8 @@ class GGUFSource:
                 "tie_word_embeddings": "output.weight" not in names, "gguf": raw, "gguf_tensors": names}
         if (mask := self._value("tokenizer.ggml.mask_token_id")) is not None:      # e.g. a block drafter's mask row
             cfg["mask_token_id"] = mask
+        if (bos := self._value("tokenizer.ggml.add_bos_token")) is not None:     # whether prompts start with BOS
+            cfg["add_bos_token"] = bos
         return cfg
 
     def tensors(self) -> Iterator[tuple[str, torch.Tensor | QTensor]]:
@@ -99,13 +101,14 @@ class GGUFSource:
     def tokenizer(self) -> Any:
         from .tokenizer import build
 
-        tokens, eos = self._value("tokenizer.ggml.tokens"), self._value("tokenizer.ggml.eos_token_id")
+        tokens = self._value("tokenizer.ggml.tokens")
         if not tokens:
             raise ValueError(f"{self.path}: no tokenizer in this file (e.g. a draft head's weights): it is not a model "
                              "to serve")
+        eos, bos = (self._value(f"tokenizer.ggml.{k}_token_id") for k in ("eos", "bos"))
         return build(tokens, self._value("tokenizer.ggml.merges"), self._value("tokenizer.ggml.token_type"),
                      self._value("tokenizer.ggml.pre"), self._value("tokenizer.chat_template"),
-                     None if eos is None else tokens[eos])
+                     None if eos is None else tokens[eos], None if bos is None else tokens[bos])
 
     def identity(self) -> str:
         """`<hub repo>/<file stem>@<16 hex of the file's sha256>` for a hub-cache file (the blob is named by its

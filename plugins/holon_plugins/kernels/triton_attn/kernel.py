@@ -1,5 +1,6 @@
 """Paged attention for decode (and, from M0.4, verify) rows, reading the block table and lengths on the device; a
-paged prefill for KV formats FlashInfer cannot read; and the KV write of the model dtype (a copy) and q8_0.
+paged prefill for KV formats, tables and windows FlashInfer cannot serve; and the KV write of the model dtype (a copy)
+and q8_0.
 
 q:      [B * NQ, Hq, D]                  NQ query rows per sequence (1 = decode), uniform per launch
 kv:     [units, 2, Hkv, page, D]         one layer of HND paged KV; this step's tokens are already written. In the
@@ -285,14 +286,15 @@ def paged_attention(q: torch.Tensor, kv, table: torch.Tensor, rows: torch.Tensor
 
 # Prefill: ragged chunk rows, each continuing its sequence's earlier context (bottom-right causal). One program
 # handles ROWS query rows of one batch row times the G query heads of one kv head (BLOCK_M = ROWS * G, padded), and
-# walks the KV from the start to its last row's position in one pass: no split, so it is deterministic. The grid
+# walks the KV from the start — with a window W > 0, from the first key its first row sees (docs/dev/v1-muse-glimmer.md
+# §3), as decode's walk does — to its last row's position in one pass: no split, so it is deterministic. The grid
 # comes from the host's row counts (an upper bound per batch row); query starts and lengths are read on the device.
 @triton.jit
 def _paged_prefill(Q, K, V, KS, VS, TABLE, ROWS, LENS, QSTART, OUT,
                    stride_qt, stride_qh, stride_ku, stride_kh, stride_kt, stride_su, stride_sh, stride_st,
                    stride_table, qk_scale,
                    G: tl.constexpr, D: tl.constexpr, PAGE: tl.constexpr, ROWS_PER_TILE: tl.constexpr,
-                   BLOCK_M: tl.constexpr, BLOCK_N: tl.constexpr, FMT: tl.constexpr):
+                   BLOCK_M: tl.constexpr, BLOCK_N: tl.constexpr, FMT: tl.constexpr, WINDOW: tl.constexpr):
     tile = tl.program_id(0)
     b = tl.program_id(1)
     h = tl.program_id(2)
@@ -313,13 +315,16 @@ def _paged_prefill(Q, K, V, KS, VS, TABLE, ROWS, LENS, QSTART, OUT,
     q, qk_scale = _compute_q(q, qk_scale, FMT)
     last_visible = n - nq + r                                     # bottom-right causal: the chunk ends at n
     hi = tl.where(first < nq, n - nq + tl.minimum(first + ROWS_PER_TILE, nq), 0)
+    lo = 0
+    if WINDOW > 0:
+        lo = tl.maximum(n - nq + first - WINDOW + 1, 0)           # the first key the tile's first row sees
 
     m_i = tl.full([BLOCK_M], float("-inf"), tl.float32)
     l_i = tl.zeros([BLOCK_M], tl.float32)
     acc = tl.zeros([BLOCK_M, D], tl.float32)
     k_head, v_head = K + h * stride_kh, V + h * stride_kh
     ks_head, vs_head = KS + h * stride_sh, VS + h * stride_sh
-    for start in range(0, hi, BLOCK_N):
+    for start in range(lo, hi, BLOCK_N):
         tok = start + tl.arange(0, BLOCK_N)
         tok_ok = tok < hi
         unit = tl.load(TABLE + slot * stride_table + tok // PAGE, mask=tok_ok, other=0).to(tl.int64)
@@ -328,6 +333,8 @@ def _paged_prefill(Q, K, V, KS, VS, TABLE, ROWS, LENS, QSTART, OUT,
         k = _load_kv(k_head, ks_head, off, s_off, tok_ok, FMT, BLOCK_N, D, q.dtype)
         qk = tl.dot(q, tl.trans(k)) * qk_scale
         visible = (tok[None, :] <= last_visible[:, None]) & tok_ok[None, :]
+        if WINDOW > 0:
+            visible &= tok[None, :] > last_visible[:, None] - WINDOW
         qk = tl.where(visible, qk, float("-inf"))
         m_new = tl.maximum(m_i, tl.max(qk, 1))
         m_safe = tl.where(m_new == float("-inf"), 0.0, m_new)
@@ -344,17 +351,18 @@ def _paged_prefill(Q, K, V, KS, VS, TABLE, ROWS, LENS, QSTART, OUT,
 
 
 # Prefill launch configs (block_m, block_n, num_warps, num_stages) per head_dim, from a sweep on sm_86 (not re-tuned
-# per class). Model-dtype KV (served here only through a device-written table, docs/dev/v1-long-context.md D7) stages
-# 2-byte tiles: one stage at head_dim 256 fits the consumer cards' 99 KiB of shared memory (two need 104 KiB), and
-# was the fastest of the configs that fit.
+# per class). Model-dtype KV (served here only through a device-written table, docs/dev/v1-long-context.md D7, or in a
+# window) stages 2-byte tiles: one stage at head_dim 256 fits the consumer cards' 99 KiB of shared memory (two need
+# 104 KiB), and was the fastest of the configs that fit.
 PREFILL_CONFIGS = {64: (64, 64, 4, 2), 128: (64, 64, 4, 2), 256: (64, 64, 8, 2)}
 MODEL_PREFILL_CONFIGS = PREFILL_CONFIGS | {256: (64, 64, 8, 1)}
 
 
 def paged_prefill(q: torch.Tensor, kv, table: torch.Tensor, rows: torch.Tensor, lens: torch.Tensor,
-                  query_start: torch.Tensor, *, max_rows: int) -> torch.Tensor:
+                  query_start: torch.Tensor, *, max_rows: int, window: int = 0) -> torch.Tensor:
     """Rows query_start[b]:query_start[b+1] of q [T, Hq, D] are the last ones of batch row b's lens[b] tokens;
-    `max_rows` bounds the rows of any batch row. Returns [T, Hq, D]."""
+    `max_rows` bounds the rows of any batch row; `window` W > 0: the row at position p sees no key at or before p − W.
+    Returns [T, Hq, D]."""
     t, hq, d = q.shape
     k, v, ks, vs, fmt = _operands(kv)
     hkv, page = k.shape[1], k.shape[2]
@@ -368,7 +376,7 @@ def paged_prefill(q: torch.Tensor, kv, table: torch.Tensor, rows: torch.Tensor, 
         q, k, v, ks, vs, table, rows, lens, query_start, out,
         q.stride(0), q.stride(1), k.stride(0), k.stride(1), k.stride(2), ks.stride(0), ks.stride(1), ks.stride(2),
         table.stride(0), 1.0 / math.sqrt(d) * math.log2(math.e),
-        G=g, D=d, PAGE=page, ROWS_PER_TILE=per_tile, BLOCK_M=block_m, BLOCK_N=block_n, FMT=fmt,
+        G=g, D=d, PAGE=page, ROWS_PER_TILE=per_tile, BLOCK_M=block_m, BLOCK_N=block_n, FMT=fmt, WINDOW=window,
         num_warps=num_warps, num_stages=num_stages)
     return out
 

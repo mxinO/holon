@@ -3,20 +3,17 @@ loan, with and without prompt logprobs — the loan's overflow at `moe.loan_fixe
 size, from the store's own counter (`loan_overflow_most`).
     python bench/loan_need.py <model> '<flags>' <requests.json> [sizes, e.g. 1024,2069,4096,32768]
                                     [prompt logprobs, e.g. none,1,20]"""
-import argparse
 import dataclasses
 import json
 import shlex
 import sys
 
+from backends.holon import config
 from holon.api import SamplingParams
-from holon.core.cli import engine_config, engine_flags
 from holon.core.engine import Engine
 
 model, flags, reqs = sys.argv[1:4]
-p = argparse.ArgumentParser()
-engine_flags(p)
-cfg = dataclasses.replace(engine_config(model, p.parse_args(shlex.split(flags))), max_seqs=1, max_model_len=33792,
+cfg = dataclasses.replace(config(model, shlex.split(flags)), max_seqs=1, max_model_len=33792,  # (serve's host budget)
                           prefix_cache=False)
 e = Engine(cfg)
 s = e.ctx.shared_objects["std.moe.offload"]

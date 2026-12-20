@@ -39,7 +39,7 @@ import torch
 from holon.api import SLOTS, Cardinality, Fingerprint, Option
 
 from . import plans, platform
-from .assembly import claim_ref, resolve_model
+from .assembly import claim_ref, open_source, resolve_model
 from .engine import EngineConfig
 from .ipc import StartFailed, engine_process
 from .plugins import Installed, PluginError, PluginSet, discover
@@ -227,21 +227,22 @@ def checkpoint_bytes(path: str) -> int:
     return sum(f.stat().st_size for f in files if f.is_file())
 
 
-def fit_lock(found: tuple | None, flags: Mapping[str, object], owners: list, checkpoint: str
+def fit_lock(found: tuple | None, flags: Mapping[str, object], owners: list, checkpoint: str,
+             plugins: PluginSet | None = None, rev: str = ""
              ) -> tuple[dict[str, object], dict[str, str], list[str], list[str]]:
     """What fits the lock to this machine (docs/dev/v1-auto-config.md D1, D5), asking `owners` (the model plugin, the
     plugins declaring the lock's options and sources): settings giving the lock's `[sources]` no flag gives
-    (`HintsSources`, in CACHE; when one is missing or the cache cannot be read, speculation off instead: they
-    are drafters' heads), the spill (`spills`, given the lock's class) with its notes, and the notes of manual
-    alternatives."""
+    (`source_file`, through `plugins`, a hub file first at the model's revision `rev`; when one is
+    missing, fails to fetch or the cache cannot be read, speculation off instead: they are drafters' heads), the
+    spill (`spills`, given the lock's class) with its notes, and the notes of manual alternatives."""
     if found is None:
         return {}, {}, [], []
     given, extra = flags.get("plugin_options", {}), {"plugin_options": {}}
     for key, identity in found[0].plan.sources.items() if flags.get("max_draft_tokens") != 0 else ():
         try:
             if key not in given:
-                extra["plugin_options"][key] = source_file(identity, owners)
-        except (ValueError, OSError) as e:
+                extra["plugin_options"][key] = source_file(identity, owners, plugins, rev)
+        except Exception as e:  # noqa: BLE001 — missing, unfetchable (any hub or network error) or another build
             _say(f"WARNING: {key} {identity} unavailable ({e}): speculation off")
             extra = {"max_draft_tokens": 0}
             break
@@ -281,9 +282,20 @@ def spills(options: Mapping[str, object], given: Mapping[str, object], owners: l
     return spill, notes, manual
 
 
-def source_file(identity: str, owners: list) -> str:
-    """The file `identity` names, in `CACHE/sources/<identity>/`; ValueError why not, with how to make it from the
-    first owner whose `source_hint` knows."""
+def source_file(identity: str, owners: list, plugins: PluginSet | None = None, rev: str = "") -> str:
+    """The file `identity` names: a hub file's (a name with "/", `<org>/<repo>/<stem>@<build>`) as the weight source
+    claiming its name fetches it (`ResolvesRefs`, through `plugins`) at revision `rev` (the model's: one in its
+    repository) or else the latest (another repository's, or one added since), refused unless the fetched file's
+    identity is it; else the one in `CACHE/sources/<identity>/`. ValueError why not, with
+    how to make it from the first owner whose `source_hint` knows."""
+    if plugins is not None and "/" in identity:
+        with contextlib.suppress(Exception) if rev else contextlib.nullcontext():   # at `rev`; failing, the latest
+            claim = claim_ref(plugins, identity.rpartition("@")[0] + (f"@{rev}" if rev else ""))
+            _say(f"{identity}: {claim.what}")
+            if (got := open_source(plugins, path := claim.fetch()).identity()) != identity:
+                raise ValueError(f"the hub's file is {got}")
+            return path
+        return source_file(identity, owners, plugins)
     if not re.fullmatch(r"[A-Za-z0-9._+-]+@[0-9a-f]{16}", identity):
         raise ValueError("not a file identity")
     directory = CACHE / "sources" / identity
@@ -597,7 +609,7 @@ def _main(argv: list[str] | None) -> None:
         return out
 
     keys = [*found[0].plan.engine.get("plugin_options", {}), *found[0].plan.sources] if found else []
-    extra, spill, notes, manual = fit_lock(found, flags, owners(keys), model)
+    extra, spill, notes, manual = fit_lock(found, flags, owners(keys), model, plugins, rev)
     defaults = serve_defaults(args.plans)
     nbytes = checkpoint_bytes(model)
     big = 0 < fp.vram_gib * 2**30 < nbytes

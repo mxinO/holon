@@ -47,6 +47,8 @@ build of the model, e.g. the lock's own beside a newer one, in one session), and
 a command prefix for the server (Holon's: the worker). Arms are interleaved: every round runs each arm once, in reverse
 order on odd rounds, each after checking that the GPU is idle; peak VRAM is sampled with nvidia-smi. An arm's
 `ctx` and `seqs` override `--ctx` and `--seqs` for it (one session may hold two locks at two contexts); a Holon arm's
+`temperature` samples its every request (the warm-up's too) at that temperature, seeded by the crc32 of the request's
+key, so arms whose verify widths give the same bits draw the same text (docs/dev/v1-per-temp-k.md §2); a Holon arm's
 `lock` starts it from that lock's engine table (its drafters' heads from `holon serve`'s cache), its flags over it, as
 judge's `bounded --lock` does (`--auto` still adds what `holon serve` derives). Every row records the context the engine
 serves (`max_model_len`); below the one asked for (a `--auto` arm's start clamps it to what fits) the arm fails
@@ -94,6 +96,7 @@ import subprocess
 import sys
 import threading
 import time
+import zlib
 
 import run  # bench/run.py: record helpers (stdlib only)
 import workloads
@@ -583,7 +586,7 @@ def holon_worker(a: argparse.Namespace, corpus: list[int] | None) -> dict:
         counts = getattr(store, "move_counts", None)
         return int(counts[0]) if counts is not None else 0
 
-    def request(ids: list[int], n: int) -> dict:
+    def request(ids: list[int], n: int, key: str) -> dict:
         stamps, done, out, reused = [], False, [], None
         torch.cuda.synchronize()
         seen.update(hits=0, routed=0)
@@ -593,7 +596,8 @@ def holon_worker(a: argparse.Namespace, corpus: list[int] | None) -> dict:
         moved = moves()
         least, retries = torch.cuda.mem_get_info()[0], torch.cuda.memory_stats()["num_alloc_retries"]
         t0 = time.perf_counter()
-        rid = engine.add(ids, SamplingParams(temperature=0.0, max_tokens=n, ignore_eos=True))
+        rid = engine.add(ids, SamplingParams(temperature=a.temperature, max_tokens=n, ignore_eos=True,
+                                             seed=zlib.crc32(key.encode()) if a.temperature else None))
         while not done:
             steps = engine.step()
             least = min(least, torch.cuda.mem_get_info()[0])    # the device's free memory after each step's launch
@@ -628,17 +632,18 @@ def holon_worker(a: argparse.Namespace, corpus: list[int] | None) -> dict:
                     "ssd_bytes_per_token_1_32": (b32 - b1) / 32, "parked_in_rows": moves() - moved}
         return res | {"ids": out, "stamps": [round(1e3 * (t - stamps[0]), 2) for t in stamps]}
 
-    request(warm["ids"], warm["output"])
+    request(warm["ids"], warm["output"], "warmup")
     index = engine.state.index
-    results = timed(reqs, lambda r: request(r["ids"], r.get("output", OUTPUT)), index.block if index else 1)
+    results = timed(reqs, lambda r: request(r["ids"], r.get("output", OUTPUT), r["key"]), index.block if index else 1)
     for _ in range(a.prompt_repeats):        # the prefill pass: each prompt alone, one token, in order, repeated
         for r in (r for r in reqs if not r.get("prime")):
             torch.cuda.synchronize()
             t0 = time.perf_counter()
             engine.generate([r["ids"]], SamplingParams(temperature=0.0, max_tokens=1, ignore_eos=True))
             results[r["key"]].setdefault("prompt_ms", []).append(round(1e3 * (time.perf_counter() - t0), 2))
+    widths = list(engine.executor.widths)                 # the verify row widths its graphs were captured at
     engine.close()
-    return {"results": results, "max_model_len": ctx, "holon": imported_tree()}
+    return {"results": results, "max_model_len": ctx, "holon": imported_tree(), "widths": widths}
 
 
 def imported_tree() -> str:
@@ -703,6 +708,10 @@ def run_arm(arm: dict, a: argparse.Namespace, log: pathlib.Path) -> dict:
         if arm["engine"] != "holon":
             raise SystemExit(f"arm {arm['name']}: a lock is a Holon arm's")
         cmd += ["--lock", arm["lock"]]
+    if arm.get("temperature") is not None:
+        if arm["engine"] != "holon":
+            raise SystemExit(f"arm {arm['name']}: a temperature is a Holon arm's")
+        cmd += ["--temperature", str(arm["temperature"])]
     if arm["engine"] in ("llama", "strata", "maya"):
         cmd += ["--server", {"llama": a.server, "strata": a.strata, "maya": a.maya}[arm["engine"]],
                 "--log", str(log.with_suffix(".server.log")), "--wrap", arm.get("wrap", "")]
@@ -889,6 +898,8 @@ def main() -> None:
             p.add_argument("--flags", default="")
             p.add_argument("--lock", help="Holon: start from this lock's engine table, the flags over it")
             p.add_argument("--allow-clamp", action="store_true", help="serve less than --ctx where it does not fit")
+            p.add_argument("--temperature", type=float, default=0.0, help="Holon: every request sampled at this "
+                           "temperature, seeded by the crc32 of its key (an arm's `temperature`)")
     a = ap.parse_args()
     if a.cmd == "plan":
         pathlib.Path(a.out).write_text(json.dumps(plan(a)))

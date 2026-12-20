@@ -6,11 +6,11 @@ recurrent kernel: it computes g and β itself, token by token, and reads each ro
 is a real sequence, and a row without has_init reads nothing); one-token rows write it back in place, `per_token` rows
 once after their last token, to `out_slots` (patched).
 Other steps run the chunked kernel over the rows that have tokens: it takes no state indices, so their states are
-gathered into a scratch (zeros without has_init) and the final states scattered back; a row's in-step checkpoint
-(`snapshots`) is the chunk kernel's own f32 state at the chunk where it falls (patched: stored into the payload
-unit). `plan` builds the chunk indices, offsets and snapshot rows on the host, so no call syncs; a decode handle
-depends on the row count only and its tensors belong to the instance, so decode calls capture into CUDA graphs and
-replay for any inputs of that shape.
+gathered into a scratch (zeros without has_init, whose units are not read: `gather.py`, ours) and the final states
+scattered back; a row's in-step checkpoint (`snapshots`) is the chunk kernel's own f32 state at the chunk where it
+falls (patched: stored into the payload unit). `plan` builds the chunk indices, offsets and snapshot rows on the host,
+so no call syncs; a decode handle depends on the row count only and its tensors belong to the instance, so decode
+calls capture into CUDA graphs and replay for any inputs of that shape.
 A step of more than `SUB_TOKENS` tokens runs the chunked kernel in calls of at most `SUB_TOKENS` tokens and
 `SUB_TOKENS / 64` chunks: consecutive whole rows packed into one call, a longer row in sub-chunks (whole 64-token
 chunks), each from the state the one before left — the same chunks in the same order, so the same bits (tested), at
@@ -39,6 +39,7 @@ from holon.api import Constraint, KernelSpec
 from holon_plugins import host
 
 from . import replay, rewind
+from .gather import initial_states
 from .vendor import chunk_gated_delta_rule, fused_sigmoid_gating_delta_rule_update
 from .vendor.kda import chunk_kda_with_fused_gate
 from .vendor.utils import FLA_CHUNK_SIZE
@@ -152,7 +153,7 @@ class GatedDeltaRule:
             raise ValueError("out_slots needs a per-token plan (the chunked path writes the rows' own units)")
         if h.live is not None:
             slots, has_init = slots.index_select(0, h.live), has_init.index_select(0, h.live)
-        units, init = slots.long(), ~has_init.bool().view(-1, 1, 1, 1)
+        units = slots.long()
         g = self._chunk_gates(a, a_log, dt_bias)
         beta = self._beta(b, v)
         o = torch.empty(v.shape, dtype=v.dtype, device=v.device)
@@ -160,13 +161,13 @@ class GatedDeltaRule:
             raise ValueError("a plan with snapshots needs a contiguous f32 payload view to store them in")
         if h.subs is None:                             # one call over every row
             final = self._chunk(h, slice(None), q, k, v, g, beta, a_log, dt_bias,
-                                state.index_select(0, units).masked_fill_(init, 0.0), o, snapshot)
+                                initial_states(state, units, has_init), o, snapshot)
             state.index_copy_(0, units, final)
             return o
         cur = None                                     # call by call: whole rows, or one row's sub-chunks in turn
         for i0, i1, s0, tokens, sub, at_start, starts, ends in h.subs:
             if starts:                                 # its rows' states (a long row's: carried between its calls)
-                cur = state.index_select(0, units[i0:i1]).masked_fill_(init[i0:i1], 0.0)
+                cur = initial_states(state, units[i0:i1], has_init[i0:i1])
             if at_start is not None:                   # its snapshot at this sub-chunk's start: the state carried
                 snapshot[at_start].copy_(cur[0])
             cur = self._chunk(sub, slice(s0, s0 + tokens), q, k, v, g, beta, a_log, dt_bias, cur, o, snapshot)

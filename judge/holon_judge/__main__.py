@@ -25,7 +25,9 @@
                                    [--dtype bfloat16] [--k 20] [--save <file>] [--json <file>] [--ceiling 1e-4]
                                    [--act a4|a8]                             # quantized weights' quant.act
     python -m holon_judge retokenize --prompts <jsonl> --model <hf dir or id> --out <jsonl>
-                                   # the same texts in another model's tokenizer (each must decode back exactly)
+                                   [--source-model <hf dir or id>] [--bos]
+                                   # the same texts in another model's tokenizer (each must decode back exactly);
+                                   # --bos: each prompt starts with the model's BOS
     python -m holon_judge snapshot-diff <a.json> <b.json>
     python -m holon_judge snapshot --model <hf dir or id> --prompts <jsonl> [--runs 3] [--long-len N] [--json <file>]
                                    # the snapshot trace on fresh engines: run-identical?
@@ -249,9 +251,15 @@ def _hf_quant_check(a: argparse.Namespace) -> int:
 def _retokenize(a: argparse.Namespace) -> int:
     from tokenizers import Tokenizer
 
-    tok = Tokenizer.from_file(str(golden.resolve_model(a.model) / "tokenizer.json"))
+    path = golden.resolve_model(a.model)
+    tok = Tokenizer.from_file(str(path / "tokenizer.json"))
     rows = [json.loads(line) for line in pathlib.Path(a.prompts).read_text().splitlines() if line]
     old = Tokenizer.from_file(str(golden.resolve_model(a.source_model) / "tokenizer.json")) if a.source_model else None
+    # `--bos`: each prompt starts with the model's BOS (tokenizer_config.json's `bos_token`), as its GGUF's
+    # `add_bos_token` makes every prompt start (docs/dev/v1-muse-glimmer.md D6)
+    bos = [tok.token_to_id(json.loads((path / "tokenizer_config.json").read_text())["bos_token"])] if a.bos else []
+    if None in bos:
+        raise ValueError(f"{a.model}: its bos_token is not in tokenizer.json")
     for row in rows:
         ids = tok.encode(row["text"], add_special_tokens=False).ids
         if tok.decode(ids, skip_special_tokens=False) != row["text"]:
@@ -259,7 +267,8 @@ def _retokenize(a: argparse.Namespace) -> int:
         if old is not None:          # where generation started: the same text prefix, in the new tokens
             prefix = old.decode(row["ids"][:row["gen_start"]], skip_special_tokens=False)
             row["gen_start"] = len(tok.encode(prefix, add_special_tokens=False).ids)
-        row["ids"], row["n_tokens"] = ids, len(ids)
+        row["gen_start"] += len(bos)
+        row["ids"], row["n_tokens"] = bos + ids, len(bos) + len(ids)
     out = pathlib.Path(a.out)
     out.write_text("".join(json.dumps(r, sort_keys=True) + "\n" for r in rows))
     print(f"{len(rows)} prompts, {sum(r['n_tokens'] for r in rows)} tokens -> {out}")
@@ -408,7 +417,7 @@ def _bounded(a: argparse.Namespace) -> int:
             config = dataclasses.replace(config, slots={k: v for k, v in config.slots.items() if k != "tier"})
         return Engine(config)
 
-    reference = None
+    reference = against = None
     if sum(map(bool, (a.graphs_vs_eager, a.spec_vs_plain, a.mixed, a.policies))) > 1:
         raise SystemExit("bounded: --graphs-vs-eager, --spec-vs-plain, --mixed and --policies are separate comparisons")
     if a.graphs_vs_eager:                                # every decode step a batch of `sessions` rows, padded
@@ -417,10 +426,7 @@ def _bounded(a: argparse.Namespace) -> int:
     elif a.spec_vs_plain:                                # the engine args speculate; the baseline does not
         if not base.max_draft_tokens:
             raise SystemExit("--spec-vs-plain: the engine args must speculate (--max-draft-tokens, --slots)")
-        reference = {"max_draft_tokens": 0}
-        baseline = bounded.BASELINE | reference
-        configs = {"spec, prefix on, depth 1": {"prefix_cache": True, "overlap": True},
-                   "spec, depth 0": dict(bounded.BASELINE)}
+        baseline, configs, against, reference = bounded.spec_vs_plain(base.max_seqs, a.sessions)
     elif a.policies:                                     # the checkpoint policies with the state tier (K, §6)
         baseline = bounded.BASELINE
         opts = base.plugin_options
@@ -439,7 +445,7 @@ def _bounded(a: argparse.Namespace) -> int:
         if a.chunked:                                    # prefill in chunks of `chunked` tokens vs one shot
             configs[f"chunked {a.chunked}"] = bounded.BASELINE | {"max_step_tokens": a.chunked}
     with PLANTS[a.plant]() if a.plant else contextlib.nullcontext() as fired:
-        report = bounded.compare_configs(build, configs, trace, a.k, baseline, reference)
+        report = bounded.compare_configs(build, configs, trace, a.k, baseline, reference, against)
     meta = gguf.file_meta(path) if path.suffix == ".gguf" else golden.model_meta(path)
     report |= {"model": meta["model"], "dtype": a.dtype, "graphs_vs_eager": a.graphs_vs_eager,
                "spec_vs_plain": a.spec_vs_plain, "mixed": a.mixed, "policies": a.policies, "late": late,
@@ -490,7 +496,8 @@ def _kv_length(a: argparse.Namespace) -> int:
                              f"{engine.cfg.max_model_len} (< {need}): give the pools more memory")
         recs[arm], meta = kv_length.record(engine, prompts, a.positions, a.k)
         arms[arm] = meta | {"max_model_len": engine.cfg.max_model_len, "plugin_options": engine.cfg.plugin_options,
-                            "host_memory": engine.cfg.host_memory, "plan_id": plans.plan_of(engine).plan_id}
+                            "host_memory": "auto" if budget is not None else engine.cfg.host_memory,   # (no RAM)
+                            "plan_id": plans.plan_of(engine).plan_id}
         engine.close()
         del engine
         gc.collect()
@@ -758,6 +765,7 @@ def main(argv: list[str] | None = None) -> int:
     rt.add_argument("--prompts", required=True)
     rt.add_argument("--model", required=True, help="HF checkpoint directory or hub id with tokenizer.json")
     rt.add_argument("--source-model", help="the tokenizer the set was built with (to carry gen_start over)")
+    rt.add_argument("--bos", action="store_true", help="start each prompt with the model's BOS (gen_start one later)")
     rt.add_argument("--out", required=True)
     rt.set_defaults(run=_retokenize)
 
@@ -801,7 +809,8 @@ def main(argv: list[str] | None = None) -> int:
     b.add_argument("--chunked", type=int, help="also judge prefill in chunks of this many tokens")
     b.add_argument("--mixed", type=int, help="judge mixed steps (this chunk_with_decode) against today's schedule")
     b.add_argument("--spec-vs-plain", action="store_true",
-                   help="judge speculative decoding (the engine args' drafter, policy, verifier) against plain")
+                   help="judge speculative decoding (the engine args' drafter, policy, verifier) against plain "
+                   "(at one sequence against plain at one; batched against the worst plain class)")
     b.add_argument("--policies", action="store_true", help="judge the checkpoint policies branch and answer:1 with the "
                    "state tier (prefix on, depth 1) against the baseline, late sessions added")
     b.add_argument("--late", type=int, help="with --policies: sessions starting in the second and third waves "

@@ -5,6 +5,7 @@ import pathlib
 import time
 
 import torch
+from backends.holon import budgeted
 from holon.api import SamplingParams
 from holon.core.engine import Engine, EngineConfig
 
@@ -18,8 +19,8 @@ args = ap.parse_args()
 
 results = []
 for overlap in (False, True):
-    eng = Engine(EngineConfig(model=args.model, max_model_len=args.ctx + args.steps + 8, max_seqs=64,
-                              max_step_tokens=8192, overlap=overlap))
+    eng = Engine(EngineConfig(model=args.model, **budgeted(dict(max_model_len=args.ctx + args.steps + 8, max_seqs=64,
+                                                               max_step_tokens=8192, overlap=overlap))))
     for b in map(int, args.batches.split(",")):
         g = torch.Generator().manual_seed(b)
         for _ in range(b):

@@ -34,6 +34,12 @@ def _tag(begin: str, content: dict[str, Any], end: str) -> dict[str, Any]:
     return {"type": "tag", "begin": begin, "content": content, "end": end}
 
 
+class Said(Text):
+    """Text a reasoning format knows is no call (muse@1's messages to the user): `Parse` does not hand it to the tool
+    format, and returns it as `Text`."""
+    __slots__ = ()
+
+
 # -- reasoning ---------------------------------------------------------------------------------------------------------
 
 class Think:
@@ -41,6 +47,8 @@ class Think:
     thinking on), closed it (thinking off), or leaves it to the model, which may open it first (Qwen3). `ends` (the
     tool format's call marker) also end it and stay in the text: Qwen3.5+ starts a call without closing its
     reasoning (R §4.2)."""
+
+    joiner = ""                     # chat completions join a kind's separate runs as they came
 
     def __init__(self, prompt_tail: str, ends: tuple[str, ...] = ()) -> None:
         tail = prompt_tail.rstrip()
@@ -93,6 +101,81 @@ class Think:
         if state == "start":
             alternatives.append(body)
         return {"type": "or", "elements": alternatives}
+
+
+START, MESSAGE, EOM = "<|start|>", "<|message|>", "<|eom|>"
+NEXT = f"{EOM}{START}assistant"                          # a message's end and the next one's start, within a turn
+HEADS = ("assistant to=", " to=")                        # a header after <|start|>; the first (the prompt has the rest)
+
+
+class Muse:
+    """muse@1 (Muse Glimmer 1.5, docs/dev/v1-muse-glimmer.md D6): a turn of messages, each `[<|start|>assistant]
+    to=RECIPIENT<|message|>BODY` ended by <|eom|> (the last by <|eot|>, the stop token, cut before decode). `self` is
+    reasoning; `user` (the answer) and `commentary` (a message to the user before or between calls) are text (`Said`:
+    never a call, whatever it quotes); any other recipient is a tool: its body is text for the tool format (atem@1).
+    Consecutive messages of one channel are joined by a blank line, as are (`joiner`, in chat completions, which have
+    one field per channel) its messages that another channel's separate; headers and <|eom|> are dropped. The bundle
+    keeps these specials in the decoded text, and only their exact spelling is structure: the template writes `<|` as
+    `< |` in every client string. The prompt ends in a header (`<|start|>assistant`). A header holds no newline: text
+    with one before <|message|> is no header but the answer's text, as is text the end cuts that cannot begin one; a
+    header the end cuts is dropped."""
+
+    joiner = "\n\n"
+
+    def __init__(self, prompt_tail: str, ends: tuple[str, ...] = ()) -> None:     # calls are messages: no `ends`
+        self.state = "header" if prompt_tail.endswith(f"{START}assistant") else "body"
+        self.recipient, self.last, self.buf = "user", "", ""
+
+    def channel(self) -> str:
+        return "start" if self.state == "header" else "reasoning" if self.recipient == "self" else "text"
+
+    def feed(self, text: str, final: bool = False) -> list[ParseEvent]:
+        self.buf += text
+        out: list[ParseEvent] = []
+        while True:
+            if self.state == "header":
+                i, nl = self.buf.find(MESSAGE), self.buf.find("\n")
+                head = self.buf[:i if i >= 0 else len(self.buf)].removeprefix(START)
+                if i >= 0 and not 0 <= nl < i:              # a header
+                    named = next((head[len(h):].strip() for h in HEADS if head.startswith(h)), "")
+                    self.recipient, rest = named or "user", self.buf[i + len(MESSAGE):]
+                elif nl < 0 and not final:
+                    return out                               # it may still be one
+                elif nl < 0 and any(h.startswith(head) or head.startswith(h) for h in HEADS):
+                    self.buf = ""                            # a header the end cut
+                    return out
+                else:                                        # none: the answer's text
+                    self.recipient, rest = "user", self.buf
+                kind = {"self": "reasoning", "user": "text", "commentary": "text"}.get(self.recipient, "tool")
+                if kind == self.last != "tool":
+                    out.append(self._event("\n\n"))
+                self.buf, self.state, self.last = rest, "body", kind
+            before, marker, self.buf = _split(self.buf, (EOM, START), final)
+            if before:
+                out.append(self._event(before))
+            if marker is None:
+                return out
+            self.state = "header"                            # after <|eom|>, the header starts with <|start|>
+
+    def _event(self, text: str) -> ParseEvent:
+        return {"self": Reasoning, "user": Said, "commentary": Said}.get(self.recipient, Text)(text)    # a tool's: Text
+
+    @staticmethod
+    def constraint(prompt_tail: str, body: dict[str, Any], ends: tuple[str, ...], calls: bool) -> dict[str, Any]:
+        """`body` after the messages the template writes before it — reasoning, then commentary, each optional —
+        and in a message of its own: calls carry their header (atem@1); anything else is the answer (to `user`), as
+        is the alternative to optional calls (auto with a strict tool or no parallel calls)."""
+        if Muse(prompt_tail).state != "header":
+            return body
+        free = {"type": "any_text", "excludes": [EOM, START]}
+        answer = lambda content: _tag(f" to=user{MESSAGE}", content, "")                  # noqa: E731
+        if not calls:
+            body = answer(body)
+        elif body["type"] == "triggered_tags" and not body["at_least_one"]:
+            body = {"type": "or", "elements": [answer(free), body | {"at_least_one": True}]}
+        before = [_tag(f" to={r}{MESSAGE}", free, NEXT) for r in ("self", "commentary")]
+        return {"type": "or", "elements": [{"type": "sequence", "elements": [*pre, body]} if pre else body
+                                           for pre in (before, before[:1], before[1:], [])]}
 
 
 # -- tool calls --------------------------------------------------------------------------------------------------------
@@ -408,5 +491,96 @@ class GlmXML(QwenXML):
         return _tag(f"{CALL}{tool['function']['name']}", {"type": "any_text", "excludes": [END_CALL]}, END_CALL)
 
 
-REASONING = {"think@1": Think}
-TOOLS = {"hermes@1": Hermes, "qwen_xml@1": QwenXMLString, "qwen_xml@2": QwenXML, "glm_xml@1": GlmXML}
+CALLS, END_CALLS, INVOKE, END_INVOKE = "<atem:function_calls>", "</atem:function_calls>", '<atem:invoke name="', \
+    "</atem:invoke>"
+ATEM_PARAMETER, END_ATEM_PARAMETER = '<atem:parameter name="', "</atem:parameter>"
+_HEADER = (("<|", "< |"), ("<image>", "< image>"), ("<video>", "< video>"), ("\r", " "), ("\n", " "))   # esc_header
+_ATTR = (("&", "&amp;"), ('"', "&quot;"), ("'", "&#39;"), ("<", "&lt;"), (">", "&gt;"))   # esc_attr, after it
+_UNATTR = tuple((b, a) for a, b in reversed(_ATTR))
+
+
+def _replaced(text: str, pairs: Any) -> str:
+    for a, b in pairs:
+        text = text.replace(a, b)
+    return text
+
+
+class Atem(GlmXML):
+    """atem@1 (Muse Glimmer 1.5, D6): a call message's body (muse@1 drops its header `to=NAME<|message|>`),
+    `<atem:function_calls>\\n<atem:invoke name="NAME">\\n<atem:parameter name="KEY">VALUE</atem:parameter>\\n…
+    </atem:invoke>\\n</atem:function_calls>`; parallel calls are consecutive messages. Names and keys are written
+    escaped as XML attributes (`esc_attr`), values as glm_xml@1's: strings raw, others as JSON
+    (`response_template`'s `allow_non_json`: a value that does not read as one of its schema's types stays a
+    string). The constraint holds the recipient header, so it names the tool; the arguments are free text that
+    cannot close the call early (no xgrammar style writes this format)."""
+
+    opener = " to="                                          # every call's header (a triggered tag starts with it)
+    raw: str | None = None
+    MARKERS = {"calls": (INVOKE, END_CALLS), "name": ('">',), "args": (ATEM_PARAMETER, END_INVOKE, END_CALLS),
+               "key": ('">',), "value": (END_ATEM_PARAMETER,)}
+
+    def feed(self, text: str, final: bool = False) -> list[ParseEvent]:
+        out: list[ParseEvent] = []
+        while True:
+            if self.state == "text":
+                before, marker, rest = _split(self.buf + text, (CALLS,), final)
+                if before:
+                    out.append(Text(before))
+                if marker is None:
+                    self.buf = rest
+                    return out
+                self.buf, text, self.raw = "", rest, CALLS   # `raw`: the block's text until its first call starts
+                self._expect("calls")
+            hit = self.held.push(text)
+            if hit is None:
+                if not final:
+                    return out
+                if self.state in ("args", "key", "value"):   # the text ended in a call: what it has, closed
+                    out += [ToolArgsDelta(self.calls, "}"), ToolCallEnd(self.calls)]
+                    self.calls += 1
+                elif self.raw is not None:                   # a block with no call is text
+                    out.append(Text(self.raw + self.held.text()))
+                self.state = "text"
+                return out
+            before, marker, text = hit
+            if self.state == "calls":
+                if marker == INVOKE:
+                    self.raw = None if self.raw is None else self.raw + before + marker
+                    self._expect("name")
+                else:                                        # the block's end
+                    out += [Text(self.raw + before + marker)] if self.raw is not None else []
+                    self.state = "text"
+            elif self.state == "name":
+                self.function, self.n_args, self.raw = _replaced(before, _UNATTR), 0, None
+                out += [ToolCallStart(self.calls, self.function), ToolArgsDelta(self.calls, "{")]
+                self._expect("args")
+            elif self.state == "key":
+                self.key = _replaced(before, _UNATTR)
+                self._expect("value")
+            elif self.state == "value":
+                sep, pair = ", " if self.n_args else "", [json.dumps(v, ensure_ascii=False) for v in (
+                    self.key, self._value(self.key, before))]
+                out.append(ToolArgsDelta(self.calls, f"{sep}{pair[0]}: {pair[1]}"))
+                self.n_args += 1
+                self._expect("args")
+            elif marker == ATEM_PARAMETER:
+                self._expect("key")
+            else:                                            # </atem:invoke>, or the block's end without it
+                out += [ToolArgsDelta(self.calls, "}"), ToolCallEnd(self.calls)]
+                self.calls += 1
+                if marker == END_INVOKE:
+                    self._expect("calls")
+                else:
+                    self.state = "text"
+
+    @staticmethod
+    def call(tool: dict[str, Any]) -> dict[str, Any]:
+        """The constraint of one call message to `tool`, its header included, as the template writes it."""
+        header = _replaced(tool["function"]["name"], _HEADER)
+        begin = f'{Atem.opener}{header}{MESSAGE}{CALLS}\n{INVOKE}{_replaced(header, _ATTR)}">\n'
+        return _tag(begin, {"type": "any_text", "excludes": [END_INVOKE]}, f"{END_INVOKE}\n{END_CALLS}")
+
+
+REASONING = {"think@1": Think, "muse@1": Muse}
+TOOLS = {"hermes@1": Hermes, "qwen_xml@1": QwenXMLString, "qwen_xml@2": QwenXML, "glm_xml@1": GlmXML,
+         "atem@1": Atem}

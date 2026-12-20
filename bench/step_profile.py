@@ -33,9 +33,9 @@ import tempfile
 import time
 
 import torch
+from backends.holon import config, recorded
 from clock_check import Sampler
 from holon.api import SamplingParams
-from holon.core.cli import engine_config, engine_flags
 from holon.core.engine import Engine
 from holon_plugins.kernels.ggml_cuda import plugin as ggml
 from run import lock_flags, public, read_lock
@@ -277,11 +277,9 @@ def main() -> None:
     if args.llama_crossover:
         from holon_plugins.kernels.ggml_cuda import plugin as ggml
         ggml.CROSSOVER.clear()
-    flags = argparse.ArgumentParser()
-    engine_flags(flags)
     given = (lock_flags(read_lock(args.lock)["engine"], (), args.engine_args) if args.lock
              else shlex.split(args.engine_args))
-    cfg = engine_config(args.model, flags.parse_args(given))
+    cfg = config(args.model, given)                          # (`holon serve`'s host budget unless given)
     cfg = dataclasses.replace(cfg, prefix_cache=False,
                               max_seqs=max([cfg.max_seqs, *args.batches]),
                               max_step_tokens=max([cfg.max_step_tokens, *args.prefill]),
@@ -297,7 +295,7 @@ def main() -> None:
               "lock": public(args.lock, "") if args.lock else None,
               "engine_args": " ".join(public(a, args.model) for a in shlex.split(args.engine_args)),
               "engine": {k: {o: public(str(x), args.model) for o, x in v.items()} if isinstance(v, dict) else v
-                         for k, v in dataclasses.asdict(cfg).items() if k != "model"},
+                         for k, v in recorded(cfg).items()},
               "kv_bytes_per_token": sum(p.unit_bytes / p.tokens_per_unit for p in pools),
               "drafts": cfg.max_draft_tokens > 0, "llama_crossover": args.llama_crossover, "rows": {}}
     sampler = Sampler()

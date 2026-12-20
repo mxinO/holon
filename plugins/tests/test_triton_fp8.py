@@ -34,7 +34,7 @@ pytestmark = [pytest.mark.l0, pytest.mark.skipif(not torch.cuda.is_available(), 
 ROWS = (0, 1, 7, 8, 9, 16, 17, 64, 512, 513, 2049)
 SHAPES = ((384, 256),) + ((6144, 4096), (4096, 4096), (24576, 4096), (4096, 12288))   # Qwen3-8B's, merged
 FP8_DOT = torch.cuda.is_available() and torch.cuda.get_device_capability() >= (8, 9)
-FINITE = torch.tensor([c for c in range(256) if c & 0x7F != 0x7F], dtype=torch.uint8)
+FINITE = torch.tensor([c for c in range(256) if c & 0x7F != 0x7F], dtype=torch.uint8, device="cpu")
 
 
 @pytest.fixture(scope="module")

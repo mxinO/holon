@@ -21,8 +21,8 @@ import threading
 import time
 
 import torch
+from backends.holon import config
 from holon.api import SamplingParams
-from holon.core.cli import engine_config, engine_flags
 from holon.core.engine import Engine
 from run import lock_flags, read_lock
 
@@ -81,11 +81,9 @@ def main() -> None:
     ap.add_argument("--batch", type=int, default=4)
     ap.add_argument("--json")
     args = ap.parse_args()
-    flags = argparse.ArgumentParser()
-    engine_flags(flags)
     given = lock_flags(read_lock(args.lock)["engine"], (), args.engine_args) if args.lock else shlex.split(
         args.engine_args)
-    cfg = engine_config(args.model, flags.parse_args(given))
+    cfg = config(args.model, given)                         # (`holon serve`'s host budget unless given)
     engine = Engine(dataclasses.replace(cfg, max_seqs=max(cfg.max_seqs, args.batch), max_model_len=8192,
                                         prefix_cache=False))
     rng = random.Random(0)

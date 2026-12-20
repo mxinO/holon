@@ -4,7 +4,8 @@ drafter and the next block see) — equal to the ops' oracles composed by hand a
 repeats the inner embedding into n float32 streams; `gr_mix@1` (the model's norm) is the output mixer. With
 `fused_down_inject` (docs/dev/v1-qwen4-35b.md D2, D3, L1) a block's mixers adopt llama.cpp's merged, quantized
 `down_inject` — Q8_0 held as stored (its values and scales, the mix bound with `weight_dtype = "q8_0"`), other types
-dequantized into the model dtype — refuse a quantized tensor of another shape, and mix with it split at `rank`."""
+dequantized into the model dtype — refuse a quantized tensor of another shape, and mix with it split at `rank`. And
+std.blocks' sandwich block (docs/dev/v1-muse-glimmer.md D5), against the ops' oracles composed alike."""
 import numpy as np
 import pytest
 import torch
@@ -45,6 +46,26 @@ def test_gr_block_returns_r_complete():
     x, w_ffn = hc.hc_gr_mix(want, f.norm, f.down, f.up, f.inject, y, w, N, EPS, torch.float32)
     hc.hc_gr_combine(want, block.ffn(x), w_ffn)
     torch.testing.assert_close(out, want, rtol=1e-5, atol=1e-5)
+
+
+@torch.no_grad()
+def test_a_sandwich_block_norms_each_half_before_its_residual_add():
+    from holon_std.ops import reference as ops
+
+    ctx = _ctx()
+    norms, post = Ref("std.ops.rmsnorm@1", eps=1e-5, offset=1.0), Ref("std.ops.rmsnorm@1", eps=1e-8, offset=1.0)
+    block = ctx.unit(Ref("std.blocks.sandwich@1", norms=norms, post_norms=post), layer=0, hidden=H,
+                     mixer=Ref("toy.running_sum@1"), ffn=Ref("std.ffn.swiglu@1", inter=32),
+                     norm=Ref("std.ops.rmsnorm@1", eps=EPS))            # the model's final norm: not the block's
+    _fill(block, 12)
+    ids = torch.randint(0, 128, (T,), generator=torch.Generator().manual_seed(13))
+    step = StepContext.whole_sequences([ids.tolist()], "cpu")
+    h = torch.randn(T, H, generator=torch.Generator().manual_seed(14))
+    a = ops.rmsnorm(block.mixer(ops.rmsnorm(h, block.input_norm.weight, 1e-5, 1.0), step),
+                    block.post_mixer_norm.weight, 1e-8, 1.0)
+    y = block.ffn(ops.rmsnorm(h + a, block.pre_ffn_norm.weight, 1e-5, 1.0))
+    want = h + a + ops.rmsnorm(y, block.post_ffn_norm.weight, 1e-8, 1.0)
+    torch.testing.assert_close(block(h.clone(), step), want, rtol=1e-5, atol=1e-5)
 
 
 def _blocks(qtype: str, rows: int, cols: int, seed: int) -> np.ndarray:
@@ -113,7 +134,9 @@ def test_expand_and_the_output_mixer():
 @torch.no_grad()
 def test_qsa_sparse_path_selecting_every_block_is_the_dense_attention():
     """`std.mixers.qsa@1` in a model-only build: with a budget above every sequence, the sparse path (pages made for
-    the call, index, select, attend with the output gate) selects every block, so it equals gqa's dense attention."""
+    the call, index, select, attend with the output gate) selects every block, so it equals gqa's dense attention.
+    It reads gqa's KV by the name "kv" and builds gqa with no gate projection or q / k row order: another `state`,
+    `gate_proj` or `qk_rows` is refused (docs/dev/v1-muse-glimmer.md D2)."""
     ctx = _ctx()
     norm = Ref("std.ops.rmsnorm@1", eps=EPS, offset=1.0)
     qsa = ctx.unit(Ref("std.mixers.qsa@1", heads=4, kv_heads=2, head_dim=64, qk_norm=norm, output_gate="sigmoid",
@@ -126,6 +149,9 @@ def test_qsa_sparse_path_selecting_every_block_is_the_dense_attention():
     dense = qsa(x, step)
     qsa.limit = 0                                             # every step sparse
     torch.testing.assert_close(qsa(x, step), dense, rtol=1e-5, atol=1e-5)
+    for key, value in (("state", "kv_full"), ("gate_proj", True), ("qk_rows", "interleaved")):
+        with pytest.raises(ValueError, match=rf"std.mixers.qsa: its attention's {key} is .*, not {value!r}"):
+            type(qsa).state_specs({key: value}, (0,), ctx)
 
 
 @torch.no_grad()

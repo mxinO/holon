@@ -33,9 +33,9 @@ are untested.
 
 Architectures: Qwen3 (`models.qwen3`), Qwen3-MoE (`models.qwen3_moe`), the Qwen3.5 hybrid (`models.qwen3_5`, which
 also serves Qwen3.8), Qwen3.8-Flash-Next and Qwen4-35B-A3B (`models.qwen4_exp`, GGUF, text only, with their MTP
-heads) and GLM-5.3-Flash (`models.glm5_next`, GGUF, text only, its MTP head unused), from HF safetensors directories
-or GGUF files. The recommended file per card and its lock
-(`holon models` lists them for the card it runs on):
+heads), GLM-5.3-Flash (`models.glm5_next`, GGUF, text only, its MTP head unused) and Muse Glimmer 1.5
+(`models.muse_glimmer`, GGUF, text only), from HF safetensors directories or GGUF files. The recommended file per
+card and its lock (`holon models` lists them for the card it runs on):
 
 | model file (hub repository) | RTX 5080 | RTX 4090 | RTX 5090 | RTX 3090 |
 |---|---|---|---|---|
@@ -54,15 +54,16 @@ or GGUF files. The recommended file per card and its lock
 | Qwen3.8-Flash-Next GSQ-RCO IQ3_S (`ISTA-DASLab/Qwen3.8-Flash-Next-GSQ-RCO-GGUF`) | borrowed, unverified | borrowed, unverified | this card's lock, offload, MTP | borrowed, unverified |
 | GLM-5.3-Flash Maya-S-v2 IQ2_XXS (`peasantsmith/GLM-5.3-Flash-Maya-GGUF`) | this card's lock, offload | borrowed, unverified | this card's lock, offload | borrowed, unverified |
 | Qwen4-35B-A3B UD-Q4_K_XL (`unsloth/Qwen4-35B-A3B-GGUF`) | this card's lock, offload, MTP, KV tier | this card's lock, offload, MTP, KV tier | this card's lock, MTP, KV tier | this card's lock, offload, MTP, KV tier |
+| Muse Glimmer 1.5 30B UD-Q4_K_XL (`unsloth/Muse-Glimmer-1.5-30B-GGUF`) | does not fit (14.6 GiB) | this card's lock | this card's lock | this card's lock |
 
 **This card's lock**: written and verified on this card (L2 against the judge's floor, the snapshot trace identical
 over three runs), in the release environment (`docs/dev/release.md` §16, §19) or at a later milestone's close
 (`docs/dev/v1-offload.md` "Step 8, part 2", `docs/dev/v1-kv-tiers.md` "Close (2026-10-20)",
 `docs/dev/v1-flash-next.md` §22.7, `docs/dev/v1-glm.md` §13). GLM-5.3-Flash's locks are judged by L2 in its
 reference form (bf16 references recorded on an RTX PRO 6000, with budgets fixed before their runs; `docs/dev/v1-glm.md`
-D15a), as are Qwen4-35B-A3B's (`docs/dev/v1-qwen4-35b.md` §12, `docs/dev/v1-qwen4-agents.md` §9). Every lock
-but Qwen3.8-Flash-Next's selects the grammar processor. The Qwen3.8-27B locks serve a context of 49,152 tokens
-(40,960 on the RTX 5080) without speculation (Known limitations).
+D15a), as are Qwen4-35B-A3B's (`docs/dev/v1-qwen4-35b.md` §12, `docs/dev/v1-qwen4-agents.md` §9) and Muse Glimmer
+1.5's (`docs/dev/v1-muse-glimmer.md` §1). Every lock but Qwen3.8-Flash-Next's selects the grammar processor. The
+Qwen3.8-27B locks serve a context of 49,152 tokens (40,960 on the RTX 5080) without speculation (Known limitations).
 
 **Host RAM.** Start every lock with `holon serve <model>` alone: what a lock keeps in pinned host RAM is pinned from
 what the host has, never from a number you set ([docs/dev/v1-auto-config.md](docs/dev/v1-auto-config.md)). At its
@@ -672,11 +673,12 @@ outside the HF cache is hashed once to find its lock; the hash is remembered in 
   unconstrained, or at `max_tokens` on a lock with two or more sequences, is not delayed by this path (like any
   token, its last chunk can still wait behind another request's prompt step that starts while it runs).
 - **Context.** The Qwen3.8-27B locks serve 49,152 tokens (40,960 on the RTX 5080); Qwen4-35B-A3B's 262,144 on every
-  card; Qwen3.8-Flash-Next's, the RTX 5080's Qwen3-30B-A3B offload lock and GLM-5.3-Flash's 33,792; the other 8B and 30B
-  locks 8,192 or 16,384 (`holon models` and the lock files show each); without a lock, min(the model's trained context,
-  32768). `holon serve <model> --max-model-len N` changes it, and a context that does not fit the card's memory is
-  clamped to what does (logged). Qwen3.8-Flash-Next's KV stays in VRAM at its locks' context; Qwen4-35B-A3B's streams
-  through host RAM on the RTX 5080, RTX 4090 and RTX 3090.
+  card; Muse Glimmer 1.5's 262,144 on the RTX 5090 and RTX 3090 and 131,072 on the RTX 4090 (tuned on an ECC-on card;
+  262,144 on an ECC-off card is a follow-up); Qwen3.8-Flash-Next's, the RTX 5080's Qwen3-30B-A3B offload lock and
+  GLM-5.3-Flash's 33,792; the other 8B and 30B locks 8,192 or 16,384 (`holon models` and the lock files show each);
+  without a lock, min(the model's trained context, 32768). `holon serve <model> --max-model-len N` changes it, and a
+  context that does not fit the card's memory is clamped to what does (logged). Qwen3.8-Flash-Next's KV stays in VRAM
+  at its locks' context; Qwen4-35B-A3B's streams through host RAM on the RTX 5080, RTX 4090 and RTX 3090.
 - **Speculation is off in every lock but Qwen3.8-Flash-Next's and Qwen4-35B-A3B's** (which draft with MTP:
   Performance); GLM-5.3-Flash's MTP head is not used. On the Qwen3.8-27B, MTP gave 11–45% lower TPOT on a sampled
   Claude-Code-shaped trace, but a speculating stream's longest pauses (p95 per-request maximum gap) grew 1.1–3.1×,
@@ -712,7 +714,8 @@ outside the HF cache is hashed once to find its lock; the hash is remembered in 
   `max_tokens`.
 - **GLM-5.3-Flash's mode (ii) is not a lock:** its share of RAM is sized at start, measured on one RTX 5090 from 48 to
   88 GiB (`docs/dev/v1-glm-ram.md` §10). At 64 GiB its decode is below Project Maya's at 4K and 32K (Performance).
-- DFlash2 speculation is an opt-in, in no lock ([docs/dev/m04-spec.md](docs/dev/m04-spec.md)).
+- DFlash2 speculation is an opt-in, in no lock ([docs/dev/m04-spec.md](docs/dev/m04-spec.md)); Muse Glimmer 1.5's
+  drafter is not yet measured for its locks (`docs/dev/v1-muse-glimmer.md` §9).
 - Stop the server before a `git pull`: the install is editable, so a supervisor restart would import the new code.
 
 ## Performance

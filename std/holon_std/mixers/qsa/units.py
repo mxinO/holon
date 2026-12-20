@@ -157,7 +157,15 @@ class MirrorPlanner(IndexPlanner):
             meta.join = self.mirror.refill(meta.refill)
 
 
+# gqa's knobs QSA's attention keeps at their defaults: it reads gqa's KV by its spec's name, "kv", and builds gqa
+# without a gate projection or llama.cpp's q / k row order. Another value is refused, not dropped.
+FIXED = {"state": "kv", "gate_proj": False, "qk_rows": "hf"}
+
+
 def _gqa(params: dict, mirror: bool = False) -> Ref:
+    for k, default in FIXED.items():
+        if params.get(k, default) != default:
+            raise ValueError(f"std.mixers.qsa: its attention's {k} is {default!r}, not {params[k]!r}")
     keys = ("heads", "kv_heads", "head_dim", "rope", "qk_norm", "output_gate", "causal", "window")
     return Ref(GQA, **{k: params[k] for k in keys if k in params}, **({"mirror": True} if mirror else {}))
 

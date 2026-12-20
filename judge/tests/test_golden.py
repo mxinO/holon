@@ -51,6 +51,23 @@ def test_hub_cache_snapshot_provenance(tmp_path):
     assert meta["weight_sha256"] == {"model.safetensors": blob}
 
 
+def test_the_streamed_driver_holds_an_archs_f32_layer_parameter(tiny_checkpoint, tiny_prompts, monkeypatch):
+    from holon_judge import archs
+    from safetensors.torch import load_file
+
+    kept = "model.layers.1.mlp.down_proj.weight"
+    monkeypatch.setattr(archs, "kept_f32", lambda model: {kept})
+    state, seen = load_file(tiny_checkpoint / "model.safetensors"), {}
+
+    def prepare(module: torch.nn.Module, prefix: str) -> None:        # each loaded part's dtypes, then all bf16
+        seen.update({prefix + n: p.dtype for n, p in module.named_parameters()})
+        module.to(torch.bfloat16)
+
+    golden._streamed(golden._skeleton(tiny_checkpoint), lambda select: {n: t for n, t in state.items() if select(n)},
+                     "model.layers.", tiny_prompts, 20, torch.bfloat16, "cpu", False, prepare)
+    assert seen.pop(kept) == torch.float32 and set(seen.values()) == {torch.bfloat16}
+
+
 def test_save_load_round_trip_and_self_compare(recording, tmp_path):
     recording.save(tmp_path / "g.safetensors")
     back = Recording.load(tmp_path / "g.safetensors")

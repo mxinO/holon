@@ -1,12 +1,15 @@
 """The HTTP frontend (docs/dev/m05-grammar.md D7): its three dialects over a scripted fake engine and a byte-level toy
 tokenizer (CPU only, no model); the format parsers and constraint builders model-free (constraints checked and
-compiled by grammar.xgrammar); the Qwen bundles' formats with the real templates; round trips on a tiny Qwen3 (CPU)
-and on Qwen3-0.6B (GPU)."""
+compiled by grammar.xgrammar); the Qwen bundles' formats with the real templates; Muse Glimmer's turns in every
+dialect and round trips over its real tokenizer and template; round trips on a tiny Qwen3 (CPU) and on Qwen3-0.6B
+(GPU)."""
 import asyncio
 import dataclasses
 import json
 import pathlib
 import random
+import re
+import types
 
 import holon_plugins.frontends.http as http_frontend
 import pytest
@@ -14,22 +17,24 @@ from fastapi.testclient import TestClient
 from holon.api import Logprobs, Manifest, Reasoning, SamplingParams, Text, TokenDelta, ToolArgsDelta, ToolCallStart
 from holon_plugins.frontends.http.app import build_app
 from holon_plugins.frontends.http.detok import Detokenizer
-from holon_plugins.frontends.http.formats import TOOLS, Think
+from holon_plugins.frontends.http.formats import TOOLS, Muse, Think
 from holon_plugins.frontends.http.pipeline import KEY, Chat, Conversation, Parse
 from holon_plugins.frontends.http.web import BadRequest
 
 EOS, STOP = 256, 257                       # ids past the 256 byte tokens
-SPECIAL = {EOS: "<|eos|>", STOP: "<|stop|>"}
+SPECIAL = {EOS: "<|eos|>", STOP: "<|stop|>", 258: "<|start|>", 259: "<|message|>", 260: "<|eom|>"}   # + Muse's
 OUTPUTS = ["Hello, wörld! 你好 🙂", "Second answer"]   # sequence i of a request generates OUTPUTS[i], then EOS
 
 
 class ByteTokenizer:
-    """One token per UTF-8 byte, so every multi-byte character is split across tokens."""
+    """One token per UTF-8 byte, so every multi-byte character is split across tokens; a `SPECIAL` one token."""
 
     eos_token_ids = frozenset({EOS})
+    ids = {s: i for i, s in SPECIAL.items()}
 
     def encode(self, text: str) -> list[int]:
-        return list(text.encode())
+        parts = re.split("(" + "|".join(map(re.escape, self.ids)) + ")", text)
+        return [t for part in parts for t in ([self.ids[part]] if part in self.ids else part.encode())]
 
     def decode(self, ids: list[int]) -> str:
         out, run = [], bytearray()
@@ -102,9 +107,9 @@ class FakeEngine:
             await asyncio.sleep(0)
 
     @staticmethod
-    def _script(text, p):
+    def _script(text, p):                 # `text`, or token ids
         out = []
-        for t in [*text.encode(), EOS]:
+        for t in [*(text.encode() if isinstance(text, str) else text), EOS]:
             reason = "stop" if t == EOS or t in p.stop_token_ids else None
             if not reason and p.max_tokens is not None and len(out) + 1 >= p.max_tokens:
                 reason = "length"
@@ -281,7 +286,8 @@ def test_chat(http, bundle):
     assert body["object"] == "chat.completion"
     assert body["choices"][0]["message"] == {"role": "assistant", "content": OUTPUTS[0]}
     assert body["choices"][0]["finish_reason"] == "stop"
-    assert bundle.rendered == [([{"role": "user", "content": "Hi"}], tools, {"enable_thinking": False})]
+    assert bundle.rendered[-1] == ([{"role": "user", "content": "Hi"}], tools, {"enable_thinking": False})   # after
+    # the template's effort probes (`Efforts`: thinking off, read once)
     assert body["usage"]["prompt_tokens"] == len("<user>Hi<assistant>")
 
 
@@ -303,7 +309,8 @@ def test_developer_messages_are_system_messages(http, bundle):
 
 
 class EffortBundle(Bundle):
-    """A template with effort levels, as Qwen3.8's: it refuses any other level and writes the one it gets."""
+    """A template with effort levels and no off switch, as Muse Glimmer's: it refuses any other level and writes the
+    one it gets."""
 
     def render_chat(self, messages, tools=None, add_generation_prompt=True, **kw):
         if kw.get("reasoning_effort", "xhigh") not in ("low", "medium", "xhigh"):
@@ -312,11 +319,21 @@ class EffortBundle(Bundle):
         return [*ids, *self.tokenizer.encode(kw.get("reasoning_effort", ""))]
 
 
-@pytest.mark.parametrize("bundle_type", [EffortBundle, Bundle])
+class SwitchBundle(EffortBundle):
+    """Levels and an off switch, as Qwen3.8's."""
+
+    def render_chat(self, messages, tools=None, add_generation_prompt=True, **kw):
+        ids = super().render_chat(messages, tools, add_generation_prompt, **kw)
+        return ids + self.tokenizer.encode("/no_think" if kw.get("enable_thinking") is False else "")
+
+
+@pytest.mark.parametrize("bundle_type", [EffortBundle, SwitchBundle, Bundle])
 def test_reasoning_effort_reaches_the_template(bundle_type):
     """Each dialect's effort field sets the template's level: a level the template takes as it is, another one of
     the clients' scale as the nearest it takes (`minimal` the lowest), anything else a 400 naming the levels; none
-    keeps the template's default, and `chat_template_kwargs` wins. A template without levels ignores the scale."""
+    keeps the template's default, and `chat_template_kwargs` wins. A template without levels ignores the scale. No
+    reasoning — OpenAI's `none`, Anthropic's `disabled`, `enable_thinking: false` — turns thinking off, and where the
+    template has levels but no off switch asks for the lowest level too, unless an effort is given (D7)."""
     bundle = bundle_type()
     http = TestClient(build_app(FakeEngine(max_prompt=4096), bundle))
     user = [{"role": "user", "content": "Hi"}]
@@ -325,18 +342,27 @@ def test_reasoning_effort_reaches_the_template(bundle_type):
         r = http.post("/v1/chat/completions", json={"messages": user} | fields)
         return r.status_code, bundle.rendered[-1][2] if r.status_code == 200 else r.json()["error"]["message"]
 
-    levels = bundle_type is EffortBundle
+    def messages(**fields):
+        assert http.post("/v1/messages", json={"max_tokens": 8, "messages": user} | fields).status_code == 200
+        return bundle.rendered[-1][2]
+
+    levels = bundle_type is not Bundle
     assert chat() == (200, {})
     for asked, level in (("medium", "medium"), ("minimal", "low"), ("high", "xhigh"), ("max", "xhigh")):
         assert chat(reasoning_effort=asked) == (200, {"reasoning_effort": level} if levels else {})
     assert chat(reasoning_effort="high", chat_template_kwargs={"reasoning_effort": "low"}) == (
         200, {"reasoning_effort": "low"})
-    assert chat(reasoning_effort="none") == (200, {"enable_thinking": False})        # OpenAI's no reasoning
+    off = {"enable_thinking": False} | ({"reasoning_effort": "low"} if bundle_type is EffortBundle else {})
+    assert chat(reasoning_effort="none") == chat(chat_template_kwargs={"enable_thinking": False}) == (200, off)
+    assert messages(thinking={"type": "disabled"}) == off
+    assert chat(reasoning_effort="none", chat_template_kwargs={"reasoning_effort": "medium"}) == (
+        200, {"enable_thinking": False, "reasoning_effort": "medium"})                # an effort given wins
+    assert messages(thinking={"type": "disabled"}, output_config={"effort": "high"}) == {
+        "enable_thinking": False} | ({"reasoning_effort": "xhigh"} if levels else {})
     status, message = chat(reasoning_effort="banana")
     assert status == 400 and "minimal, low, medium, high, xhigh, max" in message
     assert ("takes low, medium, xhigh" in message) == levels
-    r = http.post("/v1/messages", json={"max_tokens": 8, "messages": user, "output_config": {"effort": "high"}})
-    assert r.status_code == 200 and bundle.rendered[-1][2] == ({"reasoning_effort": "xhigh"} if levels else {})
+    assert messages(output_config={"effort": "high"}) == ({"reasoning_effort": "xhigh"} if levels else {})
     r = http.post("/v1/responses", json={"input": "Hi", "reasoning": {"effort": "low"}})
     assert r.status_code == 200 and bundle.rendered[-1][2] == ({"reasoning_effort": "low"} if levels else {})
 
@@ -606,6 +632,24 @@ GLM_CALL = "<tool_call>get_weather<arg_key>city</arg_key><arg_value>Paris</arg_v
 GLM_TYPED = "<tool_call>f" + "".join(f"<arg_key>{k}</arg_key><arg_value>{v}</arg_value>" for k, v in [
     ("s", "007"), ("n", "3"), ("b", "true"), ("t", "true"), ("u", "true"), ("z", "null"), ("l", "[1, 2]"),
     ("m", "line 1\nline 2"), ("o", "5")]) + "</tool_call>"
+MUSE = "<|start|>assistant"                           # Muse Glimmer's generation prompt (v1-muse-glimmer.md D6)
+
+
+def _turn(*messages):
+    """A Muse turn as the model writes it after its generation prompt: messages (recipient, body)."""
+    return "<|eom|><|start|>assistant".join(f" to={to}<|message|>{body}" for to, body in messages)
+
+
+def _atem(name, **args):
+    return f'<atem:function_calls>\n<atem:invoke name="{name}">\n' + "".join(
+        f'<atem:parameter name="{k}">{v}</atem:parameter>\n' for k, v in args.items()) + \
+        "</atem:invoke>\n</atem:function_calls>"
+
+
+TO_PARIS, TO_ROME = (("get_weather", _atem("get_weather", city=c, days=d)) for c, d in (("Paris", 3), ("Rome", 2)))
+MUSE_CALLS = _turn(("self", "Need the weather."), ("commentary", "Checking."), TO_PARIS, TO_ROME)
+MUSE_CALLED = [("reasoning", "Need the weather."), ("text", "Checking."),
+               *(("call", "get_weather", {"city": c, "days": d}) for c, d in (("Paris", 3), ("Rome", 2)))]
 
 PARSES = {   # format, prompt tail, tools, output -> the answer: (kind, text) and ("call", name, arguments)
     "hermes, the model opens its reasoning": (
@@ -651,6 +695,32 @@ PARSES = {   # format, prompt tail, tools, output -> the answer: (kind, text) an
     "glm, cut inside a value": (
         "glm_xml@1", CLOSED, [WEATHER], "<tool_call>get_weather<arg_key>days</arg_key><arg_value>2</arg_value>"
                                        "<arg_key>city</arg_key><arg_value>Par", [("call", "get_weather", {"days": 2})]),
+    "muse, reasoning, commentary and two call messages": ("atem@1", MUSE, [WEATHER], MUSE_CALLS, MUSE_CALLED),
+    "muse, consecutive messages of a channel joined by a blank line": (
+        "atem@1", MUSE, [WEATHER], _turn(("self", "Hm."), ("self", "Yes."), ("commentary", "A"), ("user", "B")),
+        [("reasoning", "Hm.\n\nYes."), ("text", "A\n\nB")]),
+    "atem, values as its template writes them (tojson, strings raw)": (
+        "atem@1", MUSE, [TYPED], _turn(("f", _atem("f", s="007", n=3, b="true", t="true", u="true", z="null",
+                                                   l="[1, 2]", m="line 1\nline 2", o=5))),
+        [("call", "f", {**TYPED_ARGS, "b": True, "u": True, "z": None})]),
+    "muse, escaped spellings: a client's < |eom|>, attribute names": (
+        "atem@1", MUSE, [WEATHER], _turn(("commentary", "Say < |eom|>."), ("a&b", _atem("a&amp;b", **{"k&quot;": 1}))),
+        [("text", "Say < |eom|>."), ("call", "a&b", {'k"': 1})]),
+    "muse, cut inside a call's value": (
+        "atem@1", MUSE, [WEATHER], _turn(("get_weather", _atem("get_weather", days=2)[:-37] +
+                                          '<atem:parameter name="city">Par')), [("call", "get_weather", {"days": 2})]),
+    "muse, a call its message's end cuts is closed before the next message": (
+        "atem@1", MUSE, [WEATHER], _turn(("get_weather", _atem("get_weather", days=2)[:-37] +
+                                          '<atem:parameter name="city">Par'), ("commentary", "Oops.")),
+        [("call", "get_weather", {"days": 2}), ("text", "Oops.")]),
+    "muse, a header cut by the end is dropped": (
+        "atem@1", MUSE, [WEATHER], _turn(("self", "Hm.")) + "<|eom|><|start|>assistant to=us", [("reasoning", "Hm.")]),
+    "muse, text to the user is never a call, whatever it quotes": (
+        "atem@1", MUSE, [WEATHER], _turn(("commentary", "Write <atem:function_calls> now."), TO_PARIS,
+                                         ("user", f"Use {_atem('x', k=1)} to call.")),
+        [("text", "Write <atem:function_calls> now."), MUSE_CALLED[2], ("text", f"Use {_atem('x', k=1)} to call.")]),
+    "muse, text with no header is the answer": (
+        "atem@1", MUSE, [WEATHER], "Hello: no header here.", [("text", "Hello: no header here.")]),
 }
 
 
@@ -678,7 +748,7 @@ def _answer(events):
 
 
 def _parse(fmt, tail, tools, text, cuts):
-    parser = Parse(Think(tail, ("<tool_call>",)), TOOLS[fmt](tools))
+    parser = Parse(Muse(tail) if fmt == "atem@1" else Think(tail, ("<tool_call>",)), TOOLS[fmt](tools))
     pieces = [text[a:b] for a, b in zip([0, *cuts], [*cuts, len(text)], strict=True)]
     return _coalesced([e for i, piece in enumerate(pieces) for e in parser.feed(piece, i == len(pieces) - 1)])
 
@@ -729,6 +799,22 @@ CONSTRAINED = {  # format, prompt tail, conversation fields -> (admitted outputs
     "json_object, thinking off": (
         "qwen_xml@2", CLOSED, {"response_format": {"type": "json_object"}}, [('{"a": [1, {"b": null}]}', 0)],
         ["[1]", '"a"', "hm</think>{}"]),
+    "atem named: the header names the tool": (
+        "atem@1", MUSE, {"tools": [WEATHER], "tool_choice": {"name": "get_weather"}},
+        [(_turn(TO_PARIS), 1), (_turn(("self", "hm"), ("commentary", "Checking."), TO_PARIS), 1)],
+        [_turn(("search", TO_PARIS[1])), _turn(("user", "sunny")), _turn(TO_PARIS, TO_ROME)]),
+    "atem required, parallel call messages": (
+        "atem@1", MUSE, {"tools": [WEATHER], "tool_choice": "required"},
+        [(_turn(("self", "hm"), TO_PARIS, TO_ROME), 2)],
+        [_turn(("self", "hm"), ("user", "sunny")), _turn(("commentary", "hm"))]),
+    "atem auto with a strict tool, one call at most: an answer or a call": (
+        "atem@1", MUSE, {"tools": [STRICT], "parallel_tool_calls": False},
+        [(_turn(("self", "hm"), ("user", "It is sunny.")), 0), (_turn(TO_PARIS), 1)],
+        [_turn(("user", "sunny"), TO_PARIS), _turn(TO_PARIS, TO_ROME)]),
+    "muse json_schema: the answer's message": (
+        "atem@1", MUSE, {"response_format": {"type": "json_schema", "schema": PARIS, "strict": True}},
+        [(_turn(("self", "hm"), ("user", '{"city": "Paris"}')), 0)],
+        ['{"city": "Paris"}', _turn(("user", '{"city": 1}'))]),
 }
 
 
@@ -738,7 +824,8 @@ def test_constraints_compile_and_admit_what_parses(case):
     from xgrammar.testing import _is_grammar_accept_string as admits
 
     fmt, tail, fields, admitted, refused = CONSTRAINED[case]
-    chat = Chat(Bundle(fmt, "think@1", tail), Conversation([{"role": "user", "content": "Weather?"}], **fields))
+    chat = Chat(Bundle(fmt, "muse@1" if fmt == "atem@1" else "think@1", tail),
+                Conversation([{"role": "user", "content": "Weather?"}], **fields))
     check.check(chat.constraint)
     grammar = check.grammar(chat.constraint)
     for text, calls in admitted:
@@ -772,9 +859,9 @@ def test_unconstrained_and_refused_choices(fields, error):
 REASONED_CALL = f"Checking.\n{XML_CALL}"                 # an answer of a model whose prompt opened its reasoning
 
 
-def _app(outputs, fail_after=None, tool_format="qwen_xml@2", tail="<think>\n", pause=0.0):
+def _app(outputs, fail_after=None, tool_format="qwen_xml@2", tail="<think>\n", pause=0.0, reasoning="think@1"):
     engine = FakeEngine(max_prompt=4096, outputs=outputs, fail_after=fail_after, pause=pause)
-    bundle = Bundle(tool_format, "think@1", tail)
+    bundle = Bundle(tool_format, reasoning, tail)
     return TestClient(build_app(engine, bundle)), engine, bundle
 
 
@@ -791,6 +878,40 @@ def _without_ids(value):
     if isinstance(value, dict):
         return {k: _without_ids(v) for k, v in value.items() if k not in ("id", "call_id")}
     return [_without_ids(v) for v in value] if isinstance(value, list) else value
+
+
+def _chat_message(chunks):
+    """The message a chat stream's choice chunks add up to."""
+    message = {"role": "assistant", "content": None}
+    for d in (c["delta"] for c in chunks):
+        for key in ("content", "reasoning_content"):
+            if d.get(key):
+                message[key] = (message.get(key) or "") + d[key]
+        for t in d.get("tool_calls", []):
+            if "id" in t:
+                message.setdefault("tool_calls", []).append(
+                    {"id": t["id"], "type": t["type"], "function": dict(t["function"])})
+            else:
+                message["tool_calls"][t["index"]]["function"]["arguments"] += t["function"]["arguments"]
+    return message
+
+
+def _anthropic_content(events):
+    """The content blocks an Anthropic stream's events add up to."""
+    blocks: dict[int, dict] = {}
+    for event, data in events:
+        if event == "content_block_start":
+            blocks[data["index"]] = dict(data["content_block"]) | {"json": ""}
+        elif event == "content_block_delta":
+            b, delta = blocks[data["index"]], data["delta"]
+            key = {"thinking_delta": "thinking", "text_delta": "text", "input_json_delta": "json",
+                   "signature_delta": "signature"}[delta["type"]]
+            b[key] += delta["partial_json" if key == "json" else key]
+        elif event == "content_block_stop":
+            b = blocks[data["index"]]
+            b |= {"input": json.loads(b["json"])} if b["type"] == "tool_use" else {}
+            del b["json"]
+    return [blocks[i] for i in sorted(blocks)]
 
 
 def test_chat_tool_calls_streamed_as_whole():
@@ -811,15 +932,41 @@ def test_chat_tool_calls_streamed_as_whole():
         "stream": True, "stream_options": {"include_usage": True}}))
     assert events.pop()["usage"]["completion_tokens_details"] == {"reasoning_tokens": reasoned}
     chunks = [e["choices"][0] for e in events]
-    message = {"role": "assistant", "content": None, "reasoning_content": "", "tool_calls": []}
-    for d in (c["delta"] for c in chunks):
-        message["reasoning_content"] += d.get("reasoning_content", "")
-        for t in d.get("tool_calls", []):
-            if "id" in t:
-                message["tool_calls"].append({"id": t["id"], "type": t["type"], "function": dict(t["function"])})
-            else:
-                message["tool_calls"][t["index"]]["function"]["arguments"] += t["function"]["arguments"]
-    assert _without_ids(message) == _without_ids(choice["message"]) and chunks[-1]["finish_reason"] == "tool_calls"
+    assert _without_ids(_chat_message(chunks)) == _without_ids(choice["message"])
+    assert chunks[-1]["finish_reason"] == "tool_calls"
+
+
+CHAT_RUNS = {  # reasoning and tool format, prompt tail, output -> chat's (reasoning_content, content), its calls
+    "think, reasoning then text": ("think@1", "qwen_xml@2", OPEN, "Hm.\n</think>\n\nSunny.", ("Hm.", "Sunny."), 0),
+    "think, reasoning then text and a call": (
+        "think@1", "qwen_xml@2", OPEN, f"Hm.\n</think>\n\nCalling.\n\n{XML_CALL}\n", ("Hm.", "Calling."), 1),
+    "hermes, text, a call, text: glued as ever": (
+        "think@1", "hermes@1", CLOSED, f"Let me check.\n{HERMES_CALL}\nDone.", (None, "Let me check.Done."), 1),
+    "xml, text, a call, text: glued as ever": (
+        "think@1", "qwen_xml@2", CLOSED, f"Let me check.\n{XML_CALL}\nDone.", (None, "Let me check.Done."), 1),
+    "glm, reasoning, text, a call, text: glued as ever": (
+        "think@1", "glm_xml@1", GLM_OPEN, f"Hm.</think>Let me check.{GLM_CALL}Done.", ("Hm.", "Let me check.Done."), 1),
+    "muse, a channel's messages another's separate: a blank line (joiner)": (
+        "muse@1", "atem@1", MUSE, _turn(("self", "Plan A."), ("commentary", "Checking."), ("self", "Plan B."),
+                                        TO_PARIS, ("commentary", "Sent."), TO_ROME),
+        ("Plan A.\n\nPlan B.", "Checking.\n\nSent."), 2),
+}
+
+
+@pytest.mark.parametrize("case", CHAT_RUNS)
+def test_chat_joins_a_kinds_runs_by_the_formats_joiner(case):
+    """Chat completions have one field per kind: a kind's runs that another kind's separate are joined by the
+    reasoning format's `joiner` (muse@1's blank line; nothing for think@1, so the shipped formats' answers stay as
+    they were), streamed or not."""
+    reasoning, tool_format, tail, output, fields, calls = CHAT_RUNS[case]
+    http, _, _ = _app([output], tool_format=tool_format, tail=tail, reasoning=reasoning)
+    body = {"messages": [{"role": "user", "content": "Weather?"}], "tools": [WEATHER]}
+    message = http.post("/v1/chat/completions", json=body).json()["choices"][0]["message"]
+    assert (message.get("reasoning_content"), message["content"]) == fields
+    assert len(message.get("tool_calls", [])) == calls
+    streamed = _chat_message([e["choices"][0] for e in _events(http.post("/v1/chat/completions", json=body | {
+        "stream": True})) if e["choices"]])
+    assert _without_ids(streamed) == _without_ids(message)
 
 
 @pytest.mark.parametrize("fields, constraint", [
@@ -913,7 +1060,7 @@ ANTHROPIC = {
 def test_anthropic_request_as_a_conversation():
     http, engine, bundle = _app([XML_CALL], tail=CLOSED)
     assert http.post("/v1/messages", json=ANTHROPIC).status_code == 200
-    messages, tools, kwargs = bundle.rendered[0]
+    messages, tools, kwargs = bundle.rendered[-1]                         # after `Efforts`' probes (thinking off)
     assert messages == [
         {"role": "system", "content": "You are terse.\nUse tools."},      # the billing header dropped
         {"role": "user", "content": "Weather in Paris?"},
@@ -947,20 +1094,7 @@ def test_anthropic_answer_streamed_as_whole():
     events = _sse(http.post("/v1/messages", json=body | {"stream": True}))
     assert [e for e, _ in events[:1] + events[-2:]] == ["message_start", "message_delta", "message_stop"]
     assert events[-2][1]["delta"]["stop_reason"] == "tool_use"
-    blocks: dict[int, dict] = {}
-    for event, data in events:
-        if event == "content_block_start":
-            blocks[data["index"]] = dict(data["content_block"]) | {"json": ""}
-        elif event == "content_block_delta":
-            b, delta = blocks[data["index"]], data["delta"]
-            key = {"thinking_delta": "thinking", "text_delta": "text", "input_json_delta": "json",
-                   "signature_delta": "signature"}[delta["type"]]
-            b[key] += delta["partial_json" if key == "json" else key]
-        elif event == "content_block_stop":
-            b = blocks[data["index"]]
-            b |= {"input": json.loads(b["json"])} if b["type"] == "tool_use" else {}
-            del b["json"]
-    assert _without_ids([blocks[i] for i in sorted(blocks)]) == _without_ids(message["content"])
+    assert _without_ids(_anthropic_content(events)) == _without_ids(message["content"])
 
 
 # -- OpenAI Responses --------------------------------------------------------------------------------------------------
@@ -996,7 +1130,142 @@ def test_responses_input_items_and_answer_streamed_as_whole():
     assert http.post("/v1/responses", json={"input": "Hi", "store": True}).status_code == 400
 
 
-# -- the Qwen bundles' formats, read off their templates ------------------------------------------------------------
+# -- Muse Glimmer (docs/dev/v1-muse-glimmer.md D6, D7; acceptance 7 at unit level) ------------------------------------
+
+MUSE_FIELDS = {   # dialect -> its tools and output limit
+    "chat": {"tools": [WEATHER], "max_tokens": 1000},
+    "messages": {"tools": [{"name": "get_weather", "input_schema": WEATHER["function"]["parameters"]}],
+                 "max_tokens": 1000},
+    "responses": {"tools": [{"type": "function", **WEATHER["function"]}], "max_output_tokens": 1000}}
+MUSE_ANSWER = _turn(("self", "Both known."), ("user", "Paris 18C, Rome 24C."))
+
+
+def _turn_of(dialect, answer):
+    """A non-streamed answer's parts in order: ("reasoning" | "text", text) and ("call", name, arguments)."""
+    if dialect == "chat":
+        m = answer["choices"][0]["message"]
+        return [(k, m[f]) for k, f in (("reasoning", "reasoning_content"), ("text", "content")) if m.get(f)] + [
+            ("call", c["function"]["name"], json.loads(c["function"]["arguments"])) for c in m.get("tool_calls", [])]
+    if dialect == "messages":
+        return [("call", b["name"], b["input"]) if b["type"] == "tool_use" else ("reasoning", b["thinking"])
+                if b["type"] == "thinking" else ("text", b["text"]) for b in answer["content"]]
+    return [("call", i["name"], json.loads(i["arguments"])) if i["type"] == "function_call" else
+            ("reasoning" if i["type"] == "reasoning" else "text", i["content"][0]["text"]) for i in answer["output"]]
+
+
+def _streamed(dialect, r):
+    """A streamed answer in its non-streamed form."""
+    if dialect == "chat":
+        return {"choices": [{"message": _chat_message([e["choices"][0] for e in _events(r) if e["choices"]])}]}
+    events = _sse(r)
+    return {"content": _anthropic_content(events)} if dialect == "messages" else events[-1][1]["response"]
+
+
+@pytest.mark.parametrize("stream", [False, True])
+@pytest.mark.parametrize("dialect", DIALECTS)
+def test_muse_turns_in_every_dialect(dialect, stream):
+    """muse@1 and atem@1: the reasoning message is `reasoning_content`, a thinking block or a reasoning item; the
+    commentary the text; the two call messages two calls — streamed as whole."""
+    http, _, _ = _app([MUSE_CALLS], tool_format="atem@1", tail=MUSE, reasoning="muse@1")
+    route, body = DIALECTS[dialect]
+    r = http.post(route, json=body | MUSE_FIELDS[dialect] | {"stream": stream})
+    assert r.status_code == 200 and _turn_of(dialect, _streamed(dialect, r) if stream else r.json()) == MUSE_CALLED
+
+
+@pytest.fixture(scope="module")
+def muse():
+    """Muse Glimmer's bundle over its released tokenizer and template (the HF cache, 2(b)'s revision)."""
+    from holon_plugins.models.muse_glimmer.bundle import Bundle as MuseBundle
+    from holon_testing.museglimmer_files import TOKENIZER, tokenizer_dir
+    from transformers import AutoTokenizer
+
+    if not (tokenizer_dir() / "tokenizer.json").is_file():
+        pytest.skip(f"needs {TOKENIZER[0]}'s tokenizer files at revision {TOKENIZER[1]} in the HF cache")
+    tok = AutoTokenizer.from_pretrained(tokenizer_dir())
+    return MuseBundle(types.SimpleNamespace(name="muse", tokenizer=lambda: tok, config=lambda: {"add_bos_token": True}))
+
+
+def test_a_muse_bundle_without_a_structure_token_fails_to_load():
+    """A tokenizer lacking a special muse@1 reads turns by (HF's lookup gives the unknown token) is refused at load:
+    decode would drop it and every turn would read as headerless answer text."""
+    from holon_plugins.models.muse_glimmer.bundle import Bundle as MuseBundle
+
+    tok = types.SimpleNamespace(unk_token_id=0, added_tokens_decoder={},
+                                convert_tokens_to_ids=lambda ts: [0 if t == "<|eom|>" else 1 for t in ts])
+    with pytest.raises(ValueError, match=r"has no <\|eom\|>"):
+        MuseBundle(types.SimpleNamespace(name="muse", tokenizer=lambda: tok, config=dict))
+
+
+def _next_request(dialect, body, answer, results):
+    """`body` continued by its `answer`, then the calls' `results` (by id) or, with none, a user message."""
+    if dialect == "chat":
+        message = answer["choices"][0]["message"]
+        more = [{"role": "tool", "tool_call_id": c["id"], "content": out}
+                for c, out in zip(message.get("tool_calls", []), results, strict=True)]
+        return body | {"messages": [*body["messages"], message, *(more or [{"role": "user", "content": "Thanks."}])]}
+    if dialect == "messages":
+        uses = [b["id"] for b in answer["content"] if b["type"] == "tool_use"]
+        user = [{"type": "tool_result", "tool_use_id": i, "content": out} for i, out in zip(uses, results, strict=True)]
+        return body | {"messages": [*body["messages"], {"role": "assistant", "content": answer["content"]},
+                                    {"role": "user", "content": user or "Thanks."}]}
+    more = [{"type": "function_call_output", "call_id": i["call_id"], "output": out} for i, out in zip(
+        [i for i in answer["output"] if i["type"] == "function_call"], results, strict=True)]
+    return body | {"input": [*body["input"], *answer["output"], *(more or [{"role": "user", "content": "Thanks."}])]}
+
+
+@pytest.mark.parametrize("dialect", DIALECTS)
+def test_muse_conversation_round_trips(muse, dialect):
+    """Over Muse Glimmer's tokenizer and template, the model's turns — reasoning, commentary and two calls; then
+    reasoning and the answer — parse through the bundle's decode (which keeps the structure), and sent back as the
+    client's messages (calls and their results by id) re-render to the model's own tokens: each next prompt starts
+    with the last one, the turn's tokens and <|eot|>."""
+    tok, engine = muse.tokenizer._tok, FakeEngine(max_prompt=1 << 20)
+    http, route = TestClient(build_app(engine, muse)), DIALECTS[dialect][0]
+    question = [{"role": "user", "content": "Weather in Paris and Rome?"}]
+    body = MUSE_FIELDS[dialect] | {"input" if dialect == "responses" else "messages": question}
+    turns, prompts = [tok.encode(t, add_special_tokens=False) for t in (MUSE_CALLS, MUSE_ANSWER, "")], []
+    for ids, results, parts in zip(turns, (["18C", "24C"], [], None), (MUSE_CALLED, [
+            ("reasoning", "Both known."), ("text", "Paris 18C, Rome 24C.")], None), strict=True):
+        engine.outputs = [ids]
+        answer = http.post(route, json=body).json()
+        prompts.append(engine.requests[-1][0])
+        if parts is not None:
+            assert _turn_of(dialect, answer) == parts
+            body = _next_request(dialect, body, answer, results)
+    eot = tok.convert_tokens_to_ids("<|eot|>")
+    for prompt, ids, again in zip(prompts[:-1], turns[:-1], prompts[1:], strict=True):
+        assert again[:len(prompt) + len(ids) + 1] == prompt + ids + [eot]
+
+
+def test_muse_efforts_and_the_named_call_on_its_template(muse):
+    """D7 on Muse Glimmer's template: its levels; no reasoning (which it cannot switch off) is the lowest, 8; an
+    effort given wins. R2: a named call's constraint, recipient header included, on the real vocabulary (xgrammar,
+    token by token): `<|message|>` is one special token the grammar takes as its literal, and a header naming
+    another tool is refused."""
+    import xgrammar as xgr
+    from holon_plugins.frontends.http.pipeline import Efforts
+    from holon_plugins.grammar.xgrammar.constraint import grammar
+
+    efforts, user = Efforts(muse), [{"role": "user", "content": "Weather?"}]
+    assert (efforts.levels, efforts.switch) == (("low", "medium", "high", "xhigh"), False)
+
+    def strength(**kw):
+        text = muse.tokenizer.decode(Chat(muse, Conversation(user, **kw), efforts).ids)
+        return re.search(r"Reasoning strength: (\d+)\.", text)[1]
+    assert [strength(), strength(reasoning_effort="none"), strength(template_kwargs={"enable_thinking": False}),
+            strength(reasoning_effort="none", template_kwargs={"reasoning_effort": "high"}),
+            strength(reasoning_effort="minimal"), strength(reasoning_effort="max")] == \
+        ["512", "8", "8", "256", "8", "512"]
+
+    tok = muse.tokenizer._tok
+    chat = Chat(muse, Conversation(user, [WEATHER], {"name": "get_weather"}))
+    info = xgr.TokenizerInfo.from_huggingface(tok, vocab_size=len(tok), stop_token_ids=[
+        tok.convert_tokens_to_ids("<|eot|>")])
+    for text, takes in ((_turn(("self", "hm"), TO_PARIS) + "<|eot|>", True), (_turn(("search", TO_PARIS[1])), False)):
+        matcher = xgr.GrammarMatcher(xgr.GrammarCompiler(info).compile_grammar(grammar(chat.constraint)))
+        ids = tok.encode(text, add_special_tokens=False)
+        assert tok.convert_tokens_to_ids("<|message|>") in ids
+        assert all(matcher.accept_token(i) for i in ids) == takes, text
 
 def _snapshot(name):
     return max(pathlib.Path.home().glob(f".cache/huggingface/hub/models--Qwen--{name}/snapshots/*"), default=None)

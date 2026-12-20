@@ -70,16 +70,14 @@ def main() -> None:
         blocking_sync()
 
     import torch
+    from backends.holon import config, recorded
     from holon.core import platform
-    from holon.core.cli import engine_config, engine_flags
     from holon.core.engine import Engine
 
-    flags = argparse.ArgumentParser()
-    engine_flags(flags)
     cache = [] if a.pp_depths else ["--no-prefix-cache"]          # pp at depth resumes a cached context
-    cfg = engine_config(a.model, flags.parse_args([
+    cfg = config(a.model, [                                        # (`holon serve`'s host budget unless given)
         "--max-seqs", "1", "--max-model-len", str(max(max(a.p) + max(a.pp_depths, default=0), max(a.d) + a.n) + 8),
-        "--max-step-tokens", str(max(*a.p, *a.d, 1)), *cache, *shlex.split(a.engine_args)]))
+        "--max-step-tokens", str(max(*a.p, *a.d, 1)), *cache, *shlex.split(a.engine_args)])
     engine = Engine(cfg)
     rng = random.Random(0)
     vocab = engine.spec.vocab
@@ -131,7 +129,7 @@ def main() -> None:
               "gpu": torch.cuda.get_device_name(engine.device), "commit": commit,
               "command": "python bench/llama_bench.py " + shlex.join(
                   pathlib.Path(x).name if x.startswith("/") else x for x in sys.argv[1:]),
-              "engine": {k: str(v) for k, v in vars(cfg).items() if k != "model"}, "results": results}
+              "engine": {k: str(v) for k, v in recorded(cfg).items()}, "results": results}
     print(json.dumps(record["results"], indent=1))
     if a.json:
         pathlib.Path(a.json).write_text(json.dumps(record, indent=1) + "\n")
