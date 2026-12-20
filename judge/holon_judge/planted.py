@@ -8,7 +8,8 @@
 - Speculation across slots (`bounded --spec-vs-plain --plant neighbour-token`, `neighbour-accept`,
   `neighbour-commit`): a verify row's next input token, or the accepted count its length keeps on the device or the
   host, taken from the step's next row, a no-op at one sequence; judgement (2) fails the batched arms using it. The
-  rare one takes one token id in 127.
+  rare one takes one token id in 127. Their power on Muse rests on the rare one's runs (depth 1); depth 0's is
+  inferred from the clean arms' headroom.
 - Logits processors' masks inside graphs (`mask-rows-not-reset`): the toy processor's graphs-vs-eager proof
   (plugins/tests/test_ngram.py) fails.
 - grammar.xgrammar (docs/dev/m05-grammar.md §5; plugins/tests/test_grammar.py): a verify row's probe shifted by one
@@ -1192,16 +1193,33 @@ def verify_writes_state() -> Iterator[None]:
     print(f"plant verify-writes-state fired: {dict(fired)}", file=sys.stderr)
 
 
+def _arm_count(fired: list, owner, make: Callable[[], torch.Tensor]) -> torch.Tensor:
+    """A neighbour plant's count of changed rows for the engine `owner` belongs to (made on its first call), kept in
+    build order with the engine's settings, so each arm's dose is printed apart (`_print_arms`)."""
+    count = getattr(owner, "_plant_fired", None)
+    if count is None:
+        count = owner._plant_fired = make()
+        fired.append((owner.cfg, count))
+    return count
+
+
+def _print_arms(name: str, fired: list) -> None:
+    arms = "; ".join(f"{cfg.max_seqs} seqs, depth {int(cfg.overlap)}{', prefix on' * bool(cfg.prefix_cache)}: "
+                     f"{int(count)}" for cfg, count in fired)
+    print(f"plant {name} fired (rows changed, per engine in build order): {arms}", file=sys.stderr)
+
+
 @contextlib.contextmanager
 def neighbour_verify(what: str, every: int = 1) -> Iterator[None]:
     """Speculation, across slots (any mixer): a verify row takes what the step's next row has ((i + 1) mod the rows;
     at one sequence the row is its own neighbour, a no-op). `token`: its next input token, where that id is divisible
     by `every`, so the device's last token (fed at depth 1) is another sequence's and the state at that position is
     computed from it. `accept`: the accepted count its length keeps, so it keeps rejected drafts' state or drops
-    accepted tokens'. Reports the rows it changed, counted on the device (a captured step's replays included)."""
+    accepted tokens' (`every` unused). Reports the rows it changed per engine, counted on the device (a captured
+    step's replays included)."""
     from holon.core.executor import Executor
 
-    store, fired = Executor._store, {}                  # device -> its count (made on the first call: eager)
+    store, fired = Executor._store, []
 
     def planted(self, ctx, tokens, accepts=None):
         out = store(self, ctx, tokens, accepts)
@@ -1217,15 +1235,12 @@ def neighbour_verify(what: str, every: int = 1) -> Iterator[None]:
             else:
                 mine, taken = accepts, torch.where(real, accepts[nxt], accepts)
                 self.num_computed[slots] += taken - accepts
-            changed = (taken != mine).sum()
-            if changed.device not in fired:
-                fired[changed.device] = torch.zeros_like(changed)
-            fired[changed.device].add_(changed)
+            changed = (taken != mine).sum()            # (the first call is eager: the startup profile's)
+            _arm_count(fired, self, lambda: torch.zeros_like(changed)).add_(changed)
         return out
     with mock.patch.object(Executor, "_store", planted):
         yield
-    print(f"plant {'rare-' * (every > 1)}neighbour-{what} fired: {sum(int(n) for n in fired.values())} rows",
-          file=sys.stderr)
+    _print_arms(f"neighbour-{what}" + (f", every {every}" if every > 1 else ""), fired)
 
 
 @contextlib.contextmanager
@@ -1323,10 +1338,10 @@ def neighbour_commit() -> Iterator[None]:
     """Speculation, across slots, on the host: a verify row's commit keeps the length of the step's next verify row's
     accepted count ((i + 1) mod the rows; at one sequence, its own: a no-op) where that is fewer (more would claim
     the uncomputed last token: at depth 0 the host's length is exact); its emitted tokens stay right. Reports the
-    rows whose count differed."""
+    rows it changed per engine."""
     from holon.core.engine import Engine, Status
 
-    commit, fired = Engine._commit, collections.Counter()
+    commit, fired = Engine._commit, []
 
     def planted(self, step):
         step.out.done.synchronize()
@@ -1335,13 +1350,13 @@ def neighbour_commit() -> Iterator[None]:
         deltas = commit(self, step)
         for i, seq in enumerate(verify):
             own, other = accepts[i], accepts[(i + 1) % len(verify)]
-            fired["rows"] += own != other
             if other < own and seq.status is Status.RUNNING:
                 seq.num_computed -= own - other
+                _arm_count(fired, self, lambda: torch.zeros((), dtype=torch.int64)).add_(1)
         return deltas
     with mock.patch.object(Engine, "_commit", planted):
         yield
-    print(f"plant neighbour-commit fired: {dict(fired)}", file=sys.stderr)
+    _print_arms("neighbour-commit", fired)
 
 
 @contextlib.contextmanager
