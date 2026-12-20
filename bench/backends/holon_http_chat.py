@@ -2,8 +2,8 @@
 each trace prompt decoded to text (`backends.text`) as one user message offered tools, so the reasoning and tool
 parsers read every stream (`tool_choice` auto: unconstrained, D8); greedy, `ignore_eos`. Its counters add the
 frontend process's CPU time (`frontend_cpu_ms`; the engine runs in a child process) and its info each stream's
-largest gap between events. `HOLON_SERVE_ARGS` adds engine flags; `HOLON_TOKENIZER`: an HF checkpoint for the
-trace text (beside a .gguf there is none)."""
+largest gap between events. `HOLON_SERVE_ARGS` adds engine flags; `HOLON_TOKENIZER`: another tokenizer for the
+trace text (default: the model's own, a .gguf's from the file)."""
 from __future__ import annotations
 
 import os
@@ -29,7 +29,7 @@ class Backend(http.Backend):
         self.flags = ["--max-seqs", str(max_batch), "--max-model-len", str(text.headroom(max_model_len) + 512),
                       "--max-step-tokens", str(max_step_tokens), *shlex.split(os.environ.get("HOLON_SERVE_ARGS", ""))]
         server = http.Server([sys.executable, "-m", "holon", "serve", model, "--port", str(port), *self.flags], port)
-        self.prompts = text.Prompts(os.environ.get("HOLON_TOKENIZER", model))   # a .gguf has no tokenizer.json
+        self.prompts = text.Prompts(os.environ.get("HOLON_TOKENIZER", model))
         super().__init__(server, "/v1/chat/completions", self._body, self._parse)
 
     def _body(self, prompt: list[int], max_tokens: int) -> dict:

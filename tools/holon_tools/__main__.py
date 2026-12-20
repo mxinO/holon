@@ -19,7 +19,7 @@
                                 [--draft-ab-only | --draft-options spec.k=3 mtp.vocab=<sha16> ...]  # KEY=: unset
     python -m holon_tools same-recordings <dir or recording> <dir or recording>   # tensors equal, meta aside
     python -m holon_tools profile <model> [--prompts judge/prompts/v1.jsonl] [--max-tokens 64]
-                                  [--name <stem>.profile.json] [engine flags: --host-memory ...]
+                                  [--name <stem>.profile.json] [engine flags]
     python -m holon_tools draft-vocab <model> [--prompts <set>...] [--corpus <set>...] [--span 1024]
                                       [--exclude <bench requests.json> ...] [--max-tokens 8192] [--tokens 1000000]
                                       [--out .] [--json record] [engine flags]
@@ -40,6 +40,13 @@ settings and sites are not the lock's (bar 2), writing nothing. `--score-only <d
 checkpoint, runs L2 in its reference form and saves the candidate recordings to `<dir>` (named as their references),
 writing no lock; `same-recordings` compares two such directories' tensors. `--supersedes <old model id>` marks the old
 build superseded by the new one once its first lock is written (`superseded_by` in its `source.toml`).
+
+The host memory of `propagate`, `tune`, `profile` and `draft-vocab` is, on a GPU, `holon serve`'s budget
+(`cli.host_budget`: the RAM available less the headroom, docs/dev/v1-auto-config.md D1, P2's amendment) unless
+`--host-memory` overrides it; a plan records no host memory (`plans.NOT_PLANNED`), so a lock never holds this machine's
+figure; the draft A/B's arms take the same `--host-memory`, which their records write as "auto" where it was derived.
+Unlike `holon serve`, they take no pin lock: give concurrent runs their own `--host-memory`, or run one at a time on a
+host. A CPU run keeps 0.
 
 `tune` runs D3's draft A/B first, while its process holds no CUDA context (each arm is a fresh process on the card):
 on a fixed-k card the k (`--spec-k`, default 2 and 3), then the k of requests at temperature 1 or above
@@ -63,7 +70,7 @@ import torch
 from holon.api import Lock, Plan, parse_versioned
 from holon.core import plans, platform
 from holon.core.assembly import resolve_model
-from holon.core.cli import engine_config, engine_flags, engine_settings, layered
+from holon.core.cli import engine_config, engine_flags, engine_settings, host_budget, layered
 from holon.core.engine import Engine, EngineConfig
 from holon.core.plugins import PluginSet, discover
 from holon_judge.golden import resolve_model as checkpoint_dir
@@ -103,7 +110,8 @@ def _config(a: argparse.Namespace) -> EngineConfig:
     lock = plans.read(a.from_lock)
     settings = plans.lock_overrides(lock)
     del settings["kernel_preferences"]                  # rebuilt as hard pins
-    return EngineConfig(model=model, **layered(settings, a.given) | {"kernels": _pins(lock)})
+    return EngineConfig(model=model, **layered(settings, a.given) | {"kernels": _pins(lock),
+                                                                      "host_memory": a.host_memory})
 
 
 def _start(a: argparse.Namespace, config: EngineConfig) -> tuple[Lock | None, dict[str, str], str]:
@@ -477,17 +485,19 @@ def _draft_ab(a: argparse.Namespace, start: Lock, config: EngineConfig) -> tuple
                                                  "tree": _tree(a.prefill_ref_python if a.prefill_ref else None)}}
     if a.prefill_ref is not None:
         model, record["prefill_ref"]["model"] = _ref_checkpoint(a.prefill_ref, config, source.identity())
-        ref = [{"name": "ref", "engine": "holon", "lock": str(a.prefill_ref), "flags": "--auto",
+        ref = [{"name": "ref", "engine": "holon", "lock": str(a.prefill_ref),
+                "flags": f"--auto --host-memory {config.host_memory}",
                 "ctx": plans.read(a.prefill_ref).plan.engine["max_model_len"]}
                | ({"model": model} if model else {})
                | ({"python": a.prefill_ref_python} if a.prefill_ref_python else {})]
     out, adopted = pathlib.Path(a.ab_out or ab.LOGS / f"tune-ab-{tag}"), {"options": {}}
+    auto_host = None if "host_memory" in given else config.host_memory     # (the sessions' files write it "auto")
 
     def arm(name: str, options: dict[str, str], k: int | None = None) -> dict:
         trial = dataclasses.replace(config, plugin_options=config.plugin_options | adopted["options"] | options,
                                     max_draft_tokens=k or adopted.get("max_draft_tokens", config.max_draft_tokens))
         return {"name": name, "engine": "holon", "lock": str(lock), "ctx": config.max_model_len,
-                "flags": ab.flags(served, trial, given)}
+                "flags": ab.flags(served, trial, given | {"host_memory"})}    # (this process's budget, once)
 
     def decide(stage: str, candidates: dict[str, tuple[dict, int | None, int]], temperature: float | None = None
                ) -> str | None:
@@ -497,8 +507,10 @@ def _draft_ab(a: argparse.Namespace, start: Lock, config: EngineConfig) -> tuple
             arms = [x | {"temperature": temperature, "seqs": config.max_seqs} for x in arms]
         guarded = set(candidates) if hot else set()                     # the context guard
         rows = ab.session(f"tune-{stage}-{tag}", arms, config.model, gpu, a.ab_corpus, config.max_model_len, out,
-                          a.ab_rounds, cls=cls, guarded=guarded)
+                          a.ab_rounds, cls=cls, guarded=guarded, auto_host=auto_host)
         held = {n: why for n in guarded if (why := ab.held(rows, n, config.max_model_len))}
+        if auto_host:                            # (a clamped context's figures are the RAM's, as `session` writes them)
+            held = {n: ab.FIGURES.sub("<n>", why) for n, why in held.items()}
         verdicts = {n: ab.verdict(rows, n, ref="ref" if ref else "base", geo=hot) for n in candidates if n not in held}
         won = ab.choose(verdicts, lambda n: candidates[n][2])
         record[stage] = {"verdicts": verdicts, "adopted": won, "declined": sorted(set(candidates) - {won})} | (
@@ -509,7 +521,7 @@ def _draft_ab(a: argparse.Namespace, start: Lock, config: EngineConfig) -> tuple
         if hot and won is not None:              # the winner's greedy decode (base's text): within the greedy floors
             two = [x | {"seqs": config.max_seqs} for x in (arm("base", {}), arm(won, *candidates[won][:2]))]
             greedy = ab.session(f"tune-{stage}-greedy-{tag}", two, config.model, gpu, a.ab_corpus,
-                                config.max_model_len, out, a.ab_rounds, cls=cls)
+                                config.max_model_len, out, a.ab_rounds, cls=cls, auto_host=auto_host)
             ab.same_text(greedy, won)
             why = ab.greedy_held(greedy, won)
             record[stage]["greedy"] = {"verdict": ab.verdict(greedy, won, geo=True)} | ({"held": why} if why else {})
@@ -746,6 +758,11 @@ def main(argv: list[str] | None = None) -> int:
         given = argparse.ArgumentParser(add_help=False)
         engine_flags(given, given_only=True)
         a.given = engine_settings(given.parse_known_args(sys.argv[1:] if argv is None else argv)[0])
+    if a.run in (_propagate, _tune, _profile, _draft_vocab) and not getattr(a, "ship", False):
+        given = a.given.get("host_memory") if hasattr(a, "given") else getattr(a, "host_memory", None)
+        cuda = getattr(a, "device", "cuda") != "cpu"         # (pinned host memory is a GPU's; a CPU run keeps 0)
+        budget = host_budget({} if given is None else {"host_memory": given}) if cuda else None   # (not in `a.given`)
+        a.host_memory = budget if budget is not None else given or 0
     return a.run(a)
 
 

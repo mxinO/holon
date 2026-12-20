@@ -1,7 +1,8 @@
 """The task-accuracy gate (FN: docs/dev/v1-flash-next.md §18 (d), (e); GLM: docs/dev/v1-glm.md acceptance 1(d), (e),
 §6.2): a task set (`build.py`'s: `fn_tasks.jsonl`, `glm_tasks.jsonl`) through Holon and through a reference engine,
 greedy, on the same GGUF and the same prompt ids (the model's chat template through its bundle, thinking on: the
-template's default), stopping at the model's end-of-turn ids, at most `--max-tokens` new tokens; then scored.
+template's default; `--template-kwargs` its variables, e.g. Muse Glimmer's `reasoning_effort`), stopping at the model's
+end-of-turn ids, at most `--max-tokens` new tokens; then scored.
 
 - `generate --engine holon`: Holon's `Engine` in process, `--holon-flags` the deployment's, several sequences at once
   (8 unless the flags say otherwise); with `--lock`, the lock's engine table under them, started as `holon serve`
@@ -17,6 +18,8 @@ template's default), stopping at the model's end-of-turn ids, at most `--max-tok
   at a time; the ids are decoded with the bundle like every engine's (its `content` drops CONTROL tokens such as
   `</think>`). `/completion` takes no stop ids (it stops at the vocabulary's end-of-generation tokens), so the answer is
   cut here at the bundle's.
+- `generate` writes each item's `prompt_sha256` (of its rendered ids) and the template kwargs; `score` refuses runs
+  whose digests differ for an item (Muse Glimmer's template renders the day's date: pin `current_date`).
 - `score`: each answer's text after the reasoning (`</think>`), its last `Final answer:` line checked against the item:
   `number` (exact, commas ignored), `text` (exact, case-insensitive), `letter` (A–E), `code` (the last ```python
   block and the item's asserts run in a fresh interpreter, 20 s). An answer is flagged degenerate if it hits the
@@ -43,6 +46,7 @@ reference `--engine maya`. Long recall (docs/dev/v1-long-context.md 2(c)): a set
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import pathlib
@@ -175,10 +179,32 @@ def llama(a, prompts: list[list[int]], eos: tuple[int, ...]) -> list[dict]:
     return out
 
 
+def template_kwargs(text: str) -> dict:
+    """`--template-kwargs`: a JSON object, or `key=value ...` (a value JSON if it parses, e.g. `false`, else text)."""
+    if text.lstrip().startswith("{"):
+        return json.loads(text)
+    out = {}
+    for kv in shlex.split(text):
+        if "=" not in kv:
+            raise ValueError(f"--template-kwargs: {kv!r} is not key=value")
+        k, v = kv.split("=", 1)
+        try:
+            out[k] = json.loads(v)
+        except json.JSONDecodeError:
+            out[k] = v
+    return out
+
+
+def prompt_sha256(ids: list[int]) -> str:
+    """The rendered prompt's digest (`score` checks every run's are the same: a template may render the date)."""
+    return hashlib.sha256(json.dumps(ids).encode()).hexdigest()
+
+
 def generate(a) -> None:
     b, eos = bundle_and_eos(a.model)
     rows = items(a.tasks, a.only)
-    prompts = [b.render_chat(r["messages"]) for r in rows]
+    kwargs = template_kwargs(a.template_kwargs)
+    prompts = [b.render_chat(r["messages"], **kwargs) for r in rows]
     if a.prompts_out:
         pathlib.Path(a.prompts_out).write_text(json.dumps({r["id"]: p for r, p in zip(rows, prompts, strict=True)}))
     t0 = time.perf_counter()
@@ -189,7 +215,8 @@ def generate(a) -> None:
             text = b.tokenizer.decode([t for t in o["tokens"] if t not in eos])
             finish = "length" if o["finish"] == "length" or len(o["tokens"]) >= a.max_tokens else o["finish"]
             f.write(json.dumps({"id": r["id"], "engine": a.engine, "model": pathlib.Path(a.model).name,
-                                "prompt_tokens": len(p), "tokens": len(o["tokens"]), "finish": finish,
+                                "prompt_tokens": len(p), "prompt_sha256": prompt_sha256(p), "template_kwargs": kwargs,
+                                "tokens": len(o["tokens"]), "finish": finish,
                                 "wall_s": o["wall_s"], "run_wall_s": total, "text": text}) + "\n")
 
 
@@ -240,6 +267,11 @@ def score(a) -> None:
     for spec in a.answers:
         name, path = spec.split("=", 1)
         runs[name] = {x["id"]: x for x in map(json.loads, pathlib.Path(path).read_text().splitlines())}
+    for i in rows:                             # (answers written before the digest carry none)
+        if len({d for run in runs.values() if (d := run[i].get("prompt_sha256"))}) > 1:
+            raise SystemExit(f"{i}: the runs rendered different prompts (" + ", ".join(
+                f"{n} {run[i].get('prompt_sha256', '-')[:12]} {run[i].get('template_kwargs')}"
+                for n, run in runs.items()) + "): render them alike (e.g. pin the template's date)")
     table, totals = {}, {}
     cats = sorted({r["category"] for r in rows.values()})
     for name, answers in runs.items():
@@ -306,6 +338,8 @@ def main() -> None:
     g.add_argument("--ref-cwd", "--maya-cwd", dest="ref_cwd", default="", help="its working directory (data files)")
     g.add_argument("--strata-native", help="Strata: a trunk view read in place of the model (Qwen4's)")
     g.add_argument("--strata-ple", help="Strata: the PLE table's file (default: the model's second shard)")
+    g.add_argument("--template-kwargs", default="", help="the chat template's variables, the same for every engine: "
+                   "a JSON object or key=value ... (e.g. reasoning_effort=high)")
     g.add_argument("--prompts-out", help="write the rendered prompt ids, by item")
     g.add_argument("--out", required=True)
     s = sub.add_parser("score")

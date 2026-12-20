@@ -720,7 +720,8 @@ the design's close.
 - **R6:** FN's RTX 5080 lock (`13.lock`) re-traces byte-identical; only the six changed units' `src` differ.
 - **Follow-up (not this milestone):** `holon_tools propagate` / `tune` on an offload lock need `--host-memory`
   (in-process engines never read the live RAM, `v1-auto-config.md` P2, a reviewed choice); deriving it there as
-  `holon serve` does reverses P2, so it is left for its own change.
+  `holon serve` does reverses P2, so it is left for its own change. **Done** (2026-12-19): the lock tools derive it,
+  `v1-auto-config.md` P2's amendment.
 
 **Step 3 (2026-12-06): deployments** (`a783534f`, the profile and sm_89's Q5_K committed as `064417af`; the evidence
 files `qwen4_step3-*.json`):

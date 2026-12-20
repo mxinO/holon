@@ -8,6 +8,7 @@ import hashlib
 import json
 import os
 import pathlib
+import re
 import subprocess
 import sys
 
@@ -178,6 +179,12 @@ def test_the_context_guard(tmp_path, monkeypatch, log, why):
                       spans=(0, 54))
     assert ab.held(rows, "t1-k2", 4096) == why
     assert rows[0]["context"] == {"kv_tokens": 4096, "full": 2, "max_model_len": 4096}
+    # Under a derived host budget the session's record writes the served context's figures `<n>` (a clamp is the
+    # RAM's); the guard still reads them.
+    auto = ab.session("tune-k-t1", arms, "m", 0, "qwen4", 4096, tmp_path / "auto", 1, run, guarded=["t1-k2"],
+                      spans=(0, 54), auto_host=1 << 30)
+    assert ab.held(auto, "t1-k2", 4096) == why
+    assert '"kv_tokens": "<n>"' in (tmp_path / "auto" / "tune-k-t1.record.json").read_text()
     if short:
         with pytest.raises(SystemExit, match=r"arms failed: \['round 0 t1-k2: clamped'\]"):
             ab.session("tune-k-t1", arms, "m", 0, "qwen4", 4096, tmp_path / "ab", 1, run, spans=(0, 54))
@@ -289,8 +296,8 @@ def test_the_draft_ab_candidates_and_rerun(qwen4, tmp_path, monkeypatch, capsys)
     assert t[3]["flags"] == f"--auto --max-draft-tokens 3 --plugin-options 'spec.k=3;t1=2' --host-memory {1 << 30}"
     assert k[0] == {"name": "base", "engine": "holon", "lock": str(written), "ctx": 4096,
                     "flags": f"--auto --host-memory {1 << 30}"}
-    assert k[1] == {"name": "ref", "engine": "holon", "lock": str(ref), "flags": "--auto", "ctx": 33792,
-                    "python": "frozen/python"}
+    assert k[1] == {"name": "ref", "engine": "holon", "lock": str(ref), "flags": f"--auto --host-memory {1 << 30}",
+                    "ctx": 33792, "python": "frozen/python"}
     assert k[2]["flags"] == f"--auto --max-draft-tokens 3 --plugin-options spec.k=3 --host-memory {1 << 30}"
     assert v[0]["flags"] == t[3]["flags"]
     assert v[3]["flags"] == (f"--auto --max-draft-tokens 3 --plugin-options 'spec.k=3;t1=2' mtp.vocab={sha} "
@@ -301,6 +308,23 @@ def test_the_draft_ab_candidates_and_rerun(qwen4, tmp_path, monkeypatch, capsys)
     record, _ = _draft_ab(argparse.Namespace(**vars(a) | none | {"prefill_ref": None}), lock, config)
     assert [r[2] for r in runs] == [["base", f"vocab-{sha}-1", f"vocab-{sha}-1000"]]
     assert record["prefill_ref"] == {"lock": "base", "tree": "tree of None"} and "k" not in record
+    # A derived host budget (no --host-memory): every arm gets the same one; the session's files write it as "auto",
+    # and every number in a row's kept log lines `<n>` (the RAM tier's fit line names the budget left).
+    def logged(cmd):
+        run(cmd)
+        out = cmd[cmd.index("--out") + 1]
+        data = json.loads(open(out).read())
+        open(out, "w").write(json.dumps(data | {"rows": [r | {"log": [
+            "holon: std.moe.offload: moe.ram=fit: 0.6523 of the experts in RAM (23.40 GiB of 25.10 GiB left)"]}
+            for r in data["rows"]]}))
+    monkeypatch.setattr(ab.subprocess, "run", lambda cmd, check: logged(cmd))
+    _draft_ab(argparse.Namespace(**vars(a) | {"given": {}, "spec_k": ["none"], "ab_out": tmp_path / "auto"}), lock,
+              config)
+    monkeypatch.setattr(ab.subprocess, "run", lambda cmd, check: run(cmd))
+    assert {x["flags"].split("--host-memory ")[1] for x in sessions[-1]} == {str(1 << 30)}
+    files = "".join(f.read_text() for f in (tmp_path / "auto").glob("*.json"))
+    assert str(1 << 30) not in files and "--host-memory auto" in files and "25.10" not in files
+    assert "moe.ram=fit: <n> of the experts in RAM (<n> GiB of <n> GiB left)" in files
     # A reference lock of another build: its arm loads that build, from the hub cache at its history's revision.
     hub = tmp_path / "hub" / "models--org--tiny"
     (hub / "blobs").mkdir(parents=True)
@@ -334,17 +358,31 @@ def test_the_draft_ab_candidates_and_rerun(qwen4, tmp_path, monkeypatch, capsys)
     # A lock's `t1` table: the k stage keeps it, the k-t1 stage replaces it (its k as the lock's k: none).
     assert [cli._own_ks(x) for x in ("2", "2;t1=1")] == [(2, None), (2, 1)]
     assert [cli._k_option(3, x) for x in (None, 3, 1)] == ["3", "3", "3;t1=1"]
-    # A failed arm, in a rerun too, is named; a process holding a context on the card runs none.
-    def failing(cmd):
+    # A failed arm, in a rerun too, is named; under a derived budget every number in its error, any of which could
+    # rebuild the budget, is `<n>`; a process holding a context on the card runs none.
+    def failing(cmd, error="out of memory"):
         run(cmd)
         out = cmd[cmd.index("--out") + 1]
         rows = json.loads(open(out).read())["rows"]
         if "-r1-" in cmd[cmd.index("--name") + 1]:
-            rows[0] = {"round": 0, "arm": rows[0]["arm"], "error": "out of memory"}
+            rows[0] = {"round": 0, "arm": rows[0]["arm"], "error": error}
         open(out, "w").write(json.dumps({"rows": rows}))
-    runs.clear()
-    with pytest.raises(SystemExit, match=r"tune-k-r1-0: arms failed: \[.round 0 k3: out of memory"):
-        ab.session("tune-k", k, str(path), 0, "qwen4", 4096, tmp_path / "ab", run=failing)
+    for error, auto_host, said in (
+            ("CUDA out of memory: 2.00 GiB", None, "CUDA out of memory: 2.00 GiB"),     # (a budget given: as it is)
+            (f"OutOfUnits: host memory 1.000 GiB too small: x (0.500 GiB), 0.250 GiB left. Short by 0.3 GiB at least: "
+             f"free that much RAM, or --host-memory {(1 << 30) + 7} or more", 1 << 30,
+             "OutOfUnits: host memory <n> GiB too small: x (<n> GiB), <n> GiB left. Short by <n> GiB at least: free "
+             "that much RAM, or --host-memory <n> or more"),
+            ("holon: host memory: H = 281168 tokens: budget left 3.21 GiB, used since the budget read 0.00 GiB, tier "
+             "reserve 1.00 GiB", 1 << 30, "holon: host memory: H = <n> tokens: budget left <n> GiB, used since the "
+                                          "budget read <n> GiB, tier reserve <n> GiB")):   # (unitless: H)
+        runs.clear()
+        with pytest.raises(SystemExit, match=r"tune-k-r1-0: arms failed: \[.round 0 k3: " + re.escape(said)):
+            ab.session("tune-k", k, str(path), 0, "qwen4", 4096, tmp_path / "failed", run=lambda cmd, e=error: failing(
+                cmd, e), auto_host=auto_host)
+        assert said in (tmp_path / "failed" / "tune-k-r1-0.record.json").read_text()
+    assert ab.flags(plans.lock_overrides(lock), dataclasses.replace(config, host_memory=0),
+                    {"host_memory"}) == "--auto --host-memory 0"     # (a given 0 too: no arm derives beside it)
     with pytest.raises(SystemExit, match="tune-k: the session ran on a rtx-a5000, not this tune's rtx-5090"):
         ab.session("tune-k", k, str(path), 0, "qwen4", 4096, tmp_path / "ab", run=run, cls="rtx-5090")
     monkeypatch.setattr(ab, "own_context", lambda gpu: True)

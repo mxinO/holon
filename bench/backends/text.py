@@ -21,11 +21,21 @@ def headroom(max_model_len: int, model: str | None = None) -> int:
     return limit
 
 
+def tokenizer(model: str) -> Tokenizer:
+    """The model's own tokenizer: a .gguf file's from the file, as Holon serves it (`std.weights.gguf`), else the
+    tokenizer.json in (or beside) `model`."""
+    path = pathlib.Path(model)
+    if path.is_file() and path.suffix == ".gguf":
+        from holon_std.weights.gguf.source import GGUFSource
+
+        return GGUFSource(path).tokenizer().backend_tokenizer
+    return Tokenizer.from_file(str((path if path.is_dir() else path.parent) / "tokenizer.json"))
+
+
 class Prompts:
     def __init__(self, model: str, temperature: float = 0.0) -> None:
-        path = pathlib.Path(model)
         self.temperature = temperature
-        self.tok = Tokenizer.from_file(str((path if path.is_dir() else path.parent) / "tokenizer.json"))
+        self.tok = tokenizer(model)
         self.stand_in = self.tok.encode(" a", add_special_tokens=False).ids[-1]
 
     def body(self, prompt: list[int], max_tokens: int) -> dict:

@@ -50,31 +50,30 @@ class Conversation:
 
 class Efforts:
     """The reasoning-effort levels the bundle's chat template takes (its `reasoning_effort` variable), read off the
-    template once, when a request first names an effort: the levels of `SCALE` it renders, if it refuses an unknown
-    one; every level, if some level changes the prompt but nothing is refused; none, if no level changes it (the
-    template has no effort setting)."""
+    template once, when a request first needs them: the levels of `SCALE` it renders, if it refuses an unknown one;
+    every level, if some level changes the prompt but nothing is refused; none, if no level changes it (the template
+    has no effort setting). `switch`, read once too: whether the template turns thinking off (`enable_thinking=False`
+    changes the prompt); where it does not, `Chat` asks for the lowest level instead (D7)."""
 
     def __init__(self, bundle: FrontendBundle) -> None:
         self.bundle = bundle
-        self._levels: tuple[str, ...] | None = None
-        self._read = False
 
-    @property
+    @functools.cached_property
     def levels(self) -> tuple[str, ...] | None:
-        if not self._read:
-            self._levels, self._read = self._probe(), True
-        return self._levels
-
-    def _probe(self) -> tuple[str, ...] | None:
-        def render(**kw: Any) -> list[int] | None:
-            try:
-                return self.bundle.render_chat([{"role": "user", "content": "Hi"}], **kw)
-            except Exception:  # noqa: BLE001 — a template refusing the value
-                return None
-        rendered = {level: render(reasoning_effort=level) for level in SCALE}
-        if render(reasoning_effort="holon-unknown-level") is None:
+        rendered = {level: self._render(reasoning_effort=level) for level in SCALE}
+        if self._render(reasoning_effort="holon-unknown-level") is None:
             return tuple(level for level, ids in rendered.items() if ids is not None) or None
-        return SCALE if any(ids != render() for ids in rendered.values()) else None
+        return SCALE if any(ids != self._render() for ids in rendered.values()) else None
+
+    @functools.cached_property
+    def switch(self) -> bool:
+        return self._render(enable_thinking=False) != self._render()
+
+    def _render(self, **kw: Any) -> list[int] | None:
+        try:
+            return self.bundle.render_chat([{"role": "user", "content": "Hi"}], **kw)
+        except Exception:  # noqa: BLE001 — a template refusing the value
+            return None
 
     def resolve(self, value: str) -> str | None:
         """The template's level for a requested effort (OpenAI's "none" turns thinking off instead, in `Chat`): the
@@ -110,12 +109,15 @@ class Chat:
             raise BadRequest(f"tool_choice {conv.tool_choice!r} needs tools")
         if named is not None and named not in names:
             raise BadRequest(f"tool_choice names {named!r}, which is not among the tools")
-        kwargs = conv.template_kwargs
+        kwargs, efforts = conv.template_kwargs, efforts or Efforts(bundle)
         if conv.reasoning_effort == "none":           # OpenAI's no reasoning: thinking off, as Anthropic's disabled
             kwargs = {"enable_thinking": False} | kwargs
         elif conv.reasoning_effort is not None and "reasoning_effort" not in kwargs:     # the raw knob wins
-            level = (efforts or Efforts(bundle)).resolve(conv.reasoning_effort)
+            level = efforts.resolve(conv.reasoning_effort)
             kwargs = kwargs | ({"reasoning_effort": level} if level else {})
+        if kwargs.get("enable_thinking") is False and "reasoning_effort" not in kwargs and not efforts.switch \
+                and efforts.levels:                   # thinking off where only levels say how much: the lowest
+            kwargs = kwargs | {"reasoning_effort": efforts.levels[0]}
         self.messages = system_first(conv.messages)
         self.render = functools.partial(bundle.render_chat, tools=tools or None, **kwargs)
         try:
@@ -124,6 +126,7 @@ class Chat:
             raise BadRequest(f"chat template: {e}") from e
         self.tail = bundle.tokenizer.decode(self.ids[-_TAIL:])
         self.reasoning = formats.REASONING.get(bundle.reasoning_format or "")
+        self.joiner = self.reasoning.joiner if self.reasoning else ""     # chat completions' join of a kind's runs
         self.tool_format = bundle.tool_format if tools and bundle.tool_format in formats.TOOLS else None
         self.tools = tools if self.tool_format else []
         self.ends = (formats.TOOLS[self.tool_format].opener,) if self.tool_format else ()   # it ends reasoning
@@ -182,9 +185,11 @@ def system_first(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
 
 
 class Parse:
-    """One choice's parser: reasoning first, then tool calls in what is not reasoning; each run of text or reasoning
-    is stripped at both ends (the formats put newlines around their markers) — holding back only trailing
-    whitespace, so the events still do not depend on how the text is cut."""
+    """One choice's parser: reasoning first, then tool calls in what is not reasoning, unless the reasoning format
+    knows it is no call (`formats.Said`, returned as `Text`) — an event the tool format does not see first ends what
+    it holds (a call the tool text left open is closed before it); each run of text or reasoning is stripped at both
+    ends (the formats put newlines around their markers) — holding back only trailing whitespace, so the events still
+    do not depend on how the text is cut."""
 
     def __init__(self, reasoning: Any, tools: Any) -> None:
         self.reasoning, self.tools = reasoning, tools
@@ -199,7 +204,8 @@ class Parse:
     def feed(self, text: str, final: bool = False) -> list[ParseEvent]:
         events = self.reasoning.feed(text, final) if self.reasoning else [Text(text)]
         if self.tools:
-            events = [x for e in events for x in (self.tools.feed(e.text) if isinstance(e, Text) else [e])]
+            events = [x for e in events for x in (self.tools.feed(e.text) if type(e) is Text else   # not Said:
+                                                  [*self.tools.feed("", True), e])]   # what the tool text left, first
             events += self.tools.feed("", True) if final else []
         out: list[ParseEvent] = []
         for e in events:
@@ -207,13 +213,14 @@ class Parse:
                 self.kind = None
                 out.append(e)
                 continue
-            if type(e) is not self.kind:
-                self.kind, self.started, self.space = type(e), False, ""
+            kind = Reasoning if isinstance(e, Reasoning) else Text
+            if kind is not self.kind:
+                self.kind, self.started, self.space = kind, False, ""
             text = self.space + e.text if self.started else e.text.lstrip()
             body = text.rstrip()
             self.space = text[len(body):]
             if body:
-                out.append(type(e)(body))
+                out.append(kind(body))
                 self.started = True
         return out
 

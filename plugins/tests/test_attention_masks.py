@@ -2,7 +2,8 @@
 change a query's output: with a window W, the query at position p sees the key at p − W + 1 and not the one at p − W
 (llama.cpp's convention); not causal, the first of a row's new tokens sees the last. The kernels are held to the
 oracle by L0 (test_attention_kernels, test_attention_kv_quant). End to end, a sliding-window target served on paged KV
-decodes what its model-only build does."""
+decodes what its model-only build does — also with sliding and full layers as two gqa Refs, each with its own state
+(docs/dev/v1-muse-glimmer.md D2), the full one without rotation (NoPE, D3)."""
 import dataclasses
 
 import pytest
@@ -54,10 +55,12 @@ def test_not_causal_rows_see_their_later_tokens(window):
                               _first_row(q, kv, table, causal=False, window=window))
 
 
-def test_a_sliding_window_target_end_to_end(tiny_checkpoint, tiny_case, monkeypatch):  # noqa: F811
+@pytest.mark.parametrize("layers", ["sliding", "sliding-and-full"])
+def test_a_sliding_window_target_end_to_end(tiny_checkpoint, tiny_case, monkeypatch, layers):  # noqa: F811
     # The GQA `window` knob reaches every attention kernel it selects: a tiny Qwen3 with a 6-token window decodes on
     # paged KV (chunked prefill, decode rows) what a model-only run of the same windowed model does — not what the
-    # unwindowed one does.
+    # unwindowed one does. "sliding-and-full": layer 1 attends over everything, unrotated, as a second owner of
+    # paged KV (state "kv_full": two page groups at one token count).
     from holon.core.build import BuildContext, StepContext, build_model, load_weights
     from holon.core.engine import Engine, EngineConfig
     from holon_plugins.models.qwen3 import plugin
@@ -67,13 +70,16 @@ def test_a_sliding_window_target_end_to_end(tiny_checkpoint, tiny_case, monkeypa
 
     def windowed(c, source):
         spec = recipe(c, source)
-        return dataclasses.replace(spec, layers=tuple(dataclasses.replace(d, mixer=d.mixer.with_(window=6))
-                                                      for d in spec.layers))
+        full = {"rope": None, "state": "kv_full"}
+        return dataclasses.replace(spec, layers=tuple(
+            dataclasses.replace(d, mixer=d.mixer.with_(**full if i and layers != "sliding" else {"window": 6}))
+            for i, d in enumerate(spec.layers)))
 
     monkeypatch.setattr(plugin.Plugin, "recipe", staticmethod(windowed))
     engine = Engine(EngineConfig(model=str(tiny_checkpoint), device="cpu", dtype=torch.float32, page_size=4, max_seqs=3,
                                  max_step_tokens=10, max_model_len=40, state_memory=1 << 20))
     ctx = BuildContext(engine.plugins, torch.device("cpu"), torch.float32)
+    assert {b.spec.name for b in engine.state.bound} == {"kv"} | ({"kv_full"} if layers != "sliding" else set())
     model = build_model(engine.spec, ctx)
     load_weights(model, ctx, engine.source.tensors())
     expected = []

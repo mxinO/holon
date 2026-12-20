@@ -9,7 +9,10 @@ Every step (`run`), after the target's forward:
 2. for the rows that sampled: one sub-step of B rows at positions num_computed + j, the anchor (the token just
    emitted) then the mask token (the target's embedding row: this checkpoint ships no mask embedding). Its attention
    sees the context before it and the whole block (not causal, a sliding window); rows 1 … B − 1 predict the tokens
-   at their own positions;
+   at their own positions. The target's shared `embed` and `lm_head` may expose `raw(x)`: the table's rows before
+   the model's embedding norm, the head's logits before its scale or softcap (e.g. models.muse_glimmer's units).
+   The drafter prefers them, as the published drafters read the target (docs/dev/v1-muse-glimmer.md D12), and takes
+   the module itself where there is none;
 3. DFlash2: each row's top-k candidates under the target's `lm_head` are scored pairwise by the selector and walked
    from the anchor, ancestrally through the sampler at each request's own parameters on a uniform stream of the
    drafter's (greedy rows: the argmax, a one-hot law). The laws walked are published with the drafts (`q_support`),
@@ -17,6 +20,7 @@ Every step (`run`), after the target's forward:
 """
 from __future__ import annotations
 
+import sys
 from typing import Any
 
 import torch
@@ -115,6 +119,7 @@ class DFlashDrafter:
                              f"are not the target's {target.spec.hidden, target.spec.vocab}")
         if not cfg["rank"]:
             raise ValueError("drafters.dflash: plain DFlash checkpoints (no candidate selector) are not supported")
+        held = torch.cuda.memory_allocated(ctx.device) if ctx.device.type == "cuda" else None
         norm = Ref("std.ops.rmsnorm@1", eps=cfg["eps"])
         attn = Ref("std.mixers.gqa@1", heads=cfg["heads"], kv_heads=cfg["kv_heads"], head_dim=cfg["head_dim"],
                    qk_norm=norm, rope=Ref("std.ops.rope@1", theta=cfg["theta"]), causal=cfg["causal"],
@@ -129,7 +134,8 @@ class DFlashDrafter:
         weights = GGUF_WEIGHTS if source.kind == "gguf" else HF_WEIGHTS
         self.model = ctx.aux_model(NAMESPACE, AuxSpec(unit, layers, weights), source.tensors(),
                                    {"planner.device_lens": True})
-        self.embed, self.lm_head = target.shared("embed"), target.shared("lm_head")
+        embed, head = target.shared("embed"), target.shared("lm_head")
+        self.embed, self.lm_head = getattr(embed, "raw", embed), getattr(head, "raw", head)
         self.block_size, self.top_k, self.q_support = cfg["block"], cfg["top_k"], cfg["top_k"]
         o = ctx.options
         tokens = max(o["max_step_tokens"], o.get("max_verify_tokens", o["max_seqs"] * (1 + o["max_draft_tokens"])))
@@ -138,6 +144,9 @@ class DFlashDrafter:
         for n, layer in enumerate(taps):
             ctx.tap(layer, lambda h, step, at=slice(n * hidden, (n + 1) * hidden): self.features[: len(h), at].copy_(h))
         self.mask = cfg["mask"]
+        if held is not None:                           # its weights and buffers: what the build allocated
+            held = torch.cuda.memory_allocated(ctx.device) - held
+            ctx.shared(f"drafters.{NAMESPACE}.memory", lambda _: StartNote(held))
 
     def substeps(self, k: int) -> list[int]:
         return [self.block_size] if k else []
@@ -173,18 +182,58 @@ class DFlashDrafter:
         """One path through the selector's lattice, slot by slot from the anchor: each slot's candidate drawn from
         the law the sampler gives that row of scores (its temperature and filters; one-hot at the argmax for greedy
         requests) with the drafter's uniform at the drafted token's position. Returns the drafts and their laws [R,
-        B − 1, (K)]: exactly the tensors drawn from."""
+        B − 1, (K)]: exactly the tensors drawn from. Every slot's law after each candidate before it comes from one
+        sampler call and the walk only gathers: a row's law is its own (the sampler's ops are per row). Where the
+        sampler takes those narrow rows in one chunk, a graphed filtered tail holds ≈ 1,100 fewer kernels than with a
+        call a slot."""
         r, slots_, k = scores.shape[:3]
         b = slots_ + 1
         u = sub.sampler.uniform(sub, STREAM).view(r, b)              # block row j draws the token at its position + 1
         prev = torch.zeros(r, dtype=torch.long, device=scores.device)
         first = torch.arange(r, device=scores.device) * b                   # each request's first block row
+        at = (first[:, None] + torch.arange(slots_, device=scores.device)).repeat_interleave(k, 1)   # [R, (B − 1)·K]
+        every = sub.sampler.distribution(scores.reshape(-1, k), sub, rows=at.reshape(-1)).view(r, slots_, k, k)
         drafts, laws = [], []
         for e in range(slots_):
-            row = scores[:, e].gather(1, prev[:, None, None].expand(-1, 1, k))[:, 0]      # [R, K]: after prev
-            law = sub.sampler.distribution(row, sub, rows=first + e)
+            law = every[:, e].gather(1, prev[:, None, None].expand(-1, 1, k))[:, 0]      # [R, K]: after prev
             c = law.cumsum(-1)
             prev = torch.searchsorted(c, (u[:, e] * c[:, -1])[:, None], right=True)[:, 0].clamp_(max=k - 1)
             drafts.append(cand[:, e].gather(1, prev[:, None])[:, 0])
             laws.append(law)
         return torch.stack(drafts, 1), torch.stack(laws, 1)
+
+
+class StartNote:
+    """The drafter's GPU memory in the start log (docs/dev/v1-muse-glimmer.md D12): what serving without it
+    (`--max-draft-tokens 0`) gives the target's KV, which a lock's context, sized with the drafter on, leaves out. A
+    shared object for its `after_materialize` (`hooks.ResetsState`: after every materialize, the startup profile's on
+    minimum pools included), which reads the engine's paged device pools as sized: the drafter's own
+    (`state.dflash.*`) and the target's, at their bytes a token. Said once the drafter's pools are past their minimum
+    (not the profile's), and again only if the line changes; a start sized exactly at the paged floor reads like the
+    startup profile and prints no note. The tokens are an estimate: the freed bytes at the target's KV bytes a token,
+    before the slack and the activation peak, which change a little without the drafter (measured on an RTX A5000:
+    ≈ 4% low)."""
+
+    def __init__(self, held: int) -> None:
+        self.held, self.line = held, ""
+
+    def after_materialize(self, ctx) -> None:
+        paged = [p for p in ctx.ledger.pools.values() if p.tokens_per_unit and not p.host]
+        own = [p for p in paged if p.name.startswith(f"state.{NAMESPACE}.")]
+        target = [p for p in paged if p not in own]
+        if not own or not target or all(p.capacity <= p.min_units for p in own):
+            return
+        kv = sum(p.capacity * p.unit_bytes for p in own)
+        per_token = sum(p.unit_bytes / p.tokens_per_unit for p in own)
+        self.target_per_token = sum(p.unit_bytes / p.tokens_per_unit for p in target)
+        tokens = min((p.capacity - p.has_null) * p.tokens_per_unit for p in target)
+        more = (self.held + kv) / self.target_per_token
+        line = (f"holon: drafters.dflash: the drafter holds {(self.held + kv) / 2**30:.2f} GiB of GPU memory "
+                f"(weights and buffers {self.held / 2**30:.2f}, its KV {kv / 2**30:.2f} GiB at {per_token:,.0f} B a "
+                f"token); --max-draft-tokens 0 serves without it and gives that to the target's KV "
+                f"({self.target_per_token:,.0f} B a token): ≈ {more / 1e3:.0f}K tokens more, ≈ "
+                f"{(tokens + more) / 1e3:.0f}K in all (pass --max-model-len up to that; the start clamps it to what "
+                f"fits)")
+        if line != self.line:
+            self.line = line
+            print(line, file=sys.stderr, flush=True)

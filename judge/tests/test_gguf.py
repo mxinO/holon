@@ -77,7 +77,7 @@ def test_a_planted_tier_a_bug_moves_the_scores(files, tiny_prompts, gold, clean,
 
 @pytest.mark.parametrize("kernel_path", ["mmq", "mmvq"])
 def test_tier_b_floor_rounds_every_quantized_linear_input_to_q8_1(files, tiny_checkpoint, tiny_prompts, gold,
-                                                                  kernel_path):
+                                                                  kernel_path, monkeypatch):
     from holon_judge import q8_1
 
     model = AutoModelForCausalLM.from_pretrained(files[1], dtype=torch.float32)        # the file's weights
@@ -87,9 +87,19 @@ def test_tier_b_floor_rounds_every_quantized_linear_input_to_q8_1(files, tiny_ch
     x = torch.randn(3, proj.in_features)
     want = q8_1.quantize(x, q8_1.blocking("q8_0", kernel_path)).float() @ proj.weight.T
     torch.testing.assert_close(proj(x), want, rtol=0, atol=1e-6)
+    layer = model.model.layers[1]                       # one streamed layer's part; a quantized tensor it lacks raises
+    assert set(judge_gguf.emulate_q8_1(layer, files[0], kernel_path, "model.layers.1.")) == {
+        f"model.layers.1.{n}" for n, m in layer.named_modules() if isinstance(m, torch.nn.Linear)}
+    with monkeypatch.context() as m:                    # a model-level linear (no layer, not the head): never prepared
+        m.setitem(judge_gguf._GLOBAL, "output.weight", "model.mixer.weight")
+        with pytest.raises(ValueError, match="output.weight"):
+            judge_gguf.emulate_q8_1(layer, files[0], kernel_path, "model.layers.1.")
+    layer.mlp.down_proj = torch.nn.Identity()
+    with pytest.raises(ValueError, match="blk.1.ffn_down.weight"):
+        judge_gguf.emulate_q8_1(layer, files[0], kernel_path, "model.layers.1.")
     floor = golden.record(str(files[0]), tiny_prompts, config=str(tiny_checkpoint), q8_1=kernel_path)
     r = compare(gold, floor).overall
-    assert floor.meta["q8_1"] == kernel_path and 0 < r.kl_p99 < 1e-3
+    assert floor.meta["q8_1"] == kernel_path and floor.meta["q8_1_row_block"] == 8192 and 0 < r.kl_p99 < 1e-3
     if torch.cuda.is_available():               # D2's per-shape floor (asks the ggml plugin's mmvq_rows): Q8_0 takes
         rows = 8 if kernel_path == "mmvq" else 9    # mmvq up to 8 rows on Blackwell, so it is this path's floor
         per_shape = golden.record(str(files[0]), tiny_prompts, config=str(tiny_checkpoint), q8_1="rows", rows=rows,
@@ -127,3 +137,17 @@ def test_a_per_shape_floor_routes_as_the_table_does(floor):
                                  sm=CLASS_SM[meta["crossover"]], vram_gib=0, toolchain=""))
     routes = {f"{t}/{k}x{o}": paths[n] for n, (t, k, o) in judge_gguf.engine_shapes(path).items()}
     assert meta["routes"] == routes
+
+
+def test_a_hub_cache_files_sha256_is_the_blob_its_snapshot_names(tmp_path):
+    """A hub-cache file's recorded sha256 is the name of the blob its snapshot link names (an LFS file's etag: its
+    content's sha256), not of a store behind that blob (huggingface_hub's shared store names its files otherwise)."""
+    import hashlib
+
+    sha, other = hashlib.sha256(b"gguf").hexdigest(), "0" * 64
+    for d in ("store", "blobs", "snapshots"):
+        (tmp_path / d).mkdir()
+    (tmp_path / "store" / other).write_bytes(b"gguf")
+    (tmp_path / "blobs" / sha).symlink_to(f"../store/{other}")
+    (tmp_path / "snapshots" / "m.gguf").symlink_to(f"../blobs/{sha}")
+    assert judge_gguf._digest(tmp_path / "snapshots" / "m.gguf") == sha

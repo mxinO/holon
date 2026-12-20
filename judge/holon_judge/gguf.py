@@ -8,6 +8,7 @@ from __future__ import annotations
 import functools
 import hashlib
 import json
+import os
 import pathlib
 import re
 from collections.abc import Callable, Iterator
@@ -60,6 +61,19 @@ _MAPS = [_GLOBAL, _LAYER, _EXPERTS, _QWEN35, _QWEN4EXP_GLOBAL, _QWEN4EXP, _INDEX
 NAME_MAP_HASH = hashlib.sha256(json.dumps(_MAPS, sort_keys=True).encode()).hexdigest()[:16]
 
 
+def _reader(path: str | pathlib.Path) -> gguf.GGUFReader:
+    """A file's reader, kept while the file is unchanged: parsing a 200K-token vocabulary's keys takes ≈ 20 s, and a
+    streamed golden reads the file once per layer. A kept reader of a 200K vocabulary holds ≈ 1 GiB of host memory,
+    so two are kept (a recording reads one model; a split file's later shards carry no vocabulary)."""
+    st = pathlib.Path(path).stat()
+    return _kept_reader(pathlib.Path(path).resolve(), st.st_mtime_ns, st.st_size)
+
+
+@functools.lru_cache(maxsize=2)
+def _kept_reader(path: pathlib.Path, mtime_ns: int, size: int) -> gguf.GGUFReader:
+    return gguf.GGUFReader(path)
+
+
 def _arch(fields) -> str:
     return bytes(fields["general.architecture"].parts[-1]).decode()
 
@@ -87,14 +101,14 @@ def hf_name(name: str, arch: str = "") -> str:
     return f"model.layers.{m[1]}.{_LAYER[m[2]]}.weight"
 
 
-def _linear(name: str) -> str:
-    """The HF linear a quantized GGUF tensor computes (a floor emulates it). QSA's indexer q and k are one HF linear
-    (`index_qk_proj`) split in two: a floor could not emulate them as one matmul of one type, so they must stay
-    unquantized (they are BF16 in the files FN serves)."""
+def _linear(name: str, arch: str = "") -> str:
+    """The HF linear a quantized GGUF tensor of architecture `arch` computes (a floor emulates it). QSA's indexer q
+    and k are one HF linear (`index_qk_proj`) split in two: a floor could not emulate them as one matmul of one type,
+    so they must stay unquantized (they are BF16 in the files FN serves)."""
     if re.fullmatch(r"blk\.\d+\.indexer\.[qk]_proj\.weight", name):
         raise ValueError(f"{name}: a quantized QSA indexer projection has no single HF linear to emulate; the judge "
                          "supports these projections unquantized only")
-    return hf_name(name)
+    return hf_name(name, arch)
 
 
 def _qwen35(fields) -> dict | None:
@@ -146,13 +160,16 @@ def _qwen35_value(name: str, x: torch.Tensor, f: dict) -> torch.Tensor:
     return x[:, None, :] if part in ("ssm_conv1d.weight", "ple_conv1d.weight") else x
 
 
+# A floor's emulated linear takes this many rows a call (`_emulated`; a floor's meta records it): a call of more rows
+# depends on it at the bf16 noise floor (the GPU matmul's kernel may change with the rows; judge/README.md)
+ROW_BLOCK = 8192
 _DENSE = {gguf.GGMLQuantizationType.F32, gguf.GGMLQuantizationType.F16, gguf.GGMLQuantizationType.BF16}
 
 
 def shards(path: str | pathlib.Path) -> list[pathlib.Path]:
     """A split GGUF's files in order (`name-00001-of-0000N.gguf`, D14), given its first; a whole file alone."""
     path = pathlib.Path(path)
-    count = gguf.GGUFReader(path).fields.get("split.count")
+    count = _reader(path).fields.get("split.count")
     n = int(count.parts[-1][0]) if count is not None else 1
     if n == 1:
         return [path]
@@ -164,7 +181,7 @@ def shards(path: str | pathlib.Path) -> list[pathlib.Path]:
 
 def _tensors(path: str | pathlib.Path) -> Iterator:
     for p in shards(path):
-        yield from gguf.GGUFReader(p).tensors
+        yield from _reader(p).tensors
 
 
 def hf_state(path: str | pathlib.Path, select: Callable[[str], bool] = lambda name: True
@@ -175,7 +192,7 @@ def hf_state(path: str | pathlib.Path, select: Callable[[str], bool] = lambda na
     q and k (`index_qk_proj`). PLE's table is not read (`ple_rows` gathers its rows); its hash constants come from the
     file's keys as the n-gram embedding's int64 buffers (`ple_buffers`)."""
     pending: dict[str, dict[str, torch.Tensor]] = {}
-    fields = gguf.GGUFReader(path).fields
+    fields = _reader(path).fields
     q35, arch = _qwen35(fields), _arch(fields)
     mod = archs.gguf_module(arch)
     for t in _tensors(path):
@@ -187,6 +204,8 @@ def hf_state(path: str | pathlib.Path, select: Callable[[str], bool] = lambda na
         x = torch.from_numpy(x.reshape([int(n) for n in reversed(t.shape)]).copy())
         if q35 is not None:
             x = _qwen35_value(t.name, x, q35)
+        if hasattr(mod, "gguf_rows"):
+            x = mod.gguf_rows(t.name, x, fields)
         if mod is not None and (made := mod.gguf_tensor(t.name, x, pending)) is not None:
             yield from made                            # (an architecture's conversion undone, fused parts joined)
             continue
@@ -212,7 +231,7 @@ def hf_state(path: str | pathlib.Path, select: Callable[[str], bool] = lambda na
 def ple_buffers(path: str | pathlib.Path) -> dict[str, torch.Tensor]:
     """The n-gram embedding's int64 buffers (HF `Qwen4ExpTextNGramEmbedding`) from the file's `ple.*` keys, per PLE
     layer: the hash multipliers, each head's table offset and size."""
-    fields = gguf.GGUFReader(path).fields
+    fields = _reader(path).fields
     ints = lambda k: torch.tensor([int(v) for v in fields[f"qwen4exp.ple.{k}"].contents()], dtype=torch.long)  # noqa: E731
     out = {}
     for layer in (int(v) for v in fields["qwen4exp.ple.layers"].contents()):
@@ -241,7 +260,7 @@ class PleRows:
 def hf_types(path: str | pathlib.Path) -> dict[str, str]:
     """The ggml type (lowercase) of each HF state entry `hf_state` makes (a fused gate/up stack: gate's)."""
     out = {}
-    arch = _arch(gguf.GGUFReader(path).fields)
+    arch = _arch(_reader(path).fields)
     for t in _tensors(path):
         if m := re.fullmatch(r"blk\.(\d+)\.ffn_(gate|up|down)_exps\.weight", t.name):
             name = f"model.layers.{m[1]}.mlp.experts.{'down' if m[2] == 'down' else 'gate_up'}_proj"
@@ -267,27 +286,37 @@ def emulate_q8_1(model: torch.nn.Module, path: str | pathlib.Path, kernel_path: 
     part of it named `prefix`, e.g. one streamed layer) computes as llama.cpp's int8 dots do on `kernel_path`
     (`q8_1.MMQ` or `q8_1.MMVQ`; or each linear's, by HF module name: `row_paths`) — its input rounded to q8_1, the
     stored-sum offsets of its type — in float32 over its weights, writing its own dtype (the head: float32). Returns
-    the ggml type of each linear it changed."""
+    the ggml type of each linear it changed. A quantized tensor other than the embedding raises unless it is a linear
+    of the part or of another part `golden._streamed` prepares (the head, a layer): it would stay unemulated inside
+    the floor (e.g. a model-level linear outside the layers, which the streamed driver never prepares)."""
     from . import q8_1
 
     linears = {prefix + name: m for name, m in model.named_modules() if isinstance(m, torch.nn.Linear)}
     types = {}
-    q35 = _qwen35(gguf.GGUFReader(path).fields)
+    fields = _reader(path).fields
+    q35, arch = _qwen35(fields), _arch(fields)
+    mod = archs.gguf_module(arch)
     for t in _tensors(path):
         if q35 is not None and re.match(rf"blk\.{q35['layers']}\.", t.name):
             continue
         if t.name.endswith("_exps.weight") or t.tensor_type in _DENSE or t.name == PLE_TABLE:
             continue                                   # expert stacks: the floors' D3 block (`q8_1_experts`);
             # unquantized tensors (norms, BF16 projections); PLE's table, whose rows are gathered exactly (get_rows)
-        owner = _linear(t.name).removesuffix(".weight")
+        owner = _linear(t.name, arch).removesuffix(".weight")
+        if t.name == "token_embd.weight" or not owner.startswith(prefix) and (
+                owner == "lm_head" or owner.startswith("model.layers.")):
+            continue          # the embedding (get_rows reads it exactly); another part the streamed driver prepares
         if owner not in linears:
-            continue                                   # the embedding (get_rows reads it exactly)
+            raise ValueError(f"{t.name}: quantized, but {owner} is no linear of {prefix or 'the model'} nor of a part "
+                             "the streamed driver prepares (the head, a layer): a floor would leave it unemulated")
         kind, blocks = t.tensor_type.name.lower(), np.asarray(t.data)
         route = kernel_path[owner] if isinstance(kernel_path, dict) else kernel_path
         g = q8_1.blocking(kind, route).sum_group
         offs = q8_1.offsets(blocks, kind, g).float() if g else None
         if offs is not None and q35 is not None:          # the weight's value heads were untiled: so are its offsets
             offs = _qwen35_order(t.name, offs, q35)
+        if offs is not None and hasattr(mod, "gguf_rows"):       # (the weight's rows in HF's order: so are its offsets)
+            offs = mod.gguf_rows(t.name, offs, fields)
         offs = None if offs is None else offs.to(linears[owner].weight.device)
         linears[owner].forward = functools.partial(_emulated, linears[owner], kind, route, offs,
                                                    torch.float32 if owner == "lm_head" else None)
@@ -307,8 +336,10 @@ def engine_shapes(path: str | pathlib.Path) -> dict[str, tuple[str, int, int]]:
     in: its own shape, or its merged group's (`MERGES`: same type and input; `Linear.merge`). Read once per path (a
     27B file's reader takes ≈ 10 s), keyed by the path argument, not the file's content; callers must not modify the
     result."""
-    q35 = _qwen35(gguf.GGUFReader(path).fields)
-    linears = {_linear(t.name).removesuffix(".weight"): (t.tensor_type.name.lower(), int(t.shape[0]), int(t.shape[1]))
+    fields = _reader(path).fields
+    q35, arch = _qwen35(fields), _arch(fields)
+    linears = {_linear(t.name, arch).removesuffix(".weight"): (t.tensor_type.name.lower(), int(t.shape[0]),
+                                                               int(t.shape[1]))
                for t in _tensors(path) if t.tensor_type not in _DENSE and t.name not in ("token_embd.weight", PLE_TABLE)
                and not t.name.endswith("_exps.weight")
                and not (q35 is not None and re.match(rf"blk\.{q35['layers']}\.", t.name))}
@@ -444,11 +475,14 @@ def _in_out(get, names: set[str], module: str) -> tuple[int, int]:
 
 def _emulated(linear: torch.nn.Linear, kind: str, kernel_path: str, offs: torch.Tensor | None,
               out_dtype: torch.dtype | None, x: torch.Tensor) -> torch.Tensor:
+    """`ROW_BLOCK` rows at a time (each row's q8_1 is its own; the quantizer's float64 copy of a 31K-token prompt's
+    19,968-wide activations alone would be 5 GB)."""
     from . import q8_1
 
     rows = x.reshape(-1, x.shape[-1])
-    y = q8_1.matmul(rows, linear.weight, None, kind, kernel_path, offs, torch.float32)
-    return y.to(out_dtype or x.dtype).reshape(*x.shape[:-1], -1)
+    y = torch.cat([q8_1.matmul(rows[a:a + ROW_BLOCK], linear.weight, None, kind, kernel_path, offs, torch.float32
+                               ).to(out_dtype or x.dtype) for a in range(0, len(rows) or 1, ROW_BLOCK)])
+    return y.reshape(*x.shape[:-1], -1)
 
 
 def gate(path: str | pathlib.Path, hf_dir: str | pathlib.Path) -> dict[str, float]:
@@ -499,11 +533,12 @@ def file_meta(path: str | pathlib.Path) -> dict:
         quants = hashlib.file_digest(f, "sha256").hexdigest()[:16]
     return {"model": model, "gguf_sha256": digests[0], **({"shards_sha256": digests} if len(digests) > 1 else {}),
             "gguf_py": version("gguf"), "gguf_py_quants": quants,
-            "name_map": name_map_hash(_arch(gguf.GGUFReader(shards(p)[0]).fields))}
+            "name_map": name_map_hash(_arch(_reader(shards(p)[0]).fields))}
 
 
 def _digest(p: pathlib.Path) -> str:
-    if p.is_symlink() and re.fullmatch(r"[0-9a-f]{64}", p.resolve().name):
-        return p.resolve().name
+    """The sha256 of `p`: a hub-cache file's is the name of the blob its link names (not of a store behind it)."""
+    if p.is_symlink() and re.fullmatch(r"[0-9a-f]{64}", blob := os.path.basename(os.readlink(p))):
+        return blob
     with open(p, "rb") as f:
         return hashlib.file_digest(f, "sha256").hexdigest()

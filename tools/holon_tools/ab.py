@@ -64,6 +64,10 @@ GEO_GAIN, GEO_FLOOR = 1.01, 0.97                 # the equal-text arms' rule (`v
 GREEDY_FLOOR, GREEDY_CTX_FLOOR = 0.9932, 0.980   # the `t1` winner, greedy, every round: its geomean, each context
 CONTEXT = re.compile(r"holon: context: the state pools hold (\d+) tokens: (\d+) of max_seqs \d+ sequences at "
                      r"max_model_len (\d+) at once")
+# The figures `session` writes as `<n>` under a derived budget: every number, so no log line, today's or a future one's,
+# keeps one the budget could be rebuilt from (e.g. the host fit's "H = 281168 tokens", or a figure `run.reason`'s cut at
+# 300 characters ends in); versions, exit codes and counts go too, which the arm's log keeps.
+FIGURES = re.compile(r"\d+(?:[.,]\d+)*")
 
 
 def flags(served: dict, config: EngineConfig, given: Iterable[str] = ()) -> str:
@@ -76,7 +80,7 @@ def flags(served: dict, config: EngineConfig, given: Iterable[str] = ()) -> str:
         if name in ("model", "kernels", "kernel_preferences", "clamp_context") or (name == "source" and value is None):
             continue                                       # (pins: the lock's preferences; the source: detected)
         was = served.get(name, f.default_factory() if f.default is dataclasses.MISSING else f.default)
-        if value == was or name in plans.NOT_PLANNED and name not in given:
+        if name not in given if name in plans.NOT_PLANNED else value == was:     # (a given one even at its default)
             continue
         flag = "--" + name.replace("_", "-")
         if isinstance(value, bool):
@@ -297,12 +301,25 @@ def own_context(gpu: int) -> bool:
 
 def session(name: str, arms: list[dict], model: str, gpu: int, corpus: str, ctx: int, out: pathlib.Path,
             rounds: int = ROUNDS, run: Callable[[list[str]], None] = lambda cmd: subprocess.run(cmd, check=True),
-            cls: str | None = None, guarded: Iterable[str] = (), spans: Iterable[int] = SPANS) -> list[dict]:
+            cls: str | None = None, guarded: Iterable[str] = (), spans: Iterable[int] = SPANS,
+            auto_host: int | None = None) -> list[dict]:
     """The arms' rows over `rounds` rounds (`spans` of each context), each with its expert cache slots (`slots`) and
     served context (`context`), both also written into the session's record, each skewed round run again (at most
     RERUNS times) in a session of one, its arms in the round's order (reversed on an odd one); a record of another GPU
     class than `cls` refused; a failed arm stops it, unless the arm is `guarded` and served less than `ctx` (`held`
-    declines it)."""
+    declines it). `auto_host`: the host budget the arms' `--host-memory` gives, derived from this host's RAM, which the
+    session's files write as "auto" (every number in an arm's error and kept log lines, any of which could rebuild it,
+    written `<n>`, and so are the served context's figures: its log keeps them)."""
+    hidden = re.compile(rf"--host-memory {auto_host}\b")
+
+    def public(x: dict) -> dict:                     # an arm or a row as the session's files write it
+        if not auto_host:
+            return x
+        out = x | ({"flags": hidden.sub("--host-memory auto", x["flags"])} if "flags" in x else {})
+        out |= {"context": dict.fromkeys(x["context"], "<n>")} if "context" in x else {}     # (a clamp is the RAM's)
+        return out | ({"error": FIGURES.sub("<n>", x["error"])} if "error" in x else {}) | (
+            {"log": [FIGURES.sub("<n>", line) for line in x["log"]]} if "log" in x else {})    # (its kept log lines)
+
     if own_context(gpu):
         raise SystemExit(f"{name}: this process holds a CUDA context on GPU {gpu}: the arms would not run as served")
     guarded, spans = set(guarded), tuple(spans)
@@ -311,20 +328,26 @@ def session(name: str, arms: list[dict], model: str, gpu: int, corpus: str, ctx:
         arms_file = out / f"{tag}.arms.json"
         arms_file.write_text(json.dumps(order))
         record = out / f"{tag}.record.json"
-        run([sys.executable, str(BENCH), "run", "--name", tag, "--gpu", str(gpu), "--model", model, "--arms",
-             str(arms_file), "--rounds", str(n), "--contexts", *map(str, CONTEXTS), "--spans", *map(str, spans),
-             "--ctx", str(ctx), "--corpus", corpus, "--holon-python", sys.executable, "--out", str(record)])
+        try:
+            run([sys.executable, str(BENCH), "run", "--name", tag, "--gpu", str(gpu), "--model", model, "--arms",
+                 str(arms_file), "--rounds", str(n), "--contexts", *map(str, CONTEXTS), "--spans", *map(str, spans),
+                 "--ctx", str(ctx), "--corpus", corpus, "--holon-python", sys.executable, "--out", str(record)])
+        finally:                                        # (read by now; offload_ctx's own rows too)
+            arms_file.write_text(json.dumps([public(x) for x in order]))
+            if auto_host and (raw := LOGS / tag / "raw.jsonl").exists():
+                raw.write_text("".join(json.dumps(public(json.loads(r))) + "\n" for r in raw.read_text().splitlines()))
         data = json.loads(record.read_text())
-        if cls is not None and data.get("gpu") != cls:
-            raise SystemExit(f"{tag}: the session ran on a {data.get('gpu')}, not this tune's {cls}")
-        rows = data["rows"]
+        data["arms"] = [public(x) for x in data.get("arms", [])]
+        rows = data["rows"] = [public(r) for r in data["rows"]]
         for r in rows:
             log = LOGS / tag / f"r{r['round']}_{r['arm']}.log"
             if (n := _layout(log)) is not None:
                 r["slots"] = n
             if (c := _context(log)) is not None:
                 r["context"] = c
-        record.write_text(json.dumps(data | {"rows": rows}, indent=1) + "\n")
+        record.write_text(json.dumps(data | {"rows": [public(r) for r in rows]}, indent=1) + "\n")
+        if cls is not None and data.get("gpu") != cls:
+            raise SystemExit(f"{tag}: the session ran on a {data.get('gpu')}, not this tune's {cls}")
         if errors := [f"round {r['round']} {r['arm']}: {r['error']}" for r in rows if "error" in r
                       and not (r["arm"] in guarded and _short(r.get("context"), ctx))]:
             raise SystemExit(f"{tag}: arms failed: {errors}")

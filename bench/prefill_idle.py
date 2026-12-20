@@ -19,8 +19,8 @@ import statistics
 import time
 
 import torch
+from backends.holon import config
 from holon.api import SamplingParams
-from holon.core.cli import engine_config, engine_flags
 from holon.core.engine import Engine
 
 
@@ -50,9 +50,7 @@ def main() -> None:
     ap.add_argument("-r", type=int, default=5, help="unprofiled repetitions per size (the first is dropped)")
     ap.add_argument("--json")
     args = ap.parse_args()
-    flags = argparse.ArgumentParser()
-    engine_flags(flags)
-    cfg = engine_config(args.model, flags.parse_args(shlex.split(args.engine_args)))
+    cfg = config(args.model, shlex.split(args.engine_args))  # (`holon serve`'s host budget unless given)
     engine = Engine(dataclasses.replace(cfg, overlap=False))
     rng = random.Random(0)
     tokens = lambda n: [rng.randrange(1000, 50000) for _ in range(n)]     # noqa: E731  (fresh: no cross-turn hits)

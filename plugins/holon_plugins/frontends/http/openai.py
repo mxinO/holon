@@ -60,7 +60,8 @@ def router(client: EngineClient, bundle: FrontendBundle, model_id: str, efforts:
         prepared = Chat(bundle, req.conversation(), efforts)
         rid, params = f"chatcmpl-{uuid.uuid4().hex}", req.params(prepared.ext)
         gen = pieces(client, bundle, prepared, params, rid, req.stops, warm)
-        return await _respond(request, req, ChatCompletion(tok), [gen], rid, len(prepared.ids), params.n)
+        fmt = ChatCompletion(tok, prepared.joiner)
+        return await _respond(request, req, fmt, [gen], rid, len(prepared.ids), params.n)
 
     async def _respond(request: Request, req: GenerationRequest, fmt: ChatCompletion | Completion,
                        gens: list[AsyncIterator[Piece]], rid: str, n_prompt: int, n: int) -> Response:
@@ -166,19 +167,23 @@ def _finish(reason: str | None, called: bool) -> str | None:
 
 class ChatCompletion:
     """Chat: the text as `content`, reasoning as `reasoning_content`, tool calls as `tool_calls` (finish reason
-    "tool_calls"); streamed as deltas of each, a call as its name then its arguments' pieces."""
+    "tool_calls"); streamed as deltas of each, a call as its name then its arguments' pieces. A kind's runs that
+    another kind's separate are joined by the reasoning format's `joiner` (streamed: the resumed run's first delta
+    starts with it)."""
 
     object, chunk_object = "chat.completion", "chat.completion.chunk"
     reasons = True                          # its usage reports reasoning tokens
 
-    def __init__(self, tok: Tokenizer) -> None:
-        self.tok = tok
+    def __init__(self, tok: Tokenizer, joiner: str = "") -> None:
+        self.tok, self.joiner = tok, joiner
         self.called: set[int] = set()       # streamed choices that made a tool call
+        self.runs: dict[int, list[str]] = {}    # per streamed choice: the kinds of its runs so far
 
     def choice(self, index: int, p: Piece) -> dict[str, Any]:
         blocks = Blocks(_call_id)
         blocks.push(p.events)
-        text, reasoning = ("".join(b.text for b in blocks.blocks if b.kind == k) for k in ("text", "reasoning"))
+        text, reasoning = (self.joiner.join(b.text for b in blocks.blocks if b.kind == k)
+                           for k in ("text", "reasoning"))
         calls = [{"id": b.id, "type": "function", "function": {"name": b.name, "arguments": b.text}}
                  for b in blocks.calls]
         message = {"role": "assistant", "content": text if text or not calls else None}
@@ -203,6 +208,7 @@ class ChatCompletion:
 
     def _delta(self, index: int, e: ParseEvent) -> dict[str, Any] | None:
         if isinstance(e, ToolCallStart):
+            self._resumed(index, "tool")
             self.called.add(index)
             call = {"index": e.index, "id": _call_id(), "type": "function",
                     "function": {"name": e.name, "arguments": ""}}
@@ -210,8 +216,16 @@ class ChatCompletion:
         if isinstance(e, ToolArgsDelta):
             return {"tool_calls": [{"index": e.index, "function": {"arguments": e.text}}]}
         if isinstance(e, Text):
-            return {"content": e.text}
-        return {"reasoning_content": e.text} if isinstance(e, Reasoning) else None
+            return {"content": self._resumed(index, "text") + e.text}
+        return {"reasoning_content": self._resumed(index, "reasoning") + e.text} if isinstance(e, Reasoning) else None
+
+    def _resumed(self, index: int, kind: str) -> str:
+        """The joiner if a run of `kind` starts again after another kind's, else nothing."""
+        runs = self.runs.setdefault(index, [])
+        if runs and runs[-1] == kind:
+            return ""
+        runs.append(kind)
+        return self.joiner if kind in runs[:-1] else ""
 
     def _logprobs(self, p: Piece) -> dict[str, Any] | None:
         if p.logprobs is None:

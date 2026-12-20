@@ -51,7 +51,8 @@ def test_the_reader_sees_what_gguf_py_sees(source):
 
 def test_config_equals_the_hf_checkpoints(source):
     hf = json.loads((HF / "config.json").read_text())
-    ours = {k: v for k, v in source.config().items() if k not in ("gguf", "gguf_tensors")}
+    skip = ("gguf", "gguf_tensors", "add_bos_token")           # add_bos_token: HF's is tokenizer_config.json's
+    ours = {k: v for k, v in source.config().items() if k not in skip}
     assert ours == {k: hf[k] for k in ours}, {k: (v, hf.get(k)) for k, v in ours.items() if v != hf.get(k)}
 
 

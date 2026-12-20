@@ -52,20 +52,28 @@ def std():
 
 PARAMS = [SamplingParams(temperature=0.7), SamplingParams(top_k=5), SamplingParams(top_p=0.8),
           SamplingParams(temperature=1.3, min_p=0.1), SamplingParams(temperature=0.9, top_k=12, top_p=0.9, min_p=0.02)]
+# Distinct fp32 logits (the next float up) whose probabilities round equal: top-k keeps the larger, as the oracle does.
+EDGES = [(SamplingParams(top_k=1), [-1.0] * 3 + [0.25] + [-1.0] * 3 + [float(np.nextafter(np.float32(0.25), 1))]),
+         (SamplingParams(top_k=3), [2.0, 1.5, 0.1, float(np.nextafter(np.float32(0.1), 1)), -3.0, -3.0])]
 
 
-@pytest.mark.parametrize("params", PARAMS, ids=lambda p: f"T{p.temperature}k{p.top_k}p{p.top_p}m{p.min_p}")
-def test_draws_follow_the_oracle(std, params):
+@pytest.mark.parametrize("params, logits", [(p, None) for p in PARAMS] + EDGES,
+                         ids=[f"T{p.temperature}k{p.top_k}p{p.top_p}m{p.min_p}" + ("-tie" if x else "")
+                              for p, x in [(p, None) for p in PARAMS] + EDGES])
+def test_draws_follow_the_oracle(std, params, logits):
     plugin, ref = std
-    logits = torch.randn(V, generator=torch.Generator().manual_seed(0)) * 2
+    logits = torch.randn(V, generator=torch.Generator().manual_seed(0)) * 2 if logits is None else torch.tensor(logits)
+    v = len(logits)
     sampler = plugin.sampler(1, torch.device("cpu"))
     sampler.admit(0, dataclasses.replace(params, seed=1234))
     n = 100_000
-    tokens = sampler.sample(logits.expand(n, V).contiguous(), _ctx([0] * n, np.arange(n))).tokens
-    freq = torch.bincount(tokens, minlength=V).double() / n
+    tokens = sampler.sample(logits.expand(n, v).contiguous(), _ctx([0] * n, np.arange(n))).tokens
+    freq = torch.bincount(tokens, minlength=v).double() / n
     p = ref.probs(logits, params)
     assert (freq[p == 0] == 0).all()                       # filtered tokens are never drawn
     assert 0.5 * (freq - p).abs().sum() < 0.02             # total variation (expected ≈ 0.01 at this n)
+    law = sampler.distribution(logits[None], _ctx([0], [1]))[0]          # the law a verifier reads: the oracle's
+    assert torch.equal(law > 0, p > 0) and (law.double() - p).abs().max() < 1e-6
 
 
 def test_draws_depend_only_on_seed_and_position(std):
@@ -88,7 +96,7 @@ def test_draws_depend_only_on_seed_and_position(std):
 
 
 def test_greedy_and_logprobs(std):
-    plugin, _ = std
+    plugin, ref = std
     logits = torch.randn(3, V, generator=torch.Generator().manual_seed(2))
     s = plugin.sampler(3, torch.device("cpu"))
     s.admit(0, SamplingParams(temperature=0.0, seed=1, logprobs=3))
@@ -99,6 +107,22 @@ def test_greedy_and_logprobs(std):
     lp = logits.log_softmax(-1)
     torch.testing.assert_close(out.logprobs, lp.gather(-1, out.tokens[:, None])[:, 0])
     assert out.top_ids[0].tolist() == lp[0].topk(3).indices.tolist()
+    # A temperature too small to scale by is greedy, beside sampled rows too (1e-38: logits / T overflowed to NaN
+    # rows), and so is NaN, in the oracle as well.
+    x, ctx = logits * 4, _ctx([0, 1, 2], [1, 1, 1])
+    greedy = x.argmax(-1)
+    for t in (1e-38, float("nan")):
+        s.admit(2, SamplingParams(temperature=t, top_k=5, seed=3))
+        law = s.distribution(x, ctx)
+        assert s.sample(x, ctx).tokens[[0, 2]].tolist() == greedy[[0, 2]].tolist() and not law.isnan().any()
+        assert torch.equal(law[[0, 2]], torch.nn.functional.one_hot(greedy[[0, 2]], V).float())
+        assert torch.equal(ref.probs(x[2], SamplingParams(temperature=t)), law[2].double())
+    # One too hot for fp32 is the hottest that fits, a masked (constrained) row too: -inf / inf was NaN, 1e300 an error.
+    x[2, ::2] = float("-inf")
+    for t in (float("inf"), 1e300):
+        s.admit(2, SamplingParams(temperature=t, top_k=5, seed=3))
+        law = s.distribution(x, ctx)
+        assert not law.isnan().any() and (law[2, ::2] == 0).all() and s.sample(x, ctx).tokens[2] % 2 == 1
 
 
 @pytest.mark.parametrize("device", ["cpu", pytest.param("cuda", marks=[pytest.mark.l0, GPU])])
@@ -234,9 +258,9 @@ def test_a_sampled_row_is_the_same_alone_and_in_a_chunk(std, device, vocab):
 @GPU
 def test_a_verify_tails_sampler_peaks_at_a_few_rows(std):
     """A verify of 4 sequences at width 8 over a 202K vocabulary, every row filtered: the law (the verifier's p) and,
-    beside it, the plain draw take about one more logits-sized buffer, a 4-row chunk's sort and its temporaries.
-    Chunks of 16 rows, and a vocabulary-wide one-hot kept for the greedy rows, held ≈ 0.2 GB in each graphed verify
-    tail's pool: 0.2 GiB of a 24 GB card's KV with a drafter (docs/dev/v1-muse-glimmer.md)."""
+    beside it, the plain draw's own softmax take two logits-sized buffers, plus a 4-row chunk's sort and its
+    temporaries. Chunks of 16 rows, and a vocabulary-wide one-hot kept for the greedy rows, held ≈ 0.2 GB in each
+    graphed verify tail's pool: 0.2 GiB of a 24 GB card's KV with a drafter (docs/dev/v1-muse-glimmer.md)."""
     plugin, _ = std
     n, vocab = 32, 202_048
     s = plugin.sampler(4, torch.device("cuda"))
@@ -257,7 +281,8 @@ def test_a_verify_tails_sampler_peaks_at_a_few_rows(std):
     verify_like()
     torch.cuda.synchronize()
     past = torch.cuda.max_memory_allocated() - base
-    assert past < 4 * n * vocab * 4, past           # p and a chunk's sort: < 104 MB (16-row chunks: ≈ 0.25 GB)
+    # p, `sample`'s own softmax and a chunk's sort: < 129 MB (16-row chunks: ≈ 0.25 GB)
+    assert past < 5 * n * vocab * 4, past
 
 
 @pytest.mark.l0

@@ -85,3 +85,27 @@ def test_base_golden_nll_and_clusters(tmp_path, v):
     assert split == [{"chunk": 2, "cluster": "v1-long y", "share": 2 / 3, "others": {"v1-long x": 1}}]
     with pytest.raises(ValueError, match="do not spell"):
         kld.clusters(layout, b"?" + text, base, pieces)
+
+
+def test_bos_replaces_each_chunks_first_id_and_spells_as_nothing(tmp_path):
+    """D14 (docs/dev/v1-muse-glimmer.md): a file with `add_bos_token` has llama.cpp tokenize the text with BOS first
+    and evaluate each chunk with its first id replaced by BOS (the base keeps the original ids); BOS, a control token,
+    spells as no bytes, so the base still spells the text, which it would not as its added token's text."""
+    bos, v = 7, 8
+    tokens = np.array([bos, 1, 2, 3, 4, 5, 6, 0, 2, 3, 4, 5, 6, 1, 0, 2])          # chunk 0 starts with BOS
+    _write_base(tmp_path / "base.bin", torch.zeros(2, N_CTX - 1 - N_CTX // 2, v), tokens)
+    base = kld.Base.open(tmp_path / "base.bin")
+    assert kld.chunk_ids(base, None) == tokens.reshape(2, N_CTX).tolist()
+    assert kld.chunk_ids(base, bos) == [tokens[:8].tolist(), [bos, *tokens[9:].tolist()]]
+    _write_base(tmp_path / "plain.bin", torch.zeros(2, N_CTX - 1 - N_CTX // 2, v), np.roll(tokens, -1))
+    with pytest.raises(ValueError, match="first id"):
+        kld.chunk_ids(kld.Base.open(tmp_path / "plain.bin"), bos)
+
+    text = bytes(97 + t for t in tokens[1:]) + b"\n"
+    layout = {"docs": [{"set": "muse", "id": "a", "start": 0, "end": 9}, {"set": "long", "id": "x", "start": 9,
+                                                                         "end": 16}]}
+    pieces = {i: bytes([97 + i]) for i in range(bos)} | {bos: b"<|begin_of_text|>"}
+    _, names, _ = kld.clusters(layout, text, base, pieces, bos)
+    assert names == ["muse chunk 1", "long x"]                     # the first set by chunk, the second by document
+    with pytest.raises(ValueError, match="do not spell"):
+        kld.clusters(layout, text, base, pieces)

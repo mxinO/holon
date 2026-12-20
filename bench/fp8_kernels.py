@@ -135,14 +135,12 @@ def q8_0_profile(gguf: str, n: int = 128, reps: int = 3) -> dict:
     """Holon's tg<n> on the Q8_0 file, batch 1 at depth 1 (bench/llama_bench.py's engine flags): median step ms over
     `reps` runs, and from one profiled run the quantized matmul kernels' time per step."""
     sys.path.insert(0, str(ROOT / "bench"))
-    from holon.core.cli import engine_config, engine_flags
+    from backends.holon import config
     from holon.core.engine import Engine
     from llama_bench import _timed
 
-    flags = argparse.ArgumentParser()
-    engine_flags(flags)
-    engine = Engine(engine_config(gguf, flags.parse_args(["--max-seqs", "1", "--max-model-len", str(n + 16),
-                                                          "--max-step-tokens", "512", "--no-prefix-cache"])))
+    engine = Engine(config(gguf, ["--max-seqs", "1", "--max-model-len", str(n + 16), "--max-step-tokens", "512",
+                                  "--no-prefix-cache"]))
     rng = random.Random(0)
     steps = []
     for rep in range(reps + 1):

@@ -53,11 +53,9 @@ ASKS = ["a fictional software engineer from Lisbon", "a retired sailor who colle
 
 
 def _engine(args, cfg_name: str, state_memory: int | None, processor: str | None = None):
-    from holon.core.cli import engine_config, engine_flags
+    from backends.holon import config
     from holon.core.engine import Engine
-    flags = argparse.ArgumentParser()
-    engine_flags(flags)
-    cfg = engine_config(args.model, flags.parse_args(shlex.split(args.engine_args)))
+    cfg = config(args.model, shlex.split(args.engine_args))  # (`holon serve`'s host budget unless given)
     if processor is None and cfg_name != "none":
         processor = "testing.toy_mask"
     slots = cfg.slots | ({"logits_processor": processor} if processor else {})

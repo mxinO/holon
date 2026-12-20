@@ -5,8 +5,9 @@ references (D3: partial rotary, the gated q layout, 1-token rows; its q8_0 write
 its own model-dtype k), the GQA unit's decode row against its last prefill row (bitwise KV), and every kernel
 that reads q8_0 or fp8 against `reference.paged_attention` reading the same stored cache — the reference dequantizes
 it, so the comparison isolates the kernel's error from the format's — within the attention budget of
-test_attention_kernels. Plants that must fail: q8_0 scales read from another head, and a step attending to its own
-tokens unquantized instead of through the cache.
+test_attention_kernels, Triton's windowed prefill in every layout too. Plants that must fail: q8_0 scales read from
+another head, a step attending to its own tokens unquantized instead of through the cache, and the window one key
+wide.
 
 Caches are laid out as std.mixers.gqa lays out one layer (q8_0: each unit's values, then its scales, in one byte
 segment). K and V have per-head magnitudes (×½, ×1, ×2), so a scale from another head is far outside the budget, and
@@ -408,6 +409,56 @@ def test_verify_masks_read_the_stored_format(layout, masks):
     q, _, cache, batch, pages = quant_case(BLOCK_ROWS, *geometry, layout)
     kernel = _kernel(VERIFY, TRITON, *geometry, layout=layout, **masks)
     assert usage(_run(kernel, q, cache, batch, pages), _run(PagedAttention(None, **masks), q, cache, batch, pages)) <= 1
+
+
+# Prompt chunks from an empty context and from a prefix, across page bounds and past both windows (W 16, 2048); a
+# sliding-window target's verify rows (1 + k = 8) and decode rows, at and past both windows
+WINDOW_ROWS = {PREFILL: [(0, 37), (5, 40), (16, 16), (100, 7), (2000, 129), (2040, 70), (3000, 64)],
+               VERIFY: [(0, 8), (5, 8), (16, 8), (2040, 8), (2041, 8), (2047, 8), (3000, 8)],
+               DECODE: [(0, 1), (15, 1), (16, 1), (2047, 1), (2048, 1), (4096, 1)]}
+
+
+@pytest.mark.parametrize("op", [PREFILL, VERIFY, DECODE], ids=["prefill", "verify", "decode"])
+@pytest.mark.parametrize("window", [16, 2048])
+@pytest.mark.parametrize("geometry", [(32, 2, 128), (16, 4, 256)])          # Muse Glimmer's; head_dim 256
+@pytest.mark.parametrize("layout", [MODEL, Q8, pytest.param(FP8, marks=needs_fp8)])
+def test_windowed_attention_reads_the_stored_format(layout, geometry, window, op):
+    """docs/dev/v1-muse-glimmer.md §3: Triton's prefill, verify and decode with a `window` against the oracle on the
+    same stored cache, in every KV layout; run-to-run identical; keys no row of the batch's rows sees, made NaN, change
+    no bit (the prefill's walk starts at the first key a tile's first row sees; no kernel reads a key before the
+    window), and the first key each row's earliest query sees, made NaN, reaches that query (no kernel's window is a
+    key short): the left edge pinned from both sides at every W. The plant `window_left_off_by_one` (the prefill one
+    key wider on the left) fails W 16."""
+    from holon_judge.planted import PLANTS
+
+    rows = WINDOW_ROWS[op]
+    if layout == MODEL:
+        q, cache, batch, pages = _case(rows, *geometry)
+    else:
+        q, _, cache, batch, pages = quant_case(rows, *geometry, layout)
+    kernel = _kernel(op, TRITON, *geometry, layout=layout, window=window)
+    ours, want = _run(kernel, q, cache, batch, pages), _run(PagedAttention(None, window=window), q, cache, batch, pages)
+    assert usage(ours, want) <= 1 and torch.equal(ours, _run(kernel, q, cache, batch, pages))
+    def poisoned(keys: list[tuple[int, int]]) -> torch.Tensor:          # the kernel over `keys` made NaN
+        unit = torch.tensor([int(pages.host_table[s, p // PAGE]) for s, p in keys], device="cuda")
+        off = torch.tensor([p % PAGE for _, p in keys], device="cuda")
+        nan = cache.clone() if layout == MODEL else (cache[0], cache[1].clone())
+        (nan if layout == MODEL else nan[1])[unit, :, :, off] = float("nan")
+        return _run(kernel, q, nan, batch, pages)
+
+    slots = batch.plan.slots.tolist()
+    unseen = [(slot, p) for slot, (start, _) in zip(slots, rows, strict=True) for p in range(start - window + 1)]
+    if layout != FP8:                             # (a NaN e4m3 reads back finite)
+        if unseen:
+            assert torch.equal(poisoned(unseen), ours)
+        edge = poisoned([(slot, max(start - window + 1, 0)) for slot, (start, _) in zip(slots, rows, strict=True)])
+        first = batch.dev.query_start.tolist()[:len(rows)]
+        assert all(edge[t].isnan().any() for t in first)
+    if window == 16 and op == PREFILL:
+        with PLANTS["window_left_off_by_one"]():
+            planted = _run(kernel, q, cache, batch, pages)
+        print(f"plant window_left_off_by_one ({layout}, {geometry}): usage {usage(planted, want):.1f}")
+        assert usage(planted, want) > 1
 
 
 @pytest.mark.parametrize(("op", "rows"), [(op, rows) for op, _, rows in CASES[Q8]])

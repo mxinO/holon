@@ -25,7 +25,9 @@
                                    [--dtype bfloat16] [--k 20] [--save <file>] [--json <file>] [--ceiling 1e-4]
                                    [--act a4|a8]                             # quantized weights' quant.act
     python -m holon_judge retokenize --prompts <jsonl> --model <hf dir or id> --out <jsonl>
-                                   # the same texts in another model's tokenizer (each must decode back exactly)
+                                   [--source-model <hf dir or id>] [--bos]
+                                   # the same texts in another model's tokenizer (each must decode back exactly);
+                                   # --bos: each prompt starts with the model's BOS
     python -m holon_judge snapshot-diff <a.json> <b.json>
     python -m holon_judge snapshot --model <hf dir or id> --prompts <jsonl> [--runs 3] [--long-len N] [--json <file>]
                                    # the snapshot trace on fresh engines: run-identical?
@@ -249,9 +251,15 @@ def _hf_quant_check(a: argparse.Namespace) -> int:
 def _retokenize(a: argparse.Namespace) -> int:
     from tokenizers import Tokenizer
 
-    tok = Tokenizer.from_file(str(golden.resolve_model(a.model) / "tokenizer.json"))
+    path = golden.resolve_model(a.model)
+    tok = Tokenizer.from_file(str(path / "tokenizer.json"))
     rows = [json.loads(line) for line in pathlib.Path(a.prompts).read_text().splitlines() if line]
     old = Tokenizer.from_file(str(golden.resolve_model(a.source_model) / "tokenizer.json")) if a.source_model else None
+    # `--bos`: each prompt starts with the model's BOS (tokenizer_config.json's `bos_token`), as its GGUF's
+    # `add_bos_token` makes every prompt start (docs/dev/v1-muse-glimmer.md D6)
+    bos = [tok.token_to_id(json.loads((path / "tokenizer_config.json").read_text())["bos_token"])] if a.bos else []
+    if None in bos:
+        raise ValueError(f"{a.model}: its bos_token is not in tokenizer.json")
     for row in rows:
         ids = tok.encode(row["text"], add_special_tokens=False).ids
         if tok.decode(ids, skip_special_tokens=False) != row["text"]:
@@ -259,7 +267,8 @@ def _retokenize(a: argparse.Namespace) -> int:
         if old is not None:          # where generation started: the same text prefix, in the new tokens
             prefix = old.decode(row["ids"][:row["gen_start"]], skip_special_tokens=False)
             row["gen_start"] = len(tok.encode(prefix, add_special_tokens=False).ids)
-        row["ids"], row["n_tokens"] = ids, len(ids)
+        row["gen_start"] += len(bos)
+        row["ids"], row["n_tokens"] = bos + ids, len(bos) + len(ids)
     out = pathlib.Path(a.out)
     out.write_text("".join(json.dumps(r, sort_keys=True) + "\n" for r in rows))
     print(f"{len(rows)} prompts, {sum(r['n_tokens'] for r in rows)} tokens -> {out}")
@@ -490,7 +499,8 @@ def _kv_length(a: argparse.Namespace) -> int:
                              f"{engine.cfg.max_model_len} (< {need}): give the pools more memory")
         recs[arm], meta = kv_length.record(engine, prompts, a.positions, a.k)
         arms[arm] = meta | {"max_model_len": engine.cfg.max_model_len, "plugin_options": engine.cfg.plugin_options,
-                            "host_memory": engine.cfg.host_memory, "plan_id": plans.plan_of(engine).plan_id}
+                            "host_memory": "auto" if budget is not None else engine.cfg.host_memory,   # (no RAM)
+                            "plan_id": plans.plan_of(engine).plan_id}
         engine.close()
         del engine
         gc.collect()
@@ -758,6 +768,7 @@ def main(argv: list[str] | None = None) -> int:
     rt.add_argument("--prompts", required=True)
     rt.add_argument("--model", required=True, help="HF checkpoint directory or hub id with tokenizer.json")
     rt.add_argument("--source-model", help="the tokenizer the set was built with (to carry gen_start over)")
+    rt.add_argument("--bos", action="store_true", help="start each prompt with the model's BOS (gen_start one later)")
     rt.add_argument("--out", required=True)
     rt.set_defaults(run=_retokenize)
 

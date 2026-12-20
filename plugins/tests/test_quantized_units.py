@@ -1,7 +1,10 @@
 """Quantized weights in std units (docs/dev/m06-lowp.md D3–D6), on the CPU with a toy layout (fixtures/toy_quant): a
 unit hands its kernel every part by role (`qlinear@2`, `linear_experts@2`), binds after merges with the `act_quant`
 fact, keeps only what the kernel's `prepare` returns, merges parts by shape, and stacks experts slice by slice; a
-merged gate/up binds the fused activation, and one input prepares once for several linears (docs/dev/m07-perf.md D6)."""
+merged gate/up binds the fused activation, and one input prepares once for several linears (docs/dev/m07-perf.md D6).
+A linear gathers its rows where each part is per row (ggml blocks too), and gqa uses it to restore llama.cpp's
+interleaved q/k rows, beside its separate gate projection (docs/dev/v1-muse-glimmer.md D3, D4); on CUDA, gathered and
+merged parts reach the device once (nothing placed is freed)."""
 import dataclasses
 import pathlib
 import types
@@ -257,6 +260,179 @@ def test_a_quantized_moe_stacks_its_experts_slice_by_slice(shape2):
     h = moe.linear_experts(x[:, None], torch.cat([stack["gate"], stack["up"]], dim=1), ids, "swiglu")
     want = moe.moe_combine(moe.linear_experts(h, stack["down"], ids), weights, x.dtype)
     torch.testing.assert_close(unit(x), want, rtol=1e-5, atol=1e-2)       # |y| up to ~1e5 (SwiGLU of int8 rows)
+
+
+@pytest.mark.parametrize("weight", ["Q8_0", "Q4_K", "dense", "toy", "block-scaled"])
+def test_a_linear_permutes_its_rows(weight):
+    """`Linear.permute_rows` (docs/dev/v1-muse-glimmer.md D4): ggml rows gathered as blocks give gguf-py's
+    dequantization of the gathered weight bitwise (Q8_0 quantized by gguf-py; Q4_K, which gguf-py cannot quantize, as
+    valid random blocks); a dense weight is gathered; a per-tensor `scale2` is kept, and a scale per G rows or per
+    128 × 128 block refuses, leaving the unit as it was."""
+    from holon_std.vendor.gguf import constants, quants
+
+    from .test_hyper_units import _blocks
+
+    ctx, index = _ctx(), torch.tensor([2, 0, 3, 1])
+    if weight in ("Q8_0", "Q4_K"):
+        cols = 512 if weight == "Q4_K" else 256                 # Q4_K: two super-blocks a row, as Q8_0 has 8 blocks
+        blocks = torch.from_numpy(_blocks(weight, 4, cols, seed=3))
+        unit = _linear(ctx, QTensor(Layout(Scheme(f"ggml.{weight.lower()}"), "gguf.native"), (4, cols),
+                                    {"blocks": blocks}))
+        assert unit.permute_rows(index) and unit.parts["blocks"] is unit.weight
+        qt = constants.GGMLQuantizationType[weight]
+        assert torch.equal(torch.from_numpy(quants.dequantize(unit.weight.numpy(), qt)),
+                           torch.from_numpy(quants.dequantize(blocks.numpy(), qt))[index])
+    elif weight == "dense":
+        with torch.device("meta"):
+            unit = ctx.unit(Ref("std.ops.linear@1", in_features=H, out_features=4))
+        dense = _x(4, seed=4)
+        torch.utils.swap_tensors(unit.weight, torch.nn.Parameter(dense.clone(), requires_grad=False))
+        assert unit.permute_rows(index) and torch.equal(unit.weight, dense[index])
+    else:
+        q = _toy(4, H, seed=5) if weight == "toy" else _block_scaled(128, 128, seed=5)
+        unit, source = _linear(ctx, q), {r: t.clone() for r, t in q.parts.items()}
+        assert not unit.permute_rows(index if weight == "toy" else torch.arange(128).flip(0))
+        assert all(torch.equal(unit.parts[r], t) for r, t in source.items())
+        if weight == "toy":
+            unit.parts["scale"] = source["scale"].repeat_interleave(G)          # a scale per row: gathered
+            assert unit.permute_rows(index) and torch.equal(unit.weight, source["q"][index])
+            assert torch.equal(unit.parts["scale"], source["scale"].repeat_interleave(G)[index])
+            assert torch.equal(unit.parts["scale2"], source["scale2"])
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="needs CUDA")
+@pytest.mark.parametrize("k_type", ["Q4_K", "Q8_0"], ids=["merged", "merge-refused"])
+def test_gathered_and_merged_parts_reach_the_device_once(k_type):
+    """A load's q/k row gathers (D4) and q/k/v/gate merge (m06-lowp D5) run before the parts reach the device: adopted
+    parts stay where the source gave them, a merge writes them into its own device tensor, and nothing placed is
+    freed — a freed part is a hole the allocator keeps reserved past `empty_cache` (1.4 GiB of a 30B's q/k/v/gate).
+    Gathers no merge takes (k of another type) are placed at the end of their layer's `finalize_weights`, so the
+    pinned host memory the gathers use is one layer's, not every layer's until bind. Three model-only gqa layers,
+    built on the CPU (which has their attention kernel), with a CUDA build's linears."""
+    from .test_hyper_units import _blocks
+
+    cuda, cpu = BuildContext(PluginSet(discover()), torch.device("cuda"), torch.bfloat16), _ctx()
+    heads, kv_heads, d, hidden = 8, 2, 128, 2048
+    rows = {"q": heads * d, "k": kv_heads * d, "v": kv_heads * d, "gate": heads * d}
+    types = {"q": "Q4_K", "k": k_type, "v": "Q4_K", "gate": "Q4_K"}
+    pinned = []
+    for layer in range(3):
+        unit = cpu.unit(Ref("std.mixers.gqa@1", heads=heads, kv_heads=kv_heads, head_dim=d, output_gate="sigmoid",
+                            gate_proj=True, qk_rows="interleaved", rope=None), layer=layer, hidden=hidden)
+        hf = {n: torch.from_numpy(_blocks(types[n], r, hidden, seed=10 * layer + i))
+              for i, (n, r) in enumerate(rows.items())}
+        torch.cuda.synchronize()
+        freed, allocated = torch.cuda.memory_stats()["allocated_bytes.all.freed"], torch.cuda.memory_allocated()
+        for n, b in hf.items():
+            file = _llama_cpp_rows(b, {"q": heads, "k": kv_heads}[n]) if n in ("q", "k") else b
+            setattr(unit, f"{n}_proj", _linear(cuda, QTensor(Layout(Scheme(f"ggml.{types[n].lower()}"), "gguf.native"),
+                                                             (len(b), hidden), {"blocks": file})))
+        unit.finalize_weights(cpu)
+        torch.cuda.synchronize()
+        pinned.append(torch.cuda.host_memory_stats()["allocated_bytes.current"])
+        if k_type == "Q4_K":            # one q/k/v/gate weight on the device
+            assert torch.equal(unit._qkv.weight.cpu(), torch.cat(list(hf.values())))
+        else:                           # q and k gathered, each on the device; v and gate wait for bind
+            assert unit._qkv is None and unit._qk is None and not unit.v_proj.weight.is_cuda
+            assert all(torch.equal(getattr(unit, f"{n}_proj").weight.cpu(), hf[n]) for n in ("q", "k"))
+        assert torch.cuda.memory_stats()["allocated_bytes.all.freed"] == freed
+        assert torch.cuda.memory_allocated() - allocated == sum(
+            b.nbytes for n, b in hf.items() if k_type == "Q4_K" or n in ("q", "k"))
+    assert pinned[2] == pinned[0]                   # the gathers' pinned buffers reused layer to layer
+
+
+HEADS, KV_HEADS, D, HIDDEN = 4, 2, 16, 64
+PROJ = {"q": HEADS * D, "k": KV_HEADS * D, "v": KV_HEADS * D, "gate": HEADS * D, "o": HIDDEN}
+
+
+def _llama_cpp_rows(w: torch.Tensor, heads: int) -> torch.Tensor:
+    """llama.cpp's converter's per-head rope permutation of q or k rows (convert_hf_to_gguf.py `permute`)."""
+    return w.reshape(heads, 2, w.shape[0] // heads // 2, *w.shape[1:]).swapaxes(1, 2).reshape(w.shape)
+
+
+@pytest.mark.parametrize("weights, rope", [("dense", True), ("Q8_0", True), ("Q8_0", False), ("toy", False),
+                                           ("toy-gate-apart", False)])
+@torch.no_grad()
+def test_gqa_with_a_gate_projection_and_interleaved_qk_rows(weights, rope):
+    """std.mixers.gqa (docs/dev/v1-muse-glimmer.md D3, D4), model-only: `gate_proj=True` (rows of their own, merged
+    with q/k/v where the per-tensor parts agree, else q/k/v merged and the gate apart on one prepared input), with
+    rotation or NoPE, equals the std oracles composed on HF's rows; with `qk_rows="interleaved"` the file holds q, k and
+    the q/k norm weights in llama.cpp's order and the unit restores HF's (dense and Q8_0) — reading them as HF's rows
+    rotates wrongly. A layout `permute_rows` refuses (the toy's scale per 2 rows), or a q/k norm with no weight, fails
+    the build naming the unit."""
+    from holon.core.build import StepContext
+    from holon_std.mixers.gqa import reference as gqa
+    from holon_std.ops import reference as ops
+    from holon_std.vendor.gguf import constants, quants
+
+    g = torch.Generator().manual_seed(7)
+    hf = {n: torch.randn(out, HIDDEN if n != "o" else HEADS * D, generator=g) / 8 for n, out in PROJ.items()}
+    norms = {n: 1 + torch.randn(D, generator=g) / 4 for n in ("q_norm", "k_norm")}
+    file, dense = {}, dict(hf)
+    for n, w in hf.items():
+        if weights == "Q8_0":
+            blocks = torch.from_numpy(quants.quantize(w.numpy(), constants.GGMLQuantizationType.Q8_0))
+            dense[n] = torch.from_numpy(quants.dequantize(blocks.numpy(), constants.GGMLQuantizationType.Q8_0))
+            file[n] = QTensor(Layout(Scheme("ggml.q8_0"), "gguf.native"), tuple(w.shape), {"blocks": blocks})
+        elif weights.startswith("toy"):
+            scale2 = 0.25 if n == "gate" and weights == "toy-gate-apart" else 0.5
+            file[n] = _toy(*w.shape, seed=len(file), scale2=scale2)
+            dense[n] = _weight(file[n])
+        else:
+            file[n] = w
+
+    interleaved = not weights.startswith("toy")                  # the file's q/k rows: llama.cpp's order
+
+    def built(qk_rows: str, weightless_norm: bool = False):
+        ctx = _ctx()
+        unit = ctx.unit(Ref("std.mixers.gqa@1", heads=HEADS, kv_heads=KV_HEADS, head_dim=D, output_gate="sigmoid",
+                            gate_proj=True, qk_norm=Ref("std.ops.rmsnorm@1", eps=1e-6), qk_rows=qk_rows,
+                            rope=Ref("std.ops.rope@1", theta=1e4) if rope else None), layer=0, hidden=HIDDEN)
+        for n, t in file.items():
+            heads = {"q": HEADS, "k": KV_HEADS}.get(n) if interleaved else None
+            linear = getattr(unit, f"{n}_proj")
+            if isinstance(t, QTensor):
+                parts = {r: _llama_cpp_rows(p, heads) for r, p in t.parts.items()} if heads else t.parts
+                assert linear.adopt_weights(ctx, "weight", QTensor(t.layout, t.logical_shape, parts))
+            else:
+                linear.weight.copy_(_llama_cpp_rows(t, heads) if heads else t)
+        for n, w in norms.items():
+            getattr(unit, n).weight.copy_(_llama_cpp_rows(w[:, None], 1)[:, 0] if interleaved else w)
+        if weightless_norm:
+            del unit.k_norm.weight
+        unit.finalize_weights(ctx)
+        for m in unit.modules():
+            if hasattr(m, "bind_kernels"):
+                m.bind_kernels(ctx)
+        return unit
+
+    lens = [5, 9]
+    step = StepContext.whole_sequences([list(range(n)) for n in lens], "cpu")
+    x = torch.randn(sum(lens), HIDDEN, generator=g)
+    q, k, v = ((x @ dense[n].T).view(len(x), -1, D) for n in "qkv")
+    q, k = ops.rmsnorm(q, norms["q_norm"], 1e-6), ops.rmsnorm(k, norms["k_norm"], 1e-6)
+    if rope:
+        q, k = (ops.rope_neox(t, step.batch.dev.positions, 1e4) for t in (q, k))
+    o = gqa.causal_attention(q, k, v, step.batch.dev.query_start) * torch.sigmoid(x @ dense["gate"].T).view(q.shape)
+    want = o.reshape(len(x), -1) @ dense["o"].T
+    if weights.startswith("toy"):
+        with pytest.raises(ValueError, match=r"std.mixers.gqa\[layer=0\]: qk_rows='interleaved' cannot reorder q_proj"):
+            built("interleaved")
+        CALLS.clear()
+        unit = built("hf")
+        unit(x, step)
+        apart = weights == "toy-gate-apart"
+        assert len(unit._split) == (3 if apart else 4) and (unit.gate_proj.weight is None) != apart
+        assert CALLS[:3] == (["prepare_input", "qlinear(handle)", "qlinear(handle)"] if apart else ["qlinear"] * 2)
+    else:
+        unit = built("interleaved")
+        assert len(unit._split) == 4 and not unit.gated
+        if weights == "dense":
+            with pytest.raises(ValueError, match=r"gqa\[layer=0\]: qk_rows='interleaved' cannot reorder k_norm's"):
+                built("interleaved", weightless_norm=True)
+        if rope:                                                  # NoPE: the same order for q and k is no change
+            assert not torch.allclose(built("hf")(x, step), want, rtol=1e-3, atol=1e-3)
+    torch.testing.assert_close(unit(x, step), want, rtol=1e-4, atol=1e-4)
 
 
 def _block_scaled(out: int, inp: int, seed: int, **extra: torch.Tensor) -> QTensor:

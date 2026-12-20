@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Pinned baseline engines under bench/.envs/ (gitignored): one venv or build per baseline. Holon's own .venv is never
 # touched: each baseline brings its own torch stack, and run.py starts it with that venv's python.
-# Usage: bash bench/setup_baselines.sh [minisgl] [nanovllm] [llamacpp] [sglang] [freetoken] [offload] [fn] [qwen4]
-# (default: all but offload, fn and qwen4)
+# Usage: bash bench/setup_baselines.sh [minisgl] [nanovllm] [llamacpp] [sglang] [freetoken] [offload] [fn] [qwen4] [muse]
+# (default: all but offload, fn, qwen4 and muse)
 # llamacpp, freetoken and offload compile CUDA code: run them where nvcc (CUDA 13) is on PATH. LLAMA_ARCHS overrides
 # the CUDA architectures (e.g. LLAMA_ARCHS=120a for one class).
 set -euo pipefail
@@ -34,6 +34,12 @@ STRATA_ARCHS=${STRATA_ARCHS:-120}
 LLAMA_QWEN4=db7654fe6d7538b54dd2fb055e362281edd88da4     # 2026-12-05
 STRATA_QWEN4=209be8e612f987e3f1ccb76f74e2dd16368106eb    # 2026-12-05
 declare -A STRATA_QWEN4_SM=([rtx-5080]=120 [rtx-5090]=120 [rtx-4090]=89 [rtx-3090]=86 [rtx-pro-6000]=120)
+# Muse Glimmer's reference (docs/dev/v1-muse-glimmer.md D13): llama.cpp master, which knows the GGUFs' `inkling2`
+# pre-tokenizer (the pins above do not), FlashAttention built for the f16 and q8_0 KV formats. Its ggml-cpu builds for
+# the build host's CPU (GGML_NATIVE), so `muse` runs once per card class on that class's host, for that class's GPU,
+# MUSE_CLASS=<rtx-4090|rtx-3090|rtx-5090|rtx-5080|rtx-pro-6000>, into .envs/llama.cpp-muse-<class>.
+LLAMA_MUSE=e922afc6eaafefa3aafe1ef5a806643171b46841      # 2026-12-18
+declare -A LLAMA_MUSE_ARCH=([rtx-5080]=120a [rtx-5090]=120a [rtx-4090]=89 [rtx-3090]=86 [rtx-pro-6000]=120a)
 SGLANG_VERSION=0.5.21                                      # 2026-10-01 release (torch 2.13.0, CUDA 13)
 RESOLVED_BEFORE=2026-10-07   # uv --exclude-newer: dependency resolution is reproducible from this date
 RELEASE_RESOLVED_BEFORE=2026-10-14   # the same for the release design's baselines (sglang, freetoken)
@@ -52,11 +58,12 @@ venv() {  # name requirements...
   uv pip install -q --python ".envs/$name/bin/python" --exclude-newer "${EXCLUDE_NEWER:-$RESOLVED_BEFORE}" "$@"
 }
 
-llamacpp() {  # name commit [targets...]: llama-bench, llama-server and the targets in .envs/llama.cpp-<name>/bin
+llamacpp() {  # name commit [targets...]: llama-bench, llama-server and the targets in .envs/llama.cpp-<name>/bin;
+              # LLAMA_CMAKE adds CMake flags (space-separated)
   checkout "llama.cpp-$1" https://github.com/ggml-org/llama.cpp.git "$2"
   local envs; envs=$(realpath .envs)   # the server's UI step resolves relative paths: none through a symlinked .envs
   cmake -S "$envs/src/llama.cpp-$1" -B "$envs/llama.cpp-$1" -G Ninja -DCMAKE_BUILD_TYPE=Release -DGGML_CUDA=ON \
-    -DCMAKE_CUDA_ARCHITECTURES="$LLAMA_ARCHS" -DLLAMA_CURL=OFF -DLLAMA_BUILD_TESTS=OFF > /dev/null
+    -DCMAKE_CUDA_ARCHITECTURES="$LLAMA_ARCHS" -DLLAMA_CURL=OFF -DLLAMA_BUILD_TESTS=OFF ${LLAMA_CMAKE:-} > /dev/null
   cmake --build "$envs/llama.cpp-$1" -j "${JOBS:-16}" --target llama-bench llama-server "${@:3}" > "$envs/llama.cpp-$1.log" 2>&1 ||
     { grep -A20 FAILED "$envs/llama.cpp-$1.log" >&2; exit 1; }
   echo "llama.cpp-$1: $(".envs/llama.cpp-$1/bin/llama-server" --version 2>&1 | grep version)"
@@ -115,6 +122,12 @@ for b in "${targets[@]}"; do
       [ "$(".envs/$out/strata" --geometry 2>/dev/null | head -n 1)" = q4_lite ] || { echo "$out: not a q4_lite build" >&2; exit 1; }
       echo "$out: $(git -C .envs/src/Strata-qwen4 rev-parse --short HEAD), q4_lite, sm_$sm," \
         "$(sha256sum ".envs/$out/strata" | cut -c1-16)"
+      continue ;;
+    muse)      # llama.cpp-muse-<class> (+ llama-perplexity, llama-tokenize)
+      cls=${MUSE_CLASS:?set MUSE_CLASS to the card class of the build host (rtx-4090, rtx-3090, rtx-5090, rtx-5080)}
+      arch=${LLAMA_MUSE_ARCH[$cls]:?unknown card class $cls}
+      LLAMA_ARCHS=$arch LLAMA_CMAKE="-DGGML_CUDA_FA_QUANTS=f16-f16;q8_0-q8_0" \
+        llamacpp "muse-$cls" "$LLAMA_MUSE" llama-perplexity llama-tokenize
       continue ;;
     *) echo "unknown baseline: $b" >&2; exit 2 ;;
   esac

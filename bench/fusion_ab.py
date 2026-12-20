@@ -29,9 +29,9 @@ import time
 from unittest import mock
 
 import torch
+from backends.holon import config
 from holon.api import SamplingParams
 from holon.core import platform
-from holon.core.cli import engine_config, engine_flags
 from holon.core.engine import Engine
 from holon_plugins.kernels.ggml_cuda import plugin as ggml
 from holon_plugins.kernels.triton_attn import plugin as triton_attn
@@ -163,10 +163,8 @@ def main() -> None:
     ap.add_argument("--name", default="")
     ap.add_argument("--json")
     a = ap.parse_args()
-    flags = argparse.ArgumentParser()
-    engine_flags(flags)
     given = lock_flags(read_lock(a.lock)["engine"], (), a.engine_args) if a.lock else shlex.split(a.engine_args)
-    cfg = engine_config(a.model, flags.parse_args(given))
+    cfg = config(a.model, given)                             # (`holon serve`'s host budget unless given)
     cfg = dataclasses.replace(cfg, prefix_cache=False, max_seqs=max([cfg.max_seqs, *a.batches]),
                               max_step_tokens=max([cfg.max_step_tokens, *a.prefill]),
                               max_model_len=max([*a.prefill, a.ctx]) + 4096)

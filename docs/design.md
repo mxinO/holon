@@ -440,7 +440,7 @@ every development and release class refreshed. Until refreshed, an outdated lock
 | Full propagation sweep > 30 min wall time, or > 1 approval/day | async merge queue + nightly batch (scheduling change only) |
 | > 2 models stuck on explicit old-version copies of one unit, or any older than 30 days | holdback tracking with expiry, exception-rate metric per unit |
 | Multi-model-per-process serving (v2) | content-addressed unit store with side-by-side loading |
-| First model needing sandwich norm / embedding scale / similar glue | closed hook set in `std.blocks` (minor version) |
+| First model needing sandwich norm / embedding scale / similar glue | fired (Muse Glimmer, docs/dev/v1-muse-glimmer.md D5): built as a block of its own, `std.blocks.sandwich@1` (a new contract, no hook set); the model's embedding norm and logit softcap are its plugin units |
 
 **Agent variants** (optional layer, §10) are leaves: bound in one model's lock only, never a dependency, expire after
 7 days unless promoted. A submission is a Plan delta of `bind`/`set` on existing site keys; `bind` may add an entry
