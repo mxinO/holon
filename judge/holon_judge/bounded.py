@@ -28,12 +28,9 @@ cross-slot coverage, the batched speculating arms against the worst plain batch 
 `max_seqs` (the baseline) and every session at once (if more) — per metric the loosest of their limits. An engine
 with `max_seqs` 1 has judgement (1) only.
 
-Their power, measured on Muse Glimmer 1.5 30B (n-gram drafts, k 7, `max_seqs` 8, 48 sessions; RTX A5000): (1) is
-the strict detector; prefix adoption one token off (`adoption-off-by-one`) fails it on every metric (top-1 and
-confident 0.65 pp short, KL p50 and p99 at 1.57 and 2.25 times their limits). (2) detects batch-only corruption
-(`neighbour-token`: another sequence's token fed back at depth 1) only at about 60 corrupted positions in about 26K
-verify rows (one token id in 127), and there at threshold: KL p99 at 1.06 times its limit and confident 0.001 pp
-short, the same in two runs (bit-identical); at one in 509 (18 positions) it passes on every metric.
+Their power: (1) is the strict detector; (2) is coarse, catching batch-only corruption (`neighbour-token`) only at
+roughly one corrupted position in a few hundred verify rows. The figures, with the runs that give them, are in
+docs/dev/v1-muse-glimmer.md (R9).
 
 The trace: sessions share a system prompt and every turn resends the whole history, generated tokens included, plus
 a new user chunk, so later turns hit the prefix cache (`tokens_saved`). Each turn is one wave of requests. For the
