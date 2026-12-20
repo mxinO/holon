@@ -745,11 +745,7 @@ which the smoke now uses.
   the first step: predicted on Muse's burst, a max gap of ≈ 23 ms for a TTFT p50 of ≈ 490 ms instead of 433 (LM's
   627). `chunk_with_decode` 0 is not it (one step for the rest after the first: 353 ms). Not needed for any bar.
 - **Batch invariance — Holon-wide, the owner's list** (R9): a row's logits depend on which rows share its step (the
-  kernels' width class), which is what bounded's two speculation judgements work around. Also here: DFlash's batched
-  arm is not run-to-run reproducible (Muse, `spec, prefix on, depth 1`: KL p50 6.40e-4 against 6.59e-4 on the same
-  runtime path), while the plain floors and the n-gram arms repeat bit for bit. The source is a guess, not
-  measured: a nondeterministic kernel on the drafter's path rather than timing-dependent batch composition, since
-  the n-gram arms share the scheduler and the depth-1 overlap and still repeat. Not needed for any bar.
+  kernels' width class), which is what bounded's two speculation judgements work around. Not needed for any bar.
 
 ## 10. Risks
 
