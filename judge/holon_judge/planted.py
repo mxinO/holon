@@ -1204,8 +1204,8 @@ def _arm_count(fired: list, owner, make: Callable[[], torch.Tensor]) -> torch.Te
 
 
 def _print_arms(name: str, fired: list) -> None:
-    arms = "; ".join(f"{cfg.max_seqs} seqs, depth {int(cfg.overlap)}{', prefix on' * bool(cfg.prefix_cache)}: "
-                     f"{int(count)}" for cfg, count in fired)
+    arms = "; ".join(f"{cfg.max_seqs} seq{'s' * (cfg.max_seqs > 1)}, depth {int(cfg.overlap)}"
+                     f"{', prefix on' * bool(cfg.prefix_cache)}: {int(count)}" for cfg, count in fired)
     print(f"plant {name} fired (rows changed, per engine in build order): {arms}", file=sys.stderr)
 
 
@@ -1348,11 +1348,13 @@ def neighbour_commit() -> Iterator[None]:
         verify = [seq for seq, _, m in step.rows if m > 1]
         accepts = step.out.accepts.tolist() if verify else []
         deltas = commit(self, step)
+        if verify:                                  # (an engine that verified and changed nothing prints 0)
+            count = _arm_count(fired, self, lambda: torch.zeros((), dtype=torch.int64))
         for i, seq in enumerate(verify):
             own, other = accepts[i], accepts[(i + 1) % len(verify)]
             if other < own and seq.status is Status.RUNNING:
                 seq.num_computed -= own - other
-                _arm_count(fired, self, lambda: torch.zeros((), dtype=torch.int64)).add_(1)
+                count.add_(1)
         return deltas
     with mock.patch.object(Engine, "_commit", planted):
         yield
