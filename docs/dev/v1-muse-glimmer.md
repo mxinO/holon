@@ -422,7 +422,9 @@ Escalated when a file appears.
   262,144; both meet acceptance 6, and the rule below picks (a) when step 6 clears it (coordinator 2026-12-19; the
   owner informed). **Discoverable without this doc:** a drafter lock's start log says that `--max-draft-tokens 0`
   serves up to the context the pool holds without it (262,144 on these cards); built at step 6, in the drafter's
-  plugin where it can be (any core line goes to the coordinator first).
+  plugin where it can be (any core line goes to the coordinator first). Its "weights and buffers" figure reads the
+  device allocator through `BuildCtx.allocated()` (ABI 1.15, coordinator 2026-12-20: plugins may not touch
+  `torch.cuda`, nor import the core's platform layer that may).
 - **Rule** (coordinator: approved, the OK given in advance): the drafter enters the RTX 4090 and RTX 5090 locks if
   Holon's step-6 measurement improves single-stream TPOT ≥ 1.20× on chat + code at the server's defaults on both
   cards (the decision above) and acceptance 6 still holds with it. Otherwise it is reported with the measurement and stays out of that card's lock. The RTX 3090 gets it by

@@ -129,6 +129,9 @@ class BuildContext:
     def host_total(self) -> int:
         return platform.host_ram()[1]
 
+    def allocated(self) -> int | None:
+        return platform.allocated_memory(self.device)
+
     def shared(self, key: str, factory: Any) -> Any:
         if key not in self.shared_objects:
             if self.sealed:
@@ -176,6 +179,7 @@ class ChildContext:
         self.parent, self.namespace = parent, namespace
         self.plugins, self.device, self.dtype = parent.plugins, parent.device, parent.dtype
         self.fingerprint, self.host_left, self.host_total = parent.fingerprint, parent.host_left, parent.host_total
+        self.allocated = parent.allocated
         self.options = parent.options | (options or {})
 
     def unit_class(self, ref: Ref) -> Any:

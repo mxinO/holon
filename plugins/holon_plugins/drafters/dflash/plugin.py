@@ -119,7 +119,7 @@ class DFlashDrafter:
                              f"are not the target's {target.spec.hidden, target.spec.vocab}")
         if not cfg["rank"]:
             raise ValueError("drafters.dflash: plain DFlash checkpoints (no candidate selector) are not supported")
-        held = torch.cuda.memory_allocated(ctx.device) if ctx.device.type == "cuda" else None
+        held = ctx.allocated()
         norm = Ref("std.ops.rmsnorm@1", eps=cfg["eps"])
         attn = Ref("std.mixers.gqa@1", heads=cfg["heads"], kv_heads=cfg["kv_heads"], head_dim=cfg["head_dim"],
                    qk_norm=norm, rope=Ref("std.ops.rope@1", theta=cfg["theta"]), causal=cfg["causal"],
@@ -145,7 +145,7 @@ class DFlashDrafter:
             ctx.tap(layer, lambda h, step, at=slice(n * hidden, (n + 1) * hidden): self.features[: len(h), at].copy_(h))
         self.mask = cfg["mask"]
         if held is not None:                           # its weights and buffers: what the build allocated
-            held = torch.cuda.memory_allocated(ctx.device) - held
+            held = ctx.allocated() - held
             ctx.shared(f"drafters.{NAMESPACE}.memory", lambda _: StartNote(held))
 
     def substeps(self, k: int) -> list[int]:
