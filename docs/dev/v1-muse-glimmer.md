@@ -180,7 +180,10 @@ as llama.cpp on the same file and card.
    the template's; named / required tool choice constrained by the grammar, recipient header included. At the
    close, an agent-style smoke (Claude Code through the Anthropic endpoint, and an OpenAI client) completes its fixed
    task (coordinator). **Delivered:** the unit-level conformance tests (step 3) and step 5's real-client smoke (§8);
-   the agent-style smoke at the close, TBD(locks).
+   the agent-style smoke at the close passed (RTX A5000, `46aca704`, `holon serve
+   unsloth/Muse-Glimmer-1.5-30B-GGUF:UD-Q4_K_XL` at auto defaults): Claude Code did M0.5's session task in 6 turns,
+   5 tool calls, 0 tool errors (2.1.353, not the pinned 2.1.300), and `bench/client_smoke.py` (OpenAI, pi and Claude
+   Code shapes) passed, every request 200 (`local/evidence/muse_agent-smoke_rtx-a5000_20261220.json`).
 8. **Locks** `rtx-4090`, `rtx-3090`, `rtx-5090`, UD-Q4_K_XL only (one locked file per repository per class: D16),
    first locks judged in L2's reference form (`--reference`, D14), each approved on a passing verdict; every existing
    lock propagated once (R1), advancing on identical traces with unchanged `[sites]` facts (§3);
