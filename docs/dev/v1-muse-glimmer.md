@@ -2,9 +2,9 @@
 
 Status: **closed (text-only v1), 2026-12-20.** Delivered: `models.muse_glimmer` serves UD-Q4_K_XL text-only with
 its chat protocol parsed for OpenAI and Anthropic clients, locked on the RTX 5090, RTX 4090 and RTX 3090 without the
-drafter, every speed bar against llama.cpp met on each card (§1). Deferred (§9): the DFlash2 drafter in the locks (a
-lock-only follow-up), D9's NVFP4 GGUF (refused at load) and Q8_0 (not verified), 2(g). Design rev 4, panel clean
-(§11); the coordinator's rulings recorded in place, marked "coordinator".
+drafter, every speed bar against llama.cpp met on each card (§1). Deferred (§9): the DFlash2 drafter in the locks and
+262,144 on an ECC-off RTX 4090 (a lock-only follow-up), D9's NVFP4 GGUF (refused at load) and Q8_0 (not verified),
+2(g). Design rev 4, panel clean (§11); the coordinator's rulings recorded in place, marked "coordinator".
 
 **Scope.** Serve `unsloth/Muse-Glimmer-1.5-30B-GGUF` (revision `29b3d2c34632b7d5f2df1a915c00cba1657d00b2`) text-only
 on single consumer cards: UD-Q4_K_XL locked on the RTX 4090, RTX 3090 and RTX 5090; NVFP4 and Q8_0 load and are
@@ -170,8 +170,10 @@ as llama.cpp on the same file and card.
    4,096-token step; +14,928, ≈ 0.39 GiB): 262,144 holds. The RTX 4090s available were ECC-on (23,028 MiB): 5.89 GiB,
    223,712 tokens, clamped at start as §5 says; the ECC-off 4090 stays projected (R8). The GeForce reserve outside the
    allocator: RTX 3090 CUDA context 0.30 GiB at start, 0.35 at sizing; RTX 4090 (ECC on) 0.46 / 0.51.
-   **Delivered:** step 5's reads stand; the locks' contexts, TBD(locks: context and pool per card). The RTX 4090 lock
-   records 262,144, tuned as the 24 GB class; an ECC-on card clamps the context at start (coordinator).
+   **Delivered:** step 5's reads stand; the locks' pools, TBD(locks: pool per card). Contexts: RTX 5090 262,144;
+   RTX 3090 262,144 (the token table on the host); RTX 4090: 131,072 (tuned on an ECC-on card; 262,144 on an ECC-off
+   card is a follow-up), the rule's "else 131,072" on the measured (ECC-on) card, whose startup profile does not fit
+   262,144 in `tune` (coordinator).
 7. **Chat protocol and tools** (D6, D7): reasoning to OpenAI's `reasoning_content` (chat), the Responses API's
    reasoning items and Anthropic's `thinking` blocks; the answer and commentary to `content` / text blocks; tool
    calls to `tool_calls` / `tool_use`, streaming and not; a conversation round-trips (parse, then re-render from the
@@ -188,8 +190,9 @@ as llama.cpp on the same file and card.
    first locks judged in L2's reference form (`--reference`, D14), each approved on a passing verdict; every existing
    lock propagated once (R1), advancing on identical traces with unchanged `[sites]` facts (§3);
    `scripts/ci/check_locks.py --release` passing. **Delivered:** `rtx-5090`, `rtx-3090` and `rtx-4090`, without the
-   drafter (D12, §9): TBD(locks: each lock's file, commit, L2 reference verdict and context; the propagation round;
-   `check_locks.py --release`).
+   drafter (D12, §9), at 262,144 on the RTX 5090 and RTX 3090 and, RTX 4090: 131,072 (tuned on an ECC-on card;
+   262,144 on an ECC-off card is a follow-up): TBD(locks: each lock's file, commit and L2 reference verdict; the
+   propagation round; `check_locks.py --release`).
 9. **Core:** +9 lines (D12's hub sources, 5,893 / 6,000); nothing else (§3). **Delivered:** 5,884 → 5,901 / 6,000:
    D12's hub sources (+9, tested on the CPU), `BuildCtx.allocated()` (+6, ABI 1.15, coordinator 2026-12-20, D12) and
    the shared round's `Engine.add` checks (+2, `096bef09`).
@@ -746,9 +749,10 @@ which the smoke now uses.
 
 ## 9. Follow-ups (recommended, not built)
 
-- **The DFlash2 drafter in the RTX 4090 / RTX 5090 (and 3090) locks** (coordinator: lock-only, right after the
-  merge): D12's 1.20× rule measured in Holon on both cards, then a lock-only propagation, plus the acceptance check
-  that a bare `holon serve` from an empty Holon cache on the RTX 4090 starts with the drafter on (D12).
+- **The drafter / RTX 4090 lock-only follow-up** (coordinator: right after the merge): the DFlash2 drafter in the
+  RTX 4090 / RTX 5090 (and 3090) locks, D12's 1.20× rule measured in Holon on both cards, then a lock-only
+  propagation, plus the acceptance check that a bare `holon serve` from an empty Holon cache on the RTX 4090 starts
+  with the drafter on (D12); and 262,144 on an ECC-off RTX 4090 (acceptance 6).
 - **D9's NVFP4 GGUF loading, and Q8_0:** 2(c) and 2(d) on the RTX 5090 for each, evidence only (no lock, D16).
 - **2(g):** AIME 2026 × 16 and RULER at 32K and 128K, both engines, as §1 sets them (estimated 18.5–24.6
   GPU-hours).

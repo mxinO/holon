@@ -673,12 +673,12 @@ outside the HF cache is hashed once to find its lock; the hash is remembered in 
   unconstrained, or at `max_tokens` on a lock with two or more sequences, is not delayed by this path (like any
   token, its last chunk can still wait behind another request's prompt step that starts while it runs).
 - **Context.** The Qwen3.8-27B locks serve 49,152 tokens (40,960 on the RTX 5080); Qwen4-35B-A3B's 262,144 on every
-  card; Muse Glimmer 1.5's 262,144 on the RTX 4090 (an ECC-on card clamps it at start), TBD(locks) on the RTX 5090
-  and RTX 3090; Qwen3.8-Flash-Next's, the RTX 5080's Qwen3-30B-A3B offload lock and GLM-5.3-Flash's 33,792; the
-  other 8B and 30B locks 8,192 or 16,384 (`holon models` and the lock files show each); without a lock, min(the
-  model's trained context, 32768). `holon serve <model> --max-model-len N` changes it, and a context that does not
-  fit the card's memory is clamped to what does (logged). Qwen3.8-Flash-Next's KV stays in VRAM at its locks' context; Qwen4-35B-A3B's streams
-  through host RAM on the RTX 5080, RTX 4090 and RTX 3090.
+  card; Muse Glimmer 1.5's 262,144 on the RTX 5090 and RTX 3090, and RTX 4090: 131,072 (tuned on an ECC-on card;
+  262,144 on an ECC-off card is a follow-up); Qwen3.8-Flash-Next's, the RTX 5080's Qwen3-30B-A3B offload lock and
+  GLM-5.3-Flash's 33,792; the other 8B and 30B locks 8,192 or 16,384 (`holon models` and the lock files show each);
+  without a lock, min(the model's trained context, 32768). `holon serve <model> --max-model-len N` changes it, and a
+  context that does not fit the card's memory is clamped to what does (logged). Qwen3.8-Flash-Next's KV stays in VRAM
+  at its locks' context; Qwen4-35B-A3B's streams through host RAM on the RTX 5080, RTX 4090 and RTX 3090.
 - **Speculation is off in every lock but Qwen3.8-Flash-Next's and Qwen4-35B-A3B's** (which draft with MTP:
   Performance); GLM-5.3-Flash's MTP head is not used. On the Qwen3.8-27B, MTP gave 11–45% lower TPOT on a sampled
   Claude-Code-shaped trace, but a speculating stream's longest pauses (p95 per-request maximum gap) grew 1.1–3.1×,
