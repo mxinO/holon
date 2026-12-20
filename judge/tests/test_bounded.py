@@ -138,7 +138,7 @@ def test_a_planted_bug_fails_exactly_the_configurations_using_its_path(run, plan
 @pytest.mark.slow
 @pytest.mark.parametrize("plant, broken", [
     (None, set()), ("adoption-off-by-one", {"spec, prefix on, depth 1", "spec, prefix on, depth 1, 1 seq"}),
-    ("neighbour-token", {"spec, prefix on, depth 1"})])
+    ("neighbour-token", {"spec, prefix on, depth 1"}), ("neighbour-accept", {"spec, prefix on, depth 1"})])
 def test_speculation_is_judged_one_sequence_at_a_time_and_against_the_worst_batch_class(run, plant, broken):
     # Plain decoding at one sequence and at every session at once are floors only; the speculating arms at one
     # sequence are judged against plain at one, the batched ones against the loosest of the three plain classes.
