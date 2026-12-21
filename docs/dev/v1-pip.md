@@ -1055,3 +1055,52 @@ README commit and the `v0.3.0` tag. Tagged after the README merge, the tag's sou
 tag on c4c320e5 instead keeps the source-first one, which says v0.2.0 is the last release. The README merge changes no
 code, so the tested wheels stay the tag's (a `v*` tag push also runs wheels.yml; that rebuild is not what publishes).
 There are no release notes for 0.3.0 yet (`docs/releases/` holds them up to v0.2.0).
+
+## 20. The 0.3.0 release (2026-12-21)
+
+**The build.** `wheels.yml` run 50711648334 on 39c7aa1b (version 0.3.0: Muse Glimmer 1.5, the sampler rework,
+per-temperature k and the propagation round's 34 locks). The first run, on 1ac1b856 (50698986546), failed its CPU
+check: the fresh install's probe required every lock history current, the four kept histories of the superseded
+Qwen4-35B-A3B 1de1def5050b865f build included. 49978156 skips a superseded build's histories, as `check_locks.py`
+does. The second run's check job passed: the SASS gate (the same counts as §19), the wheel privacy scan, and the CPU
+check (34 lock histories current, no drift, every module shipped); on the downloaded artifact the CPU check and the
+privacy scan with the full patterns passed again. `holonlm` grew to 3.5 MB and `holonlm-plugins` to 1.1 MB; the add-ons
+are unchanged in size. The record is `docs/dev/evidence/pip_acceptance_2026-12-21.sha256`; the acceptance record
+(`pip_acceptance_2026-12-21.txt`) holds the same lines.
+
+**D12 on that artifact,** as §18 ran it, measured at 4e551558 (39c7aa1b and a memcheck harness fix; nothing packaged
+changed):
+
+| check | RTX 3090 | RTX 4090 | RTX 5080 | RTX 5090 |
+|---|---|---|---|---|
+| no toolkit; origins (1,480 files); this card's locks current; modules load from `prebuilt/` | ok, 13 modules | ok, 19 | ok, 19 | ok, 19 |
+| smoke: the 8B Q4_K_M lock serves, "391"; Muse Glimmer 1.5's lock too | ok; ok | ok; ok | ok; no lock | ok; ok (DFlash2) |
+| traces from the pip install (`propagate --verify`) | 4/6 identical (below) | not run | 10/10 | 8/8 |
+| speed, median ratio (8B Q4_K_M; the RTX 5080's offload lock) | 0.9999 | not run | 1.0001; 0.9994 | 1.0001 |
+| cold start: compiled (both installs) | Triton 37 | not run | 37 | 45 |
+| warm start, serving after (pip / repository) | 17 / 28 s | not run | 26 / 32 s | 25 / 38 s |
+| `pip install` / `uv pip install` (fresh venv, empty cache) | 89 / 15 s | 96 / 14 s | 75 / 12 s | 66 / 11 s |
+
+- **The RTX 3090.** The round's desktop was taken, so D12 ran on another RTX 3090 desktop. There Qwen3.8-27B
+  UD-Q4_K_M's and Qwen4-35B-A3B's traces differ from their locks', each run-identical; the repository install on that
+  desktop records the same two hashes as the pip install (`5fbc5122…`, `bddb7f1e…`). This is the README's known
+  limitation for exactly these two models (traces are run-identical on one machine, not across machines; §12 of
+  v1-qwen4-35b), not the pip install.
+- **The RTX 4090.** No healthy card was free: one desktop's GPU was thermally throttled at every clock screen and then
+  lost, the other's throttled; the rest were held. The clock-independent part ran on the throttled one (wheel_check,
+  models, both smokes, the installs, the judge/tools layer, memcheck), whose GPU was then lost in the first trace verify.
+  Its traces, speed, starts and bars are not measured at this release.
+- **Speed.** Every clock screen of the three full classes was steady; all four medians are within 0.06% of 1.
+- **Starts.** A pip cold start compiles as many Triton kernels as the repository install's, and nothing else. The
+  repository install's start first ran on empty caches (no `holon prebuild` output, so refused, as it must be) and was
+  re-run on its prebuild's caches, as §19's was.
+- **Release checks (`docs/dev/release.md` §22).** Bars at 1ac1b856 (the same runtime): every cell ≥ 0.8 of `llama-bench`
+  at the gate pin on the RTX 3090, 5080 and 5090 (lowest 0.988, 0.908, 0.926). Memcheck: 0 errors on all seven
+  harnesses on all four classes (one non-reproducing crash of the compute-sanitizer process on an RTX 5080, recorded).
+- **Not run.** The upgrade test (waits for a published release); Qwen4-35B-A3B's pip start (§19 has it; its code is
+  unchanged since).
+
+**Left before publishing (the owner's):** publish.yml dispatched with `run-id` 50711648334 and `record`
+`docs/dev/evidence/pip_acceptance_2026-12-21.sha256`, TestPyPI first; then the README pip-first commit, the `v0.3.0`
+tag on the resulting main and the GitHub release with `docs/releases/RELEASE_NOTES_v0.3.0.md`. The tag adds
+documentation, evidence and a test harness to the wheels' source; no packaged path differs from 39c7aa1b's.

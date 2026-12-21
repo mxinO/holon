@@ -1,0 +1,204 @@
+{
+ "cell": "release-030-qwen3.8-27b-ud-q4_k_m",
+ "date": "2026-12-21",
+ "gpu_class": "rtx-5090",
+ "gpu": "NVIDIA GeForce RTX 5090",
+ "model": "unsloth/Qwen3.8-27B-GGUF@4ca720788d1e/Qwen3.8-27B-UD-Q4_K_M.gguf",
+ "command": "python bench/bars.py --name release-030-qwen3.8-27b-ud-q4_k_m --gpu 0 --model unsloth/Qwen3.8-27B-GGUF@4ca720788d1e/Qwen3.8-27B-UD-Q4_K_M.gguf --lock plans/unsloth/Qwen3.8-27B-GGUF/Qwen3.8-27B-UD-Q4_K_M@322e194ff79741c7/rtx-5090/cu130-torch2.11/29.lock --rounds 3 --evidence-dir bars",
+ "commit": "1ac1b85636cbb82fdc2c8908d969c1fe5235a9e8",
+ "ggml": "cbe28bb3cb0758f0c566a9a3561766821aeb0748",
+ "lock": {
+  "path": "plans/unsloth/Qwen3.8-27B-GGUF/Qwen3.8-27B-UD-Q4_K_M@322e194ff79741c7/rtx-5090/cu130-torch2.11/29.lock",
+  "plan_id": "sha256:a0970b3c11d1e08687644bc8a0e8096dd37bfab07a8c9c3e3c51274940fd99d0",
+  "fingerprint_class": "rtx-5090/cu130-torch2.11",
+  "borrowed": false
+ },
+ "holon": {
+  "engine_args": "--chunk-with-decode 512 --cuda-graphs --dtype bfloat16 --max-draft-tokens 0 --max-seqs 4 --max-step-tokens 2048 --overlap --page-size 16 --plugin-options recurrent.checkpoints=5 recurrent.policy=prompt_end,branch,answer:1 state_tier.host.bytes=16GiB state_tier.step_cost=0.0110891,0.000197983,0.000381702 --prefix-cache --slots logits_processor=grammar.xgrammar tier=std.state_tier --source gguf",
+  "engine": {
+   "device": "cuda",
+   "dtype": "torch.bfloat16",
+   "source": "gguf",
+   "page_size": "16",
+   "max_seqs": "4",
+   "max_model_len": "8712",
+   "clamp_context": "False",
+   "max_step_tokens": "2048",
+   "chunk_with_decode": "512",
+   "memory_fraction": "0.9",
+   "state_memory": "None",
+   "prefix_cache": "True",
+   "overlap": "True",
+   "cuda_graphs": "True",
+   "max_draft_tokens": "0",
+   "kernels": "{}",
+   "kernel_preferences": "{}",
+   "slots": "{'logits_processor': 'grammar.xgrammar', 'tier': 'std.state_tier'}",
+   "plugin_options": "{'recurrent.checkpoints': '5', 'recurrent.policy': 'prompt_end,branch,answer:1', 'state_tier.host.bytes': '16GiB', 'state_tier.step_cost': '0.0110891,0.000197983,0.000381702'}",
+   "host_memory": "auto",
+   "paged_min_tokens": "None",
+   "loop_core": "None"
+  }
+ },
+ "llama_cpp": {
+  "gate": {
+   "flags": "-p 512 -n 128 -d 0,8192 -ngl 99 -fa on -ctk f16 -ctv f16 -b 2048 -ub 512 -r 5 -o json",
+   "build_commit": "cbe28bb3c",
+   "n_batch": 2048,
+   "n_ubatch": 512,
+   "type_k": "f16",
+   "type_v": "f16",
+   "flash_attn": 1,
+   "n_gpu_layers": 99
+  },
+  "upstream": {
+   "flags": "-p 512 -n 128 -d 0,8192 -ngl 99 -fa on -ctk f16 -ctv f16 -b 2048 -ub 512 -r 5 -o json",
+   "build_commit": "f12aaa344",
+   "n_batch": 2048,
+   "n_ubatch": 512,
+   "type_k": "f16",
+   "type_v": "f16",
+   "flash_attn": 1,
+   "n_gpu_layers": 99
+  }
+ },
+ "method": "ABBA rounds of fresh processes; per round the median of repetitions 2-5 (of 5 after a warm-up); statistic = median over rounds; gate: Holon >= 0.8x llama.cpp's gate build on every metric",
+ "results": {
+  "pp512": {
+   "holon": {
+    "statistic": 4555.02,
+    "per_round": [4619.55, 4555.02, 4554.36]
+   },
+   "gate": {
+    "statistic": 4165.67,
+    "per_round": [4197.32, 4126.42, 4165.67]
+   },
+   "upstream": {
+    "statistic": 4286.15,
+    "per_round": [4309.39, 4281.96, 4286.15]
+   },
+   "ratio_gate": 1.093,
+   "ratio_gate_per_round": [1.101, 1.104, 1.093],
+   "ratio_upstream": 1.063,
+   "ratio_upstream_per_round": [1.072, 1.064, 1.063]
+  },
+  "pp512 @ d8192": {
+   "holon": {
+    "statistic": 3891.98,
+    "per_round": [4013.38, 3891.98, 3875.35]
+   },
+   "gate": {
+    "statistic": 3741.66,
+    "per_round": [3947.4, 3335.19, 3741.66]
+   },
+   "upstream": {
+    "statistic": 3627.68,
+    "per_round": [3627.68, 3614.86, 3634.95]
+   },
+   "ratio_gate": 1.04,
+   "ratio_gate_per_round": [1.017, 1.167, 1.036],
+   "ratio_upstream": 1.073,
+   "ratio_upstream_per_round": [1.106, 1.077, 1.066]
+  },
+  "tg128": {
+   "holon": {
+    "statistic": 87.77,
+    "per_round": [87.97, 87.73, 87.77]
+   },
+   "gate": {
+    "statistic": 82.68,
+    "per_round": [82.68, 82.58, 82.71]
+   },
+   "upstream": {
+    "statistic": 82.67,
+    "per_round": [82.71, 82.67, 82.63]
+   },
+   "ratio_gate": 1.062,
+   "ratio_gate_per_round": [1.064, 1.062, 1.061],
+   "ratio_upstream": 1.062,
+   "ratio_upstream_per_round": [1.064, 1.061, 1.062]
+  },
+  "tg128 @ d8192": {
+   "holon": {
+    "statistic": 85.31,
+    "per_round": [85.59, 85.31, 85.25]
+   },
+   "gate": {
+    "statistic": 78.85,
+    "per_round": [78.87, 78.8, 78.85]
+   },
+   "upstream": {
+    "statistic": 78.87,
+    "per_round": [78.88, 78.87, 78.86]
+   },
+   "ratio_gate": 1.082,
+   "ratio_gate_per_round": [1.085, 1.083, 1.081],
+   "ratio_upstream": 1.082,
+   "ratio_upstream_per_round": [1.085, 1.082, 1.081]
+  }
+ },
+ "below_gate": [],
+ "incomplete": [],
+ "rounds": [
+  {
+   "holon": {
+    "pp512": [4758.25, 4714.03, 4613.17, 4625.92, 4597.36],
+    "pp512 @ d8192": [4023.33, 4014.91, 4011.85, 4018.87, 3969.88],
+    "tg128": [88.18, 88.08, 88.01, 87.94, 87.84],
+    "tg128 @ d8192": [85.71, 85.66, 85.64, 85.55, 85.29]
+   },
+   "gate": {
+    "pp512": [4051.68, 4241.5, 4203.95, 4190.7, 4166.89],
+    "tg128": [82.3454, 82.6729, 82.6859, 82.6894, 82.6532],
+    "pp512 @ d8192": [3916.95, 3722.13, 3899.58, 3995.22, 3999.64],
+    "tg128 @ d8192": [78.5789, 78.8932, 78.8737, 78.8719, 78.867]
+   },
+   "upstream": {
+    "pp512": [4168, 4360.83, 4319.46, 4299.32, 4287.91],
+    "tg128": [82.4375, 82.7022, 82.7192, 82.7122, 82.7098],
+    "pp512 @ d8192": [4019.07, 3604.24, 3846.86, 3624.2, 3631.17],
+    "tg128 @ d8192": [78.5332, 78.8476, 78.9001, 78.8696, 78.902]
+   }
+  },
+  {
+   "upstream": {
+    "pp512": [4127.69, 4311.37, 4289.72, 4274.2, 4266.78],
+    "tg128": [82.4378, 82.6621, 82.6942, 82.687, 82.6328],
+    "pp512 @ d8192": [4010.73, 3595.76, 3785.7, 3538.24, 3633.97],
+    "tg128 @ d8192": [78.535, 78.8645, 78.8708, 78.8734, 78.8907]
+   },
+   "gate": {
+    "pp512": [3986.81, 4156.26, 4133.51, 4119.33, 4109.71],
+    "tg128": [82.3316, 82.5652, 82.587, 82.5903, 82.5699],
+    "pp512 @ d8192": [3659.58, 3275.32, 3344.46, 3325.92, 3410.27],
+    "tg128 @ d8192": [78.4819, 78.7839, 78.7963, 78.8058, 78.8132]
+   },
+   "holon": {
+    "pp512": [4582.26, 4542.87, 4561.08, 4548.96, 4573.94],
+    "pp512 @ d8192": [3988.94, 3940.3, 3793.2, 3932.0, 3851.97],
+    "tg128": [87.91, 87.82, 87.74, 87.72, 87.72],
+    "tg128 @ d8192": [85.48, 85.29, 85.42, 85.26, 85.33]
+   }
+  },
+  {
+   "holon": {
+    "pp512": [4667.64, 4628.77, 4546.65, 4562.07, 4511.66],
+    "pp512 @ d8192": [3998.64, 3907.68, 3952.94, 3843.01, 3707.31],
+    "tg128": [88.0, 87.85, 87.76, 87.77, 87.46],
+    "tg128 @ d8192": [85.61, 85.33, 85.12, 85.2, 85.29]
+   },
+   "gate": {
+    "pp512": [3999.78, 4196.85, 4169.88, 4161.46, 4153.36],
+    "tg128": [82.4173, 82.681, 82.7024, 82.72, 82.7097],
+    "pp512 @ d8192": [3906.41, 3734.05, 3740.78, 3742.55, 3748.37],
+    "tg128 @ d8192": [78.5157, 78.8652, 78.8381, 78.86, 78.8397]
+   },
+   "upstream": {
+    "pp512": [4107.88, 4319.34, 4295.89, 4276.41, 4271.3],
+    "tg128": [82.4169, 82.6766, 82.6675, 82.5953, 82.5861],
+    "pp512 @ d8192": [3879.48, 3412.92, 3938.9, 3634.99, 3634.92],
+    "tg128 @ d8192": [78.5029, 78.8387, 78.8565, 78.8564, 78.8737]
+   }
+  }
+ ]
+}

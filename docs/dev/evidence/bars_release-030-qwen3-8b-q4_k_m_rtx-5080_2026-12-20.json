@@ -1,0 +1,204 @@
+{
+ "cell": "release-030-qwen3-8b-q4_k_m",
+ "date": "2026-12-20",
+ "gpu_class": "rtx-5080",
+ "gpu": "NVIDIA GeForce RTX 5080",
+ "model": "unsloth/Qwen3-8B-GGUF@a6adef130ffb/Qwen3-8B-Q4_K_M.gguf",
+ "command": "python bench/bars.py --name release-030-qwen3-8b-q4_k_m --gpu 0 --model unsloth/Qwen3-8B-GGUF@a6adef130ffb/Qwen3-8B-Q4_K_M.gguf --lock plans/unsloth/Qwen3-8B-GGUF/Qwen3-8B-Q4_K_M@120307ba529eb243/rtx-5080/cu130-torch2.11/36.lock --rounds 3 --evidence-dir bars",
+ "commit": "1ac1b85636cbb82fdc2c8908d969c1fe5235a9e8",
+ "ggml": "cbe28bb3cb0758f0c566a9a3561766821aeb0748",
+ "lock": {
+  "path": "plans/unsloth/Qwen3-8B-GGUF/Qwen3-8B-Q4_K_M@120307ba529eb243/rtx-5080/cu130-torch2.11/36.lock",
+  "plan_id": "sha256:22e59b29c718fa1b0f3f9e3fd8560b906f76070ebaa47457b5ee54417ad8b099",
+  "fingerprint_class": "rtx-5080/cu130-torch2.11",
+  "borrowed": false
+ },
+ "holon": {
+  "engine_args": "--chunk-with-decode 0 --cuda-graphs --dtype bfloat16 --max-draft-tokens 0 --max-seqs 48 --max-step-tokens 2048 --overlap --page-size 16 --prefix-cache --slots logits_processor=grammar.xgrammar --source gguf",
+  "engine": {
+   "device": "cuda",
+   "dtype": "torch.bfloat16",
+   "source": "gguf",
+   "page_size": "16",
+   "max_seqs": "48",
+   "max_model_len": "8712",
+   "clamp_context": "False",
+   "max_step_tokens": "2048",
+   "chunk_with_decode": "0",
+   "memory_fraction": "0.9",
+   "state_memory": "None",
+   "prefix_cache": "True",
+   "overlap": "True",
+   "cuda_graphs": "True",
+   "max_draft_tokens": "0",
+   "kernels": "{}",
+   "kernel_preferences": "{}",
+   "slots": "{'logits_processor': 'grammar.xgrammar'}",
+   "plugin_options": "{}",
+   "host_memory": "auto",
+   "paged_min_tokens": "None",
+   "loop_core": "None"
+  }
+ },
+ "llama_cpp": {
+  "gate": {
+   "flags": "-p 512 -n 128 -d 0,8192 -ngl 99 -fa on -ctk f16 -ctv f16 -b 2048 -ub 512 -r 5 -o json",
+   "build_commit": "cbe28bb3c",
+   "n_batch": 2048,
+   "n_ubatch": 512,
+   "type_k": "f16",
+   "type_v": "f16",
+   "flash_attn": 1,
+   "n_gpu_layers": 99
+  },
+  "upstream": {
+   "flags": "-p 512 -n 128 -d 0,8192 -ngl 99 -fa on -ctk f16 -ctv f16 -b 2048 -ub 512 -r 5 -o json",
+   "build_commit": "f12aaa344",
+   "n_batch": 2048,
+   "n_ubatch": 512,
+   "type_k": "f16",
+   "type_v": "f16",
+   "flash_attn": 1,
+   "n_gpu_layers": 99
+  }
+ },
+ "method": "ABBA rounds of fresh processes; per round the median of repetitions 2-5 (of 5 after a warm-up); statistic = median over rounds; gate: Holon >= 0.8x llama.cpp's gate build on every metric",
+ "results": {
+  "pp512": {
+   "holon": {
+    "statistic": 8585.1,
+    "per_round": [8585.1, 8589.47, 8574.17]
+   },
+   "gate": {
+    "statistic": 7868.86,
+    "per_round": [7868.86, 7859.32, 7879.84]
+   },
+   "upstream": {
+    "statistic": 7839.99,
+    "per_round": [7847.76, 7838.59, 7839.99]
+   },
+   "ratio_gate": 1.091,
+   "ratio_gate_per_round": [1.091, 1.093, 1.088],
+   "ratio_upstream": 1.095,
+   "ratio_upstream_per_round": [1.094, 1.096, 1.094]
+  },
+  "pp512 @ d8192": {
+   "holon": {
+    "statistic": 5515.49,
+    "per_round": [5515.93, 5515.49, 5508.57]
+   },
+   "gate": {
+    "statistic": 6021.23,
+    "per_round": [6021.23, 6009.48, 6023.94]
+   },
+   "upstream": {
+    "statistic": 5891.31,
+    "per_round": [5891.31, 5884.31, 5899.58]
+   },
+   "ratio_gate": 0.916,
+   "ratio_gate_per_round": [0.916, 0.918, 0.914],
+   "ratio_upstream": 0.936,
+   "ratio_upstream_per_round": [0.936, 0.937, 0.934]
+  },
+  "tg128": {
+   "holon": {
+    "statistic": 167.05,
+    "per_round": [167.05, 167.05, 167.05]
+   },
+   "gate": {
+    "statistic": 157.62,
+    "per_round": [157.6, 157.62, 157.71]
+   },
+   "upstream": {
+    "statistic": 157.66,
+    "per_round": [157.66, 157.7, 157.63]
+   },
+   "ratio_gate": 1.06,
+   "ratio_gate_per_round": [1.06, 1.06, 1.059],
+   "ratio_upstream": 1.06,
+   "ratio_upstream_per_round": [1.06, 1.059, 1.06]
+  },
+  "tg128 @ d8192": {
+   "holon": {
+    "statistic": 136.34,
+    "per_round": [136.34, 136.33, 136.36]
+   },
+   "gate": {
+    "statistic": 128.83,
+    "per_round": [128.83, 128.81, 128.84]
+   },
+   "upstream": {
+    "statistic": 128.76,
+    "per_round": [128.76, 128.76, 128.75]
+   },
+   "ratio_gate": 1.058,
+   "ratio_gate_per_round": [1.058, 1.058, 1.058],
+   "ratio_upstream": 1.059,
+   "ratio_upstream_per_round": [1.059, 1.059, 1.059]
+  }
+ },
+ "below_gate": [],
+ "incomplete": [],
+ "rounds": [
+  {
+   "holon": {
+    "pp512": [8647.43, 8603.35, 8592.16, 8563.35, 8578.04],
+    "pp512 @ d8192": [5516.08, 5526.98, 5521.57, 5497.13, 5510.29],
+    "tg128": [167.06, 167.04, 167.06, 167.03, 167.05],
+    "tg128 @ d8192": [136.39, 136.41, 136.35, 136.33, 136.33]
+   },
+   "gate": {
+    "pp512": [7535.85, 7928.52, 7883.75, 7853.97, 7850.42],
+    "tg128": [157.258, 157.513, 157.503, 157.684, 157.681],
+    "pp512 @ d8192": [5970.63, 5793.89, 6025.54, 6026.55, 6016.92],
+    "tg128 @ d8192": [128.51, 128.834, 128.818, 128.839, 128.815]
+   },
+   "upstream": {
+    "pp512": [7312.75, 7864.04, 7883.01, 7831.37, 7831.47],
+    "tg128": [157.266, 157.637, 157.657, 157.709, 157.672],
+    "pp512 @ d8192": [5859.44, 5683.51, 5891.09, 5891.53, 5891.53],
+    "tg128 @ d8192": [128.47, 128.768, 128.758, 128.759, 128.77]
+   }
+  },
+  {
+   "upstream": {
+    "pp512": [7377.89, 7880.03, 7840.35, 7836.82, 7831.5],
+    "tg128": [157.398, 157.708, 157.699, 157.703, 157.688],
+    "pp512 @ d8192": [5847.99, 5620.9, 5888.19, 5880.42, 5890.21],
+    "tg128 @ d8192": [128.434, 128.727, 128.787, 128.756, 128.768]
+   },
+   "gate": {
+    "pp512": [7379.45, 7880.56, 7858.37, 7860.27, 7853.84],
+    "tg128": [157.386, 157.666, 157.602, 157.621, 157.623],
+    "pp512 @ d8192": [5966.38, 5756.35, 6015.66, 6003.3, 6023.24],
+    "tg128 @ d8192": [128.437, 128.789, 128.762, 128.822, 128.828]
+   },
+   "holon": {
+    "pp512": [8628.57, 8597.31, 8602.12, 8581.63, 8557.19],
+    "pp512 @ d8192": [5518.96, 5537.25, 5517.0, 5513.99, 5510.73],
+    "tg128": [167.04, 167.04, 167.04, 167.05, 167.06],
+    "tg128 @ d8192": [136.36, 136.38, 136.34, 136.32, 136.32]
+   }
+  },
+  {
+   "holon": {
+    "pp512": [8544.18, 8566.6, 8581.74, 8601.4, 8560.22],
+    "pp512 @ d8192": [5518.82, 5527.24, 5514.14, 5503.0, 5497.23],
+    "tg128": [167.03, 167.05, 167.05, 167.06, 167.03],
+    "tg128 @ d8192": [136.38, 136.38, 136.36, 136.35, 136.31]
+   },
+   "gate": {
+    "pp512": [7411.04, 7879.99, 7883.98, 7879.7, 7860.49],
+    "tg128": [157.42, 157.711, 157.715, 157.712, 157.72],
+    "pp512 @ d8192": [5974.01, 5768.59, 6032.05, 6026.44, 6021.45],
+    "tg128 @ d8192": [128.541, 128.826, 128.836, 128.851, 128.858]
+   },
+   "upstream": {
+    "pp512": [7398.14, 7838.2, 7841.79, 7833.03, 7859.38],
+    "tg128": [157.375, 157.708, 157.611, 157.62, 157.636],
+    "pp512 @ d8192": [5859.69, 5651.46, 5898.14, 5901.01, 5906.9],
+    "tg128 @ d8192": [128.39, 128.75, 128.754, 128.74, 128.783]
+   }
+  }
+ ]
+}

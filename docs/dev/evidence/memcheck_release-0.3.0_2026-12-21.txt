@@ -1,0 +1,57 @@
+# compute-sanitizer memcheck at the 0.3.0 release (docs/dev/release.md §22: once per class at a release)
+# Command, per harness plugins/tests/memcheck_*.py, in the CUDA 13.0.0 devel container on the repository install:
+#   cd plugins && PYTORCH_NO_CUDA_MEMORY_CACHING=1 compute-sanitizer --tool memcheck --show-backtrace device \
+#       python -m tests.<harness>
+# Tree: 4e551558 (the wheels' source 39c7aa1b, and 61e417d5's harness fix: memcheck_triton_attn passed WINDOW_ROWS, a
+#   table per op since 38638911, whole as one op's rows and stopped at its first windowed case with a ValueError and 0
+#   errors; it now runs each layout's prefill, verify and decode at W 16 and 2048 with their op's rows).
+# The RTX 4090 ran on a desktop whose GPU was thermally throttled (memcheck does not depend on clocks).
+# One crash at 1ac1b856, not reproduced: on another RTX 5080 desktop, memcheck_fn_kernels's compute-sanitizer process
+#   (timeout's monitored command) dumped core 55 s in, with no Python output and no sanitizer report; no core file was
+#   kept. Re-run on the class at 4e551558, it passed 7 times: the memcheck stage below, 3 more runs under the sanitizer
+#   (--print-limit 1000, faulthandler on; 0 errors, 29-40 s) and 3 without it (38-61 s); the sm_120 harness also
+#   passed on the RTX 5090. Recorded as a single non-reproducing crash of the compute-sanitizer process.
+
+==== rtx-3090
+memcheck memcheck_fn_kernels exit 0 180 s: ========= ERROR SUMMARY: 0 errors
+memcheck memcheck_gdn_kernels exit 0 43 s: ========= ERROR SUMMARY: 0 errors
+memcheck memcheck_ggml_cuda exit 0 25 s: ========= ERROR SUMMARY: 0 errors
+memcheck memcheck_ggml_cuda_moe exit 0 41 s: ========= ERROR SUMMARY: 0 errors
+memcheck memcheck_grammar_apply exit 0 22 s: ========= ERROR SUMMARY: 0 errors
+memcheck memcheck_triton_attn exit 0 194 s: ========= ERROR SUMMARY: 0 errors
+memcheck memcheck_triton_fp8 exit 0 12 s: ========= ERROR SUMMARY: 0 errors
+
+==== rtx-4090
+memcheck memcheck_fn_kernels exit 0 219 s: ========= ERROR SUMMARY: 0 errors
+memcheck memcheck_gdn_kernels exit 0 49 s: ========= ERROR SUMMARY: 0 errors
+memcheck memcheck_ggml_cuda exit 0 23 s: ========= ERROR SUMMARY: 0 errors
+memcheck memcheck_ggml_cuda_moe exit 0 42 s: ========= ERROR SUMMARY: 0 errors
+memcheck memcheck_grammar_apply exit 0 20 s: ========= ERROR SUMMARY: 0 errors
+memcheck memcheck_triton_attn exit 0 194 s: ========= ERROR SUMMARY: 0 errors
+memcheck memcheck_triton_fp8 exit 0 16 s: ========= ERROR SUMMARY: 0 errors
+
+==== rtx-5080
+memcheck memcheck_fn_kernels exit 0 146 s: ========= ERROR SUMMARY: 0 errors
+memcheck memcheck_gdn_kernels exit 0 35 s: ========= ERROR SUMMARY: 0 errors
+memcheck memcheck_ggml_cuda exit 0 36 s: ========= ERROR SUMMARY: 0 errors
+memcheck memcheck_ggml_cuda_moe exit 0 52 s: ========= ERROR SUMMARY: 0 errors
+memcheck memcheck_grammar_apply exit 0 19 s: ========= ERROR SUMMARY: 0 errors
+memcheck memcheck_triton_attn exit 0 138 s: ========= ERROR SUMMARY: 0 errors
+memcheck memcheck_triton_fp8 exit 0 6 s: ========= ERROR SUMMARY: 0 errors
+
+==== rtx-5090
+memcheck memcheck_fn_kernels exit 0 57 s: ========= ERROR SUMMARY: 0 errors
+memcheck memcheck_gdn_kernels exit 0 39 s: ========= ERROR SUMMARY: 0 errors
+memcheck memcheck_ggml_cuda exit 0 47 s: ========= ERROR SUMMARY: 0 errors
+memcheck memcheck_ggml_cuda_moe exit 0 43 s: ========= ERROR SUMMARY: 0 errors
+memcheck memcheck_grammar_apply exit 0 27 s: ========= ERROR SUMMARY: 0 errors
+memcheck memcheck_triton_attn exit 0 167 s: ========= ERROR SUMMARY: 0 errors
+memcheck memcheck_triton_fp8 exit 0 6 s: ========= ERROR SUMMARY: 0 errors
+
+==== rtx-5080, the crash's re-runs (fn_diag)
+fn plain 1 exit 0 61 s: memcheck run: qsa index/select/attend (5 layouts), hc mix/combine (bf16, q8_0), ple rows/block on sm (12, 0)
+fn plain 2 exit 0 39 s: memcheck run: qsa index/select/attend (5 layouts), hc mix/combine (bf16, q8_0), ple rows/block on sm (12, 0)
+fn plain 3 exit 0 38 s: memcheck run: qsa index/select/attend (5 layouts), hc mix/combine (bf16, q8_0), ple rows/block on sm (12, 0)
+fn sanitizer 1 exit 0 40 s: ========= ERROR SUMMARY: 0 errors | 
+fn sanitizer 2 exit 0 37 s: ========= ERROR SUMMARY: 0 errors | 
+fn sanitizer 3 exit 0 29 s: ========= ERROR SUMMARY: 0 errors | 

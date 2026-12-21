@@ -1,0 +1,423 @@
+{
+ "what": "The k-t1 stage of the tune (std.spec.fixed_k's t1 table, docs/dev/v1-per-temp-k.md) on the five speculative locks of the last shared round (commit e3d89dfe). 'lock' is the lock the stage started from, under plans/; 'verdicts' are each candidate's gain at temperature 1 (decode, per seed and context) and its prefill against the base lock; 'greedy' is the adopted candidate's greedy decode against the base lock, which must stay within the floor. The adopted spec.k is written to the next lock of the history.",
+ "tree": "72de221f30dec2cd9f804ea5aada0c8fc06f8708",
+ "records": [
+  {
+   "lock": "unsloth/Qwen4-35B-A3B-GGUF/Qwen4-35B-A3B-UD-Q4_K_XL@b0d5080f9d920c25/rtx-3090/cu130-torch2.11/6.lock",
+   "verdicts": {
+    "t1-k1": {
+     "adopted": false,
+     "gain": 0.9799,
+     "decode_gains_all": false,
+     "prefill_floor": true,
+     "prefill": {
+      "1024": 0.9996,
+      "4096": 0.9996,
+      "32768": 1.0001
+     },
+     "decode": {
+      "0": {
+       "1024": 0.9667,
+       "4096": 0.9722,
+       "32768": 0.9934
+      },
+      "1": {
+       "1024": 0.9682,
+       "4096": 0.9763,
+       "32768": 0.9955
+      },
+      "2": {
+       "1024": 0.9708,
+       "4096": 0.9761,
+       "32768": 0.9962
+      }
+     }
+    },
+    "t1-k3": {
+     "adopted": false,
+     "gain": 0.8997,
+     "decode_gains_all": false,
+     "prefill_floor": true,
+     "prefill": {
+      "1024": 0.9902,
+      "4096": 0.9962,
+      "32768": 0.999
+     },
+     "decode": {
+      "0": {
+       "1024": 0.8566,
+       "4096": 0.9809,
+       "32768": 0.8629
+      },
+      "1": {
+       "1024": 0.8563,
+       "4096": 0.9837,
+       "32768": 0.8644
+      },
+      "2": {
+       "1024": 0.8588,
+       "4096": 0.9851,
+       "32768": 0.8651
+      }
+     }
+    }
+   },
+   "adopted": null,
+   "declined": [
+    "t1-k1",
+    "t1-k3"
+   ]
+  },
+  {
+   "lock": "unsloth/Qwen4-35B-A3B-GGUF/Qwen4-35B-A3B-UD-Q4_K_XL@b0d5080f9d920c25/rtx-4090/cu130-torch2.11/7.lock",
+   "verdicts": {
+    "t1-k1": {
+     "adopted": true,
+     "gain": 1.03,
+     "decode_gains_all": true,
+     "prefill_floor": true,
+     "prefill": {
+      "1024": 1.0077,
+      "4096": 1.0048,
+      "32768": 1.0001
+     },
+     "decode": {
+      "0": {
+       "1024": 1.0501,
+       "4096": 1.0083,
+       "32768": 1.0318
+      },
+      "1": {
+       "1024": 1.0498,
+       "4096": 1.014,
+       "32768": 1.0321
+      },
+      "2": {
+       "1024": 1.0505,
+       "4096": 1.0069,
+       "32768": 1.0322
+      }
+     }
+    },
+    "t1-k2": {
+     "adopted": true,
+     "gain": 1.0497,
+     "decode_gains_all": true,
+     "prefill_floor": true,
+     "prefill": {
+      "1024": 0.9949,
+      "4096": 1.0022,
+      "32768": 1.0001
+     },
+     "decode": {
+      "0": {
+       "1024": 1.0615,
+       "4096": 1.0352,
+       "32768": 1.0522
+      },
+      "1": {
+       "1024": 1.0621,
+       "4096": 1.0415,
+       "32768": 1.0524
+      },
+      "2": {
+       "1024": 1.062,
+       "4096": 1.034,
+       "32768": 1.0516
+      }
+     }
+    }
+   },
+   "adopted": "t1-k2",
+   "declined": [
+    "t1-k1"
+   ],
+   "greedy": {
+    "verdict": {
+     "adopted": false,
+     "gain": 0.9967,
+     "decode_gains_all": false,
+     "prefill_floor": true,
+     "prefill": {
+      "1024": 0.9779,
+      "4096": 0.9978,
+      "32768": 0.9991
+     },
+     "decode": {
+      "0": {
+       "1024": 0.9971,
+       "4096": 0.9959,
+       "32768": 0.997
+      },
+      "1": {
+       "1024": 0.9973,
+       "4096": 0.997,
+       "32768": 0.9972
+      },
+      "2": {
+       "1024": 0.9969,
+       "4096": 0.9961,
+       "32768": 0.9965
+      }
+     }
+    }
+   }
+  },
+  {
+   "lock": "ISTA-DASLab/Qwen3.8-Flash-Next-GSQ-RCO-GGUF/Qwen3.8-Flash-Next-GSQ-RCO-IQ2_XS@7dd8036e721e953b/rtx-5080/cu130-torch2.11/28.lock",
+   "verdicts": {
+    "t1-k1": {
+     "adopted": false,
+     "gain": 1.0069,
+     "decode_gains_all": false,
+     "prefill_floor": true,
+     "prefill": {
+      "1024": 1.0018,
+      "4096": 1.0002,
+      "32768": 1.001
+     },
+     "decode": {
+      "0": {
+       "1024": 1.0537,
+       "4096": 1.0232,
+       "32768": 0.9465
+      },
+      "1": {
+       "1024": 1.0537,
+       "4096": 1.0238,
+       "32768": 0.9463
+      },
+      "2": {
+       "1024": 1.0535,
+       "4096": 1.0243,
+       "32768": 0.9464
+      }
+     }
+    },
+    "t1-k2": {
+     "adopted": true,
+     "gain": 1.0411,
+     "decode_gains_all": true,
+     "prefill_floor": true,
+     "prefill": {
+      "1024": 0.999,
+      "4096": 1.0,
+      "32768": 0.9988
+     },
+     "decode": {
+      "0": {
+       "1024": 1.0607,
+       "4096": 1.0362,
+       "32768": 1.0262
+      },
+      "1": {
+       "1024": 1.061,
+       "4096": 1.0364,
+       "32768": 1.026
+      },
+      "2": {
+       "1024": 1.0614,
+       "4096": 1.0369,
+       "32768": 1.0263
+      }
+     }
+    }
+   },
+   "adopted": "t1-k2",
+   "declined": [
+    "t1-k1"
+   ],
+   "greedy": {
+    "verdict": {
+     "adopted": false,
+     "gain": 0.9994,
+     "decode_gains_all": false,
+     "prefill_floor": true,
+     "prefill": {
+      "1024": 0.9995,
+      "4096": 0.9985,
+      "32768": 1.0005
+     },
+     "decode": {
+      "0": {
+       "1024": 0.9998,
+       "4096": 0.9998,
+       "32768": 0.9994
+      },
+      "1": {
+       "1024": 0.9999,
+       "4096": 0.9992,
+       "32768": 0.999
+      },
+      "2": {
+       "1024": 0.9998,
+       "4096": 0.9994,
+       "32768": 0.9991
+      }
+     }
+    }
+   }
+  },
+  {
+   "lock": "unsloth/Qwen4-35B-A3B-GGUF/Qwen4-35B-A3B-UD-Q4_K_XL@b0d5080f9d920c25/rtx-5080/cu130-torch2.11/7.lock",
+   "verdicts": {
+    "t1-k1": {
+     "adopted": false,
+     "gain": 1.0111,
+     "decode_gains_all": false,
+     "prefill_floor": true,
+     "prefill": {
+      "1024": 0.9967,
+      "4096": 1.0015,
+      "32768": 0.9995
+     },
+     "decode": {
+      "0": {
+       "1024": 1.0396,
+       "4096": 0.9449,
+       "32768": 1.0531
+      },
+      "1": {
+       "1024": 1.0385,
+       "4096": 0.9445,
+       "32768": 1.0528
+      },
+      "2": {
+       "1024": 1.0404,
+       "4096": 0.9445,
+       "32768": 1.0517
+      }
+     }
+    },
+    "t1-k2": {
+     "adopted": true,
+     "gain": 1.0352,
+     "decode_gains_all": true,
+     "prefill_floor": true,
+     "prefill": {
+      "1024": 0.9985,
+      "4096": 1.0008,
+      "32768": 0.9982
+     },
+     "decode": {
+      "0": {
+       "1024": 1.0571,
+       "4096": 1.0109,
+       "32768": 1.0384
+      },
+      "1": {
+       "1024": 1.0576,
+       "4096": 1.0101,
+       "32768": 1.0389
+      },
+      "2": {
+       "1024": 1.059,
+       "4096": 1.01,
+       "32768": 1.0377
+      }
+     }
+    }
+   },
+   "adopted": "t1-k2",
+   "declined": [
+    "t1-k1"
+   ],
+   "greedy": {
+    "verdict": {
+     "adopted": false,
+     "gain": 0.9993,
+     "decode_gains_all": false,
+     "prefill_floor": true,
+     "prefill": {
+      "1024": 0.9974,
+      "4096": 1.0003,
+      "32768": 0.9995
+     },
+     "decode": {
+      "0": {
+       "1024": 0.9988,
+       "4096": 1.0,
+       "32768": 0.9992
+      },
+      "1": {
+       "1024": 1.0,
+       "4096": 0.9996,
+       "32768": 0.9989
+      },
+      "2": {
+       "1024": 0.9993,
+       "4096": 0.9995,
+       "32768": 0.9991
+      }
+     }
+    }
+   }
+  },
+  {
+   "lock": "ISTA-DASLab/Qwen3.8-Flash-Next-GSQ-RCO-GGUF/Qwen3.8-Flash-Next-GSQ-RCO-IQ3_S@26ec2600cd9e57d7/rtx-5090/cu130-torch2.11/28.lock",
+   "verdicts": {
+    "t1-k1": {
+     "adopted": false,
+     "gain": 0.9781,
+     "decode_gains_all": false,
+     "prefill_floor": false,
+     "prefill": {
+      "1024": 1.0055,
+      "4096": 0.854,
+      "32768": 0.9988
+     },
+     "decode": {
+      "0": {
+       "1024": 0.9982,
+       "4096": 1.0226,
+       "32768": 0.9162
+      },
+      "1": {
+       "1024": 0.9986,
+       "4096": 1.0242,
+       "32768": 0.9167
+      },
+      "2": {
+       "1024": 0.9994,
+       "4096": 1.0227,
+       "32768": 0.9158
+      }
+     }
+    },
+    "t1-k2": {
+     "adopted": false,
+     "gain": 1.0102,
+     "decode_gains_all": false,
+     "prefill_floor": false,
+     "prefill": {
+      "1024": 1.0059,
+      "4096": 0.9297,
+      "32768": 0.9959
+     },
+     "decode": {
+      "0": {
+       "1024": 1.0223,
+       "4096": 1.0116,
+       "32768": 0.9958
+      },
+      "1": {
+       "1024": 1.0232,
+       "4096": 1.012,
+       "32768": 0.995
+      },
+      "2": {
+       "1024": 1.0239,
+       "4096": 1.0115,
+       "32768": 0.9966
+      }
+     }
+    }
+   },
+   "adopted": null,
+   "declined": [
+    "t1-k1",
+    "t1-k2"
+   ]
+  }
+ ]
+}
