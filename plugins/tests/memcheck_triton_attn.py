@@ -6,10 +6,10 @@
 
 Without torch's caching allocator every tensor is its own cudaMalloc of exactly its size, so an access past the last
 unit's q8_0 scales (the end of the cache's byte segments), the block table or q is outside any allocation. Every
-head_dim, q8_0 and fp8 (Triton's bit decode), kv_write, prefill, decode with and without splits, and verify — also
-with its `causal` / `window` facts on blocks of 8 rows (M0.4 D4: the walk starts at the window's first key), the
-windowed prefill (docs/dev/v1-muse-glimmer.md §3: its walk starts there too); and the model-dtype kv_write and the
-fused q/k norm + rope + KV write (docs/dev/m07-perf.md D3) through their L0 cases.
+head_dim, q8_0 and fp8 (Triton's bit decode), kv_write, prefill, decode with and without splits, and verify — also with
+its `causal` / `window` facts on blocks of 8 rows (M0.4 D4: the walk starts at the window's first key), the windowed
+prefill, verify and decode (docs/dev/v1-muse-glimmer.md §3: the walk starts there too); and the model-dtype kv_write and
+the fused q/k norm + rope + KV write (docs/dev/m07-perf.md D3) through their L0 cases.
 """
 import torch
 from holon.core.build import BuildContext
@@ -40,7 +40,8 @@ def main() -> None:
             ops = ("attention.paged_prefill", "attention.paged_decode", "attention.paged_verify")[-len(kernels):]
             runs = [(cls, ROWS[op], {}) for cls, op in zip(kernels, ops, strict=True)]
             runs += [(plugin.Verify, BLOCK_ROWS, masks) for masks in MASKS if masks]
-            runs += [(plugin.Prefill, WINDOW_ROWS, {"window": window}) for window in (16, 2048)]
+            runs += [(cls, WINDOW_ROWS[op], {"window": window}) for cls, op in zip(kernels, ops, strict=True)
+                     for window in (16, 2048)]
             for cls, rows, masks in runs:
                 q, raw, cache, batch, pages = quant_case(rows, heads, kv_heads, head_dim, layout)
                 unit, off = step_slots(rows, pages, batch)
