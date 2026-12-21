@@ -343,8 +343,9 @@ def _contents(root: pathlib.Path) -> list[pathlib.Path]:
 
 
 def probe_installed() -> None:
-    """(`_installed`, in a fresh install's venv.) Its locks are the installed holon_locks and current, its environment
-    is uv.lock's, and every plugin finds a shipped module for every SM, as JSON."""
+    """(`_installed`, in a fresh install's venv.) Its locks are the installed holon_locks and current (a superseded
+    build's histories are kept as they are, as check_locks.py reads them), its environment is uv.lock's, and every
+    plugin finds a shipped module for every SM, as JSON."""
     from holon.core import plans, plugins
     from holon_plugins.kernels.flashinfer import aot, prebuild
 
@@ -352,7 +353,10 @@ def probe_installed() -> None:
         plans.INSTALLED is None or plans.TREE != plans.INSTALLED)
     msgs += [f"drift: {d}" for d in plans.drifted(plans.TREE / "uv.lock")]
     current = plans.current_srcs(plugins.discover())
-    histories = sorted({p.parent for p in (plans.TREE / "plans").rglob("*.lock")})
+    root = plans.TREE / "plans"                          # a superseded build's histories are kept, not current
+    superseded = {m for m in plans.model_ids(root) if "superseded_by" in plans.source(root, m)}
+    histories = sorted({p.parent for p in root.rglob("*.lock")
+                        if p.relative_to(root).parents[2].as_posix() not in superseded})
     for d in histories:
         pinned = plans.read(plans.numbered(d)[-1]).plan.units
         msgs += [f"outdated: {d.relative_to(plans.TREE)} ({u})" for u, pin in pinned.items()
